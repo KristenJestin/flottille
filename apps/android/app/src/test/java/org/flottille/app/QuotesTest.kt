@@ -109,7 +109,6 @@ class QuotesTest {
                 FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, pictures = FakePictures(), shared = emptyList())
             }
         }
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.onNodeWithTag("session:server:a1").performClick()
         rule.waitForIdle()
     }

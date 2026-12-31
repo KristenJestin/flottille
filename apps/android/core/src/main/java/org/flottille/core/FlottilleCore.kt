@@ -32,6 +32,8 @@ import org.flottille.core.ffi.limitSaid as limitSaidIn
 import org.flottille.core.ffi.limitsSaid as limitsSaidIn
 import org.flottille.core.ffi.listenSaid as listenSaidIn
 import org.flottille.core.ffi.timeBetween as timeBetweenIn
+import org.flottille.core.ffi.projectPicture as projectPictureIn
+import org.flottille.core.ffi.timeBrief as timeBriefIn
 import org.flottille.core.ffi.timeSaid as timeSaidIn
 
 /**
@@ -249,6 +251,14 @@ class FlottilleCore(folder: File, sealer: Sealer = KeystoreSealer()) : AutoClose
         /** The time over a message a bot told. */
         fun timeSaid(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
             timeSaidIn(moment(at, zone), moment(now, zone), twelve)
+
+        /** When a bot last spoke, in the few letters its line has room for: `16:12`, `Tue`, `12 Dec`. */
+        fun timeBrief(at: Long, now: Long, zone: ZoneId, twelve: Boolean): String =
+            timeBriefIn(moment(at, zone), moment(now, zone), twelve)
+
+        /** The picture of the project [name], the same on every machine. */
+        fun projectPicture(name: String): ProjectPicture =
+            projectPictureIn(name).let { ProjectPicture(it.path, it.over.toInt(), it.under.toInt()) }
 
         /** The line of a wait at a usage limit. */
         fun limitSaid(kept: LimitKept, now: Long, zone: ZoneId, twelve: Boolean): String =

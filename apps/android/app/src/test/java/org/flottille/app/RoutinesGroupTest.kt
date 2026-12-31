@@ -22,7 +22,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 /**
- * A project's Routines group on the Sessions tab (#1893), as the window's sidebar has it: what its
+ * What a project's routines hold, on the first page (#1893), as the window's sidebar has it: what its
  * routines hold at the bottom of its sessions while one runs or has a result not opened, gone
  * once nothing does. The core keeps a routine's run out of the rows; the screen draws its words.
  */
@@ -48,7 +48,6 @@ class RoutinesGroupTest {
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
     }
 
@@ -70,7 +69,6 @@ class RoutinesGroupTest {
     @Test
     fun a_project_with_only_its_routines_group_is_listed() {
         start(FakePhone(view("Routines · 1 result", sessions = emptyList())))
-        assertTrue(exists("project:alpha"))
         rule.onNodeWithTag("routines:alpha").assertTextContains("Routines · 1 result")
     }
 }

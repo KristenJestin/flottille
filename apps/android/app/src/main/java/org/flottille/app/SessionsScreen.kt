@@ -28,15 +28,12 @@ import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.runtime.Composable
@@ -57,7 +54,6 @@ import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,9 +67,6 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
-import org.flottille.app.ui.ButtonKind
-import org.flottille.app.ui.Entrance
-import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
@@ -83,6 +76,8 @@ import org.flottille.app.ui.Mono
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
+import org.flottille.core.Bot
+import org.flottille.core.FlottilleCore
 import org.flottille.core.LimitRow
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
@@ -91,7 +86,7 @@ import org.flottille.core.PhoneView
 import org.flottille.core.SessionRow
 
 /** A session's mark: the state is the row's mark, so a row never moves when it changes. */
-private enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Limited("Waits for its usage limit"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
+internal enum class Mark(val said: String) { Needs("Needs you"), Running("Running"), Limited("Waits for its usage limit"), Blocked("Blocked"), Rest("Idle"), Ended("Ended") }
 
 
 private fun SessionRow.mark(): Mark =
@@ -107,17 +102,23 @@ private fun SessionRow.mark(): Mark =
 /** The most urgent of [marks]: what a folded pilot or project shows for the rows it hides. */
 private fun strongest(marks: List<Mark>): Mark = marks.minByOrNull { it.ordinal } ?: Mark.Rest
 
-/** What the list is made of, in the order it is drawn. */
-private sealed interface Line {
+/** What the list holds under the bots, in the order it is drawn. */
+internal sealed interface Line {
     val key: String
 
-    data class ProjectHeader(val project: String, val count: Int, val open: Boolean, val hidden: Mark) : Line {
-        override val key get() = "project:$project"
+    /** The heading of what one folds: how many it holds, and folded, the most urgent of what it hides. */
+    data class Heading(val title: String, val count: Int, val open: Boolean, val hidden: Mark, val fold: String, val openAtFirst: Boolean) : Line {
+        override val key get() = fold
+    }
+
+    /** What waits on the page [of] a caller that no machine lists. */
+    data class Unlisted(val of: SessionKey, val member: Member?) : Line {
+        override val key get() = "unlisted:${of.machine}:${of.agent}"
     }
 
     /**
-     * A project's Routines group, at the bottom of its sessions while its routines run or have a
-     * result not opened (#1893): what they hold, as the window's sidebar says it.
+     * What a project's routines hold, under the sessions, while they run or have a result not opened
+     * (#1893), in the window's words.
      */
     data class Routines(val project: String, val said: String) : Line {
         override val key get() = "routines:$project"
@@ -141,20 +142,22 @@ private sealed interface Line {
         val open: Boolean = false,
         val led: Boolean = false,
         val lastLed: Boolean = false,
+        /** Its project, on its second line; empty where a heading says it. */
+        val project: String = "",
     ) : Line {
         override val key get() = "session:${session.machine}:${session.agent}"
     }
 
     /** What "Ended" says once of a machine whose ended sessions it cannot list. */
-    data class Unlisted(val machine: String, val member: Member?, val said: String) : Line {
-        override val key get() = "unlisted:$machine"
+    data class EndedElsewhere(val machine: String, val member: Member?, val said: String) : Line {
+        override val key get() = "ended-elsewhere:$machine"
     }
 }
 
 /**
- * What the tab has folded, kept on the phone as the window keeps its sidebar's: each project, each
- * launcher, the "Ended" group. A node that was never folded or unfolded keeps its default: a project
- * open, a launcher and "Ended" folded. The sections of the bots' rails are kept so under a [name] of
+ * What the first page has folded, kept on the phone as the window keeps its list's: the user's sessions,
+ * each launcher, the "Ended" group. A node that was never folded or unfolded keeps its default: the
+ * sessions open, a launcher and "Ended" folded. The sections of the bots' rails are kept so under a [name] of
  * their own (`Bots.kt`).
  */
 internal class Folds(context: Context, name: String = "sessions-folds") {
@@ -178,25 +181,20 @@ internal class Folds(context: Context, name: String = "sessions-folds") {
     }
 
     companion object {
-        fun project(project: String) = "project:$project"
-
         fun lead(session: SessionRow) = "lead:${session.machine}:${session.agent}"
 
         const val ENDED = "ended"
 
-        const val BOTS = "bots"
+        const val OWN = "own"
     }
 }
 
-/** The tree of the live sessions, and the rows of "Ended" with what it says of the machines it cannot list. */
-private class Tree(val lines: List<Line>, val ended: List<Line>, val endedCount: Int)
-
-/** The sessions' rows by project, each carrying its machine's mark. */
+/** The sessions' rows, each carrying its machine's mark. */
 private class Places(view: PhoneView) {
     val machines = view.machines.associateBy { it.name }
     val members = view.members.associateBy { it.name }
 
-    fun row(session: SessionRow, leads: List<SessionRow> = emptyList(), open: Boolean = false, led: Boolean = false, lastLed: Boolean = false) =
+    fun row(session: SessionRow, leads: List<SessionRow> = emptyList(), open: Boolean = false, led: Boolean = false, lastLed: Boolean = false, project: String = "") =
         Line.Session(
             session,
             offline = machines[session.machine]?.state != MachineState.Online,
@@ -206,6 +204,7 @@ private class Places(view: PhoneView) {
             open = open,
             led = led,
             lastLed = lastLed,
+            project = project,
         )
 }
 
@@ -246,12 +245,12 @@ private class Launches(sessions: List<SessionRow>) {
  * default; the list holds the user's own sessions and the ones handed to them, as the window's
  * sidebar does.
  */
-private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, folds: Folds): List<Line.Session> {
+private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, folds: Folds, project: (SessionRow) -> String = { "" }): List<Line.Session> {
     val out = mutableListOf<Line.Session>()
     for (root in roots) {
         val leads = launches.leads(root)
         val open = leads.isNotEmpty() && folds.isOpen(Folds.lead(root), default = false)
-        out += places.row(root, leads, open)
+        out += places.row(root, leads, open, project = project(root))
         if (open) leads.forEachIndexed { i, led -> out += places.row(led, led = true, lastLed = i == leads.lastIndex) }
     }
     return out
@@ -261,159 +260,112 @@ private fun lay(roots: List<SessionRow>, launches: Launches, places: Places, fol
 private fun newest(time: (SessionRow) -> Long) =
     compareByDescending(time).thenBy<SessionRow> { it.machine }.thenBy { it.agent }
 
-private fun tree(view: PhoneView, folds: Folds, zone: ZoneId): Tree {
-    val places = Places(view)
-    val launches = Launches(view.projects.flatMap { it.sessions })
-    val out = mutableListOf<Line>()
-    val endedLines = mutableListOf<Line>()
-    var endedCount = 0
-    for (project in view.projects.sortedBy { it.name }) {
-        // Newest first, as the window's sidebar: what a session reports never moves its row, a
-        // wait on someone else included (#1694).
-        val live = project.sessions.filter { !it.ended() && launches.isRow(it) }.sortedWith(newest { it.created })
-        val ended = project.sessions.filter { it.ended() && launches.isRow(it) }.sortedWith(newest { it.last })
-        if (live.isNotEmpty() || project.routines.isNotEmpty()) {
-            val open = folds.isOpen(Folds.project(project.name), default = true)
-            out += Line.ProjectHeader(project.name, live.size, open, strongest((live + live.flatMap(launches::leads)).map { it.mark() }))
-            if (open) out += lay(live, launches, places, folds)
-            if (open && project.routines.isNotEmpty()) out += Line.Routines(project.name, project.routines)
-        }
-        if (ended.isNotEmpty()) {
-            endedLines += Line.EndedProject(project.name)
-            endedLines += lay(ended, launches, places, folds)
-            endedCount += ended.size
-        }
-    }
-    // A machine that is not online cannot list its ended sessions: said once.
-    endedLines += view.machines.filter { it.state != MachineState.Online }.map {
-        val why = if (it.state == MachineState.Offline) "is ${stateLine(it, zone).lowercase()}" else "needs an update"
-        Line.Unlisted(it.name, places.members[it.name], "${it.name} $why: its ended sessions are not listed")
-    }
-    return Tree(out, endedLines, endedCount)
-}
-
 /**
- * The Sessions tab (`docs/remote.md`, "The Android app"; #1441, #1522): the window's sidebar.
- * Sessions by project, folded or not, in compact rows newest first, each with its machine as a
- * mark (#1249), never as a group. A session an agent launched is under its launcher, on any
- * machine, folded by default (`3 child sessions · 1 waiting`); the state is the row's mark, so a row never
- * moves when its session reports. The ended sessions leave their places for one folded group
- * pinned at the bottom, by project. A session of a machine that is offline is greyed and is not
- * opened.
+ * The lines under the bots: what waits of a caller no machine lists, then the user's sessions, of every
+ * project and machine in one list, newest first: what a session reports never moves its row (#1694). A
+ * bot's sessions are on its page. The ended ones are folded at the foot, by project.
  */
-@Composable
-fun SessionsScreen(
-    view: PhoneView,
-    zone: ZoneId,
-    now: () -> Long,
-    onOpen: (machine: String, agent: String) -> Unit,
-    /** New session; none for a `viewer`, which starts nothing (#1768). */
-    onNew: (() -> Unit)? = null,
-    /** What reads a bot's picture; none draws its colour. */
-    phone: org.flottille.core.Phone? = null,
-) {
-    val palette = LocalPalette.current
-    val context = LocalContext.current
-    val folds = remember(context) { Folds(context) }
-    val tree = tree(view, folds, zone)
-    val at = rememberNow(now, zone)
-    Column(Modifier.fillMaxSize()) {
-        if (onNew != null) {
-            Entrance(0) {
-                FButton(
-                    "New session",
-                    onNew,
-                    kind = ButtonKind.Primary,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = Space.Lg, vertical = Space.Sm).testTag("new-session"),
-                )
+internal fun homeLines(view: PhoneView, folds: Folds, zone: ZoneId): List<Line> {
+    val places = Places(view)
+    val own = view.projects.sortedBy { it.name }.map { it.copy(sessions = it.sessions.filter { row -> row.bot.isEmpty() }) }
+    val launches = Launches(own.flatMap { it.sessions })
+    val named = own.flatMap { project -> project.sessions.map { (it.machine to it.agent) to project.name } }.toMap()
+    fun hidden(rows: List<SessionRow>) = strongest((rows + rows.flatMap(launches::leads)).map { it.mark() })
+    return buildList {
+        view.unlistedPages().forEach { add(Line.Unlisted(it, places.members[it.machine])) }
+        val live = own.flatMap { it.sessions }.filter { !it.ended() && launches.isRow(it) }.sortedWith(newest { it.created })
+        val routines = own.filter { it.routines.isNotEmpty() }
+        if (live.isNotEmpty() || routines.isNotEmpty()) {
+            val open = folds.isOpen(Folds.OWN, default = true)
+            add(Line.Heading("Your sessions", live.size, open, hidden(live), Folds.OWN, openAtFirst = true))
+            if (open) {
+                addAll(lay(live, launches, places, folds) { named.getValue(it.machine to it.agent) })
+                routines.forEach { add(Line.Routines(it.name, it.routines)) }
             }
         }
-        SessionList(view, zone, at, tree, folds, onOpen, Modifier.weight(1f), phone)
+        val ended = own.map { project -> project.name to project.sessions.filter { it.ended() && launches.isRow(it) }.sortedWith(newest { it.last }) }
+            .filter { it.second.isNotEmpty() }
+        if (ended.isEmpty()) return@buildList
+        val open = folds.isOpen(Folds.ENDED, default = false)
+        val rows = ended.flatMap { it.second }
+        // A live session is there under a launcher that ended: what waits of it is said on the heading.
+        add(Line.Heading("Ended", rows.size, open, hidden(rows).takeIf { it == Mark.Needs } ?: Mark.Rest, Folds.ENDED, openAtFirst = false))
+        if (!open) return@buildList
+        ended.forEach { (project, sessions) ->
+            add(Line.EndedProject(project))
+            addAll(lay(sessions, launches, places, folds))
+        }
+        // A machine that is not online cannot list its ended sessions: said once.
+        view.machines.filter { it.state != MachineState.Online }.forEach {
+            val why = if (it.state == MachineState.Offline) "is ${stateLine(it, zone).lowercase()}" else "needs an update"
+            add(Line.EndedElsewhere(it.name, places.members[it.name], "${it.name} $why: its ended sessions are not listed"))
+        }
     }
 }
 
+/** A line of the first page, whichever it is; [waiting] are the pages something waits on. */
 @Composable
-private fun SessionList(
-    view: PhoneView,
-    zone: ZoneId,
-    at: Long,
-    tree: Tree,
+internal fun HomeLine(
+    app: App,
+    line: Line,
     folds: Folds,
+    now: Long,
+    limited: Map<String, LimitRow>,
+    waiting: Set<SessionKey>,
     onOpen: (String, String) -> Unit,
     modifier: Modifier,
-    phone: org.flottille.core.Phone?,
 ) {
     val palette = LocalPalette.current
-    val botsOpen = folds.isOpen(Folds.BOTS, default = true)
-    val limits = rememberLimits(phone, view, at, zone)
-    val limited = limits.rows.associateBy { it.id }
-    Entrance(1, modifier.fillMaxSize()) {
-        if (tree.lines.isEmpty() && tree.endedCount == 0 && view.bots.isEmpty()) {
-            Column(Modifier.fillMaxSize().padding(Space.Xl), verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                Label("No sessions yet", style = Type.Heading)
-                Label("The sessions of your machines show here as they start.", color = palette.mute)
-            }
-        } else {
-            Column(Modifier.fillMaxSize()) {
-                LazyColumn(Modifier.weight(1f).fillMaxWidth(), contentPadding = PaddingValues(bottom = Space.Md)) {
-                    // A usage limit several wait on is said once, over them all.
-                    items(limits.lines, key = { "limit:${it.key}" }) { line ->
-                        LimitLineCard(line, Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)))
-                    }
-                    // The Bots section heads the list (`docs/bots.md`, "In the window"), folded as the others.
-                    if (view.bots.isNotEmpty()) {
-                        item(key = "bots") {
-                            BotsHeader(botsOpen, view.bots, Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER))) {
-                                folds.toggle(Folds.BOTS, default = true)
-                            }
-                        }
-                    }
-                    if (botsOpen) {
-                        items(view.bots, key = { "bot:${it.machine}:${it.bot}" }) { bot ->
-                            BotRow(
-                                bot,
-                                phone,
-                                view.members.firstOrNull { it.name == bot.machine },
-                                view.machines.firstOrNull { it.name == bot.machine },
-                                zone,
-                                Modifier.animateItem(fadeInSpec = Motion.spec(Motion.ENTER), placementSpec = Motion.spec(Motion.PANEL), fadeOutSpec = Motion.spec(Motion.HOVER)),
-                                limited[limitId(bot.machine, bot.bot)],
-                            ) { onOpen(bot.machine, bot.bot) }
-                        }
-                    }
-                    items(tree.lines, key = { it.key }) { line ->
-                        // A row inserted, removed or moved unfolds, folds away or slides, never jumps.
-                        val move = Modifier.animateItem(
-                            fadeInSpec = Motion.spec(Motion.ENTER),
-                            placementSpec = Motion.spec(Motion.PANEL),
-                            fadeOutSpec = Motion.spec(Motion.HOVER),
-                        )
-                        when (line) {
-                            is Line.ProjectHeader -> ProjectHeader(line, move) {
-                                folds.toggle(Folds.project(line.project), default = true)
-                            }
-                            is Line.Session -> SessionLine(
-                                line,
-                                view,
-                                zone,
-                                at,
-                                onOpen,
-                                onFold = { folds.toggle(Folds.lead(line.session), default = false) },
-                                modifier = move,
-                                limited = limited,
-                            )
-                            is Line.Routines -> RoutinesGroup(line, move)
-                            is Line.EndedProject, is Line.Unlisted -> {}
-                        }
-                    }
-                }
-                if (tree.endedCount > 0) {
-                    EndedGroup(tree, folds, folds.isOpen(Folds.ENDED, default = false), view, zone, at, onOpen) {
-                        folds.toggle(Folds.ENDED, default = false)
-                    }
-                }
-            }
+    when (line) {
+        is Line.Heading -> Heading(line, modifier) { folds.toggle(line.fold, line.openAtFirst) }
+        is Line.Unlisted -> UnlistedLine(line, modifier) { onOpen(line.of.machine, line.of.agent) }
+        is Line.Session -> SessionLine(
+            line, app.view, app.zone, now, onOpen,
+            onFold = { folds.toggle(Folds.lead(line.session), default = false) },
+            modifier = modifier,
+            limited = limited,
+            waits = SessionKey(line.session.machine, line.session.agent) in waiting,
+        )
+        is Line.Routines -> RoutinesLine(line, modifier)
+        is Line.EndedProject -> Row(
+            modifier.fillMaxWidth().testTag(line.key).semantics(mergeDescendants = true) {}
+                .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Xs),
+            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ProjectMark(line.project, 18.dp)
+            Label(line.project, style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
         }
+        is Line.EndedElsewhere -> Row(
+            modifier.fillMaxWidth().testTag(line.key).padding(horizontal = Space.Lg, vertical = Space.Sm),
+            horizontalArrangement = Arrangement.spacedBy(Space.Tight),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            MachineIcon(line.member, offline = true)
+            Label(line.said, style = Type.Small, color = palette.faint)
+        }
+    }
+}
+
+/** What waits, asked by a session that no machine of the user's lists: nothing else of the page has it. */
+@Composable
+private fun UnlistedLine(line: Line.Unlisted, modifier: Modifier, onOpen: () -> Unit) {
+    val source = remember { MutableInteractionSource() }
+    Row(
+        modifier
+            .fillMaxWidth()
+            .background(pressFill(source))
+            .testTag(line.key)
+            .semantics(mergeDescendants = true) {}
+            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onOpen)
+            .heightIn(min = Height.Line)
+            .padding(horizontal = Space.Lg, vertical = Space.Sm),
+        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MachineIcon(line.member, offline = false)
+        Label("A session of ${line.of.machine}", Modifier.weight(1f))
+        MarkView(Mark.Needs, said = Mark.Needs.said, tag = "${line.key}:mark", ago = "")
     }
 }
 
@@ -430,63 +382,69 @@ private fun pressFill(source: MutableInteractionSource, enabled: Boolean = true)
     return fill
 }
 
-/** "Bots": its chevron, and folded, the most urgent of what it hides (a question waiting). */
+/** A heading: its name, its count and its chevron, and folded, the most urgent of what it hides. */
 @Composable
-private fun BotsHeader(open: Boolean, bots: List<org.flottille.core.Bot>, modifier: Modifier, onToggle: () -> Unit) {
+private fun Heading(line: Line.Heading, modifier: Modifier, onToggle: () -> Unit) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
-    val hidden = when {
-        bots.any { it.waiting > 0 } -> Mark.Needs
-        bots.any { it.state == "working" } -> Mark.Running
-        else -> Mark.Rest
-    }
     Row(
         modifier
             .fillMaxWidth()
             .background(pressFill(source))
-            .testTag("bots")
-            .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
+            .testTag(line.key)
+            .semantics(mergeDescendants = true) { stateDescription = if (line.open) "Unfolded" else "Folded" }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
             .heightIn(min = Height.Target)
             .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Chevron(open)
-        Label("Bots", style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
-        Label("${bots.size}", modifier = Modifier.weight(1f), style = Type.Small, color = palette.faint)
-        AnimatedVisibility(!open && hidden != Mark.Rest, enter = fadeIn(Motion.spec(Motion.HOVER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
-            MarkView(hidden, said = hidden.said, tag = "bots:mark", ago = "")
+        Label(line.title, style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
+        Label("${line.count}", style = Type.Label, color = palette.faint)
+        Chevron(line.open)
+        Box(Modifier.weight(1f))
+        AnimatedVisibility(!line.open && line.hidden != Mark.Rest, enter = fadeIn(Motion.spec(Motion.HOVER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
+            MarkView(line.hidden, said = line.hidden.said, tag = "${line.key}:mark", ago = "")
         }
     }
 }
 
+/** The seat of a bot's face on its line, and the face, past its seat so that its moves have room. */
+private val SEAT = 56.dp
+private val FACE = 66.dp
+
 /**
- * A bot's row: its avatar, its name and its state said once (#2112, `docs/bots.md`, "In the
- * window"): a face says it alone, and the mark on the right says what a face cannot (the pulsing
- * dot while it needs the user, the dashed ring while its machine is off); another look says it by
- * that mark, a spinner while it works. No state in words: a screen reader hears it in the row's
- * description. A tap opens its page; an offline bot's row is greyed and still opens (its
- * conversation waits for its machine). The marks cross-fade.
+ * A bot's line: its face, its name, the machine it runs on and when it last spoke; under them its last
+ * words, in the text's ink until they are seen, and one mark (#2112): the dot while something waits for
+ * the user, the dashed ring while its machine is off. While it waits at its usage limit, until when
+ * takes the place of its words. Its state is its face's to say, and a screen reader's by the line's description. A bot
+ * whose machine is off is paler and still opens.
  */
 @Composable
-private fun BotRow(
-    bot: org.flottille.core.Bot,
-    phone: org.flottille.core.Phone?,
-    member: Member?,
-    known: Machine?,
-    zone: ZoneId,
-    modifier: Modifier,
+internal fun BotRow(
+    app: App,
+    bot: Bot,
+    now: Long,
     /** What it says of its wait at a usage limit, while it waits. */
     limit: LimitRow?,
+    waits: Boolean,
+    modifier: Modifier,
     onOpen: () -> Unit,
 ) {
     val palette = LocalPalette.current
+    val view = app.view
+    val known = view.machines.firstOrNull { it.name == bot.machine }
     val source = remember { MutableInteractionSource() }
+    val needs = waits || bot.waiting > 0
+    val unread = bot.unreadSince != null
+    val sessions = view.projects.flatMap { it.sessions }.count { it.bot == bot.bot && it.botMachine == bot.machine && !it.ended() }
+    val words = limit?.said.orEmpty().ifEmpty { bot.lastSaid }.ifEmpty { if (sessions == 0) "" else if (sessions == 1) "1 session" else "$sessions sessions" }
     val ink by animateColorAsState(if (bot.state == "offline") palette.faint else palette.text, Motion.spec(Motion.PANEL), label = "bot ink")
+    val under by animateColorAsState(if (needs || unread) palette.text else palette.mute, Motion.spec(Motion.PANEL), label = "bot words ink")
     val said = buildString {
         append(botStateSaid(bot.state))
-        if (bot.waiting > 0) append(" · ${bot.waiting} waiting")
+        if (needs) append(" · waits for you")
+        if (unread) append(" · not seen")
         if (limit != null) append(" · ${limit.whole}")
     }
     Row(
@@ -496,53 +454,80 @@ private fun BotRow(
             .testTag("bot:${bot.machine}:${bot.bot}")
             .semantics(mergeDescendants = true) { stateDescription = said }
             .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onOpen)
-            .heightIn(min = Height.Line)
-            .padding(start = 36.dp, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
-        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
+            .heightIn(min = 80.dp)
+            .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
+        horizontalArrangement = Arrangement.spacedBy(Space.Roomy),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        BotAvatar(phone, bot)
-        Column(Modifier.weight(1f)) {
-            Label(bot.name, style = Type.Body, color = ink)
-            // Until when it waits, said here while it waits alone: the line unfolds and folds away.
-            val until = limit?.said.orEmpty()
-            var shownUntil by remember { mutableStateOf(until) }
-            if (until.isNotEmpty()) shownUntil = until
-            AnimatedVisibility(
-                until.isNotEmpty(),
-                enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
-                exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) {
-                Crossfade(shownUntil, animationSpec = Motion.spec(Motion.HOVER), label = "bot wait") {
-                    Label(it, Modifier.testTag("bot-waits:${bot.bot}"), style = Type.Small, color = palette.faint)
+        Box(Modifier.size(SEAT), contentAlignment = Alignment.Center) {
+            val side = if (bot.face != null) FACE else SEAT
+            BotAvatar(app.phone, bot, side, Modifier.requiredSize(side))
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                    BasicText(bot.name, Modifier.weight(1f, fill = false), style = Type.Name.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    // The machine it runs on, the mark a session's row has (#2101): every machine is
+                    // another to the phone, which runs nothing.
+                    val on = known?.let { stateLine(it, app.zone).lowercase() } ?: "not known"
+                    MachineMark(
+                        view.members.firstOrNull { it.name == bot.machine },
+                        badgeOf(known?.state),
+                        Modifier.testTag("bot-machine:${bot.bot}"),
+                        size = 18.dp,
+                        said = "${bot.machine}, $on",
+                    )
+                }
+                if (bot.lastAt > 0) {
+                    val twelve = twelveHours()
+                    Label(
+                        remember(bot.lastAt, now, twelve) { FlottilleCore.timeBrief(bot.lastAt, now, app.zone, twelve) },
+                        Modifier.testTag("bot-at:${bot.bot}"),
+                        style = Type.Label,
+                        color = palette.faint,
+                    )
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+                Crossfade(words, Modifier.weight(1f), animationSpec = Motion.spec(Motion.HOVER), label = "bot words") {
+                    BasicText(
+                        it,
+                        Modifier.testTag(if (limit?.said.isNullOrEmpty()) "bot-words:${bot.bot}" else "bot-waits:${bot.bot}"),
+                        style = Type.Label.copy(color = under),
+                        // When it goes on is what the line is read for: never cut.
+                        maxLines = if (limit?.said.isNullOrEmpty()) 1 else Int.MAX_VALUE,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+                Crossfade(botMark(bot, needs), animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
+                    when (it) {
+                        BotMark.Off -> OffRing(Modifier.testTag("bot-off:${bot.bot}"))
+                        BotMark.Needs -> MarkView(Mark.Needs, said = Mark.Needs.said, tag = "bot-mark:${bot.bot}", ago = "")
+                        BotMark.Running -> MarkView(Mark.Running, said = Mark.Running.said, tag = "bot-mark:${bot.bot}", ago = "")
+                        BotMark.Limited -> MarkView(Mark.Limited, said = Mark.Limited.said, tag = "bot-mark:${bot.bot}", ago = "")
+                        // Orange is for what waits: a message not seen is a dot in the text's ink.
+                        BotMark.Unread -> Box(Modifier.testTag("bot-unread:${bot.bot}").size(18.dp).semantics { contentDescription = "Not seen" }, contentAlignment = Alignment.Center) {
+                            Box(Modifier.size(9.dp).background(palette.text, CircleShape))
+                        }
+                        BotMark.None -> Unit
+                    }
                 }
             }
         }
-        Crossfade(botMark(bot), animationSpec = Motion.spec(Motion.HOVER), label = "bot mark") {
-            when (it) {
-                BotMark.Off -> OffRing(Modifier.testTag("bot-off:${bot.bot}"))
-                BotMark.Needs -> MarkView(Mark.Needs, said = Mark.Needs.said, tag = "bot-mark:${bot.bot}", ago = "")
-                BotMark.Running -> MarkView(Mark.Running, said = Mark.Running.said, tag = "bot-mark:${bot.bot}", ago = "")
-                BotMark.Limited -> MarkView(Mark.Limited, said = Mark.Limited.said, tag = "bot-mark:${bot.bot}", ago = "")
-                BotMark.None -> Unit
-            }
-        }
-        // The machine it runs on, the mark a session's row has (#2101): every machine is another
-        // to the phone, which runs nothing.
-        val on = known?.let { stateLine(it, zone).lowercase() } ?: "not known"
-        MachineMark(member, badgeOf(known?.state), Modifier.testTag("bot-machine:${bot.bot}"), size = 22.dp, said = "${bot.machine}, $on")
     }
 }
 
 /** The one mark a bot's row ends with, as the window's: a face says working and at rest itself. */
-private enum class BotMark { Off, Needs, Running, Limited, None }
+private enum class BotMark { Off, Needs, Running, Limited, Unread, None }
 
-private fun botMark(bot: org.flottille.core.Bot): BotMark =
+private fun botMark(bot: Bot, needs: Boolean): BotMark =
     when {
+        // What waits is seen whatever its machine is.
+        needs -> BotMark.Needs
         bot.state == "offline" -> BotMark.Off
-        bot.waiting > 0 -> BotMark.Needs
         bot.state == "working" && bot.face == null -> BotMark.Running
         bot.state != "working" && bot.limit != null && bot.face == null -> BotMark.Limited
+        bot.unreadSince != null -> BotMark.Unread
         else -> BotMark.None
     }
 
@@ -560,133 +545,26 @@ private fun OffRing(modifier: Modifier) {
     }
 }
 
-@Composable
-private fun ProjectHeader(line: Line.ProjectHeader, modifier: Modifier, onToggle: () -> Unit) {
-    val palette = LocalPalette.current
-    val source = remember { MutableInteractionSource() }
-    Row(
-        modifier
-            .fillMaxWidth()
-            .background(pressFill(source))
-            .testTag(line.key)
-            .semantics { stateDescription = if (line.open) "Unfolded" else "Folded" }
-            .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-            .heightIn(min = Height.Target)
-            .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
-        horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Chevron(line.open)
-        Folder()
-        Label(line.project, style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
-        Label("${line.count}", modifier = Modifier.weight(1f), style = Type.Small, color = palette.faint)
-        // Folded, the project shows the most urgent of what it hides; open, its rows say it.
-        AnimatedVisibility(
-            !line.open && line.hidden != Mark.Rest,
-            enter = fadeIn(Motion.spec(Motion.HOVER)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)),
-        ) {
-            MarkView(line.hidden, said = line.hidden.said, tag = "${line.key}:mark", ago = "")
-        }
-    }
-}
-
 /**
- * A project's Routines group: what its routines hold, said once. Its runs live in the window's
+ * What a project's routines hold, under its name, said once. Its runs live in the window's
  * Routines tab, which the phone has not: the row reads, it opens nothing. It unfolds, folds away
  * and slides as every line of the list.
  */
 @Composable
-private fun RoutinesGroup(line: Line.Routines, modifier: Modifier) {
+private fun RoutinesLine(line: Line.Routines, modifier: Modifier) {
     val palette = LocalPalette.current
     Row(
         modifier
             .fillMaxWidth()
             .testTag(line.key)
             .semantics(mergeDescendants = true) {}
-            .padding(start = 36.dp, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
+            .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Sm),
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        ProjectMark(line.project, 18.dp)
+        Label(line.project, style = Type.Label, color = palette.mute)
         Label(line.said, style = Type.Small, color = palette.mute)
-    }
-}
-
-/**
- * "Ended", pinned at the bottom of the tab: folded, it says how many; unfolded, its rows rise above
- * it, each saying its project and its machine, and it says once of each machine that is not online
- * that its ended sessions are not listed.
- */
-@Composable
-private fun EndedGroup(tree: Tree, folds: Folds, open: Boolean, view: PhoneView, zone: ZoneId, now: Long, onOpen: (String, String) -> Unit, onToggle: () -> Unit) {
-    val palette = LocalPalette.current
-    val source = remember { MutableInteractionSource() }
-    val turn by animateFloatAsState(if (open) 90f else -90f, Motion.spec(Motion.PANEL), label = "ended chevron")
-    Column(
-        Modifier
-            .fillMaxWidth()
-            .drawBehind { drawLine(palette.line, Offset(0f, 0f), Offset(size.width, 0f), 1.dp.toPx()) }
-            .background(palette.side),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .background(pressFill(source))
-                .testTag("ended")
-                .semantics { stateDescription = if (open) "Unfolded" else "Folded" }
-                .clickable(interactionSource = source, indication = null, role = Role.Button, onClick = onToggle)
-                .padding(horizontal = Space.Lg, vertical = Space.Md),
-            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Label("Ended", style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.mute)
-            Label("${tree.endedCount}", modifier = Modifier.weight(1f), style = Type.Label, color = palette.faint)
-            Box(Modifier.rotate(turn - 90f)) { Chevron(true) }
-        }
-        AnimatedVisibility(
-            open,
-            enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
-            exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-        ) {
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 320.dp)) {
-                items(tree.ended, key = { it.key }) { line ->
-                    val move = Modifier.animateItem(
-                        fadeInSpec = Motion.spec(Motion.ENTER),
-                        placementSpec = Motion.spec(Motion.PANEL),
-                        fadeOutSpec = Motion.spec(Motion.HOVER),
-                    )
-                    when (line) {
-                        is Line.EndedProject -> Row(
-                            move.fillMaxWidth().testTag(line.key).semantics(mergeDescendants = true) {}
-                                .padding(start = Space.Xl, end = Space.Lg, top = Space.Sm, bottom = Space.Xs),
-                            horizontalArrangement = Arrangement.spacedBy(Space.Sm),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Folder()
-                            Label(line.project, style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.mute)
-                        }
-                        is Line.Session -> SessionLine(
-                            line,
-                            view,
-                            zone,
-                            now,
-                            onOpen,
-                            onFold = { folds.toggle(Folds.lead(line.session), default = false) },
-                            modifier = move,
-                        )
-                        is Line.Unlisted -> Row(
-                            move.fillMaxWidth().testTag(line.key).padding(horizontal = Space.Lg, vertical = Space.Sm),
-                            horizontalArrangement = Arrangement.spacedBy(Space.Tight),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            MachineIcon(line.member, offline = true)
-                            Label(line.said, style = Type.Small, color = palette.faint)
-                        }
-                        else -> {}
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -701,14 +579,19 @@ private fun SessionLine(
     modifier: Modifier,
     /** What each row says of its wait at a usage limit, by [limitId]. */
     limited: Map<String, LimitRow> = emptyMap(),
+    /** Something waits on its page: it opens then even while its machine is off. */
+    waits: Boolean = false,
 ) {
     val palette = LocalPalette.current
     val session = line.session
     val source = remember { MutableInteractionSource() }
     val ink by animateFloatAsState(if (line.offline) 0.45f else 1f, Motion.spec(Motion.PANEL), label = "row greyed")
     val pilot = line.leads.isNotEmpty()
+    val needs = waits || session.waiting
+    val opens = !line.offline || needs
+    val own = if (waits && !session.ended()) Mark.Needs else session.mark()
     // A folded pilot shows the most urgent of its own state and its led sessions'.
-    val mark = if (pilot && !line.open) strongest(listOf(session.mark()) + line.leads.map { it.mark() }) else session.mark()
+    val mark = if (pilot && !line.open) strongest(listOf(own) + line.leads.map { it.mark() }) else own
     // The row says what the session is about, as the window's (#1450); a title the user gave
     // keeps the first line, and so does a pilot that leads a live session, whose second line sums
     // them up. A led session is a line of its pilot's Agents in the window: its own title alone.
@@ -739,13 +622,13 @@ private fun SessionLine(
                 .padding(start = indent)
                 .fillMaxWidth()
                 .alpha(ink)
-                .background(pressFill(source, enabled = !line.offline))
+                .background(pressFill(source, enabled = opens))
                 .testTag(line.key)
                 .semantics { if (line.offline) stateDescription = "Machine offline" }
                 .clickable(
                     interactionSource = source,
                     indication = null,
-                    enabled = !line.offline,
+                    enabled = opens,
                     role = Role.Button,
                     onClick = { onOpen(session.machine, session.agent) },
                 )
@@ -769,7 +652,7 @@ private fun SessionLine(
                         BasicText(
                             it.words,
                             Modifier.testTag("about:$id"),
-                            style = Type.Body.copy(color = if (it.faint) palette.faint else palette.text, fontWeight = FontWeight.Medium),
+                            style = Type.Body.copy(color = when { it.faint -> palette.faint; needs -> palette.text; else -> palette.mute }),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                         )
@@ -801,19 +684,23 @@ private fun SessionLine(
             // any blocked row, pilot or not, whom it waits on, as the window's, or until when at its
             // usage limit, while no line says it for several. It unfolds when a first of them comes.
             val until = limited[id]?.said?.takeIf { it.isNotEmpty() && session.mark() == Mark.Limited }
-            val waits = until?.let { Wait(it, limit = true) } ?: session.blocked?.takeIf { session.mark() != Mark.Limited }?.line()?.let { Wait(it, limit = false) }
-            var shownWaits by remember { mutableStateOf(waits ?: Wait("", limit = false)) }
-            if (waits != null) shownWaits = waits
+            val wait = until?.let { Wait(it, limit = true) } ?: session.blocked?.takeIf { session.mark() != Mark.Limited }?.line()?.let { Wait(it, limit = false) }
+            var shownWaits by remember { mutableStateOf(wait ?: Wait("", limit = false)) }
+            if (wait != null) shownWaits = wait
             AnimatedVisibility(
-                key.isNotEmpty() || pilot || waits != null,
+                key.isNotEmpty() || line.project.isNotEmpty() || pilot || wait != null,
                 enter = fadeIn(Motion.spec(Motion.PANEL)) + expandVertically(Motion.spec(Motion.PANEL)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
             ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                // Under the words, past the machine's mark.
+                Row(Modifier.padding(start = 22.dp + Space.Sm), verticalAlignment = Alignment.CenterVertically) {
                     KeyOnSecondLine(key, tag = "key:$id")
+                    if (line.project.isNotEmpty()) {
+                        Label(line.project, Modifier.padding(end = Space.Sm).testTag("project-of:$id"), style = Type.Small, color = palette.faint)
+                    }
                     // The count gives way to the wait, and comes back when it ends: both fade.
                     AnimatedVisibility(
-                        pilot && waits == null,
+                        pilot && wait == null,
                         enter = fadeIn(Motion.spec(Motion.HOVER)),
                         exit = fadeOut(Motion.spec(Motion.HOVER)),
                     ) {
@@ -821,7 +708,7 @@ private fun SessionLine(
                     }
                     // Whom it waits on, in the `away` ink; the words fade as they change.
                     AnimatedVisibility(
-                        waits != null,
+                        wait != null,
                         Modifier.weight(1f, fill = false),
                         enter = fadeIn(Motion.spec(Motion.HOVER)),
                         exit = fadeOut(Motion.spec(Motion.HOVER)),
@@ -977,28 +864,6 @@ private fun Chevron(open: Boolean) {
             lineTo(9 * s, 18 * s)
         }
         drawPath(path, palette.faint, style = Stroke(1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round))
-    }
-}
-
-@Composable
-private fun Folder() {
-    val palette = LocalPalette.current
-    Canvas(Modifier.size(13.dp)) {
-        val s = size.width / 24f
-        val path = Path().apply {
-            moveTo(3 * s, 7 * s)
-            quadraticTo(3 * s, 5 * s, 5 * s, 5 * s)
-            lineTo(9 * s, 5 * s)
-            lineTo(11 * s, 7 * s)
-            lineTo(19 * s, 7 * s)
-            quadraticTo(21 * s, 7 * s, 21 * s, 9 * s)
-            lineTo(21 * s, 17 * s)
-            quadraticTo(21 * s, 19 * s, 19 * s, 19 * s)
-            lineTo(5 * s, 19 * s)
-            quadraticTo(3 * s, 19 * s, 3 * s, 17 * s)
-            close()
-        }
-        drawPath(path, palette.mute, style = Stroke(1.8.dp.toPx(), join = StrokeJoin.Round))
     }
 }
 

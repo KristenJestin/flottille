@@ -84,7 +84,6 @@ class BotFaceTest {
             }
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
         return phone
     }
@@ -198,14 +197,14 @@ class BotFaceTest {
             rule.onNode(hasTestTag("bot-face:$bot") and hasAnyAncestor(hasTestTag(where)), useUnmergedTree = true)
                 .assertIsDisplayed().fetchSemanticsNode().config.getOrNull(FaceLookKey)
         assertEquals(cat, worn("b1", "bot:server:b1"))
-        drawn("bot-face-server-b1", cat, 22f, "its row")
+        drawn("bot-face-server-b1", cat, 66f, "its row")
         assertEquals(cook, worn("b9", "bot:laptop:b9"))
-        drawn("bot-face-laptop-b9", cook, 22f, "the row of a bot of another machine")
+        drawn("bot-face-laptop-b9", cook, 66f, "the row of a bot of another machine")
 
         rule.onNodeWithTag("bot:server:b1").performClick()
         rule.waitForIdle()
         assertEquals(cat, worn("b1", "top-bar"))
-        drawn("bot-face-server-b1", cat, 30f, "its page")
+        drawn("bot-face-server-b1", cat, 46f, "its page")
 
         rule.onNodeWithTag("open-bot-menu").performClick()
         rule.waitForIdle()

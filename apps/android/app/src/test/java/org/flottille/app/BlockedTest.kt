@@ -54,7 +54,6 @@ class BlockedTest {
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
     }
 
@@ -153,13 +152,11 @@ class BlockedTest {
 
         assertTrue(words("Blocked by others").isEmpty())
         assertTrue(!exists("blocked"))
-        // Each blocked row stays under its own project, in its place.
+        // Each blocked row stays in its place, among the others.
         assertEquals(
-            listOf("session:server:a2", "session:server:a1", "session:server:b2", "session:server:b1"),
+            listOf("session:server:a2", "session:server:b2", "session:server:a1", "session:server:b1"),
             rows(),
         )
-        assertTrue(y("session:server:a1") < y("project:beta"))
-        assertTrue(y("project:beta") < y("session:server:b2"))
     }
 
     @Test

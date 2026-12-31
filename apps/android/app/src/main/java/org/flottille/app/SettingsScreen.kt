@@ -26,8 +26,11 @@ import kotlinx.coroutines.launch
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
+import org.flottille.app.ui.FadingWords
+import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Group
 import org.flottille.app.ui.GroupRow
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalLayer
@@ -43,10 +46,10 @@ import org.flottille.app.ui.Ticked
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfolding
 import org.flottille.app.ui.Value
-import org.flottille.core.Member
 import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
 
+/** This phone's own settings: the rest is set on a computer. */
 data object SettingsPage : Page {
     @Composable
     override fun Content(back: () -> Unit) {
@@ -89,10 +92,9 @@ data object SoundsPage : Page {
 }
 
 /**
- * Settings (`docs/remote.md`, "The Android app"), quiet groups of rows with their value at the end: the
- * app's own update and its channel, what Android lets it say when an agent needs the user and its sound
- * (a page of its own), the devices of the hub, and Remove this phone, which asks once. There is no Add a
- * device: a device is paired on the hub only (`docs/remote.md`, "Pairing").
+ * This phone (`docs/remote.md`, "The Android app"), quiet groups of rows with their value at the end: what
+ * Android lets it say when an agent needs the user and its sound (a page of its own), the app's own update
+ * and its channel, its hub and what it may do, and Remove this phone, which asks once.
  */
 @Composable
 fun SettingsScreen(
@@ -116,13 +118,22 @@ fun SettingsScreen(
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { kept = background.state() }
     Box(Modifier.fillMaxSize().background(palette.bg)) {
         Column(Modifier.fillMaxSize().testTag("settings")) {
-            PageHead(onBack, "settings-back") { Label("Settings", style = Type.Title) }
+            PageHead(onBack, "settings-back") { Label("This phone", style = Type.Title) }
             Column(
                 Modifier.weight(1f).verticalScroll(rememberScrollState()).padding(start = Space.Lg, top = Space.Xs, end = Space.Lg, bottom = 32.dp),
                 verticalArrangement = Arrangement.spacedBy(Space.Xl),
             ) {
+                Entrance(0) {
+                    Group(label = "Notifications") {
+                        Notifications(kept, background)
+                        GroupRow(Modifier.testTag("sound-row"), onClick = onSounds, end = {
+                            Value(sound.alone)
+                            Leads()
+                        }) { Label("Sound", style = Type.Body) }
+                    }
+                }
                 if (updates != null) {
-                    Entrance(0) {
+                    Entrance(1) {
                         Group(label = "Flottille") {
                             UpdateRow(updates, onUpdate)
                             GroupRow(Modifier.testTag("update-channel"), onClick = { channel = true }, end = {
@@ -132,19 +143,16 @@ fun SettingsScreen(
                         }
                     }
                 }
-                Entrance(1) {
-                    Group(label = "Notifications") {
-                        Notifications(kept, background)
-                        GroupRow(Modifier.testTag("sound-row"), onClick = onSounds, end = {
-                            Value(sound.alone)
-                            Leads()
-                        }) { Label("Sound", style = Type.Body) }
-                    }
-                }
-                Entrance(2) { Devices(view) }
-                Entrance(3) {
-                    Group {
-                        GroupRow(first = true, onClick = { asking = true }) { Label("Remove this phone", style = Type.Body, color = palette.fail) }
+                Entrance(2) {
+                    Group(label = "Your hub") {
+                        HubRow(view, first = true)
+                        GroupRow(Modifier.semantics(mergeDescendants = true) {}.testTag("phone-role"), end = { Value(if (view.role == "viewer") "View only" else "Control") }) {
+                            Label("What ${view.name} may do", style = Type.Body)
+                        }
+                        GroupRow(onClick = { asking = true }) {
+                            Label("Remove this phone", style = Type.Body, color = palette.fail)
+                            Label("It forgets your hub", style = Type.Label, color = palette.mute)
+                        }
                     }
                 }
             }
@@ -208,28 +216,20 @@ private fun Notifications(kept: BackgroundState, background: Background) {
     }
 }
 
-/** The devices of the hub, this phone first, each with its role. */
+/** The hub as this phone reaches it: while the core dials it again, with the last reason under it. */
 @Composable
-private fun Devices(view: PhoneView) {
+internal fun HubRow(view: PhoneView, first: Boolean) {
     val palette = LocalPalette.current
-    val listed = view.members.sortedByDescending { it.you }
-    Column(verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
-        Group(label = "Your hub") {
-            // A hub that has not said its list yet: the phone knows itself.
-            (if (listed.any { it.you }) listed else listOf(Member(view.name, view.role, "", "", you = true, addedBy = "")) + listed)
-                .forEachIndexed { at, member ->
-                    GroupRow(
-                        Modifier.semantics(mergeDescendants = true) {}.testTag("member:${member.name}"),
-                        first = at == 0,
-                        end = { Value(member.role.replaceFirstChar { it.uppercase() }) },
-                    ) {
-                        Label(member.name, style = Type.Body)
-                        val under = if (member.you) "This phone" else if (member.addedBy.isEmpty()) null else "Added by ${member.addedBy}"
-                        if (under != null) Label(under, style = Type.Label, color = palette.mute)
-                    }
-                }
-        }
-        Label("Add a device on your hub's host, with flottille-hub pair.", Modifier.padding(horizontal = Space.Lg), Type.Label, palette.mute)
+    val said = if (view.hub.isEmpty()) "Connected" else if (view.reconnecting) "Reconnecting to your hub…" else "Not connected"
+    val linked = view.machines.size
+    GroupRow(
+        Modifier.semantics(mergeDescendants = true) {}.testTag("hub"),
+        first = first,
+        end = { Crossfade(view.hub.isEmpty(), animationSpec = Motion.spec(Motion.HOVER), label = "hub mark") { if (it) Glyph(Icons.Check, palette.ok, size = 18.dp) } },
+    ) {
+        FadingWords(said, said)
+        val under = view.hub.ifEmpty { if (linked == 1) "1 machine" else "$linked machines" }
+        FadingWords(under, under, style = Type.Label, color = if (view.hub.isEmpty() || view.reconnecting) palette.mute else palette.fail)
     }
 }
 

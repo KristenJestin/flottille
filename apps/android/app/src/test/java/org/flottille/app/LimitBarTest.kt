@@ -103,7 +103,6 @@ class LimitBarTest {
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now }, open = open?.let { SessionKey("server", it) })
         }
         rule.waitForIdle()
-        if (open == null) rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
         return phone
     }

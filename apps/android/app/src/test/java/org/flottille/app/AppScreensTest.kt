@@ -17,6 +17,8 @@ import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.filterToOne
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -103,9 +105,9 @@ class AppScreensTest {
             it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true
         }
 
-    /** The tags of the project headers and the session rows, from the top of the list down. */
+    /** The tags of the session rows, from the top of the list down. */
     private fun listed(): List<String> =
-        rule.onAllNodes(tagged("project:") or tagged("session:"))
+        rule.onAllNodes(tagged("session:"))
             .fetchSemanticsNodes()
             .sortedBy { it.positionInRoot.y }
             .map { it.config[SemanticsProperties.TestTag] }
@@ -131,7 +133,7 @@ class AppScreensTest {
         rule.onNodeWithText("made this phone a controller", substring = true).assertIsDisplayed()
 
         rule.onNodeWithText("Continue").performClick()
-        rule.onNodeWithTag("tab:machines").performClick()
+        rule.onNodeWithTag("open-machines").performClick()
         rule.onNodeWithTag("machine:server").assertIsDisplayed()
     }
 
@@ -198,19 +200,22 @@ class AppScreensTest {
             ),
         )
         start(phone)
-        rule.onNodeWithTag("tab:machines").performClick()
+        rule.onNodeWithTag("open-machines").performClick()
 
-        rule.onNodeWithTag("machine:server").assertTextContains("Online")
-        // Offline says since when (the time of day), and which address was tried.
-        rule.onNodeWithTag("machine:laptop").assertTextContains("Offline since 22:14")
-        rule.onNodeWithTag("machine:laptop").assertTextContains(tried, substring = true)
+        rule.onNodeWithTag("machine-state:server", useUnmergedTree = true).onChildren().filterToOne(hasText("On")).assertExists()
+        // Offline says since when (the time of day), and which address was tried, in what its "…" opens.
+        rule.onNodeWithTag("machine-more:laptop").performClick()
+        rule.onNodeWithTag("machine-since").assertTextContains("Offline since 22:14")
+        rule.onNodeWithTag("machine-why").assertTextContains(tried, substring = true)
+        rule.onNode(hasContentDescription("Close")).performClick()
         // A machine that needs an update is never said offline.
-        rule.onNodeWithTag("machine:old").assertTextContains("Needs an update")
-        rule.onNodeWithTag("machine:old").assertTextContains(update, substring = true)
-        rule.onNode(hasTestTag("machine:old") and hasText("Offline", substring = true)).assertDoesNotExist()
+        rule.onNodeWithTag("machine-more:old").performClick()
+        rule.onNodeWithTag("machine-since").assertTextContains("Needs an update")
+        rule.onNodeWithTag("machine-why").assertTextContains(update, substring = true)
+        rule.onNode(hasContentDescription("Close")).performClick()
 
-        // The hub's own state: reachable, then not.
-        rule.onNodeWithTag("hub").assertTextContains("Reachable", substring = true)
+        // The hub's own state is there while it is out of reach.
+        rule.onNodeWithTag("hub").assertDoesNotExist()
         phone.state.value = phone.state.value.copy(
             hub = "the hub at hub.example.net is unreachable since 22:20: Connection refused",
         )
@@ -239,7 +244,7 @@ class AppScreensTest {
         val lost = "the session to the hub at hub.example.net:443 ended: software caused connection abort (os error 103)"
         val phone = FakePhone(joined())
         start(phone)
-        rule.onNodeWithTag("tab:machines").performClick()
+        rule.onNodeWithTag("open-settings").performClick()
 
         // The session ended and the core dials again: said so, the reason still readable under it.
         phone.state.value = phone.state.value.copy(hub = lost, reconnecting = true)
@@ -248,7 +253,7 @@ class AppScreensTest {
 
         // Back: reachable, the reason gone.
         phone.state.value = phone.state.value.copy(hub = "", reconnecting = false)
-        rule.onNodeWithTag("hub").assertTextContains("Reachable")
+        rule.onNodeWithTag("hub").assertTextContains("Connected")
         rule.onNode(hasTestTag("hub") and hasText("Reconnecting", substring = true)).assertDoesNotExist()
 
         // A hub that refused the phone is said as it is, not as a reconnection.
@@ -259,7 +264,7 @@ class AppScreensTest {
     }
 
     @Test
-    fun the_sessions_are_listed_by_project_with_their_machine_as_a_mark() {
+    fun the_sessions_are_one_list_with_their_project_and_their_machine() {
         val phone = FakePhone(
             joined(
                 machines = listOf(machine("laptop"), machine("server")),
@@ -277,21 +282,19 @@ class AppScreensTest {
             ),
         )
         start(phone)
-        rule.onNodeWithTag("tab:sessions").performClick()
 
-        // Each project said once, its sessions of every machine newest first, whatever waits for the user.
+        // The sessions of every project and machine, newest first, whatever waits for the user.
         assertEquals(
             listOf(
-                "project:alpha",
                 "session:server:a2",
                 "session:laptop:a1",
                 "session:laptop:a3",
-                "project:beta",
                 "session:server:b1",
             ),
             listed(),
         )
         rule.onNodeWithTag("on:laptop:a1", useUnmergedTree = true).assert(hasContentDescription("laptop, online", substring = true))
+        rule.onNodeWithTag("project-of:laptop:a1", useUnmergedTree = true).assertTextContains("alpha")
     }
 
     @Test
@@ -305,7 +308,6 @@ class AppScreensTest {
             ),
         )
         start(phone)
-        rule.onNodeWithTag("tab:sessions").performClick()
 
         // An offline machine's rows are greyed, their mark a hollow ring, and are not opened.
         rule.waitForIdle()
@@ -331,7 +333,6 @@ class AppScreensTest {
             ),
         )
         start(phone)
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
         rule.mainClock.autoAdvance = false
 
@@ -371,7 +372,7 @@ class AppScreensTest {
         val a2After = top("session:server:a2")
         assertTrue("a2 slides up: $a2Before, then $a2During, then $a2After", a2Before > a2During && a2During > a2After)
         assertEquals(
-            listOf("project:alpha", "session:server:a0", "session:server:a2"),
+            listOf("session:server:a0", "session:server:a2"),
             listed(),
         )
     }
@@ -389,9 +390,8 @@ class AppScreensTest {
         start(phone)
         rule.onNodeWithTag("open-settings").performClick()
 
-        // This device's name and role, and the members; no way to add a device from a phone.
-        rule.onNodeWithTag("member:pixel").assertTextContains("This phone").assertTextContains("Controller")
-        rule.onNodeWithTag("member:server").assertIsDisplayed()
+        // This device's name and role; no way to add a device from a phone.
+        rule.onNodeWithTag("phone-role").assertTextContains("What pixel may do").assertTextContains("Control")
         rule.onNodeWithText("Add a device").assertDoesNotExist()
 
         // Asked once: nothing is removed until the question is answered, and Cancel keeps it.

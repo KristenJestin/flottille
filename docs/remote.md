@@ -1899,19 +1899,19 @@ As built (#818):
   pictures, the ask card, the requests with Allow and Deny, the mode, Stop, the tree read only. A
   phone is a `controller` by default; as a `viewer`, the composer, the answers and the controls are
   not drawn. A project's settings come later.
-  **The navigation, decided**: a bottom bar with three destinations. **Needs you**: each request
-  and question as a card answered in place (Allow and Deny on the card, the whole call in sight).
-  **Sessions**: the window's sidebar, by project (never by machine: each row carries its machine as a
-  mark, #1249), their sessions in one list newest first (#1441: a session that reports never moves);
-  a session an agent launched is under its launcher, on any machine, folded by default (#1522,
-  "Machines are one"); the state is the row's mark, so rows never jump between groups. A row says what its session
-  is about, as the window's does (`design.md` §10): the key, then the title, `Free · nothing in hand`
-  faint, and a title the user gave first with the key under it (#1488). A session blocked by
-  someone else is said as in the window (`design.md` §10, "Blocked by others", #1478): the person's
-  mark in the `away` ink, `waits for Maya · review of #12` on its second line, the row keeping its
-  place in its project (no group of its own; no state moves a row, #1694); its page says under the top bar whom it waits for, since when, and that it comes
-  back by itself. **Machines**: their state, their agents, their slots.
-  The app opens on Needs you; a notification opens its session.
+  **The navigation, decided** (#2714, in place of the bottom bar of before): the first page is one list,
+  the bots then the user's own sessions of every project and machine, newest first, each with its
+  project and its machine's mark (#1249); **Machines** and **Settings** over it, **Search** and **New
+  session** under the thumb. A session that reports never moves; one an agent launched is under its
+  launcher, on any machine, folded by default (#1522, "Machines are one"); one a bot leads is on that
+  bot's page. The state is the row's mark. A row says what its session is about, as the window's does
+  (`design.md` §10): the title, the key under it, `Free · nothing in hand` faint, and a title the user
+  gave first (#1488). A session blocked by someone else is said as in the window (`design.md` §10,
+  "Blocked by others", #1478): the person's mark in the `away` ink, `waits for Maya · review of #12` on
+  its second line, the row keeping its place (no state moves a row, #1694); its page says under the top
+  bar whom it waits for, since when, and that it comes back by itself.
+  **What waits for the user** has no page of its own: it is a dot on the line of who carries it, a count
+  on Back over every other page, and a notification that opens that page ("What waits, as built").
 - **The connection to the hub lives in a foreground service**, as long as the device is paired: the
   same session every device keeps, which carries the links (#1151). Android requires its permanent
   notification ("Flottille is connected", silent, which the user can hide) and the app asks to be
@@ -1984,28 +1984,33 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   and its key's fingerprint, read from the code, no network); the user confirms this phone's name
   (the model's) and its role (**Control** or **View only**); the result says the role the hub gave.
   A refused code or a refused join stays on its screen, said.
-  **The screens**: a bottom bar, **Sessions** (the window's sidebar, design B, #1441, by project
-  since #1522: the projects by name with their count, each folded or not, a folded one showing the
-  most urgent mark of what it hides; their sessions, of every machine, in compact two-line rows
-  newest first, each row carrying its machine's **mark** (#1249: its icon in its colour from the
-  member list, a badge of one shape per state: a filled dot online, a hollow ring offline with the
-  icon greyed, an amber dot with an arrow for an update, a dashed ring unknown), the state the
-  row's mark (a spinner, a pulsing dot for what needs the user, the time of the last exchange at
-  rest), so that a row never moves when its session reports; a session an agent launched under its
-  launcher, on any machine, indented with the window's connector, **folded by default**, the
-  launcher's row saying `3 child sessions · 1 waiting` of the sessions it launched and, folded,
-  carrying the most urgent mark of its own and theirs; the ended sessions out of the list, in one
-  **Ended** group pinned at the bottom, folded by default, by project, each row with its machine's
-  mark, and the group saying once of a machine that is not online that its ended sessions are not
-  listed. The folds are kept on the phone, as the window keeps its sidebar's. A session of a
-  machine that is offline is greyed and not opened) and **Machines**
-  (the hub, reachable or not, and each machine: `Online`, `Offline since 22:14` with why, `Needs an
-  update`); **Settings**, from the top bar's gear icon, quiet groups of rows with their value at the
-  end (`ui/Rows.kt`, #2460): Flottille (its update and its channel, below), Notifications (and their sound, on
-  a page of its own), Your hub (this phone first, then the other devices, each with its role) and
-  **Remove this phone** (it asks once). There is no Add a device. The hub's card says
+  **The screens** (#2714): **the first page**, one list. A line per bot, 80 high: its face, its name, its
+  machine's mark (#1249: its icon in its colour from the member list, a badge of one shape per state: a
+  filled dot online, a hollow ring offline with the icon greyed, an amber dot with an arrow for an
+  update, a dashed ring unknown), when it last spoke, and under them its last words (`last` of
+  `bot.list`), in the text's ink until they are seen, with a dot in that ink; the orange dot is for what
+  waits alone. Then **Your sessions**, which folds, in compact two-line rows newest first, the state the
+  row's mark (a spinner, a pulsing dot for what needs the user, the time of the last exchange at rest),
+  so that a row never moves when its session reports; a session an agent launched under its launcher, on
+  any machine, indented with the window's connector, **folded by default**, the launcher's row saying `3
+  child sessions · 1 waiting` and, folded, carrying the most urgent mark of its own and theirs; then what
+  the routines of a project hold; at the foot the ended ones, in one **Ended** group folded by default, by
+  project, which says once of a machine that is not online that its ended sessions are not listed, and
+  has the dot when something waits under it. The folds are kept on the phone. A session of a machine that
+  is offline is greyed, and opened only when something waits on it. While no machine answers for five
+  seconds a card says it, with **Try again** (the hub is dialled at once) and **See Machines**; with no
+  machine at all the page says so. **Search** finds a bot or a session, a bot's too, by its name, its
+  project or its bot. **Machines** is a page: each machine with its picture, whether it runs bots, how it
+  is in a word (`Off`, `Needs an update`, `1 waits for you`, `5 at work`, `On`) and, on a second line, who
+  works there in two piles, its bots and its projects, three seen then `+2`: a tap spreads one, alone, and
+  shows all of it. Its "…" says what it is, since when it is off and why. The other devices are under
+  them. **This phone** is what the gear leads to, as the rest is set on a computer:
+  quiet groups of rows with their value at the end (`ui/Rows.kt`, #2460): Notifications (and their sound, on
+  a page of its own), Flottille (its update and its channel, below), and Your hub (whether it is reached,
+  with the last reason while it is not, what this phone may do, and **Remove this phone**, which asks
+  once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
-- **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
+- **New session** (#1768): the "+" under the thumb (none on a `viewer`, which
   starts nothing) opens a form. First the project: every project of every machine the phone sees
   (the view's `listed`: each runner's `project.list`, read as its link loads and kept by
   `project.added` and `project.removed`, kept while it is offline), the most recent first (its
@@ -2053,18 +2058,19 @@ core behind it, the screens' tests play a fake) and never the generated bindings
 - **Motion**, as the window's: the kit's durations and its ease-out cubic are `ui/Tokens.kt`
   (`Motion`); every press fades and sinks (`FButton`), a choice's fill and ring move over `PANEL`, a
   row inserted, removed or moved animates (`animateItem`), a state that changes fades (machine
-  state, hub state, a greyed row, the selected tab), a page and its sections come in staggered
+  state, hub state, a greyed row), a page and its sections come in staggered
   (`Entrance`), a message unfolds and fades in (`Message`), the confirmation comes and goes with `MODAL`,
-  a page, a form and a sheet slide over `PANEL`. In Sessions (#1441) a fold's rows come and go with `animateItem` and the
-  chevron turns over `PANEL`, a row's mark cross-fades over `HOVER` (a folded pilot's or project's
+  a page, a form and a sheet slide over `PANEL`. On the first page (#1441) a fold's rows come and go with
+  `animateItem` and the
+  chevron turns over `PANEL`, a row's mark cross-fades over `HOVER` (a folded pilot's
   included), a running mark turns and one that needs the user pulses.
 - **Tested** against a fake core by Compose UI tests under Robolectric (`app/src/test`), one per
   scenario of the issue; the core's mapping by JVM tests (`core/src/test`); the app starting on the
   real core by an instrumentation test on the emulator (`app/src/androidTest`); the Rust side by
   `crates/flottille-mobile/tests`. A real phone proves what none of those can: the camera reading a
   QR, and how it feels.
-- **Not here**: closing a session of an offline machine (#1157's kept close). Needs you came with
-  #1443 (below); the foreground service and the notifications are #828's ("Notifications",
+- **Not here**: closing a session of an offline machine (#1157's kept close). The foreground
+  service and the notifications are #828's ("Notifications",
   "Built (#828)").
 
 ### The app's update
@@ -2086,8 +2092,8 @@ library, and nothing of the core.
   hub, of a machine, of the pairing, nor the app's version. `https` to GitHub's own hosts alone
   (`api.github.com`, `github.com` and whatever is under `githubusercontent.com`, whose names change),
   each redirect followed by hand and refused elsewhere.
-- **What the user sees (#2460)**: the update has a page of its own, which a row of Settings and one of
-  Needs you (while there is a version to say something of) lead to. Each row says where it is in a few
+- **What the user sees (#2460)**: the update has a page of its own, which a row of This phone and one of
+  the first page (while there is a version to say something of) lead to. Each row says where it is in a few
   words, over a line that fills while it downloads and breathes while it waits. The page holds the
   version, its size, what is new by area, as the window says it, and what goes together; at its bottom, the
   **one** button of the state (**Update**, **Allow**, **Stop**, **Continue**, **Try again**, **Check**, or none), and
@@ -2333,31 +2339,29 @@ recreated.
   words and its button cross-fade, and what waits, its line in the list and `Waits for the reset` unfold; the page
   and the banner for a shared picture come in and out as Settings does.
 
-**Needs you, as built (#1443).** The bottom bar has its three destinations, each an icon and a
-label: **Needs you**, **Sessions**, **Machines**; the app opens on Needs you (Settings stays in the
-top bar, a gear icon with its description; its page's Back is an arrow icon).
+**What waits, as built (#1443, #2714).** Each request and each question is answered on one page, which
+the core names (`page` and `page_machine` of a request and of a question): the page of the bot at the top of those
+that lead the session that asked, on any machine, else that session's own.
 
-- **What it lists**: the view's `requests` and `asks`, which are every linked machine's, each on the
-  session page's own card (`RequestCard`, `AskCard`: one card pattern), under the session's title
-  and the machine's tag, newest first; answered in place, a refusal said on its card as on the page.
-  A card leaves when the machine says it is decided or answered, from the phone or elsewhere; while
-  it folds its buttons are off. A tap on it outside its buttons opens its session. Empty, one line
-  says `Nothing waits for you.`
-- **A child's request** (one a sub-agent asked, forwarded up its tree) is under its session, as on
-  the session page: the card is headed by the root session's title and the child's
-  (`Fix the build · Check the tests`), and a tap opens the root's page. The core names the root
-  (`RequestView.session`, from the parents of `agent.list` and `agent.created`) and the child
-  (`RequestView.child`, its title).
-- **A card names its session, never an id** (#1521): its head is the session's title and the machine
-  it lives on. A caller of another machine is stood in for by `<caller>@<key>`, which no list holds:
-  the core finds the caller (`RequestView.session`, `session_machine`, `child`) among the sessions
-  and children it lists on any machine, and who asked (`source`) is said by its title; a caller no
-  machine of the phone lists says `a session` on the machine the request waits on, has an empty
-  `session`, and its card opens nothing on a tap (its answers are on the card). The card says the daemon's sentence first, then the call laid out
-  (`RequestView.arguments`: the tool's name, then each argument under its name as text, line breaks
-  kept, long text cut to its first lines with **Show all** and **Show less**), never the call's
-  JSON. Cards are listed from the top.
-- **Newest first** reads `at` on a request and an ask: the time the mobile core saw it come, in the
+- **None is lost**: the line of that page on the first one has the dot, whatever its machine is; one of
+  a session under its launcher is on the launcher's row, one under an ended launcher on **Ended**, folded
+  or not; a caller that no machine of the phone lists has a line of its own, `A session of server`, whose
+  page is what it asks. A notification opens that page too.
+- **What a routine asks** (#2767) is in the talk of the bot that owns it, its card saying `For its routine
+  “Links”`: the run is no line of the first page, whatever it asks and whether the bot's machine is on.
+  A run that no bot owns has a line while it needs the user, as before.
+- **On a bot's page** what waits stands over the field, the oldest first; on a session's, a request is in
+  the conversation where it was asked, and a question over the field.
+- **The card** says the deed as the daemon states it (`docs/protocol.md`), then the agent's reason under its name,
+  then the call laid out (`RequestView.arguments`: the tool's name, then each argument under its name as
+  text, line breaks kept, long text cut to its first lines with **Show all** and **Show less**), never the
+  call's JSON. When it is not the bot, or the session, whose page it is on that asks, it names who does
+  (`The session “Export” says`, `The agent “Reads the code”, for “Export”, says`), never by an id (#1521),
+  and the name opens it.
+- **Its machine is off**: the card stays, its buttons grey, with one line, `server is off. You can answer
+  when it is back.`, and **See Machines**. Once it is back the line folds, the buttons wake, and a toast
+  says who still waits.
+- **Order** reads `at` on a request and an ask: the time the mobile core saw it come, in the
   phone's clock. One that already waited when the runner linked takes the daemon's time of it (a
   request's `created_at`, a question's `at` in `agent.tree`), else the link's; one seen again keeps
   its first time. Request numbers and ask numbers are two counters, and each machine has its own:
@@ -2366,11 +2370,9 @@ top bar, a gear icon with its description; its page's Back is an arrow icon).
 - **A load is the truth of its machine**: at every load of a runner, the requests of that runner the
   fresh `approval.list` no longer holds leave (decided while the phone was off, no event ever came),
   and the questions the fresh `agent.tree` no longer holds leave with it; another runner's stay.
-- **Motion**: a card that comes unfolds and fades in, one that leaves fades and folds away (kept on
-  screen until its fold ends), the others slide (`animateItem`); a card sinks a little while
-  pressed (`PRESS`); the line of an empty screen fades in once the last card has folded and out as
-  one comes (`ENTER`, `HOVER`); the tab change cross-fades (`ENTER`, `HOVER`), and the selected
-  tab's fill and ink, the icon's with them, move over `PANEL`.
+- **Motion**: a card comes in and goes out with `animateItem`, the line of a machine that is off unfolds and
+  folds away, the count on Back grows in and shrinks out (`ENTER`), a dot cross-fades (`HOVER`), a pile
+  of Machines spreads over `PANEL`.
 
 **The bots on the phone, as built (#1969).** The same bots as the window's (`docs/bots.md`), on
 the machine each runs on; "Machines are one": the phone asks that machine, as for a session.
@@ -2393,8 +2395,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   window's methods on the bot's machine: `bot_settings` (`bot.show`), `set_bot` (`bot.set`, only
   what changed), `bot_notebook` (`bot.notebook`), `bot_memory` (`memory.list` of its entries) and
   `remove_memory` (`memory.remove`), `remove_bot` (`bot.remove`).
-- **Sessions** starts with the **Bots** section, folded as a project is: a row per bot, its
-  avatar, its name and its state said once, as in the window (`docs/bots.md`, "In the window",
+- **The first page** starts with them, a line per bot ("The screens"), its state said once, as in the
+  window (`docs/bots.md`, "In the window",
   #2112): a face says it alone, with the pulsing dot while it needs the user and the dashed ring
   while its machine is off; another look by its mark (a spinner, the dot, the ring); no state in
   words. A tap opens its page, an offline bot's too. Each row ends with the mark of the machine
@@ -2407,9 +2409,10 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   seconds. Both draw one model, with all the face wears (`crates/flottille-face`, #2471); a bot's
   notification has its face as a still.
 - **The app opens on the default bot's page** once its machine listed it, unless the user went
-  elsewhere first; with no default bot it opens on Needs you as before.
+  elsewhere first; with no default bot it opens on the first page.
 - **The bot's page** is the session page with the bot's header (its avatar, its name and
-  its machine's mark, whose badge says the machine is off, #2101; no mode, no tree; its rail's button, `Show the rail: 2 tasks
+  where it works under it, which a tap lists with **Change** to its settings, its
+  machine's mark, whose badge says the machine is off, #2101; no mode, no tree; its rail's button, `Show the rail: 2 tasks
   · 1 agent`), its rail as a sheet from that button (#2124, `docs/bots.md`, "Its rail": Tasks then
   Agents, each folded under its heading and its count; a task's line says its state's mark, its
   title, its ticket and pull request and its state, `Stuck 4 days` as the window's, and a tap
@@ -2580,14 +2583,14 @@ core reads what each notice is about and the app draws it.
   machine not reached, it says why (`Not answered: …`, or `It may not have been answered: …` when no
   answer came), with what the user had written, and opens the session. A reply to a bot names its
   delivery and is sent once more over the next link when no answer came: it is taken once.
-- **Settings, Notifications**: what keeps the phone reachable, a row each: **When an agent needs you**, `On`
+- **This phone, Notifications**: what keeps the phone reachable, a row each: **When an agent needs you**, `On`
   when Android lets the app notify, else why not and **Allow** (the system's page of the app's
   notifications); and, only while Android has not exempted the app from battery optimisation, **Android may
   put Flottille to sleep** and **Keep awake** (the system's question to exempt it). The
   app asks for the notifications' permission once it joined.
 - **Its mark**: every notification of the app is made by `noticeBuilder`: the boat, on the app's own dark, never
   an icon of Android's (`AppIconTest`). A bot's face is its large picture.
-- **Settings, Sound** (#2139), a page of its own: this phone's own choice, whatever its computers': **The
+- **This phone, Sound** (#2139), a page of its own: this phone's own choice, whatever its computers': **The
   phone's own** (the default), the sounds of the window's list (`docs/design.md`, §11, the same ones)
   or **None**; the one tapped is heard once. The phone has one channel for them all, so it has one
   sound, not one for each kind. The sounds alone are in four groups (For a message, For a question,
@@ -4094,17 +4097,12 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   links: one asked before the phone's first link shows from the next one. The phone links to the
   runners of the list only, never to another phone or a controller's computer.
 
-- The Android app (#825, #1443): the bottom bar has **Needs you**, **Sessions** and **Machines**,
-  and Settings is reached from the top bar; the app opens on Needs you. Since #1441 the Sessions tab
-  is design B's: newest first, the state the row's mark; since #1522 by project, never by machine:
-  each row carries its machine's mark, and a session an agent launched is under its launcher, on
-  any machine. An ended session leaves its project for the folded **Ended** group pinned at the
-  bottom, grouped by project there. A routine's run is no row there, as in the window's sidebar,
-  unless it needs the user or the user wrote to it; a project whose routines run or have a result
-  not opened ends its rows with what they hold (`Routines · 1 running · 1
+- The Android app (#825): its first page is one list ("The Android app"), since #2714; a routine's run is
+  no row there, as in the window's list, unless no bot owns it and it needs the user, or the user wrote to
+  it; a project whose routines run or have a result not opened says what they hold (`Routines · 1 running · 1
   result`), which reads and opens nothing, the phone having no Routines tab (#1893). Tapping a session of an online machine opens its page (#826). The app connects
   to the hub only while it is on screen (the foreground service comes later); the core dials it
-  again when it cannot be reached or its session ends, and the Machines tab's hub card says
+  again when it cannot be reached or its session ends, and This phone says
   **Reconnecting to your hub…** with the last reason under it (#1800). A phone proposes its model's
   name, as a computer proposes its host's. The QR reader is
   ZXing over CameraX, not Google's ML Kit: no proprietary library in a public repository's app.
@@ -4117,11 +4115,11 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   `minSdk` is 31, so the legacy PNGs and the `-v26` folder are never read: the issue asked for them
   and they are kept, a few kilobytes, until a decision to drop them.
 
-- Needs you (#1443) orders the cards newest first by the time the mobile core saw each come, in the
+- What waits (#1443) is ordered by the time the mobile core saw each come, in the
   phone's clock; one that waited before the link takes the daemon's time of it, in the machine's
   clock, which may differ from the phone's by the clocks' drift. A question asked before the phone
   linked is not in the core's view until a page of its session is opened (the `asks` come from the
-  events seen and the followed tree), so Needs you shows it from then on: reading the questions when
+  events seen and the followed tree), so it shows from then on: reading the questions when
   a runner links is the core's to add.
 
 - The session page (#826): a request's call is the window's `call_line` computed again in the
@@ -4211,9 +4209,9 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   `Message`). A delivery the core does not know by name is one line of its kind and its first
   words, as the window's notice. The machine's mark of #1249 is not drawn yet: the phone has no
   machine colour to draw it with; the subtitle names the machine.
-- **The phone's Sessions tab keeps its own folds** (#1441): what a project, a launcher or "Ended"
+- **The phone's first page keeps its own folds** (#1441): what the user's sessions, a launcher or "Ended"
   was left as is kept in the app's storage, not in the window's state on a machine (`window.get`),
-  so the phone and the window fold apart. "Ended" is one group pinned below every project, its
+  so the phone and the window fold apart. "Ended" is one group at the foot of the list, its
   rows newest ended first by their last exchange (the view has no `ended_at`).
 - **What the phone lists of the sessions an agent launched** (#1522): exactly what the window
   lists. The window moves a session to its launcher's Agents panel when its launcher is a known

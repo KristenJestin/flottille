@@ -7,8 +7,6 @@ import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -21,14 +19,11 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -49,7 +44,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
@@ -57,7 +51,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import java.time.Instant
 import java.time.ZoneId
@@ -74,10 +67,8 @@ import org.flottille.app.ui.Height
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
-import org.flottille.app.ui.LocalToasts
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
-import org.flottille.app.ui.OnBack
 import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
@@ -141,6 +132,8 @@ internal fun BotMenus(
     view: PhoneView,
     bot: Bot,
     open: Boolean,
+    /** Counts the times its settings were asked for from where it works. */
+    changing: Int,
     onClose: () -> Unit,
     onToast: (String) -> Unit,
     onDone: (String) -> Unit,
@@ -170,7 +163,14 @@ internal fun BotMenus(
         }
     }
 
+    LaunchedEffect(changing) {
+        if (changing > 0) {
+            opening += 1
+            shown = Shown.Settings
+        }
+    }
     BotMenu(
+        name = bot.name,
         visible = open,
         work = work,
         onClose = onClose,
@@ -217,47 +217,19 @@ internal fun BotMenus(
     )
 }
 
-/**
- * The ⋯ itself, under the top bar's button (the prototype's phone frame): a card that fades and
- * grows in from its corner over [Motion.PANEL], and goes the same way; a tap outside closes it.
- */
+/** The ⋯ itself, a sheet: what each entry opens takes its place. */
 @Composable
-private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntry: (String) -> Unit, onWork: (Boolean) -> Unit) {
+private fun BotMenu(name: String, visible: Boolean, work: Boolean, onClose: () -> Unit, onEntry: (String) -> Unit, onWork: (Boolean) -> Unit) {
     val palette = LocalPalette.current
-    val toasts = LocalToasts.current
-    if (visible) OnBack(onBack = onClose)
-    AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
-        Box(Modifier.fillMaxSize()) {
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .testTag("bot-menu-outside")
-                    .clickable(indication = null, interactionSource = remember { MutableInteractionSource() }, onClick = onClose),
-            )
-            Column(
-                Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 52.dp, end = Space.Sm)
-                    // Under the toasts while there are some: none is over an entry.
-                    .offset { IntOffset(0, (toasts.height + (Space.Sm - 52.dp).roundToPx()).coerceAtLeast(0)) }
-                    .animateEnterExit(
-                        enter = scaleIn(Motion.spec(Motion.PANEL), initialScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f)),
-                        exit = scaleOut(Motion.spec(Motion.PANEL), targetScale = 0.96f, transformOrigin = TransformOrigin(1f, 0f)),
-                    )
-                    .width(248.dp)
-                    .background(palette.card, RoundedCornerShape(Radius.Card))
-                    .border(1.dp, palette.line2, RoundedCornerShape(Radius.Card))
-                    .padding(Space.Xs)
-                    .testTag("bot-menu"),
-            ) {
-                MenuEntry(Icons.Sliders, SETTINGS_ENTRY, "settings", onEntry)
-                MenuEntry(Icons.File, NOTEBOOK_ENTRY, "notebook", onEntry)
-                MenuEntry(Icons.Book, MEMORY_ENTRY, "memory", onEntry)
-                SwitchRow(SHOW_WORK, on = work, onChange = onWork, tag = "bot-menu:work")
-                MenuEntry(null, MARK_DEFAULT, "default", onEntry)
-                Box(Modifier.padding(vertical = Space.Xs).fillMaxWidth().height(1.dp).background(palette.line))
-                MenuEntry(Icons.Trash, REMOVE_BOT, "remove", onEntry, danger = true)
-            }
+    Sheet(visible = visible, title = name, tag = "bot-menu", onClose = onClose) {
+        Column(Modifier.weight(1f, fill = false).verticalScroll(rememberScrollState()).padding(horizontal = Space.Sm), verticalArrangement = Arrangement.spacedBy(Space.Hair)) {
+            MenuEntry(Icons.File, NOTEBOOK_ENTRY, "notebook", onEntry)
+            MenuEntry(Icons.Book, MEMORY_ENTRY, "memory", onEntry)
+            SwitchRow(SHOW_WORK, on = work, onChange = onWork, tag = "bot-menu:work")
+            MenuEntry(null, MARK_DEFAULT, "default", onEntry)
+            Box(Modifier.padding(horizontal = Space.Md, vertical = Space.Xs).fillMaxWidth().height(1.dp).background(palette.line))
+            MenuEntry(Icons.Sliders, SETTINGS_ENTRY, "settings", onEntry)
+            MenuEntry(Icons.Trash, REMOVE_BOT, "remove", onEntry, danger = true)
         }
     }
 }
@@ -271,7 +243,7 @@ private fun MenuEntry(icon: ImageVector?, text: String, tag: String, onEntry: (S
     val fill by animateColorAsState(if (pressed) palette.card2 else palette.card2.copy(alpha = 0f), Motion.spec(Motion.HOVER), label = "menu entry fill")
     val ink by animateColorAsState(
         when {
-            pressed && danger -> palette.fail
+            danger -> palette.fail
             pressed -> palette.text
             else -> palette.mute
         },
@@ -290,7 +262,7 @@ private fun MenuEntry(icon: ImageVector?, text: String, tag: String, onEntry: (S
         verticalAlignment = Alignment.CenterVertically,
     ) {
         // Without one its words stay in line with the others.
-        if (icon != null) Glyph(icon, ink, size = 16.dp) else Spacer(Modifier.size(16.dp))
+        if (icon != null) Glyph(icon, ink) else Spacer(Modifier.size(20.dp))
         Label(text, color = ink)
     }
 }

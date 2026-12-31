@@ -32,9 +32,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -68,6 +71,44 @@ private val Side = Space.Lg
 
 private val GroupShape = RoundedCornerShape(Radius.Card)
 
+/** How many lines of the first page something waits on, which Back says on the pages over it. */
+val LocalWaiting = compositionLocalOf { 0 }
+
+/** Back, and [waiting], how many lines wait for the user behind it, which comes and goes in its corner. */
+@Composable
+fun Back(onBack: () -> Unit, tag: String, waiting: Int = LocalWaiting.current) {
+    val palette = LocalPalette.current
+    val shown by animateFloatAsState(if (waiting > 0) 1f else 0f, Motion.spec(Motion.ENTER), label = "waiting badge")
+    // The last count stays while it goes.
+    var last by remember { mutableStateOf(waiting) }
+    if (waiting > 0) last = waiting
+    Box {
+        IconButton(
+            Icons.Back,
+            "Back",
+            onBack,
+            Modifier.testTag(tag).semantics { if (waiting > 0) stateDescription = if (waiting == 1) "1 waits for you" else "$waiting wait for you" },
+        )
+        if (shown > 0f) {
+            Box(
+                Modifier
+                    .align(Alignment.TopEnd)
+                    .graphicsLayer {
+                        scaleX = shown
+                        scaleY = shown
+                        alpha = shown
+                    }
+                    .heightIn(min = 18.dp)
+                    .widthIn(min = 18.dp)
+                    .background(palette.wait, CircleShape)
+                    .padding(horizontal = Space.Xs)
+                    .testTag("back-waiting"),
+                contentAlignment = Alignment.Center,
+            ) { Label("$last", style = Type.Small, color = palette.onAcc) }
+        }
+    }
+}
+
 /** The head of a page: Back, and its title. */
 @Composable
 fun PageHead(onBack: () -> Unit, tag: String, title: @Composable () -> Unit) {
@@ -76,7 +117,7 @@ fun PageHead(onBack: () -> Unit, tag: String, title: @Composable () -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(Space.Xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(Icons.Back, "Back", onBack, Modifier.testTag(tag))
+        Back(onBack, tag)
         Box(Modifier.weight(1f)) { title() }
     }
 }

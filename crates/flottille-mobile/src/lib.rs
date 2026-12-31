@@ -161,6 +161,31 @@ pub fn limit_said(
     }
 }
 
+/// When a bot last spoke, in the few letters its line has room for, read at `now`: the window's words.
+#[uniffi::export]
+pub fn time_brief(at: Moment, now: Moment, twelve: bool) -> String {
+    flottille_protocol::message_times::brief(at.into(), now.into(), twelve)
+}
+
+/// The picture of the project `name`, made from its name alone: its shape as the path of an SVG in a
+/// box of 24, the shape's colour and the ground's, as `0xrrggbb`.
+#[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
+pub struct ProjectPicture {
+    pub path: String,
+    pub over: u32,
+    pub under: u32,
+}
+
+#[uniffi::export]
+pub fn project_picture(name: &str) -> ProjectPicture {
+    let picture = flottille_protocol::project_pictures::of(name);
+    ProjectPicture {
+        path: picture.shape.path().to_owned(),
+        over: picture.over,
+        under: picture.under,
+    }
+}
+
 /// The time over a message a bot told, said at `at`, read at `now`: the window's words.
 #[uniffi::export]
 pub fn time_said(at: Moment, now: Moment, twelve: bool) -> String {

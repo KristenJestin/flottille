@@ -35,6 +35,9 @@ data class SessionRow(
     val pinned: Boolean = false,
     /** Its wait for its account's usage limit to be over, which [Phone.limitsSaid] says; none otherwise. */
     val limit: String? = null,
+    /** The bot that leads it, on [botMachine]: found on that bot's page, no row of the user's own; empty for none. */
+    val bot: String = "",
+    val botMachine: String = "",
 )
 
 /**
@@ -215,6 +218,11 @@ data class Bot(
     val reaction: BotReaction? = null,
     /** Its wait for its usage limit to be over, as a session's ([SessionRow.limit]). */
     val limit: String? = null,
+    /** The first words of the last thing it said to the user, and when; empty and 0 when they are not known. */
+    val lastSaid: String = "",
+    val lastAt: Long = 0,
+    /** The projects it covers, by name; empty when it covers every one. */
+    val scope: List<String> = emptyList(),
 )
 
 /** Something of a bot's that went well, or wrong when [error]; [nth] tells it from the one before. */
@@ -412,7 +420,7 @@ data class Request(
     val always: String,
     val source: String,
     val says: List<String>,
-    /** When it came to wait (milliseconds since the epoch), which orders Needs you across machines. */
+    /** When it came to wait (milliseconds since the epoch), which orders what waits. */
     val at: Long = 0,
     /** The session whose tree asked: [agent] itself, or the root of the child that asked. */
     val session: String = agent,
@@ -442,6 +450,9 @@ data class Request(
     /** The agent's own reason, under whose words it is (`Otto says`); empty when it gave none. */
     val saysWho: String = "",
     val said: String = "",
+    /** Whose page it is answered on, on [pageMachine]: the bot that leads who asked, else the session that did. */
+    val page: String = session.ifEmpty { agent },
+    val pageMachine: String = sessionMachine,
 ) {
     /** A removal that holds work saved nowhere else: allowed from its confirmation alone. */
     val loses: Boolean get() = losses.isNotEmpty()
@@ -469,7 +480,15 @@ data class Ask(
     val questions: List<AskQuestion>,
     /** When it was asked (milliseconds since the epoch). */
     val at: Long = 0,
+    /** Whose page it is answered on, as a request's. */
+    val page: String = agent,
+    val pageMachine: String = machine,
+    /** The title of the session that asks, said on the page of the bot that leads it. */
+    val asker: String = "",
 )
+
+/** A project's picture, made from its name alone: its shape, a [path] in a box of 24, [over] its ground (`0xrrggbb`). */
+data class ProjectPicture(val path: String, val over: Int, val under: Int)
 
 /**
  * A picture of a message: its type, its bytes and the name shown for it. Any other file the user
@@ -615,7 +634,7 @@ data class PhoneView(
     /** Whether the core dials the hub again: [hub] says why the last session or dial failed. */
     val reconnecting: Boolean = false,
     val machines: List<Machine> = emptyList(),
-    /** The user's bots, of every machine, the oldest first: they head Sessions. */
+    /** The user's bots, of every machine, the oldest first: they head the first page. */
     val bots: List<Bot> = emptyList(),
     val projects: List<Project> = emptyList(),
     /** Every project of every machine, where a session can start: the most recent first. */

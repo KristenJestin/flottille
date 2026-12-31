@@ -35,6 +35,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.input.key.key
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
@@ -56,6 +57,7 @@ import org.flottille.app.ui.Space
 import org.flottille.app.ui.SwitchRow
 import org.flottille.app.ui.Type
 import org.flottille.core.Ask
+import org.flottille.core.Conversation
 import org.flottille.core.Entry
 import org.flottille.core.MachineState
 import org.flottille.core.OpenedTunnel
@@ -197,9 +199,11 @@ fun SessionPage(
     // A bot's ⋯, the window's: what it opens changes the bot, which a viewer does not.
     val botMenu = bot != null && !readOnly
 
+    // What asked and no machine lists has no conversation: its page is what it asks.
+    val listed = '@' !in key.agent
     // Followed while it is on screen, and while the machine is linked; left, nothing is kept.
     LaunchedEffect(key, online, follows) {
-        if (online && follows) {
+        if (online && follows && listed) {
             try {
                 phone.follow(key.machine, key.agent)
             } catch (cancelled: CancellationException) {
@@ -231,14 +235,18 @@ fun SessionPage(
     val answering = remember(key) { mutableStateListOf<String>() }
 
     val treeIds = page?.children?.map { it.agent }.orEmpty() + key.agent
-    val requests = (view.requests.filter { it.machine == key.machine && it.agent in treeIds } +
+    fun here(machine: String, agent: String, pageMachine: String, page: String) =
+        (pageMachine == key.machine && page == key.agent) || (machine == key.machine && agent in treeIds)
+    val requests = (view.requests.filter { here(it.machine, it.agent, it.pageMachine, it.page) } +
         refusedRequests.values.map { it.first }.filter { r -> view.requests.none { it.number == r.number && it.machine == r.machine } })
         .filter { "request:${it.number}" !in folded }
-        .sortedBy { it.number }
-    val asks = (view.asks.filter { it.machine == key.machine && it.agent in treeIds } +
+        .sortedWith(compareBy({ it.at }, { it.number }))
+    val asks = (view.asks.filter { here(it.machine, it.agent, it.pageMachine, it.page) } +
         refusedAsks.values.map { it.first }.filter { a -> view.asks.none { it.asked == a.asked && it.machine == a.machine } })
         .filter { "ask:${it.asked}" !in folded }
-        .sortedBy { it.asked }
+        .sortedWith(compareBy({ it.at }, { it.asked }))
+    // What a bot's page asks stands over its field, and so does what a page asks that has no conversation to hold it.
+    val overField = if (bot != null || page == null) requests else emptyList()
     val docked = rememberLazyListState()
 
     // Full lets the agents act without asking: on the phone one tap is not enough to give it, so
@@ -250,6 +258,8 @@ fun SessionPage(
     var placesOpen by rememberSaveable(key) { mutableStateOf(false) }
     var botMenuOpen by rememberSaveable(key) { mutableStateOf(false) }
     var railOpen by rememberSaveable(key) { mutableStateOf(false) }
+    var whereOpen by rememberSaveable(key) { mutableStateOf(false) }
+    var changing by remember(key) { mutableStateOf(0) }
     fun setMode(mode: String) {
         scope.launch {
             try {
@@ -383,7 +393,7 @@ fun SessionPage(
         answering += "request:${request.number}"
         scope.launch {
             try {
-                uncut.going(Until.Answered) { phone.answerRequest(request, allow) }
+                toItsEnd { uncut.going(Until.Answered) { phone.answerRequest(request, allow) } }
                 answered[request.number] = request to allow
             } catch (refused: PhoneException) {
                 if (refused.gone) {
@@ -402,6 +412,27 @@ fun SessionPage(
             }
         }
     }
+    // Each machine something here waits on, and whether it is off: a card of one that is waits for it.
+    val silent = (requests.map { it.machine } + asks.map { it.machine }).distinct()
+        .filter { name -> unreached(view.machines.firstOrNull { it.name == name }) }
+    val before = remember(key) { mutableStateListOf<String>() }
+    LaunchedEffect(silent) {
+        val back = before.filter { name -> name !in silent && !unreached(view.machines.firstOrNull { it.name == name }) }
+        val waits = { name: String -> requests.any { it.machine == name } || asks.any { it.machine == name } }
+        back.filter(waits).forEach { onDone("$it is back. ${bot?.name ?: "This session"} still waits for your answer.") }
+        before.clear()
+        before += silent
+    }
+    val pages = LocalPages.current
+    val waitsFor = { name: String ->
+        if (name !in silent) {
+            null
+        } else if (view.machines.firstOrNull { it.name == name }?.state == MachineState.NeedsUpdate) {
+            "$name needs an update. You can answer once it has it."
+        } else {
+            "$name is off. You can answer when it is back."
+        }
+    }
     val requestCard: @Composable (Request, Modifier) -> Unit = { request, modifier ->
         RequestCard(
             request = request,
@@ -412,6 +443,14 @@ fun SessionPage(
             onRemove = { removing = request },
             onAnswer = { allow -> answerRequest(request, allow) },
             modifier = modifier,
+            off = waitsFor(request.machine),
+            onMachines = { pages.open(MachinesPage) },
+            // Who asks, when it is not whose page it is: its name opens it.
+            onAsker = if (request.agent == key.agent || request.session.isEmpty()) {
+                null
+            } else {
+                ({ onOpenSession(request.sessionMachine, if ('@' in request.agent) request.session else request.agent) })
+            },
         )
     }
 
@@ -434,7 +473,9 @@ fun SessionPage(
                 inSight = !covered(browsing != null),
                 page = page,
                 // Named as the window's header names it (#1661): what it is about, never its key.
-                title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title.orEmpty(),
+                title = bot?.name ?: row?.headerLine(view.leads(row)) ?: page?.title ?: if (listed) "" else "A session of ${key.machine}",
+                waiting = (view.waitingPages() - key).size,
+                onWhere = if (bot != null) ({ whereOpen = true }) else null,
                 key = key,
                 project = project,
                 readOnly = readOnly,
@@ -460,7 +501,11 @@ fun SessionPage(
             Box(Modifier.weight(1f).fillMaxWidth()) {
                 if (page == null) {
                     Label(
-                        if (online) "Loading the conversation…" else "This machine is not reachable.",
+                        when {
+                            !listed -> "None of your machines lists this session: what it asks is here."
+                            online -> "Loading the conversation…"
+                            else -> "This machine is not reachable."
+                        },
                         color = palette.mute,
                         modifier = Modifier.padding(Space.Lg),
                     )
@@ -469,7 +514,7 @@ fun SessionPage(
                     val onQuote: ((Entry, String) -> Unit)? = if (!composing) null else { entry, passage ->
                         if (passage.isNotBlank()) quotes += Quoting(quoted++, passage.trim(), key.agent, entry.seq)
                     }
-                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, at, opening, requests, records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
+                    ConversationList(phone, key, page, wrote, messagePictures, bot?.showWork == true, zone, at, opening, requests - overField.toSet(), records, requestCard, onCopied = { onDone(COPIED) }, onQuote = onQuote, onQuotedGone = { onToast(QUOTED_GONE) }, onOpenSession = onOpenSession, onOlder = {
                         try {
                             phone.older(key.machine, key.agent)
                         } catch (refused: PhoneException) {
@@ -488,19 +533,39 @@ fun SessionPage(
             }
             // The asks wait docked above the composer, never scrolled away with the conversation: each
             // unfolds in, and folds away once answered. A request is in the conversation, where it was asked.
-            LazyColumn(Modifier.fillMaxWidth().heightIn(max = 360.dp).padding(horizontal = Space.Lg), state = docked) {
-                items(asks, key = { "ask:${it.asked}" }) { ask ->
+            // A card whole on a phone, and room for the field on the smallest screen.
+            val tallest = minOf(460, LocalConfiguration.current.screenHeightDp * 11 / 20).dp
+            LazyColumn(Modifier.fillMaxWidth().heightIn(max = tallest).padding(horizontal = Space.Lg).testTag("over-field"), state = docked) {
+                items((overField.map { it.at to it } + asks.map { it.at to it }).sortedBy { it.first }.map { it.second }, key = { if (it is Request) "request:${it.machine}:${it.number}" else "ask:${(it as Ask).asked}" }) { one ->
+                    if (one is Request) {
+                        requestCard(
+                            one,
+                            Modifier.animateItem(
+                                fadeInSpec = Motion.spec(Motion.ENTER),
+                                placementSpec = Motion.spec(Motion.PANEL),
+                                fadeOutSpec = Motion.spec(Motion.HOVER),
+                            ),
+                        )
+                        return@items
+                    }
+                    val ask = one as Ask
                     AskCard(
                         ask = ask,
                         readOnly = readOnly,
                         answering = "ask:${ask.asked}" in answering,
                         refusal = refusedAsks[ask.asked]?.second,
+                        off = waitsFor(ask.machine),
+                        onMachines = { pages.open(MachinesPage) },
+                        asker = ask.asker.takeIf { ask.agent != key.agent && it.isNotEmpty() },
+                        onAsker = { onOpenSession(ask.machine, ask.agent) },
                         onAnswer = { replies ->
                             answering += "ask:${ask.asked}"
                             scope.launch {
                                 try {
-                                    uncut.going(Until.Answered) { phone.answerAsk(ask.machine, ask.agent, ask.asked, replies) }
-                                    Drafts(context).answered(ask)
+                                    toItsEnd {
+                                        uncut.going(Until.Answered) { phone.answerAsk(ask.machine, ask.agent, ask.asked, replies) }
+                                        Drafts(context).answered(ask)
+                                    }
                                     // A bot's card answered is a message to it (#2439).
                                     if (bot != null && ask.agent == key.agent) {
                                         sending += Sending(sent++, answersSaid(replies), page?.entries?.maxOfOrNull { it.seq } ?: 0L)
@@ -536,16 +601,22 @@ fun SessionPage(
                 phone, key, page?.limit, bot?.name.orEmpty(), readOnly, if (online) null else offlineSentence(key.machine, machine, zone), at, zone, onToast,
                 onMore = if (menu && page?.rooms.orEmpty().isNotEmpty()) ({ placesOpen = true }) else null,
             )
+            // A bot whose machine is off has its field all the same: what was typed stays in sight.
+            val written = page ?: bot?.takeIf { !online }?.let {
+                Conversation(key.machine, key.agent, it.name, "", working = false, child = false, ended = false, more = false, entries = emptyList(), children = emptyList(), bot = true)
+            }
+            // Said once: by the card of what waits there, when there is one.
+            if (bot != null) OffCard(bot, machine, shown = bot.machine !in silent, read = page != null)
             when {
-                page == null || readOnly || page.child -> Unit
-                page.ended -> Row(
+                written == null || readOnly || written.child -> Unit
+                written.ended -> Row(
                     Modifier.fillMaxWidth().background(palette.side).padding(horizontal = Space.Lg, vertical = Space.Md),
                 ) {
                     Label("This session has ended.", style = Type.Label, color = palette.mute)
                 }
                 else -> Composer(
                     phone = phone,
-                    page = page,
+                    page = written,
                     key = key,
                     attached = attached,
                     quotes = quotes,
@@ -562,7 +633,7 @@ fun SessionPage(
                     },
                     onSent = { parts ->
                         wrote += 1
-                        if (bot != null) sending += Sending(sent++, parts, page.entries.maxOfOrNull { it.seq } ?: 0L)
+                        if (bot != null) sending += Sending(sent++, parts, written.entries.maxOfOrNull { it.seq } ?: 0L)
                     },
                 )
             }
@@ -573,7 +644,7 @@ fun SessionPage(
             TreeRows(page?.title.orEmpty().ifEmpty { "This session" }, key.agent, page?.working == true, page?.children.orEmpty(), waiting)
         }
         val listening = rememberListening(phone, key, page, bot?.name.orEmpty(), readOnly, zone, now, onToast, onDone)
-        Sheet(visible = railOpen && bot != null, title = "Tasks and agents", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
+        Sheet(visible = railOpen && bot != null, title = "${bot?.name.orEmpty()}'s work", tag = "bot-rail-sheet", onClose = { railOpen = false }) {
             BotRail(
                 page?.tasks.orEmpty(),
                 page?.children.orEmpty(),
@@ -585,6 +656,11 @@ fun SessionPage(
                 },
                 onLink = { url -> opening.open("rail:$url", null, url, true) },
                 onFile = opening.file,
+                sessions = ownSessions(
+                    view.projects.flatMap { it.sessions },
+                    key,
+                    page?.tasks.orEmpty().filter { it.open }.flatMap { it.sessions }.map { SessionKey(it.machine, it.agent) }.toSet(),
+                ),
             )
         }
         ListenRemoval(listening)
@@ -605,12 +681,17 @@ fun SessionPage(
         var menuBot by remember(key) { mutableStateOf(bot) }
         if (bot != null) menuBot = bot
         val shownBot = menuBot
+        PlacesSheet(shownBot, whereOpen, onClose = { whereOpen = false }, onChange = if (readOnly) null else ({
+            whereOpen = false
+            changing += 1
+        }))
         if (shownBot != null && !readOnly) {
             BotMenus(
                 phone = phone,
                 view = view,
                 bot = shownBot,
                 open = botMenuOpen,
+                changing = changing,
                 onClose = { botMenuOpen = false },
                 onToast = onToast,
                 onDone = onDone,

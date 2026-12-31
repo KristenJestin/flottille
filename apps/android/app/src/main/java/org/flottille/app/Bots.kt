@@ -37,6 +37,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -80,6 +81,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.launch
 import org.flottille.app.face.Face
+import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Height
@@ -98,6 +100,7 @@ import org.flottille.core.FaceLook
 import org.flottille.core.FileLink
 import org.flottille.core.Phone
 import org.flottille.core.PhoneException
+import org.flottille.core.SessionRow
 import org.flottille.core.Task
 import org.flottille.core.TaskSession
 
@@ -139,6 +142,11 @@ internal fun BotAvatar(phone: Phone?, bot: Bot, size: Dp = 22.dp, modifier: Modi
         }
     }
 }
+
+/** A bot's avatar that stands still, whatever its bot does: of a list, or of a choice. */
+@Composable
+internal fun StillAvatar(phone: Phone?, bot: Bot, size: Dp) =
+    CompositionLocalProvider(LocalInSight provides false) { BotAvatar(phone, bot, size) }
 
 /**
  * A bot's avatar when its look is no face: its picture, read from its machine, fading in over its
@@ -282,6 +290,8 @@ internal fun BotRail(
     onOpen: (String, String) -> Unit,
     onLink: (String) -> Unit = {},
     onFile: (FileLink) -> Unit = {},
+    /** The sessions it leads that no open task has: they are no line of the first page. */
+    sessions: List<SessionRow> = emptyList(),
 ) {
     val palette = LocalPalette.current
     val open = tasks.filter { it.open }.withIndex().sortedWith(compareBy<IndexedValue<Task>>({ railRank(it.value) }, { it.index })).map { it.value }
@@ -300,6 +310,12 @@ internal fun BotRail(
                 Label("No agent running.", Modifier.padding(horizontal = Space.Sm, vertical = Space.Xs), style = Type.Small, color = palette.faint)
             }
             Unfolding(agents, id = { it.agent }) { AgentLine(it) }
+        },
+        RailPart("Sessions", sessions.size, "rail-sessions", present = sessions.isNotEmpty()) {
+            Unfolding(sessions, id = { "${it.machine}:${it.agent}" }) { row ->
+                val doing = if (row.ended()) "ended" else if (row.waiting) "waits for you" else if (row.state == "working") "working" else "at rest"
+                SessionOfTask(0, TaskSession(row.machine, row.agent, row.title.ifEmpty { "Untitled session" }, row.state, doing), onOpen, tag = "bot-session")
+            }
         },
         RailPart("Listens to", listening.listens.size, "rail-listens", present = listening.listens.isNotEmpty()) { ListenLines(listening) },
     )

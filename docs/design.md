@@ -1905,7 +1905,7 @@ English. Screens of the milestone "The window":
   no row of the sidebar** (#1893): it lives in this tab (its history, its result page, and from
   there **Open the session**), and the quick switcher and the "Ended" group leave it out too. The
   sidebar says nothing of a project's routines (#2111): they are reached from the project's home,
-  this tab, which counts its results not opened. The phone's Sessions tab still ends a project's
+  this tab, which counts its results not opened. The phone's first page still says a project's
   rows with what its routines hold, `Routines · 1 running · 1 result`, the parts with a zero left
   out (`flottille_protocol::routines`), counting the runs of every machine that has the project
   (Machines are one). Two exceptions: a run that asks the user
