@@ -162,7 +162,7 @@ fn change_said(change: &VaultChange) -> (&'static str, String) {
     (
         label,
         say!(
-            "common.from_to",
+            "vault_ask.changed",
             from = side(&change.before),
             to = side(&change.after)
         ),

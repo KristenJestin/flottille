@@ -1137,7 +1137,7 @@ fn the_card_of_a_proposal_shows_before_and_after_and_accept_applies_it(cx: &mut 
     // Each field changed, before → after, and where the secret will go.
     assert_eq!(
         label(format!("vault-ask-{number}-change-url"), cx),
-        Some(format!("URL: from {REALM_ROOT} to {ACCOUNT_PAGE}"))
+        Some(format!("URL: {REALM_ROOT} to {ACCOUNT_PAGE}"))
     );
     assert_eq!(
         label(format!("vault-ask-{number}-host"), cx).as_deref(),
@@ -1332,11 +1332,11 @@ fn a_proposed_name_and_group_show_on_the_card_and_edit_renames(cx: &mut TestAppC
 
     assert_eq!(
         label(format!("vault-ask-{number}-change-name"), cx).as_deref(),
-        Some("Name: from example-dev-login to dev-realm-login")
+        Some("Name: example-dev-login to dev-realm-login")
     );
     assert_eq!(
         label(format!("vault-ask-{number}-change-group"), cx).as_deref(),
-        Some("Group: from (empty) to Dev SSO")
+        Some("Group: (empty) to Dev SSO")
     );
 
     cx.update(|window, cx| window.click(format!("vault-ask-{number}-edit"), cx));
@@ -1449,7 +1449,7 @@ fn the_card_of_a_proposed_merge_says_whether_the_secrets_are_the_same(cx: &mut T
     );
     assert_eq!(
         label(format!("vault-ask-{number}-change-group"), cx).as_deref(),
-        Some("Group: from (empty) to Dev SSO")
+        Some("Group: (empty) to Dev SSO")
     );
     assert_eq!(
         label(format!("vault-ask-{number}-secret"), cx).as_deref(),

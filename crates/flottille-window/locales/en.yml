@@ -69,6 +69,10 @@ runs:
 tree:
   kept_open: "Kept open"
 
+# The card is narrow: no "from", which costs it a line.
+vault_ask:
+  changed: "%{from} to %{to}"
+
 place_menu:
   leave_ticket: "Leave the ticket"
 
