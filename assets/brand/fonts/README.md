@@ -1,10 +1,6 @@
-# The fonts of the brand
+# The licence of Geist
 
-The fonts the scene and the social previews are drawn with, so that they render the same on every
-machine. They are the window's own faces, the same files as the `assets/fonts/` of the kit
-(`gpui-design-system`); `OFL.txt` is the fonts' licence a build ships (`tools/package.sh`).
-
-| Font | Files | Licence | Source |
-|---|---|---|---|
-| Geist, the text | `Geist-{Regular,Medium,SemiBold}.ttf` (version 1.802) | SIL Open Font License 1.1, `OFL.txt` | The Geist Project Authors, https://github.com/vercel/geist-font |
-| Geist Mono, the labels, calls and states | `GeistMono-{Regular,Medium}.ttf` (version 1.802) | SIL Open Font License 1.1, `OFL.txt` | The Geist Project Authors, https://github.com/vercel/geist-font |
+`OFL.txt` is the licence of Geist and Geist Mono (SIL Open Font License 1.1, The Geist Project
+Authors, https://github.com/vercel/geist-font), which the kit still carries: a build ships it
+(`tools/package.sh`). The brand's own scenes are drawn with the window's faces, Figtree and DM Mono
+(`crates/flottille-window/assets/fonts`, their licences beside them).

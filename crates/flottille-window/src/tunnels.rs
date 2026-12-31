@@ -34,9 +34,9 @@ pub struct Tunnel {
 }
 
 impl Tunnel {
-    /// What the row says: `localhost:5173 → server`.
+    /// What the row says: `localhost:5173 to server`.
     pub fn said(&self) -> String {
-        format!("localhost:{} → {}", self.local_port, self.machine)
+        format!("localhost:{} to {}", self.local_port, self.machine)
     }
 
     /// The tunnel the daemon answered a request with.
@@ -471,7 +471,7 @@ mod tests {
     fn a_tunnel_is_said_with_its_local_address_and_its_machine() {
         assert_eq!(
             tunnel("t1", "r1", None, 5173).said(),
-            "localhost:41000 → server"
+            "localhost:41000 to server"
         );
     }
 

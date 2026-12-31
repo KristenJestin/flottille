@@ -620,7 +620,7 @@ fn each_server_is_a_row_with_its_version_its_state_line_and_its_menu(cx: &mut Te
     // Its menu: Edit, Review, Turn off, Remove…
     click(cx, "connection-more-almanac");
     for (id, said) in [
-        ("edit-connection-almanac", "Edit"),
+        ("edit-connection-almanac", "Change…"),
         ("review-connection-almanac", "Review"),
         ("switch-connection-almanac", "Turn off"),
         ("remove-connection-almanac", "Remove…"),
@@ -698,7 +698,7 @@ fn a_cut_off_server_says_it_and_its_review_shows_the_new_version(cx: &mut TestAp
     settle(cx);
     assert_eq!(
         label(cx, "connection-review-server").as_deref(),
-        Some("almanac 1.0.0 → 2.0.0")
+        Some("almanac 1.0.0, now 2.0.0")
     );
 }
 

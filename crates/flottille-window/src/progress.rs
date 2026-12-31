@@ -814,8 +814,8 @@ impl ProgressPage {
             if let (true, Some(ci)) = (open, &pull.ci) {
                 let (glyph, said) = match ci.as_str() {
                     "failing" => (Icon::Warning, "checks failed"),
-                    "pending" => (Icon::Running, "checks running"),
-                    "stopped" => (Icon::Stopped, "checks stopped"),
+                    "pending" => (glyphs::RUNS, "checks running"),
+                    "stopped" => (glyphs::RESTS, "checks stopped"),
                     _ => (Icon::Check, "checks passed"),
                 };
                 let (shell, url) = (self.shell.clone(), pull.url.clone());

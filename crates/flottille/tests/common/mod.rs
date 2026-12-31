@@ -3,6 +3,7 @@
 // Each test file uses its own part of it.
 #![allow(dead_code)]
 
+pub mod calendars;
 pub mod claude_drops;
 #[cfg(target_os = "linux")]
 pub mod desktop;

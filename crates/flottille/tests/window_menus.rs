@@ -178,7 +178,7 @@ fn open_session<'a>(
 }
 
 #[gpui_kit::test]
-fn the_agents_menu_rows_have_distinct_icons(cx: &mut TestAppContext) {
+fn no_two_rows_of_the_agents_menu_share_an_icon(cx: &mut TestAppContext) {
     let user = user();
     let (_, led) = lead_and_led(&user);
     let (shell, cx) = open_session(&user, &led, cx);
@@ -193,13 +193,13 @@ fn the_agents_menu_rows_have_distinct_icons(cx: &mut TestAppContext) {
             .2
     };
     assert_eq!(icon("rail-agent-reload-tools"), Some(Icon::Restart));
-    assert_eq!(icon("rail-agent-compact"), Some(Icon::Fold));
+    assert_eq!(icon("rail-agent-compact"), None, "its word alone");
     assert_eq!(icon("rail-agent-end"), Some(flottille_window::glyphs::STOP));
-    let mut icons: Vec<_> = rows.iter().map(|(_, _, icon)| *icon).collect();
-    assert!(icons.iter().all(Option::is_some), "an icon on every row");
+    let mut icons: Vec<_> = rows.iter().filter_map(|(_, _, icon)| *icon).collect();
+    let drawn = icons.len();
     icons.sort_by_key(|icon| format!("{icon:?}"));
     icons.dedup();
-    assert_eq!(icons.len(), rows.len(), "no two rows share an icon");
+    assert_eq!(icons.len(), drawn, "no two rows share an icon");
 }
 
 #[gpui_kit::test]

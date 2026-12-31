@@ -1096,7 +1096,7 @@ impl MemoryTab {
                 menu = menu.entry(
                     "memory-entry-move",
                     "Move…",
-                    Some(Icon::Change),
+                    Some(Icon::Folder),
                     move |_, cx| {
                         this.update(cx, |tab, cx| tab.move_entry(&id, cx)).ok();
                     },
@@ -1126,13 +1126,13 @@ impl MemoryTab {
     /// What a source says, by its kind.
     fn source_said(kind: &str) -> (&'static str, Icon) {
         match kind {
-            "session" => ("Session", crate::glyphs::AGENTS),
+            "session" => ("Session", crate::glyphs::SESSION),
             "pull" => ("Pull request", crate::glyphs::PULL_REQUEST),
             "ticket" => ("Ticket", crate::glyphs::TICKET),
             "commit" => ("Commit", Icon::Branch),
             "file" => ("File", Icon::File),
-            "message" => ("Your message", Icon::Text),
-            "request" => ("Request", Icon::Key),
+            "message" => ("Your message", crate::glyphs::MESSAGE),
+            "request" => ("Request", crate::glyphs::SHIELD),
             _ => ("Source", Icon::Text),
         }
     }
@@ -1242,7 +1242,7 @@ impl MemoryTab {
             lines.push(
                 LabelledLine::new(
                     part(&format!("link-{at}")),
-                    Icon::Unlink,
+                    crate::glyphs::BLANK,
                     label,
                     other.clone(),
                 )
@@ -1640,7 +1640,7 @@ impl Render for MemoryTab {
             .child(presence("memory-more-block", self.has_more(), more).space(space::MD))
             .child(
                 presence_of("memory-none-block", none, |said| {
-                    EmptyLine::new("memory-none", Icon::Text, said).into_any_element()
+                    EmptyLine::new("memory-none", crate::glyphs::BOOK, said).into_any_element()
                 })
                 .space(space::MD),
             )

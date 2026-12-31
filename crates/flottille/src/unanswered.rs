@@ -194,12 +194,7 @@ fn waiting(daemon: &Daemon, due: &Due) -> Vec<Waiting> {
             vault_id(ask.number, &ask.agent),
             &ask.agent,
             ask.at,
-            &|| {
-                format!(
-                    "request #{}, a vault entry asked: {}: {}",
-                    ask.number, ask.name, ask.why
-                )
-            },
+            &|| format!("request #{}, {}: {}", ask.number, ask.said(), ask.why),
         );
     }
     waiting

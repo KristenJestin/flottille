@@ -17,6 +17,7 @@ use gpui_kit::{
 
 use super::SessionRail;
 use crate::conversation::{Call, MemoryCall};
+use crate::glyphs;
 use crate::session::SessionPage;
 use crate::session::removal::{WorkspaceAction, WorkspaceActions, workspace_menu};
 use crate::session_link::PullRequest;
@@ -310,9 +311,9 @@ pub(crate) fn pull_row(id: ElementId, pull: &PullRequest, cx: &App) -> Stateful<
     let p = palette(cx);
     let (mark, color, said) = match pull.mark.as_deref() {
         Some("passing") => (Some(Icon::Check), p.ok, "checks passing"),
-        Some("failing") => (Some(Icon::Close), p.fail, "checks failing"),
-        Some("stopped") => (Some(Icon::Stopped), p.faint, "checks stopped"),
-        Some(_) => (Some(Icon::Running), p.run, "checks pending"),
+        Some("failing") => (Some(glyphs::FAILED), p.fail, "checks failing"),
+        Some("stopped") => (Some(glyphs::RESTS), p.faint, "checks stopped"),
+        Some(_) => (Some(glyphs::RUNS), p.run, "checks pending"),
         None => (None, p.faint, "no checks"),
     };
     div()

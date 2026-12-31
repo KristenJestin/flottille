@@ -271,6 +271,10 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "exception.granted",
             "exception.withdrawn",
             "extension.changed",
+            // Until its page is there (#2756).
+            "follow.back",
+            "follow.changed",
+            "follow.lost",
             "forge.limit_over",
             "forge.limited",
             "incident.opened",

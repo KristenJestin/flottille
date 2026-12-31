@@ -35,7 +35,7 @@ pub fn picture_of(id: &str) -> Option<u64> {
 /// How a picture's chip is drawn in a composer: its glyph and `Image <number>`, what tells it
 /// apart (#2120). Its name and its size are under its thumbnail, above the field.
 pub fn picture_look(number: usize) -> TokenLook {
-    TokenLook::new(format!("Image {number}")).glyph(glyphs::PICTURE)
+    TokenLook::new(format!("Image {number}")).glyph(glyphs::FILE)
 }
 
 /// How a picture's chip is drawn in a message, where no thumbnail says its name.
@@ -56,7 +56,7 @@ pub fn pasted_of(id: &str) -> Option<u64> {
 /// How a pasted text's chip is drawn: its file glyph, its name and its size (none yet for a
 /// message the daemon did not record).
 pub fn pasted_look(name: &str, bytes: Option<usize>) -> TokenLook {
-    let look = TokenLook::new(name.to_owned()).glyph(glyphs::TEXT_FILE);
+    let look = TokenLook::new(name.to_owned()).glyph(glyphs::FILE);
     match bytes {
         Some(bytes) => look.detail(size(bytes)),
         None => look,

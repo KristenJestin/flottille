@@ -1556,11 +1556,11 @@ fn signed_out_said(name: &str, why: &str) -> String {
     )
 }
 
-/// The HTTP client of a URL connection (and of its sign-in): no proxy (a proxy variable of the daemon's environment
+/// The HTTP client of a URL connection (and of its sign-in), and of a followed address: no proxy (a proxy variable of the daemon's environment
 /// would carry the vault's headers to another host), no redirect followed, the system's
 /// certificates for `https://`. A plain `http://` URL, on this machine alone, is given a TLS client that trusts
 /// nothing, which it never uses: reqwest builds none of its own.
-pub(super) fn http_client(url: &str) -> Result<reqwest::Client, String> {
+pub(crate) fn http_client(url: &str) -> Result<reqwest::Client, String> {
     use tokio_rustls::rustls;
     let tls = match url.starts_with("https://") {
         true => (*crate::web::tls()?).clone(),

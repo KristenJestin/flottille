@@ -65,6 +65,7 @@ fn filled(row: &rusqlite::Row, at: usize, memory: usize) -> rusqlite::Result<Opt
 
 mod bots;
 mod commands;
+mod follows;
 mod listens;
 use bots::NOT_A_BOT;
 /// The code of one repository that travelled for a launch (`travels`).
@@ -2334,6 +2335,40 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
             AND items.kind = fetch_cursors.kind
             AND (items.kind = 'ticket' OR items.repository = fetch_cursors.target)
     ) >= CASE source WHEN 'jira' THEN 10000 ELSE 1000 END;
+"#,
+    ),
+    (
+        "follows",
+        r#"
+    -- The addresses Flottille reads now and then (#2780, `docs/follows.md`), never the address
+    -- itself, which the keyring holds: `every` in minutes, `read` how the reads went and `items` what
+    -- is ahead as it was read last, both JSON.
+    CREATE TABLE follows (
+        id      TEXT PRIMARY KEY,
+        name    TEXT NOT NULL UNIQUE COLLATE NOCASE,
+        kind    TEXT NOT NULL,
+        every   INTEGER NOT NULL,
+        made_at INTEGER NOT NULL,
+        read    TEXT NOT NULL,
+        items   TEXT NOT NULL
+    ) STRICT;
+    -- Who has leave to follow each, `<agent>@<machine>` for one of another machine: `stopped` by
+    -- itself, `told` what waits for it and what its last wake tells, JSON.
+    CREATE TABLE follow_agents (
+        address TEXT NOT NULL,
+        agent   TEXT NOT NULL,
+        stopped INTEGER NOT NULL DEFAULT 0,
+        told    TEXT NOT NULL DEFAULT '{}',
+        UNIQUE (address, agent)
+    ) STRICT;
+    -- What happened to each, the last ones: `what` in JSON.
+    CREATE TABLE follow_news (
+        id      INTEGER PRIMARY KEY AUTOINCREMENT,
+        address TEXT NOT NULL,
+        at      INTEGER NOT NULL,
+        what    TEXT NOT NULL
+    ) STRICT;
+    CREATE INDEX follow_news_by_address ON follow_news (address, id);
 "#,
     ),
     (

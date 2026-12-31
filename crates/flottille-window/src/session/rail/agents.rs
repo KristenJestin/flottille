@@ -222,37 +222,21 @@ pub(super) fn agent_menu(
                 reloader.update(cx, |page, cx| page.reload_tools(cx)).ok();
             },
         )
-        .entry(
-            "rail-agent-compact",
-            COMPACT,
-            Some(Icon::Fold),
-            move |_, cx| {
-                compactor.update(cx, |page, cx| page.compact(cx)).ok();
-            },
-        )
-        .switch(
-            "rail-agent-pin",
-            PIN_ENTRY,
-            Some(glyphs::PIN),
-            pinned,
-            move |_, cx| {
-                pinner.update(cx, |page, cx| page.pin(cx)).ok();
-            },
-        );
+        .entry("rail-agent-compact", COMPACT, None, move |_, cx| {
+            compactor.update(cx, |page, cx| page.compact(cx)).ok();
+        })
+        .switch("rail-agent-pin", PIN_ENTRY, None, pinned, move |_, cx| {
+            pinner.update(cx, |page, cx| page.pin(cx)).ok();
+        });
     let goer = page.clone();
     menu = crate::limit_bar::place_entries(menu, "rail-agent", places, waits, move |place, cx| {
         goer.update(cx, |page, cx| page.go_on(place, cx)).ok();
     });
     if let Some(by) = detach {
         menu = menu
-            .entry(
-                "rail-agent-detach",
-                DETACH,
-                Some(Icon::Detach),
-                move |_, cx| {
-                    detacher.update(cx, |page, cx| page.detach(cx)).ok();
-                },
-            )
+            .entry("rail-agent-detach", DETACH, None, move |_, cx| {
+                detacher.update(cx, |page, cx| page.detach(cx)).ok();
+            })
             .detail(by.to_owned());
     }
     menu.entry(

@@ -870,6 +870,9 @@ const val PIN_ENTRY = "Stays open: never closed for inactivity"
 /** What a pinned row's pin says. */
 const val PINNED = "Stays open: never closed for inactivity"
 
+/** The same, on its row. */
+const val KEPT_OPEN = "Kept open"
+
 /** Why nothing can be sent to a machine that is not linked, and since when. */
 internal fun offlineSentence(name: String, machine: org.flottille.core.Machine?, zone: ZoneId): String =
     when (machine?.state) {
@@ -969,7 +972,7 @@ private fun Header(
             exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.8f),
         ) {
             Box {
-                IconButton(Icons.Tree, "Agents", { onTree?.invoke() }, modifier = Modifier.testTag("open-tree"))
+                IconButton(Icons.Bot, "Agents", { onTree?.invoke() }, modifier = Modifier.testTag("open-tree"))
                 val dot by animateFloatAsState(if (waitingBelow) 1f else 0f, Motion.spec(Motion.ENTER), label = "tree dot")
                 Box(
                     Modifier
@@ -1405,7 +1408,7 @@ private fun ConversationList(
                 horizontalArrangement = Arrangement.spacedBy(Space.Xs),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Glyph(Icons.Down, palette.bg, size = 14.dp)
+                Glyph(Icons.Up, palette.bg, Modifier.rotate(180f), size = 14.dp)
                 Label("New messages", style = Type.Label.copy(fontWeight = FontWeight.Medium), color = palette.bg)
             }
         }
@@ -1585,7 +1588,7 @@ private fun StepsView(steps: List<Entry>, open: Boolean, onToggle: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(Space.Sm),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Glyph(if (steps.all { it.kind == "thought" }) Icons.Spark else Icons.File, ink, size = 13.dp)
+            Glyph(if (steps.all { it.kind == "thought" }) Icons.Sparkles else Icons.File, ink, size = 13.dp)
             Label(if (steps.size == 1) "1 step" else "${steps.size} steps", style = Type.Label, color = ink, modifier = Modifier.weight(1f))
             Chevron(open)
         }
@@ -1614,10 +1617,10 @@ private fun DeliveryView(entry: Entry, id: String, open: Boolean, onToggle: () -
     val press = pressedFill(source)
     val foldable = entry.text.isNotBlank()
     val icon = when (entry.delivery) {
-        "report" -> Icons.Report
+        "report" -> Icons.File
         "woken by" -> Icons.Bell
-        "message", "started by", "brief", "bots" -> Icons.Tree
-        else -> Icons.Spark
+        "message", "started by", "brief", "bots" -> Icons.Message
+        else -> Icons.Sparkles
     }
     val what = when (entry.delivery) {
         "report" -> "a helper's report"
@@ -1989,9 +1992,9 @@ private fun Composer(
             horizontalArrangement = Arrangement.spacedBy(Space.Hair),
             verticalAlignment = Alignment.Bottom,
         ) {
-            IconButton(Icons.Image, "Gallery", { pictures.gallery(::attach) })
-            IconButton(Icons.Camera, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } })
-            IconButton(Icons.Attach, "Attach files", { pictures.files(::attach) })
+            IconButton(Icons.Folder, "Gallery", { pictures.gallery(::attach) })
+            IconButton(Icons.Eye, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } })
+            IconButton(Icons.Clip, "Attach files", { pictures.files(::attach) })
             Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
@@ -2004,7 +2007,7 @@ private fun Composer(
                         modifier = Modifier.testTag("stop"),
                     )
                 } else {
-                    IconButton(Icons.Send, "Send", ::send, kind = ButtonKind.Primary, enabled = canSend, modifier = Modifier.testTag("send"))
+                    IconButton(Icons.Up, "Send", ::send, kind = ButtonKind.Primary, enabled = canSend, modifier = Modifier.testTag("send"))
                 }
             }
         }

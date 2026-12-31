@@ -124,13 +124,13 @@ pub fn actions(projects: &[String], features: &[(String, String)], bots: &[Bot])
         Action {
             title: "Services".into(),
             words: "machine database cache server start stop",
-            icon: Icon::Service,
+            icon: glyphs::SERVICE,
             then: Do::Services,
         },
         Action {
             title: "What's new".into(),
             words: "changes release notes update version changelog",
-            icon: crate::glyphs::UPDATE,
+            icon: glyphs::BLANK,
             then: Do::WhatsNew,
         },
     ];
@@ -161,13 +161,13 @@ pub fn actions(projects: &[String], features: &[(String, String)], bots: &[Bot])
     found.extend(projects.iter().map(|project| Action {
         title: format!("Settings of {project}"),
         words: "project preferences options",
-        icon: Icon::Settings,
+        icon: glyphs::SLIDERS,
         then: Do::ProjectSettings(project.clone()),
     }));
     found.extend(bots.iter().map(|bot| Action {
         title: format!("Settings of {}", bot.name),
         words: "bot preferences options",
-        icon: Icon::Settings,
+        icon: glyphs::SLIDERS,
         then: Do::BotSettings(bot.id.clone()),
     }));
     found
@@ -918,7 +918,7 @@ fn built(target: &Target, found: &Match, now: u64) -> Found {
         } => (
             title,
             format!("{project} · {place}"),
-            glyphs::AGENTS,
+            glyphs::SESSION,
             Some((*mark, ago(now, *active_at))),
             Then::Open(Selection::Session(id.clone())),
         ),
@@ -1132,7 +1132,7 @@ impl Render for Switcher {
                 .border_color(p.line)
                 .mono_small()
                 .text_color(p.faint)
-                .child("↑↓ move · Enter choose · Esc close"),
+                .child("Up and Down move · Enter choose · Esc close"),
         )
     }
 }

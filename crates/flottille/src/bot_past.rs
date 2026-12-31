@@ -112,17 +112,20 @@ fn shown(daemon: &Daemon, told: &Told) -> Result<Value, Failure> {
                 .collect()
         }
     };
-    let turn = match told.turn {
-        Some(began) => {
-            let events = daemon.read(|store| store.turn_events(&told.agent, began))?;
-            turn(&events)
-        }
-        None => Value::Null,
-    };
+    let turn = turn_of(daemon, &told.agent, told.turn)?;
     Ok(
         json!({"id": told.id, "bot": told.agent, "kind": told.kind, "at": told.at,
         "read_at": told.read_at, "things": things, "turn": turn}),
     )
+}
+
+/// The turn of `agent` that the event `began` started, as [`turn`] says it; `null` before there is one.
+pub(crate) fn turn_of(daemon: &Daemon, agent: &str, began: Option<u64>) -> Result<Value, Failure> {
+    let Some(began) = began else {
+        return Ok(Value::Null);
+    };
+    let events = daemon.read(|store| store.turn_events(agent, began))?;
+    Ok(turn(&events))
 }
 
 /// The turn whose events are `events`, the first the one that began it: when it ran, and what it

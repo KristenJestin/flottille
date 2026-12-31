@@ -116,7 +116,7 @@ const REPLACED: &str = "refused: this session has been replaced: a new session o
 
 /// The tools this server serves, in no order of their own: a session lists those of its grant in
 /// the order frozen in the agent.
-const SERVED: [Definition; 45] = [
+const SERVED: [Definition; 46] = [
     Definition {
         name: "fs_read",
         title: "Read a file",
@@ -1124,6 +1124,30 @@ const SERVED: [Definition; 45] = [
         },
     },
     Definition {
+        name: crate::follows::TOOL,
+        title: "Follow",
+        description: "Follows an address of the user's that changes, a calendar: you are woken when \
+            an event is new, moved, changed or cancelled. list gives those there are; start follows \
+            one, or asks the user to let you, or for its link when it is not there (why says what \
+            you will do with it); stop ends it, your leave kept; read gives what is ahead, 60 days \
+            at most, between two days, or one item whole with its notes. You never see its link, \
+            and nothing is written there. {\"action\": \"read\", \"name\": \"Work\", \"from\": \
+            \"2027-01-11\", \"to\": \"2027-01-15\"}.",
+        read_only: false,
+        idempotent: false,
+        destructive: false,
+        schema: || {
+            json!({"type": "object", "properties": {
+                "action": {"type": "string", "enum": ["list", "start", "stop", "read"]},
+                "name": {"type": "string", "description": "As list gives it, or as the user would name one that is not there."},
+                "why": {"type": "string", "description": "start: what the user reads before they answer."},
+                "from": {"type": "string", "description": "2027-01-11."},
+                "to": {"type": "string", "description": "2027-01-15, included."},
+                "item": {"type": "string", "description": "What the line of one starts with."}
+            }, "required": ["action"], "additionalProperties": false})
+        },
+    },
+    Definition {
         name: "routine_result",
         title: "Give the routine's result",
         description: "Ends a routine's run with its result: summary, one line (`4 tickets to \
@@ -1717,7 +1741,12 @@ fn guide_of(definition: &Definition) -> Option<String> {
 /// compaction"): the tools it uses at the margin, which a session uses all the time and has whole,
 /// and its own it calls now and then. Each is listed short, by the description here; its guide
 /// is its whole description and its arguments' sentences.
-const BOT_ON_DEMAND: [(&str, &str); 14] = [
+const BOT_ON_DEMAND: [(&str, &str); 15] = [
+    (
+        "follow",
+        "Follows a calendar of the user's, with their leave: you are woken when an event moves. \
+         {\"action\": \"read\", \"name\": \"Work\"}.",
+    ),
     (
         "listen",
         "Wakes you, for good, when another program of the user's announces something. heard \
@@ -6098,6 +6127,7 @@ async fn performed_once(
         crate::bot_talk::LIST => crate::bot_talk::list(daemon, grant),
         crate::bot_talk::SEND => crate::bot_talk::send(daemon, grant, args).await,
         crate::listens::TOOL => crate::listens::tool(daemon, grant, args),
+        crate::follows::TOOL => crate::follows::tool(daemon, grant, args).await,
         crate::bots::CREATE => Box::pin(crate::bots::create_tool(daemon, grant, args)).await,
         crate::routine_tool::TOOL => crate::routine_tool::tool(daemon, grant, args).await,
         tool if crate::extensions::gives(tool) => {
@@ -6527,7 +6557,7 @@ mod tests {
     #[test]
     fn a_grant_holds_the_agent_s_served_tools_in_its_own_order() {
         let mut leaf = claude::PROVIDER.tools(false, true, true, true, false);
-        assert_eq!(served(&claude::PROVIDER, &leaf).len(), 18);
+        assert_eq!(served(&claude::PROVIDER, &leaf).len(), 19);
         leaf.reverse();
         leaf.retain(|tool| !tool.ends_with("__search"));
         leaf.push("fs_read".into());
@@ -6535,7 +6565,7 @@ mod tests {
         assert_eq!(served.first(), Some(&"ask"));
         assert_eq!(served.last(), Some(&"fs_read"));
         assert!(!served.contains(&"search"));
-        assert_eq!(served.len(), 17);
+        assert_eq!(served.len(), 18);
     }
 
     #[test]

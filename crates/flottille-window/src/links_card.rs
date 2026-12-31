@@ -12,8 +12,8 @@ use std::sync::Arc;
 use gpui_design_system::Type as _;
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Button, Card, Icon, Item, Listing, Skeleton, awaiting, enter, icon, palette, presence,
-    pressable, space,
+    Button, Card, Item, Listing, Skeleton, awaiting, enter, icon, palette, presence, pressable,
+    space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -333,7 +333,7 @@ impl LinksCard {
                     .px(space::LG)
                     .py(space::MD)
                     .child(
-                        icon(Icon::OpenInEditor)
+                        icon(crate::glyphs::GLOBE)
                             .size(px(14.))
                             .flex_none()
                             .mr(space::MD)

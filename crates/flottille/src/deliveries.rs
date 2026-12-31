@@ -455,13 +455,14 @@ pub fn deliver_message(
 
 /// The kinds queued without a ring ([`queue`]): read with what wakes the agent next, they wake
 /// nobody themselves.
-const RING_NOBODY: [&str; 8] = [
+const RING_NOBODY: [&str; 9] = [
     crate::memory::digest::KIND,
     "mode",
     "tools",
     "browser",
     crate::subscriptions::REQUEST_ANSWERED,
     crate::subscriptions::WAKE_CHANGED,
+    crate::follows::QUIET,
     crate::bots::NOTEBOOK_KIND,
     // Queued so by a release that subscribed a session to its ticket as it started.
     crate::automatic::KIND,
@@ -850,7 +851,7 @@ pub fn pump_joining(
 
 /// What may be read with another bot's message: what Flottille says of the session itself, which asks
 /// nothing.
-const BESIDE_A_BOT_S: [&str; 7] = [
+const BESIDE_A_BOT_S: [&str; 8] = [
     "instructions",
     crate::memory::digest::KIND,
     "resume",
@@ -858,6 +859,7 @@ const BESIDE_A_BOT_S: [&str; 7] = [
     "tools",
     crate::bots::NOTEBOOK_KIND,
     crate::subscriptions::WAKE_CHANGED,
+    crate::follows::QUIET,
 ];
 
 /// Keeps in `queued` what one prompt of a bot may hold, joined to one that took `joined` or not

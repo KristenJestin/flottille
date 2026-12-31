@@ -278,4 +278,4 @@ class TunnelService : Service() {
 }
 
 /** `localhost:5173 → server`, as the window says a tunnel. */
-fun Tunnel.said(): String = "localhost:$localPort → $machine"
+fun Tunnel.said(): String = "localhost:$localPort to $machine"

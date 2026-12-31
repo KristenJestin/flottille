@@ -145,6 +145,17 @@ pub const METHODS: &[(&str, Class)] = &[
     ("vault.asks", Read),
     ("vault.ask_dismiss", Drive),
     ("vault.ask_accept", Drive),
+    // The followed addresses (`docs/follows.md`): what is said of one never says the address.
+    ("follow.list", Read),
+    ("follow.show", Read),
+    // It reads any address its caller names, from this machine.
+    ("follow.check", Drive),
+    ("follow.add", Drive),
+    ("follow.change", Drive),
+    ("follow.remove", Drive),
+    ("follow.read", Drive),
+    ("follow.allow", Drive),
+    ("follow.stop", Drive),
     ("key.list", Read),
     ("key.set", Drive),
     ("key.remove", Drive),
