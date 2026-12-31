@@ -2661,7 +2661,7 @@ fn the_auto_judge_is_chosen_in_settings_which_say_it_uses_the_quota(cx: &mut Tes
     // One select of the models, the cost said once under it.
     assert_eq!(
         text_of("judge-model", cx).as_deref(),
-        Some("OpenCode · open/small · recommended")
+        Some("OpenCode · small")
     );
     assert_eq!(
         text_of("judge-cost", cx).as_deref(),
@@ -2976,7 +2976,7 @@ fn the_judge_s_model_picker_names_the_provider_s_default_model_once_it_is_known(
     // The recommended model's entry is the chosen one, marked, never a second entry of the provider's own.
     assert_eq!(
         text_of("judge-model", cx).as_deref(),
-        Some("OpenCode · open/small · recommended")
+        Some("OpenCode · small")
     );
     cx.update(|window, cx| window.click("judge-model", cx));
     settle(cx);
@@ -4704,6 +4704,7 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     // The efforts' section opens as the model's efforts come.
     settle(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
+    close_picker(cx);
     type_task("Please launch a helper", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
@@ -4921,7 +4922,8 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
     settle(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     settle(cx);
-    assert_eq!(picker_said(cx), "OpenCode · open/small · high");
+    assert_eq!(picker_said(cx), "OpenCode · small · High");
+    close_picker(cx);
     // The select: the mode, with its line.
     cx.update(|window, cx| window.click("start-mode", cx));
     settle(cx);
@@ -4952,7 +4954,7 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
 // Providers' follow-ups (#48).
 
 /// The efforts the fake agents offer, in the order a label ends on one of them.
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS: [&str; 5] = ["Low", "Medium", "High", "Very high", "Max"];
 
 /// What the composer's one agent picker says closed: `Provider · Model · effort`.
 fn picker_said(cx: &mut VisualTestContext) -> String {
@@ -5069,11 +5071,16 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
 
     // Another provider is not the one the project's model goes to: its own default there.
-    open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-provider-opencode", cx));
+    settle(cx);
+    let learnt = "agent-picker-model-opencode-recommended";
+    cx.update(|window, cx| window.click(learnt, cx));
+    settle(cx);
     assert_eq!(model_shown(cx), "models learnt at its first session");
-    // The menu stays open after a provider: the next section is chosen in it.
     cx.update(|window, cx| window.click("agent-picker-provider-claude", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fake-large", cx));
+    settle(cx);
     assert_eq!(model_shown(cx), "fake-large · the project's");
     close_picker(cx);
 
@@ -5236,14 +5243,15 @@ fn picking_the_recommended_effort_in_the_composer_wins_over_the_setting(cx: &mut
     let own = "low";
     assert_eq!(
         effort_shown(cx),
-        "high",
+        "High",
         "the composer starts on the setting's effort"
     );
     click_when_drawn(&shell, cx, "agent-picker");
     click_when_drawn(&shell, cx, &format!("agent-picker-effort-{own}"));
     until(&shell, cx, "the composer shows the effort", |cx| {
-        effort_shown(cx) == own
+        effort_shown(cx) == "Low"
     });
+    close_picker(cx);
     let shown = start_from_composer(&shell, &user, cx);
     assert_eq!(shown["taken"]["model"], "fake-small");
     assert_eq!(shown["chosen"]["effort"], own);
@@ -5714,7 +5722,6 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     cx.update(|window, cx| window.click("agent-picker-model-claude-haiku", cx));
     settle(cx);
     assert_eq!(model_shown(cx), "Haiku");
-    open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-model-claude-fable", cx));
     settle(cx);
     assert_eq!(model_shown(cx), "Fable");
@@ -5941,7 +5948,7 @@ fn the_effort_shown_is_the_one_the_model_runs_with(cx: &mut TestAppContext) {
 
     // Claude does not say which effort a model runs with: the middle of those it offers, the one
     // Flottille applies.
-    assert_eq!(effort_shown(cx), "high");
+    assert_eq!(effort_shown(cx), "High");
     open_picker(cx);
     for level in ["low", "medium", "high", "xhigh", "max"] {
         assert_eq!(
@@ -5967,7 +5974,7 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     });
     settle(cx);
 
-    assert_eq!(effort_shown(cx), "low");
+    assert_eq!(effort_shown(cx), "Low");
     open_picker(cx);
     assert_eq!(chosen_in_menu("agent-picker-effort-low", cx), Some(true));
     assert_eq!(chosen_in_menu("agent-picker-effort-high", cx), Some(false));
@@ -5977,12 +5984,11 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     settle(cx);
-    assert_eq!(effort_shown(cx), "high");
-    open_picker(cx);
+    assert_eq!(effort_shown(cx), "High");
     cx.update(|window, cx| window.click("agent-picker-effort-low", cx));
     settle(cx);
     assert_eq!(composer.read_with(cx, |c, _| c.pick().effort.clone()), None);
-    assert_eq!(effort_shown(cx), "low");
+    assert_eq!(effort_shown(cx), "Low");
 }
 
 #[gpui_kit::test]

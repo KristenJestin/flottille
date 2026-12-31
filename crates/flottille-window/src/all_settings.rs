@@ -13,8 +13,9 @@ use gpui_design_system::color::mix;
 use gpui_design_system::follow_theme;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Item, Listing, ModelChoice, ModelEntry, Section, Segmented,
-    Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of, space, toast,
+    Button, Chosen, EmptyLine, Field, Item, Listing, ModelChoice, ModelEntry, ModelProvider,
+    Section, Segmented, Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of,
+    space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -1029,6 +1030,7 @@ impl AllSettings {
         &self,
         name: &'static str,
         models: Vec<ModelEntry>,
+        providers: Vec<ModelProvider>,
         this: &Entity<Self>,
     ) -> ModelChoice {
         let (chosen, effort) = self
@@ -1038,7 +1040,9 @@ impl AllSettings {
             .cloned()
             .unwrap_or_else(|| chosen_of(&self.text(name)));
         let this = this.downgrade();
-        let mut choice = ModelChoice::new(format!("all-{name}"), model_label(name), chosen).choice(
+        let choice = ModelChoice::new(format!("all-{name}"), model_label(name), chosen);
+        let see = crate::not_ready::opens_providers(self.shell.clone());
+        let mut choice = crate::model_choice::dressed(choice, providers, see).choice(
             OWN,
             "Each machine's own",
             "Nothing is shared: each machine keeps what it has.",
@@ -1062,12 +1066,12 @@ impl AllSettings {
             })
     }
 
-    /// The section `section` of All machines, its models offered from `models` (without
+    /// The section `section` of All machines, its models offered from `models` of `providers` (without
     /// `efforts` for the judge, which takes none).
     pub fn section(
         this: &Entity<Self>,
         section: &'static str,
-        models: Vec<ModelEntry>,
+        (models, providers): (Vec<ModelEntry>, Vec<ModelProvider>),
         offered: &[crate::extensions::Listed],
         window: &mut Window,
         cx: &mut App,
@@ -1104,7 +1108,7 @@ impl AllSettings {
                 "What a session starts on, and how it is titled, on every machine that \
                  chose nothing.",
                 card()
-                    .child(s.model("new_session", models, this))
+                    .child(s.model("new_session", models, providers, this))
                     .child(
                         Field::new(
                             "all-title-rule",
@@ -1130,7 +1134,7 @@ impl AllSettings {
                         "judge" => without_efforts.clone(),
                         _ => models.clone(),
                     };
-                    body = body.child(s.model(name, offered, this));
+                    body = body.child(s.model(name, offered, providers.clone(), this));
                 }
                 (
                     "Models",

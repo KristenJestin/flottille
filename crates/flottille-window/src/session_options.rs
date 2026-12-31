@@ -5,6 +5,7 @@
 //! dot, which says when it applies, until the agent took it (`agent.options`, `docs/agents.md`,
 //! "The options"). Nothing under the bar, so the composer keeps its height.
 
+use flottille_protocol::usage_limits::Room;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{Chosen, ModelPicker, fade, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -15,6 +16,7 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, Pick};
+use crate::commands::ShellOf;
 use crate::composer::{Pickers, agent_picker};
 use crate::design::{self, Scale as _};
 use crate::providers::{Provider, Providers};
@@ -50,6 +52,8 @@ pub struct SessionOptions {
     session: String,
     runs: Runs,
     providers: Providers,
+    /// Where the session may go on, as the tree says it: its account is chosen among them.
+    places: Vec<Room>,
     /// What was chosen and the tree has not said yet: the pickers already show it.
     asked: Pending,
     /// The daemon holds what was asked: the next tree it says has it, waiting, set or replaced
@@ -71,6 +75,7 @@ impl SessionOptions {
             session,
             runs: Runs::default(),
             providers: Providers::default(),
+            places: Vec::new(),
             asked: Pending::default(),
             held: false,
         }
@@ -114,6 +119,48 @@ impl SessionOptions {
             self.runs = runs;
             cx.notify();
         }
+    }
+
+    pub fn set_places(&mut self, places: Vec<Room>, cx: &mut Context<Self>) {
+        if self.places != places {
+            self.places = places;
+            cx.notify();
+        }
+    }
+
+    /// The account it is on, or goes to with its next turn; `None` while there is no choice.
+    fn account(&self) -> Option<&str> {
+        let own = || {
+            let places = self.places.iter();
+            places.filter(|place| place.provider == self.runs.provider)
+        };
+        if own().count() < 2 {
+            return None;
+        }
+        let on = own().find(|place| place.next);
+        on.or_else(|| own().find(|place| place.runs))
+            .map(|place| place.account.as_str())
+    }
+
+    /// The user chose another account of its provider, `None` for the default one: the session goes
+    /// on there with its next turn, as from its menu.
+    fn choose_account(&mut self, account: Option<SharedString>, cx: &mut Context<Self>) {
+        let default = || {
+            let mut accounts = self.provider()?.accounts.iter().flatten();
+            Some(accounts.find(|one| one.active)?.name.clone())
+        };
+        let Some(account) = account.map(|one| one.to_string()).or_else(default) else {
+            return;
+        };
+        if self.account() == Some(account.as_str()) {
+            return;
+        }
+        let command = Command::GoOn {
+            session: self.session.clone(),
+            provider: self.runs.provider.clone(),
+            account,
+        };
+        crate::commands::ask(&self.shell, &self.asks, command, cx);
     }
 
     /// The pick the pickers show: what the agent runs on, less what is waiting or just asked.
@@ -166,8 +213,10 @@ impl SessionOptions {
             .model
             .clone()
             .or_else(|| provider?.default_model().map(|m| m.id.clone()));
-        let (model, effort) = if named != own_model {
-            (named, None)
+        let effort = effort.map(|effort| effort.to_string());
+        let changes_model = named != own_model;
+        let (model, effort) = if changes_model {
+            (named, effort)
         } else {
             let own = Pickers {
                 providers: &self.providers,
@@ -176,12 +225,13 @@ impl SessionOptions {
             }
             .own_effort()
             .cloned();
-            (None, effort.map(|effort| effort.to_string()).or(own))
+            (None, effort.or(own))
         };
         // What it runs on already, or is going to, is not a change.
         let (model, effort) = (
             model.filter(|model| now.model.as_ref() != Some(model)),
-            effort.filter(|effort| now.effort.as_ref() != Some(effort)),
+            // The effort kept with another model is said with it, or that model's own would apply.
+            effort.filter(|effort| changes_model || now.effort.as_ref() != Some(effort)),
         );
         if model.is_none() && effort.is_none() {
             return;
@@ -271,11 +321,25 @@ impl Render for SessionOptions {
                 project: (None, None),
             },
             true,
+            crate::not_ready::opens_providers(ShellOf::on(self.shell.clone(), None)),
             move |chosen, effort, _, cx| {
                 this.update(cx, |this, cx| this.choose(chosen, effort, cx))
                     .ok();
             },
         );
+        let picker = picker.map(|picker| match self.account() {
+            Some(account) => {
+                let this = cx.entity().downgrade();
+                let account = SharedString::from(account.to_owned());
+                picker
+                    .account(Some(account))
+                    .on_account(move |_, account, _, cx| {
+                        this.update(cx, |this, cx| this.choose_account(account, cx))
+                            .ok();
+                    })
+            }
+            None => picker,
+        });
         let shown = self.shown();
         // Its machine is off: held as every control of an off machine's page, its ink faded, and
         // a click says why rather than opening the menu (`docs/remote.md`, "Machines are one").

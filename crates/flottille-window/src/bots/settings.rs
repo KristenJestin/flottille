@@ -1,5 +1,6 @@
 //! The settings of a bot: what it does, its account, its models, its scope, its look, Remove bot….
 
+use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_design_system::{
@@ -29,6 +30,7 @@ use crate::machines::shade;
 use crate::model::Bot;
 use crate::not_ready::{not_ready, opens_providers};
 use crate::opening::{For, Opened};
+use crate::sentences::say;
 use crate::shell::Shell;
 
 /// A bot's settings, from its page's "⋯": its name, role, mode, models, scope and look, and
@@ -74,8 +76,6 @@ pub struct BotSettings {
     there: ReadThere,
     /// The account chosen, `None` for the active one.
     account: Option<String>,
-    /// The accounts offered last, still drawn while their field folds away.
-    accounts: Vec<flottille_protocol::accounts::Offered>,
     /// The bot whose settings are asked for its account, and where it is in the dialog: it opens
     /// there.
     leads_to_account: Option<String>,
@@ -153,7 +153,6 @@ impl BotSettings {
             _suggests: suggests(&role, cx),
             there: ReadThere::default(),
             account: None,
-            accounts: Vec::new(),
             leads_to_account: None,
             account_at: ScrollAnchor::for_handle(maker.scroll.clone()),
             maker,
@@ -284,21 +283,11 @@ impl BotSettings {
         }
     }
 
-    /// The accounts of the provider chosen, the active one first; none while there is nothing to
-    /// choose.
-    fn accounts_offered(&self) -> Vec<flottille_protocol::accounts::Offered> {
-        let Some(bot) = &self.bot else {
-            return Vec::new();
-        };
-        match self.bot_model.provider == bot.bot_provider {
-            true => bot.accounts.clone(),
-            false => self
-                .bot_model
-                .provider
-                .as_ref()
-                .and_then(|provider| bot.accounts_on.get(provider).cloned())
-                .unwrap_or_default(),
-        }
+    /// Whether its machine lets its account be chosen: one of before says none.
+    fn chooses_account(&self) -> bool {
+        self.bot.as_ref().is_some_and(|bot| {
+            !bot.accounts.is_empty() || bot.accounts_on.values().any(|on| !on.is_empty())
+        })
     }
 
     /// What the change chosen does, while it differs from what the bot runs on.
@@ -311,6 +300,9 @@ impl BotSettings {
         if *provider != runs.provider {
             let title = known.map_or(provider.as_str(), |known| known.title.as_str());
             return Some(moves_to(title).into());
+        }
+        if self.account != bot.account {
+            return Some(say!("models.account.taken_next").into());
         }
         // Each by the model it stands for: one left alone is the recommended one.
         let model = match &pick.model {
@@ -334,53 +326,27 @@ impl BotSettings {
         (model != *on || differs(&effort, &runs.effort)).then(|| TAKEN_NEXT.into())
     }
 
-    /// Its account, beside its model: the active one, or one of its machine's, each with how much of
-    /// it is used.
-    fn account_field(
-        &self,
-        offered: Vec<flottille_protocol::accounts::Offered>,
-        cx: &mut Context<Self>,
-    ) -> Option<AnyElement> {
-        // The active one, first, while those of another provider fold away.
-        offered.first()?;
-        let chosen = offered
-            .iter()
-            .position(|one| one.name == self.account)
-            .unwrap_or(0);
-        let detail = SharedString::from(offered[chosen].detail.clone());
-        let options = offered.iter().map(|one| {
-            let key = one.name.clone().unwrap_or_else(|| "active-one".to_owned());
-            SelectOption::new(key, one.title.clone()).line(one.detail.clone())
-        });
-        let this = cx.entity().downgrade();
-        let names: Vec<Option<String>> = offered.iter().map(|one| one.name.clone()).collect();
-        let select =
-            Select::new("bot-settings-account", options, chosen).on_choose(move |at, _, cx| {
-                let account = names[at].clone();
-                this.update(cx, |this, cx| {
-                    this.account = account;
-                    cx.notify();
-                })
-                .ok();
-            });
-        let ink = palette(cx).mute;
-        // How much of it is used: another account's fades in where it was.
-        let used = changing("bot-settings-account-detail", detail, move |said| {
-            div()
-                .id("bot-settings-account-used")
-                .reads(said.clone())
-                .text_detail()
-                .text_color(ink)
-                .child(said)
-                .test_support()
-                .into_any_element()
-        });
-        Some(
-            Field::new("bot-settings-account-field", "Account", select)
-                .trailing(used)
-                .hint("It goes on there with its next turn, at once when something waits.")
-                .into_any_element(),
-        )
+    /// The providers its models are chosen from, with the account it is on when its machine no longer
+    /// has it.
+    fn providers_offered(&self, cx: &App) -> crate::providers::Providers {
+        let mut providers = self.there.providers(&self.shell, cx);
+        let kept = self.bot.as_ref().and_then(|bot| bot.account.clone());
+        let its = self.bot.as_ref().and_then(|bot| bot.bot_provider.clone());
+        let its = providers
+            .list
+            .iter_mut()
+            .find(|p| Some(&p.name) == its.as_ref());
+        if let (Some(kept), Some(accounts)) = (kept, its.and_then(|its| its.accounts.as_mut()))
+            && !accounts.iter().any(|one| one.name == kept)
+        {
+            accounts.push(crate::accounts::Account::removed(kept));
+        }
+        providers
+    }
+
+    fn set_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
+        self.account = account;
+        cx.notify();
     }
 
     fn set_bot_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
@@ -801,7 +767,7 @@ impl Render for BotSettings {
             true => look_row("bot-settings", self, window, cx),
             false => div().into_any_element(),
         };
-        let providers = self.there.providers(&self.shell, cx);
+        let providers = self.providers_offered(cx);
         let days_of = cx.entity().downgrade();
         let offered = stale_days_offered(self.stale_days);
         let chosen = offered
@@ -938,11 +904,19 @@ impl Render for BotSettings {
             .filter(|bot| bot.bot_provider.is_none())
             .and_then(|_| starts_on(&providers));
         let own = self.bot_model.provider.clone().or_else(|| before.clone());
+        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
+        let dialog = cx.entity().downgrade();
+        let leaves = move |window: &mut Window, cx: &mut App| {
+            dialog.update(cx, |this, cx| this.close(cx)).ok();
+            to_providers(window, cx);
+        };
+        let see: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(leaves.clone());
         let offer = |follows| ModelOffer {
             providers: &providers,
             own: own.clone(),
             follows,
             only: before.clone(),
+            see: see.clone(),
         };
         let ink = p.mute;
         // What the change does, under the choice, only while there is one.
@@ -964,28 +938,16 @@ impl Render for BotSettings {
             },
         )
         .space(space::SM);
-        let accounts = self.accounts_offered();
-        let several = !accounts.is_empty();
-        if several {
-            self.accounts = accounts;
-        }
-        let account = self
-            .account_field(self.accounts.clone(), cx)
-            .unwrap_or_else(|| div().into_any_element());
         let bot_model = model_field(
             "bot-settings-bot-model".into(),
             "Model of the bot",
             &self.bot_model,
             offer(false),
             Self::set_bot_model,
+            self.chooses_account()
+                .then(|| (self.account.clone(), Self::set_account as _)),
             cx,
         );
-        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
-        let dialog = cx.entity().downgrade();
-        let leaves = move |window: &mut Window, cx: &mut App| {
-            dialog.update(cx, |this, cx| this.close(cx)).ok();
-            to_providers(window, cx);
-        };
         let models = vec![
             div()
                 .flex()
@@ -994,7 +956,6 @@ impl Render for BotSettings {
                 .child(bot_model)
                 .child(not_ready("bot-settings", &providers, leaves, cx))
                 .child(said)
-                .child(presence("bot-settings-account-block", several, account).space(space::LG))
                 .into_any_element(),
             model_field(
                 "bot-settings-sessions-model".into(),
@@ -1002,6 +963,7 @@ impl Render for BotSettings {
                 &self.sessions_model,
                 offer(true),
                 Self::set_sessions_model,
+                None,
                 cx,
             ),
             model_field(
@@ -1010,6 +972,7 @@ impl Render for BotSettings {
                 &self.helpers_model,
                 offer(true),
                 Self::set_helpers_model,
+                None,
                 cx,
             ),
         ];

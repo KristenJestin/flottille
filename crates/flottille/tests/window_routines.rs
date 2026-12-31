@@ -677,9 +677,8 @@ fn the_form_offers_the_efforts_of_the_model(cx: &mut TestAppContext) {
     click(cx, "routine-model-model");
     click(cx, "routine-model-model-claude-fake-large");
     until(&shell, cx, "its efforts are offered", |cx| {
-        present(cx, "routine-model-effort")
+        present(cx, "routine-model-effort-max")
     });
-    click(cx, "routine-model-effort");
     for effort in ["low", "medium", "max"] {
         assert!(
             present(cx, &format!("routine-model-effort-{effort}")),

@@ -32,7 +32,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("bots/look.rs", 27),
     ("bots/new.rs", 22),
     ("bots/notebook.rs", 4),
-    ("bots/settings.rs", 44),
+    ("bots/settings.rs", 42),
     ("browsers.rs", 16),
     ("chart.rs", 28),
     ("claude.rs", 9),

@@ -202,6 +202,8 @@ pub enum Command {
         project: String,
         target: Target,
         pick: Pick,
+        /// The account of its provider it runs on, `None` for the default one.
+        account: Option<String>,
         message: String,
         /// The pictures that go with the first message.
         images: Vec<Picture>,
@@ -3537,6 +3539,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             target,
             pick,
+            account,
             message,
             images,
             texts,
@@ -3551,13 +3554,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             match ask_with_files(
                 connect,
                 "agent.start",
-                start_params(
-                    &project,
-                    workspace.as_deref(),
-                    &pick,
-                    &message,
-                    mode.as_deref(),
-                ),
+                {
+                    let mut params = start_params(
+                        &project,
+                        workspace.as_deref(),
+                        &pick,
+                        &message,
+                        mode.as_deref(),
+                    );
+                    // Said only when it is chosen: a machine of before does not know the word.
+                    if let Some(account) = account {
+                        params["account"] = account.into();
+                    }
+                    params
+                },
                 (&images, &texts, &files),
                 bounds.quick,
             ) {
@@ -6230,6 +6240,7 @@ mod tests {
             project: "atlas".into(),
             target: Target::Main,
             pick: Pick::default(),
+            account: None,
             message: "Fix the timeout".into(),
             images: Vec::new(),
             texts: Vec::new(),

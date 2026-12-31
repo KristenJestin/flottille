@@ -2031,10 +2031,9 @@ English. Screens of the milestone "The window":
   tell apart.
   **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's
-  own recommendation."): one `ModelChoice` (rule 15), the provider and its model in one select and
-  the effort beside it, opening on the provider's recommended model and effort, selected and
-  marked `recommended` (`Claude · Opus 5.5 · recommended`, `high · recommended`), never a row
-  named "default". Choosing the recommended model of the first provider back clears the choice
+  own recommendation."): one `ModelChoice` (rule 15), one button for the provider, its model and the
+  effort, opening on the provider's recommended model and effort, chosen and
+  marked `recommended`, never a row named "default". Choosing the recommended model of the first provider back clears the choice
   (`provider.set_new_session`, `docs/agents.md`, "Providers": the project's file first, then this choice, then the last
   pick in the composer, then what the provider proposes); a model or an effort its provider no
   longer offers falls back to what it proposes, and one line under the select says so, once. Under
@@ -2346,8 +2345,8 @@ English. Screens of the milestone "The window":
   and no state; a rail with, from its top, the session's tree of agents and the sessions it leads (above, "A pilot sums up"; each agent's row with the share
   of its context the agent used, a percentage beside a thin bar, at the right of the name's line so that the second line has the whole row's width and is cut, with its whole text in a tooltip, only when it cannot fit; the session's own
   agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, folded until the user unfolds it, as every row of the panel that holds agents (#1804); the composer's bar does not say
-  it; under the composer's field, one picker says the provider (not changeable), the model and the
-  effort, the start composer's own: a change chosen while a turn runs waits for its end,
+  it; under the composer's field, one picker says the provider (not changeable), the model, the
+  effort and, once there are two, the account, the start composer's own: a change chosen while a turn runs waits for its end,
   and a dot on the picker says it until the agent took it, saying when it applies,
   nothing under the bar), its workspace (labelled lines: each repository with its changes, branch, commits ahead,
   files not committed and setup steps played, its pull request, its ticket; one sentence for the

@@ -223,43 +223,45 @@ impl SettingsPage {
             "compaction-summary",
             say!("settings.compaction.written_by"),
             chosen,
-        )
-        .choice(
-            "agent",
-            say!("settings.compaction.own_agent"),
-            say!("settings.compaction.own_agent_line"),
-        )
-        .models(self.providers.model_entries_giving(&smallest))
-        .effort(
-            shown
-                .compactor
-                .as_ref()
-                .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
-        )
-        .picked(shown.picked)
-        .cost(say!("settings.compaction.cost"))
-        .disabled(off)
-        .on_choose({
-            let this = this.clone();
-            let providers = self.providers.clone();
-            move |chosen, effort, _, cx| {
-                let params = match chosen {
-                    Chosen::Model(provider, model) => json!({
-                        "summary": "compactor",
-                        "compactor": {
-                            "provider": provider,
-                            "model": model.map(|m| m.to_string()).or_else(|| {
-                                providers.recommended(&provider, &smallest)
-                            }),
-                            "effort": effort,
-                        },
-                    }),
-                    _ => json!({"summary": "agent"}),
-                };
-                this.update(cx, |this, cx| this.set_compaction(params, cx))
-                    .ok();
-            }
-        });
+        );
+        let summary = self
+            .dressed(summary)
+            .choice(
+                "agent",
+                say!("settings.compaction.own_agent"),
+                say!("settings.compaction.own_agent_line"),
+            )
+            .models(self.providers.model_entries_giving(&smallest))
+            .effort(
+                shown
+                    .compactor
+                    .as_ref()
+                    .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
+            )
+            .picked(shown.picked)
+            .cost(say!("settings.compaction.cost"))
+            .disabled(off)
+            .on_choose({
+                let this = this.clone();
+                let providers = self.providers.clone();
+                move |chosen, effort, _, cx| {
+                    let params = match chosen {
+                        Chosen::Model(provider, model) => json!({
+                            "summary": "compactor",
+                            "compactor": {
+                                "provider": provider,
+                                "model": model.map(|m| m.to_string()).or_else(|| {
+                                    providers.recommended(&provider, &smallest)
+                                }),
+                                "effort": effort,
+                            },
+                        }),
+                        _ => json!({"summary": "agent"}),
+                    };
+                    this.update(cx, |this, cx| this.set_compaction(params, cx))
+                        .ok();
+                }
+            });
         let automatic = Switch::new(
             "compaction-automatic",
             shown.automatic,

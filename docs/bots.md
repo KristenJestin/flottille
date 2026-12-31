@@ -1150,8 +1150,8 @@ set for new sessions; what is set later changes nothing of it.
 ## Its account
 
 The user chooses the account of its provider a bot runs on (#2574; each program may have several,
-`docs/agents.md`, "Accounts"): in its settings, beside its model, in the window, on the phone and with
-`flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
+`docs/agents.md`, "Accounts"): with its model in the window (`reference/gpui.md`, rule 15), when it is made and in its settings, beside its
+model on the phone, and with `flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
 it said it. With one account there is nothing to choose, and nothing is shown.
 
 - **The active one**, by default, whichever it is ("The default one" in the window and on the phone): a bot that names none follows it when the user

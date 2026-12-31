@@ -141,6 +141,17 @@ impl Account {
         }
     }
 
+    /// One a machine no longer has, which something still names.
+    pub(crate) fn removed(name: String) -> Account {
+        Account {
+            name,
+            folder: None,
+            signed_in: false,
+            active: false,
+            limits: Vec::new(),
+        }
+    }
+
     /// The first account: the folder the program uses on its own, which stays.
     pub fn first(&self) -> bool {
         self.name == flottille_core::provider::DEFAULT_ACCOUNT

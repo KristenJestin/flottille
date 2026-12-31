@@ -219,6 +219,9 @@ pub struct Composer {
     /// picked is kept while it is offered.
     pick: Pick,
     picked: bool,
+    /// The account it starts on, of the provider picked: one the user chose, `None` for the
+    /// default one.
+    account: Option<String>,
     /// What the session being started was asked to start on, until the daemon answers.
     sent: Option<Pick>,
     /// Where the session being started was asked to start, until the daemon answers.
@@ -304,6 +307,7 @@ impl Composer {
             default: (None, None),
             pick: Pick::default(),
             picked: false,
+            account: None,
             sent: None,
             sending: None,
             error: None,
@@ -486,6 +490,15 @@ impl Composer {
             self.mode
                 .update(cx, |mode, cx| mode.set_default(default, cx));
         }
+        // An account is its provider's, and goes with it.
+        let there = providers.get(pick.provider.as_deref().unwrap_or_default());
+        let known = |name: &String| {
+            let mut accounts = there.into_iter().flat_map(|p| p.accounts.iter().flatten());
+            accounts.any(|one| one.name == *name && one.signed_in)
+        };
+        if self.pick.provider != pick.provider || !self.account.as_ref().is_some_and(known) {
+            self.account = None;
+        }
         if self.providers != *providers || self.pick != pick || self.default != default {
             self.providers = providers.clone();
             self.default = default;
@@ -512,6 +525,7 @@ impl Composer {
         if self.providers.get(name).is_some_and(Provider::offered) {
             self.picked = true;
             if self.pick.provider.as_deref() != Some(name) {
+                self.account = None;
                 self.pick = Pick {
                     provider: Some(name.to_owned()),
                     ..Pick::default()
@@ -790,6 +804,7 @@ impl Composer {
             project: self.project.clone(),
             target: target.clone(),
             pick: self.asked(),
+            account: self.account.clone(),
             message,
             images: self.attached.sending(),
             texts: self.attached.texts(cx),
@@ -989,20 +1004,49 @@ impl Composer {
 
     /// The one picker of the agent, once a provider is picked.
     fn render_agent_picker(&self, cx: &mut Context<Self>) -> Option<ModelPicker> {
-        let this = cx.entity().downgrade();
-        agent_picker(
+        let (this, chooses) = (cx.entity().downgrade(), cx.entity().downgrade());
+        let picker = agent_picker(
             "agent-picker",
             &self.pickers(),
             false,
+            opens_providers(self.shell.clone()),
             move |chosen, effort, _, cx| {
                 this.update(cx, |this, cx| this.choose_agent(chosen, effort, cx))
                     .ok();
             },
+        )?;
+        let account = self.account.clone().map(Into::into);
+        Some(
+            picker
+                .account(account)
+                .on_account(move |provider, account, _, cx| {
+                    chooses
+                        .update(cx, |this, cx| this.choose_account(&provider, account, cx))
+                        .ok();
+                }),
         )
     }
 
-    /// The user chose in the agent picker: another provider (its model and effort go back to its
-    /// defaults), another model, or the effort of the model.
+    /// The account of the provider picked the next session starts on, `None` for the default one.
+    pub fn account(&self) -> Option<&str> {
+        self.account.as_deref()
+    }
+
+    fn choose_account(
+        &mut self,
+        provider: &str,
+        account: Option<SharedString>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.pick.provider.as_deref() == Some(provider) {
+            self.picked = true;
+            self.account = account.map(|account| account.to_string());
+            cx.notify();
+        }
+    }
+
+    /// The user chose in the agent picker: a model, of another provider or not, with the effort
+    /// they had when it has it, or another effort of the same model.
     fn choose_agent(
         &mut self,
         chosen: Chosen,
@@ -1012,8 +1056,9 @@ impl Composer {
         let Chosen::Model(provider, model) = chosen else {
             return;
         };
+        let effort = effort.map(|effort| effort.to_string());
         if self.pick.provider.as_deref() != Some(provider.as_ref()) {
-            return self.pick_provider(&provider, cx);
+            self.pick_provider(&provider, cx);
         }
         // The recommended model is reported as none: what runs is its own, which a model the
         // project gives would replace, so it is named then.
@@ -1024,9 +1069,9 @@ impl Composer {
         let model = model.map(|model| model.to_string());
         if model.clone().or(own.clone()) != self.pick.model.clone().or(own.clone()) {
             let named = self.pickers().projects_model().is_some();
-            return self.pick_model(model.or(own.filter(|_| named)), cx);
+            self.pick_model(model.or(own.filter(|_| named)), cx);
         }
-        self.pick_effort(effort.map(|effort| effort.to_string()), cx);
+        self.pick_effort(effort, cx);
     }
 
     /// No provider is ready to start a session: one line, and the way to the providers' settings.
@@ -1206,12 +1251,13 @@ impl Pickers<'_> {
 /// The one control that picks the agent, provider, model and effort, for `pickers`' pick: the
 /// composer that starts a session and a session's Reply dock build it here, never twice. With
 /// `own` the provider of the pick is the only one offered (a session never changes its provider).
-/// `None` while no provider is picked or offered, or when it offers no model. A model the
+/// `see` opens where a provider that cannot be used is set up. `None` while no provider is picked or offered, or when it offers no model. A model the
 /// provider does not list (the project's) is offered too, so that the picker says what runs.
 pub fn agent_picker(
     id: &'static str,
     pickers: &Pickers,
     own: bool,
+    see: impl Fn(&mut Window, &mut App) + 'static,
     on_choose: impl Fn(Chosen, Option<SharedString>, &mut Window, &mut App) + 'static,
 ) -> Option<ModelPicker> {
     let provider = pickers.provider().filter(|p| p.offered())?;
@@ -1240,8 +1286,11 @@ pub fn agent_picker(
     if models.is_empty() {
         return None;
     }
+    let offered =
+        crate::model_choice::offered(pickers.providers, own.then_some(provider.name.as_str()));
+    let picker = ModelPicker::new(id, pickers.providers.chosen(&provider.name, model));
     Some(
-        ModelPicker::new(id, pickers.providers.chosen(&provider.name, model))
+        crate::model_choice::dressed_picker(picker, offered, see)
             .models(models)
             .effort(pickers.picked_effort().cloned().map(Into::into))
             .on_choose(on_choose),

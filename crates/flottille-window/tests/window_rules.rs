@@ -960,6 +960,61 @@ fn a_select_of_models_outside_model_choice_is_refused() {
     );
 }
 
+/// The files that make a choice of a model, each with how many it makes and how many it dresses
+/// with what every one offers (`model_choice.rs`).
+fn model_choices() -> Vec<(String, usize, usize)> {
+    let mut found = Vec::new();
+    for (file, source) in window() {
+        let count = |what: [&str; 2]| {
+            code(&source)
+                .map(|(_, line)| what.iter().filter(|what| line.contains(**what)).count())
+                .sum::<usize>()
+        };
+        let made = count(["ModelChoice::new(", "ModelPicker::new("]);
+        if made > 0 {
+            let file = file.display().to_string().replace('\\', "/");
+            let (_, file) = file.rsplit_once("/src/").expect("a source of the window");
+            found.push((
+                file.to_owned(),
+                made,
+                count(["dressed(", "dressed_picker("]),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn each_place_that_chooses_a_model_takes_the_one_choice() {
+    let found = model_choices();
+    let places: Vec<&str> = found.iter().map(|(path, ..)| path.as_str()).collect();
+    assert_eq!(
+        places,
+        [
+            // What every machine may share: new sessions, the judge, the compactor.
+            "all_settings.rs",
+            // A bot, its sessions and its helpers, new or changed.
+            "bots/form.rs",
+            // A new session, and a running one.
+            "composer.rs",
+            // Each of Review's checks, in Settings and in a project.
+            "extensions/mod.rs",
+            "memory/settings.rs",
+            "routines/form.rs",
+            "settings/compaction.rs",
+            "settings/judge.rs",
+            "settings/new_sessions.rs",
+        ]
+    );
+    for (path, made, dressed) in &found {
+        assert!(
+            dressed >= made,
+            "{path}: a choice without the providers' marks and accounts"
+        );
+    }
+}
+
 // ── 4. A switch's label names what it turns on ─────────────────────────────────────────────────
 
 /// The literals of a source, as a person reads them: comments and the tests at the end of a file
