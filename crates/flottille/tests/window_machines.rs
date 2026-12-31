@@ -559,12 +559,12 @@ fn the_first_machine_connects_with_the_hubs_code_in_one_dialog(cx: &mut TestAppC
     });
     assert_eq!(shown, Some(hub.url()));
     assert_eq!(members[0]["added_by"], "the hub");
-    assert!(
-        toasts(&shell, cx)
-            .iter()
-            .any(|t| t == "This machine is connected to your hub")
-    );
     settle(&shell, cx);
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the list shows it"
+    );
     assert!(!present(cx, "connect-code"), "the dialog closed");
     // The code is used up, and never written where the window reaches.
     assert!(!pc.log().contains(&code));
@@ -621,11 +621,8 @@ fn a_refused_code_stays_in_the_dialog(cx: &mut TestAppContext) {
     cx.update(|window, cx| code.update(cx, |f, cx| f.set_value(right.clone(), window, cx)));
     click(&shell, cx, "connect-save");
     until(&shell, cx, "the machine is connected", |cx| {
-        toasts(&shell, cx)
-            .iter()
-            .any(|t| t == "This machine is connected to your hub")
+        !present(cx, "connect-code") && pc.members().len() == 1
     });
-    assert_eq!(pc.members().len(), 1);
 }
 
 #[gpui_kit::test]
@@ -664,6 +661,7 @@ fn a_new_member_is_a_toast_with_remove(cx: &mut TestAppContext) {
         .map(|n| format!("toast-{n}-action"))
         .find(|id| present(cx, id))
         .unwrap_or_else(|| panic!("no toast action ({number})"));
+    settle(&shell, cx);
     click(&shell, cx, &action);
     assert_eq!(
         shell.read_with(cx, |s, cx| s.machines().read(cx).removal().cloned()),
@@ -702,7 +700,6 @@ fn remove_asks_once_and_removes_the_row(cx: &mut TestAppContext) {
     });
     assert!(pc.member("laptop").is_none());
     assert!(present(cx, "member-pc"));
-    assert!(toasts(&shell, cx).iter().any(|t| t == "Removed laptop"));
 }
 
 /// A view that reads the machines while it draws, as the composer did (#2006): it counts its
@@ -2063,11 +2060,6 @@ fn change_look_sets_the_icon_and_colour(cx: &mut TestAppContext) {
         (server["icon"].as_str(), server["colour"].as_str()),
         (Some("phone"), Some(colour))
     );
-    assert!(
-        toasts(&shell, cx)
-            .iter()
-            .any(|t| t == "Changed the look of server")
-    );
 }
 
 #[gpui_kit::test]
@@ -2169,14 +2161,12 @@ fn notify_the_phone_is_chosen_in_settings_machines(cx: &mut TestAppContext) {
         pc.user.call("remote.settings", json!({})).unwrap()["notify"] == "away"
             && notify_read(&shell, cx).as_deref() == Some("away")
     });
-    // Each result is a toast.
     settle(&shell, cx);
-    for toast in [
-        "Your phone is told always",
-        "Your phone is told when you are away",
-    ] {
-        assert!(toasts(&shell, cx).iter().any(|t| t == toast), "{toast}");
-    }
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the choice shows it"
+    );
 }
 
 #[gpui_kit::test]
@@ -2267,8 +2257,8 @@ fn a_late_pairing_does_not_close_a_connect_opened_since(cx: &mut TestAppContext)
         });
         code.update(cx, |f, cx| f.set_value("typed since", window, cx));
     });
-    until(&shell, cx, "the machine is connected", |cx| {
-        toasts(&shell, cx).contains(&"This machine is connected to your hub".to_owned())
+    until(&shell, cx, "the window lists it", |cx| {
+        section.read_with(cx, |s, _| s.machines().is_some_and(|m| m.hub.is_some()))
     });
     let held = section.read_with(cx, |s, cx| {
         (s.connect_is_open(), code.read(cx).value().to_string())

@@ -126,8 +126,6 @@ pub struct RulesEditor {
     shown: Option<Shown>,
     /// A save or a reset waits for the daemon.
     waiting: bool,
-    /// What waits is a reset.
-    resetting: bool,
     /// What waits is a save of the part added from the memory, not of the text.
     saving_added: bool,
     /// The global rules above a project's editor are unfolded.
@@ -152,7 +150,6 @@ impl RulesEditor {
             added_field: None,
             shown: None,
             waiting: false,
-            resetting: false,
             saving_added: false,
             global_open: false,
             problem: None,
@@ -469,30 +466,9 @@ impl RulesEditor {
         } else {
             "Rules".to_owned()
         };
-        let resetting = std::mem::take(&mut self.resetting);
-        if written {
-            let said = match &said {
-                Ok(_) if resetting => Toast::success(format!("{what} reset to the default")),
-                Ok(_) => Toast::success(format!("{what} saved")),
-                Err(why) => Toast::failure(format!("{what} not saved")).detail(why.clone()),
-            };
-            let reach = if self.check.is_some() {
-                "They reach the checks started from now on."
-            } else if self.part.is_some() {
-                "It reaches the agents started from now on."
-            } else if self.judge {
-                "They reach the next judgement."
-            } else if self.compaction {
-                "They reach the next compaction."
-            } else {
-                "Agents started from now on follow them."
-            };
+        if written && let Err(why) = &said {
             toast(
-                if said.is_failure() {
-                    said
-                } else {
-                    said.detail(reach)
-                },
+                Toast::failure(format!("{what} not saved")).detail(why.clone()),
                 cx,
             );
         }
@@ -524,12 +500,6 @@ impl RulesEditor {
         self.waiting = false;
         match said {
             Ok(shown) => {
-                let said = if shown.alone {
-                    Toast::success("Only this project's rules are used")
-                } else {
-                    Toast::success("The global rules are used too")
-                };
-                toast(said.detail("Agents started from now on follow them."), cx);
                 self.problem = None;
                 self.shown = Some(shown);
             }
@@ -556,7 +526,6 @@ impl RulesEditor {
             return;
         }
         self.waiting = true;
-        self.resetting = true;
         self.problem = None;
         self.write(None, cx);
         cx.notify();

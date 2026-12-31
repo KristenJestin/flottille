@@ -709,8 +709,9 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
             s.add("claude", window, cx);
         });
         type_in(cx, "account-name", "Home");
-        until(&shell, cx, said, |cx| {
-            toasts(&shell, cx).iter().any(|toast| toast == said)
+        until(&shell, cx, said, |cx| match said.contains(" not ") {
+            true => toasts(&shell, cx).iter().any(|toast| toast == said),
+            false => present(cx, "account-claude-Work"),
         });
         assert_eq!(held(cx), kept, "{said}");
     }
@@ -719,28 +720,18 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
         present(cx, "account-claude-Work")
     });
     section.update(cx, |s, cx| s.choose("claude", "Work", cx));
-    until(&shell, cx, "the choice is said", |cx| {
-        toasts(&shell, cx).contains(&"New Claude sessions start on Work".to_owned())
-    });
     assert_eq!(held(cx), kept);
-    // The bots that name no account follow the active one: said when there is one.
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
-    )
-    .unwrap();
     until(&shell, cx, "Work is the active one", |cx| {
         section.read_with(cx, |s, _| {
             let accounts = &s.programs().unwrap_or_default()[0].accounts;
             accounts.iter().any(|one| one.name == "Work" && one.active)
         })
     });
-    section.update(cx, |s, cx| s.choose("claude", "Default", cx));
-    until(&shell, cx, "the bots that follow are said", |cx| {
-        shell.read_with(cx, |s, cx| {
-            let toasts = s.toasts().read(cx);
-            let mut lines = toasts.toasts().filter_map(|toast| toast.second_line());
-            lines.any(|line| line.contains("bots on the default one follow"))
-        })
-    });
+    assert_eq!(held(cx), kept);
+    let said = toasts(&shell, cx);
+    assert_eq!(
+        said,
+        ["The account Work was not added"],
+        "the list shows it"
+    );
 }

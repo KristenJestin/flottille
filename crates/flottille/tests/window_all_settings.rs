@@ -602,11 +602,6 @@ fn the_session_titles_block_says_whose_rule_it_is_and_goes_back(cx: &mut TestApp
     section.update_in(cx, |s, window, cx| s.type_text("", window, cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click("global-title-rule-save".to_owned(), cx));
-    until(&shell, cx, "the toast names all machines' rule", |cx| {
-        crate::window_any_machine::toasts(&shell, cx)
-            .iter()
-            .any(|title| title == "This machine follows all machines' title rule")
-    });
     until(&shell, cx, "the block follows all machines", |cx| {
         label(cx, mark).as_deref() == Some(ALL)
     });

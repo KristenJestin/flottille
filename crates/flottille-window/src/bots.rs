@@ -18,7 +18,7 @@ pub use avatar::{
     avatar, avatar_face_id, colour_hex, face, face_expression, face_of, face_shade, off_mark,
     option, page_face_id, row_face_id, same_pictures, status_mark,
 };
-pub(crate) use avatar::{say_listening, say_reaction};
+pub(crate) use avatar::{say_listening, say_reaction, speaks};
 pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
 pub use header::{header, menu, picture_of};
 pub(crate) use list::machine_heading;

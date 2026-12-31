@@ -589,14 +589,10 @@ fn the_new_sessions_settings_choose_the_mode(cx: &mut TestAppContext) {
         )
     );
 
-    // The mode says it was saved in a toast of its own, not the one of the provider's choice.
-    until(&shell, cx, "the mode's toast", |cx| {
-        toasts(&shell, cx).contains(&"New session mode saved".to_owned())
-    });
-    assert!(
-        !toasts(&shell, cx).contains(&"New sessions saved".to_owned()),
-        "{:?}",
-        toasts(&shell, cx)
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the choice shows it"
     );
 
     // Ask: the note leaves, and the daemon holds Ask.

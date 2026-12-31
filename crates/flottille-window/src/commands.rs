@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use flottille_core::commands::TEMPLATES;
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
     Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section,
     Toast, follow_theme, icon, palette, presence, presence_of, space, toast,
@@ -176,6 +177,7 @@ pub(crate) fn boxed_edged(
         .items_center()
         .mono_code()
         .child(field)
+        .child(uncovered("uncovered"))
         .test_support()
 }
 
@@ -456,13 +458,13 @@ impl CommandsSection {
         cx.notify();
     }
 
-    /// The daemon's answer to an import: a toast says it, and the lists are read again.
+    /// The daemon's answer to an import: the lists, read again, show it, and a toast says what they
+    /// do not.
     pub fn imported(&mut self, read: Result<Value, String>, cx: &mut Context<Self>) {
         self.importing = false;
-        toast(
-            crate::claude::imported_toast(ClaudeKind::Command, &read),
-            cx,
-        );
+        if let Some(said) = crate::claude::imported_toast(ClaudeKind::Command, &read) {
+            toast(said, cx);
+        }
         self.read(cx);
         cx.notify();
     }
@@ -671,7 +673,7 @@ impl CommandsSection {
         );
     }
 
-    /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
+    /// The daemon's answer to a write: the list, read again, shows it; a refusal of
     /// the dialog it was asked from stays in it, and another opened since is left as it is.
     pub fn written(
         &mut self,
@@ -688,13 +690,6 @@ impl CommandsSection {
         }
         match refused {
             None => {
-                let said = match asked.what {
-                    Writing::Added(name) => Toast::success(format!("Command {name} added"))
-                        .detail(format!("Type /{name} in a session's composer to send it.")),
-                    Writing::Saved(name) => Toast::success(format!("Command {name} saved")),
-                    Writing::Removed(name) => Toast::success(format!("Command {name} removed")),
-                };
-                toast(said, cx);
                 self.read(cx);
             }
             Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),

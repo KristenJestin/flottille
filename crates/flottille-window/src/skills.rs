@@ -309,10 +309,13 @@ impl SkillsSection {
         cx.notify();
     }
 
-    /// The daemon's answer to an import: a toast says it, and the lists are read again.
+    /// The daemon's answer to an import: the lists, read again, show it, and a toast says what they
+    /// do not.
     pub fn imported(&mut self, read: Result<serde_json::Value, String>, cx: &mut Context<Self>) {
         self.importing = false;
-        toast(crate::claude::imported_toast(ClaudeKind::Skill, &read), cx);
+        if let Some(said) = crate::claude::imported_toast(ClaudeKind::Skill, &read) {
+            toast(said, cx);
+        }
         self.read(cx);
         cx.notify();
     }
@@ -588,15 +591,6 @@ impl SkillsSection {
         }
         match refused {
             None => {
-                let said = match asked.what {
-                    Writing::Added(name) => Toast::success(format!("Skill {name} added"))
-                        .detail("Agents created from now on see it."),
-                    Writing::Saved(name) => Toast::success(format!("Skill {name} saved"))
-                        .detail("Agents created from now on read it so."),
-                    Writing::Removed(name) => Toast::success(format!("Skill {name} removed"))
-                        .detail("Agents created from now on no longer see it."),
-                };
-                toast(said, cx);
                 self.read(cx);
             }
             Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),

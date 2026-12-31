@@ -350,9 +350,6 @@ fn id_of(teardown: bool, text: &str) -> ElementId {
 /// What a change to the steps is, for the toast its answer says.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Writing {
-    /// `Step 2 saved`, and what that does.
-    title: String,
-    detail: Option<String>,
     /// `Setup step 2 was not saved`.
     refused: String,
 }
@@ -763,8 +760,7 @@ impl SetupSection {
                 return;
             }
         };
-        let words = what(&step);
-        let (step, added) = match self.teardown {
+        let step = match self.teardown {
             true => {
                 let label = fields.label.read(cx).value().to_string();
                 if label.trim().is_empty() {
@@ -773,25 +769,19 @@ impl SetupSection {
                     cx.notify();
                     return;
                 }
-                (
-                    teardown_from(&step, &label, form.checked, form.block),
-                    format!("Removals: {}", words.to_lowercase()),
-                )
+                teardown_from(&step, &label, form.checked, form.block)
             }
             false => {
                 let mut step = step;
                 let label = fields.label.read(cx).value().trim().to_owned();
                 step.label = (!label.is_empty()).then_some(label);
                 step.checked = form.checked;
-                (
-                    serde_json::to_value(&step).expect("a step is JSON"),
-                    format!("New workspaces: {}", words.to_lowercase()),
-                )
+                serde_json::to_value(&step).expect("a step is JSON")
             }
         };
         match form.number {
             Some(number) => {
-                let writing = self.writing_of(number, "saved", Some(words));
+                let writing = self.writing_of(number, "saved");
                 let asked = self.form.ask(writing);
                 self.write(
                     "setup.edit",
@@ -802,7 +792,7 @@ impl SetupSection {
             }
             None => {
                 let number = self.listed.as_ref().map_or(0, Vec::len) + 1;
-                let writing = self.writing_of(number, "added", Some(added));
+                let writing = self.writing_of(number, "added");
                 let asked = self.form.ask(writing);
                 self.write("setup.add", json!({"step": step}), asked, cx)
             }
@@ -810,14 +800,12 @@ impl SetupSection {
     }
 
     /// What the change `done` (`saved`) to the step of that number says.
-    fn writing_of(&self, number: usize, done: &str, detail: Option<String>) -> Writing {
+    fn writing_of(&self, number: usize, done: &str) -> Writing {
         let part = match self.teardown {
             true => "Teardown",
             false => "Setup",
         };
         Writing {
-            title: format!("Step {number} {done}"),
-            detail,
             refused: format!("{part} step {number} was not {done}"),
         }
     }
@@ -828,7 +816,7 @@ impl SetupSection {
         if to == 0 || to > count || to == number || self.unread.is_saving(cx) {
             return;
         }
-        let writing = self.writing_of(number, &format!("moved to {to}"), None);
+        let writing = self.writing_of(number, &format!("moved to {to}"));
         self.write(
             "setup.move",
             json!({"number": number, "to": to}),
@@ -846,11 +834,7 @@ impl SetupSection {
             return;
         }
         self.confirming = None;
-        let detail = match self.teardown {
-            true => "Workspaces made from now on do not run it when they are removed.",
-            false => "New workspaces skip it from now on.",
-        };
-        let writing = self.writing_of(number, "removed", Some(detail.to_owned()));
+        let writing = self.writing_of(number, "removed");
         self.write(
             "setup.remove",
             json!({"number": number}),
@@ -859,7 +843,7 @@ impl SetupSection {
         );
     }
 
-    /// The daemon's answer to a change: a toast says it, and the list is read again; a refusal
+    /// The daemon's answer to a change: the list, read again, shows it; a refusal
     /// of the dialog it was asked from stays in it, and another opened since is left as it is.
     pub fn written(
         &mut self,
@@ -870,17 +854,7 @@ impl SetupSection {
         let its = self.form.answered(&asked, refused.is_none());
         self.read(cx);
         match refused {
-            None => {
-                let Writing { title, detail, .. } = asked.what;
-                let said = Toast::success(title);
-                toast(
-                    match detail {
-                        Some(detail) => said.detail(detail),
-                        None => said,
-                    },
-                    cx,
-                );
-            }
+            None => {}
             Some(why) if !its => toast(Toast::failure(asked.what.refused).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }

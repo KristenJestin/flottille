@@ -223,6 +223,7 @@ fn a_told_message_s_toast_is_titled_by_the_bot_and_says_its_words_without_markdo
     assert!(!said.contains('*') && !said.contains('`'), "{said}");
 
     // Its click opens the bot's page.
+    settle(cx);
     cx.update(|window, cx| window.click("toast-1-open", cx));
     until(&shell, cx, "the bot's page", |cx| {
         shell.read_with(cx, |shell, _| {

@@ -64,15 +64,21 @@ fn called_after(path: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The toast an import says: what was imported, and what was left out.
-pub fn imported_toast(kind: ClaudeKind, read: &Result<Value, String>) -> gpui_design_system::Toast {
+/// The toast of an import, when the list does not say all of it: what was left out, that there was
+/// nothing to import, or why it failed.
+pub fn imported_toast(
+    kind: ClaudeKind,
+    read: &Result<Value, String>,
+) -> Option<gpui_design_system::Toast> {
     let noun = match kind {
         ClaudeKind::Skill => ("skill", "skills"),
         ClaudeKind::Command => ("command", "commands"),
     };
     match read {
-        Err(why) => gpui_design_system::Toast::failure(format!("The {} were not imported", noun.1))
-            .detail(why.clone()),
+        Err(why) => Some(
+            gpui_design_system::Toast::failure(format!("The {} were not imported", noun.1))
+                .detail(why.clone()),
+        ),
         Ok(value) => {
             let names: Vec<&str> = value["imported"]
                 .as_array()
@@ -88,8 +94,9 @@ pub fn imported_toast(kind: ClaudeKind, read: &Result<Value, String>) -> gpui_de
             };
             let toast = gpui_design_system::Toast::success(title);
             match skipped {
-                0 => toast.detail("Agents created from now on see them."),
-                n => toast.detail(format!("{n} left out: the list of .claude says why.")),
+                0 if names.is_empty() => Some(toast),
+                0 => None,
+                n => Some(toast.detail(format!("{n} left out: the list of .claude says why."))),
             }
         }
     }

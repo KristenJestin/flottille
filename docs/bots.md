@@ -1574,9 +1574,8 @@ what waits for it waits there; it comes back by itself with its machine.
   default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
   project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
-  changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada
-  removed. Its sessions stay yours.`; after a removal the next bot's page opens, else the first
-  project's.
+  changed. What it does is seen, and said by no toast: a bot made opens its page, one saved shows
+  its new name and face; after a removal the next bot's page opens, else the first project's.
 - **Its scope in its settings**: "All projects", or, switched off, the projects it covers as
   chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its questions** are the real ask card in its conversation: its options, several questions,

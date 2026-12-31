@@ -1146,7 +1146,7 @@ fn an_edit_card_marks_a_url_served_cleaned() {
     assert!(!says.contains(IN_A_URL), "{says}");
     assert!(
         says.contains(
-            "https://design.example.com/mcp (cleaned: its query is dropped) → \
+            "https://design.example.com/mcp (cleaned: its query is dropped) to \
              https://design.example.com/mcp?project=p"
         ),
         "{says}"

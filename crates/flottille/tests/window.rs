@@ -9542,6 +9542,19 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     })
 }
 
+/// Waits for the answer to a save: `kept` once it is saved, or the toast that says why it is not.
+fn save_answered(
+    shell: &Entity<Shell>,
+    said: &str,
+    cx: &mut VisualTestContext,
+    kept: impl Fn(&mut VisualTestContext) -> bool,
+) {
+    match said.contains(" not ") {
+        true => toast_said(shell, said, cx),
+        false => until(shell, cx, said, |cx| kept(cx)),
+    }
+}
+
 /// Waits for a toast whose title holds `what`.
 fn toast_said(shell: &Entity<Shell>, what: &str, cx: &mut VisualTestContext) {
     until(shell, cx, &format!("a toast says {what}"), |cx| {
@@ -9624,7 +9637,6 @@ fn the_forge_is_suggested_from_a_github_remote_and_filled_by_use(cx: &mut TestAp
         json!({"kind": "github", "repository": "acme/atlas"}),
         "{after}"
     );
-    toast_said(&shell, "Forge of atlas saved", cx);
     settle(cx);
     // The forge and its program are one value; the remote already leads to acme/atlas, so the
     // value does not say it again. Whether `gh` is ready is the machine's PATH's to say.
@@ -9669,9 +9681,7 @@ fn the_use_button_of_a_forge_proposal_stays_inside_its_repository_card(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it_with_a_toast(
-    cx: &mut TestAppContext,
-) {
+fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it(cx: &mut TestAppContext) {
     let user = user().with_fake_gh();
     let (shell, cx, page) = atlas_on_github(&user, cx);
 
@@ -9691,7 +9701,6 @@ fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it_with_a_toast(
     until(&shell, cx, "the dialog closes", |cx| {
         page.read_with(cx, |page, _| page.dialog().is_none())
     });
-    toast_said(&shell, "Repository atlas saved", cx);
     assert!(
         std::fs::read_to_string(user.project_file("atlas"))
             .unwrap()
@@ -9733,8 +9742,11 @@ fn the_tracker_select_unfolds_jira_s_fields(cx: &mut TestAppContext) {
     let keys = page.read_with(cx, |p, _| p.keys_field().unwrap().clone());
     cx.update(|window, cx| keys.update(cx, |f, cx| f.set_value("ABC", window, cx)));
     cx.update(|window, cx| window.click("save-settings-modal", cx));
-    toast_said(&shell, "Tracker saved", cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tracker()), TrackerKind::Jira);
+    until(&shell, cx, "the tracker is saved", |cx| {
+        page.read_with(cx, |p, _| {
+            p.dialog().is_none() && p.tracker() == TrackerKind::Jira
+        })
+    });
     let file = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(file.contains("acme.atlassian.net"), "{file}");
 }
@@ -10185,7 +10197,7 @@ fn a_task_s_kinds_read_as_what_they_are(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_removal_goes_through_a_confirmation_and_says_it_in_a_toast(cx: &mut TestAppContext) {
+fn a_removal_goes_through_a_confirmation(cx: &mut TestAppContext) {
     let user = user_with_commands();
     user.call(
         "command.add",
@@ -10222,7 +10234,6 @@ fn a_removal_goes_through_a_confirmation_and_says_it_in_a_toast(cx: &mut TestApp
     until(&shell, cx, "the command is removed", |cx| {
         !listed(&shell, cx)
     });
-    toast_said(&shell, "Command review removed", cx);
 }
 
 #[gpui_kit::test]
@@ -10278,7 +10289,6 @@ fn a_claude_skill_and_command_are_offered_and_imported_and_a_broken_one_shown_wi
     until(&shell, cx, "the skill is imported", |cx| {
         skills_listed(&shell, cx).iter().any(|s| s.name == "react")
     });
-    toast_said(&shell, "Skill react imported", cx);
     choose_tab("commands", cx);
     cx.update(|window, _| assert!(window.find("command-import-review").visible()));
     cx.update(|window, cx| window.click("command-import-all", cx));
@@ -10287,7 +10297,6 @@ fn a_claude_skill_and_command_are_offered_and_imported_and_a_broken_one_shown_wi
             .iter()
             .any(|c| c.name == "review")
     });
-    toast_said(&shell, "Command review imported", cx);
 }
 
 #[gpui_kit::test]
@@ -11153,7 +11162,7 @@ fn the_rules_page_edits_the_rules_of_every_project_saves_them_and_resets_them_to
         assert!(window.find("rules-text-").visible());
         assert!(
             window.try_find("rules-reach-").is_none(),
-            "the toast says when the rules reach the agents, no line under the editor does"
+            "no line under the editor repeats when the rules reach the agents"
         );
         assert!(
             window.try_find("rules-save-").is_none(),
@@ -11174,17 +11183,10 @@ fn the_rules_page_edits_the_rules_of_every_project_saves_them_and_resets_them_to
         "Answer in French."
     );
     assert!(!editor.read_with(cx, |e, cx| e.is_edited(cx)));
-    let said = shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .find(|toast| toast.title() == "Rules saved")
-            .map(|toast| toast.second_line().map(str::to_owned))
-    });
     assert_eq!(
-        said,
-        Some(Some("Agents started from now on follow them.".to_owned())),
-        "Rules saved · Agents started from now on follow them"
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the page shows it"
     );
 
     // A new session gets them.
@@ -11471,13 +11473,10 @@ fn the_switch_keeps_the_rules_being_typed(cx: &mut TestAppContext) {
     );
     let file = std::fs::read_to_string(user.project_file("atlas")).unwrap_or_default();
     assert!(!file.contains("feat/"), "{file}");
-    toast_said(&shell, "Only this project's rules are used", cx);
-    assert!(
-        !toasts(&shell, cx)
-            .iter()
-            .any(|title| title.contains("Rules saved")),
-        "{:?}",
-        toasts(&shell, cx)
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the switch shows it"
     );
 }
 
@@ -13130,11 +13129,7 @@ fn a_run_row_opens_the_run_drawer_and_escape_closes_it(cx: &mut TestAppContext) 
                 .any(|row| !row.running())
         })
     });
-    assert!(
-        last_toast(cx).is_some_and(|t| t.starts_with("say started")),
-        "{:?}",
-        last_toast(cx)
-    );
+    assert_eq!(last_toast(cx), None, "Work shows its run");
     let run = tasks.read_with(cx, |t, cx| t.commands().read(cx).rows()[0].run.clone());
     settle(cx);
 
@@ -13301,14 +13296,8 @@ fn remove_opens_a_confirmation_disabled_with_its_reason_when_work_would_be_lost(
     until(&shell, cx, "the card is gone", |cx| {
         card_of(&shell, Some("clean"), cx).is_none()
     });
-    // The card leaves with the daemon's event and the toast comes with the answer to the
-    // command: two updates, in either order.
-    toast_said(&shell, "Workspace clean removed", cx);
-    assert!(
-        last_toast(cx).is_some_and(|t| t.starts_with("Workspace clean removed")),
-        "{:?}",
-        last_toast(cx)
-    );
+    settle(cx);
+    assert_eq!(last_toast(cx), None, "its card is seen to leave");
 }
 
 #[gpui_kit::test]
@@ -13863,7 +13852,6 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     });
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(text.contains("branch_prefix = \"\"\n"), "{text}");
-    toast_said(&shell, "Branch prefix saved", cx);
     assert!(!page.read_with(cx, |page, cx| page.branch_prefix_savable(cx)));
     assert!(
         !page.read_with(cx, |page, _| page.is_editing_branch_prefix()),
@@ -14058,7 +14046,6 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     until(&shell, cx, "the daemon keeps the pattern", |cx| {
         format.read_with(cx, |s, _| s.saved() == Some(pattern))
     });
-    toast_said(&shell, "Branch format saved", cx);
     let text = std::fs::read_to_string(user.project_file("atlas")).unwrap();
     assert!(text.contains("branch_format = "), "{text}");
     assert!(!format.read_with(cx, |s, cx| s.savable(cx)));
@@ -14087,7 +14074,6 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     until(&shell, cx, "the daemon keeps the template", |cx| {
         template.read_with(cx, |s, _| s.saved() == Some(written))
     });
-    toast_said(&shell, "Pull request template saved", cx);
     let shown = user
         .call("project.settings", json!({"name": "atlas"}))
         .unwrap();
@@ -14134,9 +14120,11 @@ fn a_relative_folder_is_refused_under_its_field_and_nothing_is_written(cx: &mut 
 }
 
 #[gpui_kit::test]
-fn a_saved_workspaces_folder_says_so_in_a_toast_and_the_data_line_shows_the_real_folder(
+fn a_workspaces_folder_chosen_is_saved_and_the_data_line_shows_the_real_folder(
     cx: &mut TestAppContext,
 ) {
+    use flottille_window::workspaces_folder::Place;
+
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -14157,8 +14145,18 @@ fn a_saved_workspaces_folder_says_so_in_a_toast_and_the_data_line_shows_the_real
     assert!(!said.contains(".local/share"), "{said}");
 
     cx.update(|window, cx| window.click("workspaces-choice-default-beside", cx));
-
-    toast_said(&shell, "Workspaces folder saved", cx);
+    until(&shell, cx, "the folder is kept", |cx| {
+        section.read_with(cx, |section, _| {
+            section
+                .shown()
+                .is_some_and(|shown| shown.place == Place::Beside)
+        })
+    });
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the choice shows it"
+    );
 }
 
 #[gpui_kit::test]
@@ -14776,7 +14774,9 @@ fn a_late_save_does_not_close_a_command_form_opened_since(cx: &mut TestAppContex
         });
         blank(cx);
         name.update_in(cx, |f, window, cx| f.set_value("ship", window, cx));
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            commands_listed(&shell, cx).iter().any(|c| c.name == "tidy")
+        });
         let held = section.read_with(cx, |s, cx| {
             let name = name.read(cx).value().to_string();
             (s.is_open(), name, s.form_error().map(str::to_owned))
@@ -14823,7 +14823,9 @@ fn a_late_save_does_not_close_a_skill_form_opened_since(cx: &mut TestAppContext)
         settle(cx);
         add(cx);
         name.update_in(cx, |f, window, cx| f.set_value("tests", window, cx));
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            skills_listed(&shell, cx).iter().any(|s| s.name == "style")
+        });
         let held = section.read_with(cx, |s, cx| {
             let name = name.read(cx).value().to_string();
             (s.is_open(), name, s.form_error().map(str::to_owned))
@@ -14865,7 +14867,7 @@ fn a_late_save_does_not_close_a_task_form_opened_since(cx: &mut TestAppContext) 
             s.open(None, window, cx);
         });
         name.update_in(cx, |f, window, cx| f.set_value("lint", window, cx));
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| !tasks_listed(&shell, cx).is_empty());
         let held = section.read_with(cx, |s, cx| {
             let name = name.read(cx).value().to_string();
             (s.is_open(), name, s.form_error().map(str::to_owned))
@@ -14928,7 +14930,11 @@ fn a_late_add_does_not_close_an_add_project_opened_since(cx: &mut TestAppContext
     });
     let field = form.read_with(cx, |f, _| f.folder_field().clone());
     field.update_in(cx, |f, window, cx| f.set_value("/work/gamma", window, cx));
-    toast_said(&shell, "Project beta added", cx);
+    until(&shell, cx, "the project is listed", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.snapshot().projects.iter().any(|p| p.name == "beta")
+        })
+    });
     settle(cx);
     let held = form.read_with(cx, |f, cx| {
         (f.is_open(), field.read(cx).value().to_string())
@@ -14967,7 +14973,9 @@ fn a_late_creation_does_not_close_a_new_workspace_opened_since(cx: &mut TestAppC
             f.open(window, cx);
         });
         name.update_in(cx, |f, window, cx| f.set_value("typed-since", window, cx));
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            card_of(&shell, Some("login"), cx).is_some()
+        });
         let held = form.read_with(cx, |f, cx| {
             let name = name.read(cx).value().to_string();
             (f.is_open(), name, f.error().map(str::to_owned))
@@ -15121,8 +15129,7 @@ fn a_task_opened_again_before_its_answer_shows_what_was_saved(cx: &mut TestAppCo
     settle(cx);
     cx.update(|window, cx| window.click("task-test", cx));
     until(&shell, cx, "the task is opened again", |cx| {
-        toasts(&shell, cx).contains(&"Task test saved".to_owned())
-            && section.read_with(cx, |s, _| s.is_open())
+        section.read_with(cx, |s, _| s.is_open())
     });
     let shown = line.read_with(cx, |f, _| f.value().to_string());
     assert_eq!(shown, "cargo test --all");
@@ -15156,7 +15163,9 @@ fn a_late_save_does_not_close_a_convention_opened_since(cx: &mut TestAppContext)
             s.edit(window, cx);
             s.type_text("^since$", window, cx);
         });
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            format.read_with(cx, |s, _| s.saved() == Some("^feat/.+$"))
+        });
         let held = format.read_with(cx, |s, cx| {
             (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
         });
@@ -15193,7 +15202,9 @@ fn a_late_save_does_not_close_the_message_checks_opened_since(cx: &mut TestAppCo
             s.edit(window, cx);
             type_in(s, "since {message}", window, cx);
         });
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            checks.read_with(cx, |s, _| s.saved().is_some_and(|saved| !saved.is_empty()))
+        });
         let held = checks.read_with(cx, |s, cx| {
             (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
         });
@@ -15230,7 +15241,9 @@ fn a_late_save_does_not_close_the_commit_checks_opened_since(cx: &mut TestAppCon
             s.edit(".", window, cx);
             field.update(cx, |field, cx| field.set_value("since", window, cx));
         });
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            checks.read_with(cx, |s, _| !s.repositories().unwrap()[0].saved(0).is_empty())
+        });
         let held = checks.read_with(cx, |s, cx| {
             let repository = &s.repositories().unwrap()[0];
             (
@@ -15283,7 +15296,9 @@ fn a_late_save_does_not_close_a_setup_step_opened_since(cx: &mut TestAppContext)
                 s.open(None, window, cx);
                 value.update(cx, |field, cx| field.set_value("since", window, cx));
             });
-            toast_said(&shell, said, cx);
+            if said.contains(" not ") {
+                toast_said(&shell, said, cx);
+            }
             until(&shell, cx, "the step added is listed", |cx| {
                 section.read_with(cx, |s, _| s.steps().is_some_and(|steps| steps.len() == 1))
             });
@@ -15330,7 +15345,9 @@ fn a_late_save_does_not_close_the_workspaces_folder_opened_since(cx: &mut TestAp
             s.edit(window, cx);
             field.update(cx, |field, cx| field.set_value("~/since", window, cx));
         });
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.place == Place::Own))
+        });
         let held = section.read_with(cx, |s, cx| {
             (s.is_open(), s.typed(cx), s.problem().map(str::to_owned))
         });
@@ -15405,7 +15422,11 @@ fn a_late_save_does_not_close_about_you_opened_since(cx: &mut TestAppContext) {
             s.edit(window, cx);
             notes.update(cx, |field, cx| field.set_value("since", window, cx));
         });
-        toast_said(&shell, said, cx);
+        save_answered(&shell, said, cx, |cx| {
+            about.read_with(cx, |s, _| {
+                s.shown().is_some_and(|shown| !shown.notes.is_empty())
+            })
+        });
         let held = about.read_with(cx, |s, cx| {
             (s.is_open(), s.typed(cx).map(|(_, _, notes)| notes))
         });
@@ -15444,8 +15465,7 @@ fn a_setup_step_opened_again_before_its_answer_shows_what_was_saved(cx: &mut Tes
     settle(cx);
     cx.update(|window, cx| window.click("setup-step-1", cx));
     until(&shell, cx, "the step is opened again", |cx| {
-        toasts(&shell, cx).contains(&"Step 1 saved".to_owned())
-            && section.read_with(cx, |s, _| s.is_open())
+        section.read_with(cx, |s, _| s.is_open())
     });
     assert_eq!(line(cx), "npm ci --offline");
     // One moved meanwhile is opened where it went, not the step that took its number.
@@ -15455,8 +15475,7 @@ fn a_setup_step_opened_again_before_its_answer_shows_what_was_saved(cx: &mut Tes
         s.open(Some(1), window, cx);
     });
     until(&shell, cx, "the step moved is opened", |cx| {
-        toasts(&shell, cx).contains(&"Step 1 moved to 2".to_owned())
-            && section.read_with(cx, |s, _| s.is_open())
+        section.read_with(cx, |s, _| s.is_open())
     });
     assert_eq!(line(cx), "npm ci --offline");
     settle(cx);
@@ -15581,10 +15600,7 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         })
     };
     // Left for another tab and come back, then Escape: neither opens it.
-    for (toast, line, leave) in [
-        ("toast-1", "cargo test --all", true),
-        ("toast-2", "cargo test --lib", false),
-    ] {
+    for (line, leave) in [("cargo test --all", true), ("cargo test --lib", false)] {
         held.lock().unwrap().insert("task.edit");
         open(cx);
         let field = section.read_with(cx, |s, _| s.line_field().unwrap().clone());
@@ -15628,7 +15644,7 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         });
         // The list says so by the event alone: the save is over once its answer came too, which the
         // next one would hold back again.
-        until(&shell, cx, "the save is answered", |cx| drawn(toast, cx));
+        std::thread::sleep(Duration::from_millis(100));
         settle(cx);
         assert!(!shown(cx).0, "it does not open over what is shown now");
     }

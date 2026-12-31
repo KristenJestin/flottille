@@ -256,30 +256,6 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
         paths(&section, cx).contains(&"docs".to_owned())
     });
     settle(cx);
-    // The toast says what happens in the window's words: no worktree.
-    until(&shell, cx, "a toast says it is added", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .find(|toast| toast.title().contains("added"))
-                .is_some_and(|toast| {
-                    toast.second_line().unwrap_or_default()
-                        == "Each new workspace gets its own copy of it."
-                })
-        })
-    });
-    let said = shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .find(|toast| toast.title().contains("added"))
-            .map(|toast| toast.second_line().unwrap_or_default().to_owned())
-    });
-    assert_eq!(
-        said.as_deref(),
-        Some("Each new workspace gets its own copy of it.")
-    );
     assert!(has("repository-docs", cx));
     assert!(!has("found-repository-docs", cx), "it folded away");
     let text = std::fs::read_to_string(user.project_file("trio")).unwrap();
@@ -306,28 +282,10 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
     until(&shell, cx, "lib is forgotten", |cx| {
         !paths(&section, cx).contains(&"lib".to_owned())
     });
+    until(&shell, cx, "the removal is over", |cx| {
+        section.read_with(cx, |s, _| !s.is_busy())
+    });
     settle(cx);
-    until(&shell, cx, "a toast says it is removed", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .find(|toast| toast.title().contains("removed"))
-                .is_some()
-        })
-    });
-    let said = shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .find(|toast| toast.title().contains("removed"))
-            .map(|toast| toast.second_line().unwrap_or_default().to_owned())
-    });
-    assert!(
-        said.as_deref()
-            .is_some_and(|said| !said.contains("worktree")),
-        "{said:?}"
-    );
     assert!(folder.join("lib/.git").is_dir(), "its folder is kept");
     assert!(has("found-repository-lib", cx), "found again in the folder");
     let text = std::fs::read_to_string(user.project_file("trio")).unwrap();
@@ -812,17 +770,6 @@ fn stop_depending_on(path: &str, cx: &mut VisualTestContext) {
     settle(cx);
 }
 
-fn toast_said(shell: &Entity<Shell>, what: &str, cx: &mut VisualTestContext) {
-    until(shell, cx, &format!("a toast says {what}"), |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .any(|toast| toast.title().contains(what))
-        })
-    });
-}
-
 /// `trio`'s settings open on the dialog of `path`.
 fn open_dialog<'a>(
     user: &User,
@@ -864,7 +811,6 @@ fn base_branches_changed_in_the_dialog_are_used_by_the_next_workspace(cx: &mut T
     until(&shell, cx, "the dialog closes", |cx| {
         page.read_with(cx, |page, _| page.dialog().is_none())
     });
-    toast_said(&shell, "Repository api saved", cx);
 
     let text = std::fs::read_to_string(user.project_file("trio")).unwrap();
     assert!(text.contains("base = [\"main\", \"develop\"]"), "{text}");
@@ -1261,7 +1207,6 @@ fn a_dependency_cycle_is_refused_in_the_dialog(cx: &mut TestAppContext) {
     until(&shell, cx, "the dialog closes", |cx| {
         page.read_with(cx, |page, _| page.dialog().is_none())
     });
-    toast_said(&shell, "Repository api saved", cx);
     let after = user
         .call("project.settings", json!({"name": "trio"}))
         .unwrap();
@@ -1342,7 +1287,6 @@ fn the_dependencies_chosen_in_the_dialog_are_saved_and_the_row_says_them(cx: &mu
     until(&shell, cx, "the dialog closes", |cx| {
         page.read_with(cx, |page, _| page.dialog().is_none())
     });
-    toast_said(&shell, "Repository web saved", cx);
     settle(cx);
 
     let after = user

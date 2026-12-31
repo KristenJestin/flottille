@@ -1,6 +1,6 @@
 //! The rules of the window (`docs/reference/gpui.md`, "Rules of the window") that a scan of the
 //! window's sources can hold: a confirmation is a dialog, never buttons that turn into others in
-//! place; an action's result is a toast, never a line under a form; a dialog offers no segmented
+//! place; an action's result is seen on the page or said in a toast, never a line under a form; a dialog offers no segmented
 //! control; a gap or a padding is a step of the spacing scale. Each scan is shown a sample of the
 //! wrong code first.
 
@@ -164,7 +164,7 @@ fn every_confirmation_of_the_window_is_a_dialog() {
     );
 }
 
-// ── 3. An action's result is a toast ───────────────────────────────────────────────────────────
+// ── 3. An action's result is seen on the page, or said in a toast ─────────────────────────────
 
 /// The words that say an action's result, written as a line of a page instead of a toast.
 fn results_under_a_form(source: &str) -> Vec<(usize, String)> {
@@ -186,11 +186,158 @@ fn a_result_written_under_a_form_is_found() {
 }
 
 #[test]
-fn every_result_of_an_action_is_a_toast() {
+fn no_result_of_an_action_is_a_line_under_a_form() {
     let found = offenders(results_under_a_form);
     assert!(
         found.is_empty(),
-        "an action's result is a toast (`gpui_design_system::toast`), never a line under a form:\n{}",
+        "an action's result is seen on the page, or said in a toast (`gpui_design_system::toast`), \
+         never a line under a form:\n{}",
+        found.join("\n")
+    );
+}
+
+/// What a success or a notice says that the page does not show, by file, with how many each says. A
+/// success one already sees is said by no toast: one more is a reason more here.
+const SAID: &[(&str, usize, &str)] = &[
+    ("about.rs", 1, "the other machines have it later"),
+    ("all_settings.rs", 1, "the other machines have it later"),
+    (
+        "attachments.rs",
+        2,
+        "what was pasted became a file, and how to have it as text",
+    ),
+    (
+        "bots/look.rs",
+        2,
+        "a machine of an older version left something out",
+    ),
+    ("browsers.rs", 1, "copied"),
+    ("claude.rs", 1, "what was left out, or nothing to import"),
+    ("done.rs", 1, "copied"),
+    ("drawn_blocks.rs", 2, "copied"),
+    (
+        "extensions/connection_request.rs",
+        2,
+        "written in the settings, asked from a session",
+    ),
+    (
+        "extensions/connections.rs",
+        8,
+        "given to agents, waits for a review, signed in elsewhere",
+    ),
+    (
+        "extensions/mod.rs",
+        2,
+        "given to agents by the switch of another line",
+    ),
+    (
+        "extensions/review.rs",
+        2,
+        "it goes on for minutes, and what it finds comes back",
+    ),
+    ("machines_page.rs", 1, "a device joined, from elsewhere"),
+    ("memory/tab.rs", 2, "it is now in another place"),
+    ("programs.rs", 1, "copied"),
+    (
+        "project_removal.rs",
+        1,
+        "what was stopped, and what was kept",
+    ),
+    ("run_block.rs", 1, "copied"),
+    ("runs.rs", 1, "copied"),
+    ("services.rs", 2, "nothing was started"),
+    ("session/markdown.rs", 1, "copied"),
+    (
+        "session/menu.rs",
+        3,
+        "it comes later, or at the next message",
+    ),
+    ("session/removal.rs", 1, "its files stay"),
+    ("session/row.rs", 1, "copied"),
+    ("session/row/parts.rs", 1, "copied"),
+    (
+        "session/runs.rs",
+        2,
+        "it ended out of sight, or changed hands",
+    ),
+    ("settings/developer.rs", 2, "copied, or written in a file"),
+    ("shell/answers.rs", 6, "undone, kept in the vault, or later"),
+    (
+        "shell/bell.rs",
+        2,
+        "a notification, or a machine that is off",
+    ),
+    ("shell/groups.rs", 1, "undone"),
+    (
+        "shell/snapshot.rs",
+        4,
+        "an agent of another session shares it",
+    ),
+    ("sign_in.rs", 1, "it ended in the browser"),
+    (
+        "tasks.rs",
+        3,
+        "in another project, on another page, or changed hands",
+    ),
+    ("vault.rs", 2, "on another machine, or moved by an update"),
+    ("version.rs", 1, "a new version runs"),
+];
+
+#[test]
+fn a_success_the_page_shows_is_said_by_no_toast() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let said: Vec<(String, usize)> = window()
+        .into_iter()
+        .map(|(file, text)| {
+            let file = file.strip_prefix(&root).unwrap().display().to_string();
+            let count = code(&text)
+                .map(|(_, line)| {
+                    line.matches("Toast::success(").count() + line.matches("Toast::notice(").count()
+                })
+                .sum();
+            (file.replace('\\', "/"), count)
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let mut wrong: Vec<String> = said
+        .iter()
+        .filter(|(file, count)| {
+            !SAID
+                .iter()
+                .any(|(known, kept, _)| known == file && kept == count)
+        })
+        .map(|(file, count)| format!("{file} says {count}"))
+        .collect();
+    let gone = SAID
+        .iter()
+        .filter(|(known, ..)| !said.iter().any(|(file, _)| file == known));
+    wrong.extend(gone.map(|(known, ..)| format!("{known} says none any more")));
+    assert!(
+        wrong.is_empty(),
+        "a toast says what the page does not show (`docs/reference/gpui.md`, rule 3), and `SAID` \
+         why:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The files that offer to undo what a confirmation asked about before.
+fn asked_and_undone(source: &str) -> Vec<(usize, String)> {
+    let asks = code(source).any(|(_, line)| line.contains("dialogs::confirm("));
+    code(source)
+        .filter(|(_, line)| asks && line.contains(".undo("))
+        .map(|(at, line)| (at, line.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_removal_is_asked_before_or_undone_after_never_both() {
+    let both = "crate::dialogs::confirm(\"x\", said, open, cx)\ntoast(Toast::success(said).undo(undo, run), cx)";
+    assert_eq!(asked_and_undone(both).len(), 1);
+    assert!(asked_and_undone("toast(Toast::success(said).undo(undo, run), cx)").is_empty());
+    let found = offenders(asked_and_undone);
+    assert!(
+        found.is_empty(),
+        "a confirmation before or an undo after, never both:\n{}",
         found.join("\n")
     );
 }

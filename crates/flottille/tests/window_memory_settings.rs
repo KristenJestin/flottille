@@ -583,11 +583,12 @@ fn a_late_save_does_not_close_a_dialog_of_the_memory_opened_since(cx: &mut TestA
             m.open_type(None, window, cx);
         });
         set(&shell, cx, "memory-type-name", "incident");
-        until(&shell, cx, said, |cx| {
-            shell.read_with(cx, |s, cx| {
+        until(&shell, cx, said, |cx| match said.contains(" not ") {
+            true => shell.read_with(cx, |s, cx| {
                 let mut toasts = s.toasts().read(cx).toasts();
                 toasts.any(|toast| toast.title() == said)
-            })
+            }),
+            false => present(cx, "memory-type-runbook"),
         });
         assert!(memory.read_with(cx, |m, _| m.type_is_open()), "{said}");
         assert_eq!(typed("memory-type-name", cx), "incident");

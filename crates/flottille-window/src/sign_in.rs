@@ -483,7 +483,6 @@ impl SignInSection {
     ) {
         self.pending.remove(program);
         match (what, refused) {
-            ("sign_out", None) => toast(Toast::success(format!("{program} is signed out")), cx),
             ("sign_out", Some(why)) => toast(
                 Toast::failure(format!("{program} was not signed out")).detail(why),
                 cx,

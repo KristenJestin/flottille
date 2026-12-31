@@ -704,27 +704,29 @@ impl AllSettings {
                 Toast::failure("Partly saved").detail(partly.clone().unwrap_or_default()),
                 cx,
             ),
-            (Some(true), Ok(shown)) => toast(
-                match shown.hub.as_deref() {
-                    Some("later") => Toast::success("Saved on this machine").detail(
+            // A value saved is on its row: only what is not kept everywhere is said.
+            (Some(true), Ok(shown)) => match shown.hub.as_deref() {
+                Some("later") => toast(
+                    Toast::success("Saved on this machine").detail(
                         "The hub is out of reach: the other machines get it once it answers.",
                     ),
-                    Some("old-hub") => Toast::failure("Saved on this machine only")
+                    cx,
+                ),
+                Some("old-hub") => toast(
+                    Toast::failure("Saved on this machine only")
                         .detail(hub_lacks(&shown.kept_here.join(", "))),
-                    _ => Toast::success("Saved for all machines")
-                        .detail("A machine that chose its own keeps it."),
-                },
-                cx,
-            ),
+                    cx,
+                ),
+                _ => {}
+            },
             (Some(true), Err(why)) => {
                 toast(Toast::failure("Not saved").detail(why.clone()), cx);
             }
-            (Some(false), Ok(_)) => toast(Toast::success("Using all machines' value"), cx),
             (Some(false), Err(why)) => toast(
                 Toast::failure("All machines' value is not used").detail(why.clone()),
                 cx,
             ),
-            (None, _) => {}
+            (Some(false), Ok(_)) | (None, _) => {}
         }
         // Saved in part: the values read again, what was typed and not saved kept, as a read.
         let written = if partly.is_some() { None } else { written };

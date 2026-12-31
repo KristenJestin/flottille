@@ -20,6 +20,7 @@ use std::time::Instant;
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::project::{branch_matches, cycle_sentence};
 use gpui_design_system::motion::{ENTER, MAX_STAGGER, STAGGER};
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
     Button, ChipOption, ChipPicker, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu,
     Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
@@ -139,6 +140,7 @@ pub fn field_frame(
         .items_center()
         .mono_code()
         .child(Input::new(field))
+        .child(uncovered("uncovered"))
         .test_support()
 }
 
@@ -419,7 +421,7 @@ fn repository_saved(path: &str) -> String {
 /// What a save of `project.set_settings` is for, said in its toast.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Saving {
-    Forge { path: String, used: bool },
+    Forge { path: String },
     Tracker,
     BranchPrefix,
     Windows,
@@ -429,7 +431,7 @@ impl Saving {
     /// What it is of, for the page's [`Unread`].
     fn on(&self) -> String {
         match self {
-            Saving::Forge { path, .. } => repository_saved(path),
+            Saving::Forge { path } => repository_saved(path),
             Saving::Tracker => TRACKER_SAVED.to_owned(),
             Saving::BranchPrefix => PREFIX_SAVED.to_owned(),
             Saving::Windows => "windows".to_owned(),
@@ -439,7 +441,7 @@ impl Saving {
     /// What says it was refused, in a toast: no form of the project `name` is there to say it.
     pub fn refused(&self, name: &str) -> String {
         match self {
-            Saving::Forge { path, .. } => {
+            Saving::Forge { path } => {
                 format!("Repository {} was not saved", repository_label(name, path))
             }
             Saving::Tracker => "The tracker was not saved".to_owned(),
@@ -1059,8 +1061,8 @@ impl ProjectSettingsPage {
     }
 
     /// The daemon's answer to the read `asked_at` or to a save: the repositories' forges and the
-    /// tracker as the file declares them now. What a save did (`saved`, what it was for) is a
-    /// toast; its refusal stays in the dialog it was asked from, and another opened since is left
+    /// tracker as the file declares them now. What a save did (`saved`, what it was for) is in
+    /// the page; its refusal stays in the dialog it was asked from, and another opened since is left
     /// as it is.
     pub fn answered(
         &mut self,
@@ -1088,10 +1090,7 @@ impl ProjectSettingsPage {
             let dialog = self.dialog.answered(&asked, read.is_ok());
             let prefix = self.prefix_form.answered(&asked, read.is_ok());
             match &read {
-                Ok(settings) => {
-                    wrote_prefix = prefix;
-                    self.toast_saved(asked.what, settings, cx);
-                }
+                Ok(_) => wrote_prefix = prefix,
                 Err(why) if dialog => self.dialog_error = Some(why.clone().into()),
                 // A prefix refused is said under its field, and its dialog stays (rule 3).
                 Err(why) if prefix => self.prefix_error = Some(why.clone().into()),
@@ -1225,85 +1224,6 @@ impl ProjectSettingsPage {
         }
     }
 
-    fn toast_saved(&self, saving: Saving, settings: &Value, cx: &mut App) {
-        let said = match saving {
-            Saving::Forge { path, used } => {
-                let label = repository_label(&self.name, &path);
-                let declared = settings["repositories"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r["path"] == path.as_str())
-                    .and_then(|r| {
-                        serde_json::from_value::<RepositoryForge>(r["forge"].clone()).ok()
-                    });
-                let bases = settings["repositories"]
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .find(|r| r["path"] == path.as_str())
-                    .map(|r| strings(&r["base"]))
-                    .filter(|bases| !bases.is_empty() && !used)
-                    .map(|bases| format!(" New workspaces start from {}.", base_rule(&bases)))
-                    .unwrap_or_default();
-                match declared {
-                    Some(forge) if used => {
-                        let remote = self
-                            .forms
-                            .iter()
-                            .find(|f| f.path == path)
-                            .map_or("origin", |f| f.remote.as_str());
-                        Toast::success(format!("Forge of {label} saved")).detail(format!(
-                            "{} {}, read from the remote {remote}.",
-                            ForgeKind::of(&forge).label(),
-                            forge.repository()
-                        ))
-                    }
-                    Some(forge) => {
-                        Toast::success(format!("Repository {label} saved")).detail(format!(
-                            "Flottille reads its pull requests on {} from now on.{bases}",
-                            ForgeKind::of(&forge).label()
-                        ))
-                    }
-                    None => Toast::success(format!("Repository {label} saved")).detail(format!(
-                        "No forge: Flottille reads and writes nothing for it.{bases}"
-                    )),
-                }
-            }
-            Saving::Tracker => {
-                let tracker =
-                    serde_json::from_value::<ProjectTracker>(settings["tracker"].clone()).ok();
-                Toast::success("Tracker saved").detail(match tracker {
-                    None => "Workspaces are not linked to a ticket.".to_owned(),
-                    Some(ProjectTracker::Github { repository }) => format!(
-                        "Tickets are the GitHub issues of {}.",
-                        repository_label(&self.name, &repository)
-                    ),
-                    Some(ProjectTracker::Jira { site, .. }) => {
-                        format!("Tickets are the Jira issues of {site}.")
-                    }
-                })
-            }
-            Saving::BranchPrefix => Toast::success("Branch prefix saved").detail(
-                match settings["branch_prefix"].as_str() {
-                    Some("") | None => "New workspaces have their name as branch.".to_owned(),
-                    Some(prefix) => {
-                        format!("New workspaces have branches starting with {prefix}/.")
-                    }
-                },
-            ),
-            Saving::Windows => match settings["windows"] == true {
-                true => Toast::success("Windows allowed").detail(
-                    "Each run of its agents may open windows on your screen, from its next \
-                     run.",
-                ),
-                false => Toast::success("Windows turned off")
-                    .detail("Its agents' runs open no window on your screen."),
-            },
-        };
-        toast(said, cx);
-    }
-
     /// What a save sends: `project.set_settings`'s parameters, every forge and the tracker as
     /// the file declares them, but for `forge` (a repository's) or `tracker` given.
     fn params(
@@ -1365,7 +1285,6 @@ impl ProjectSettingsPage {
         let settings = self.params(Some((path, Some(proposal))), None, None);
         let saving = Saving::Forge {
             path: path.to_owned(),
-            used: true,
         };
         self.send(settings, For::no_form(saving), cx);
     }
@@ -1788,7 +1707,7 @@ impl ProjectSettingsPage {
                     self.delete_branch,
                 );
                 let settings = self.params(Some((&path, forge)), Some(lists), None);
-                let asked = self.dialog.ask(Saving::Forge { path, used: false });
+                let asked = self.dialog.ask(Saving::Forge { path });
                 self.send(settings, asked, cx);
             }
             Some(Dialog::Tracker) => {

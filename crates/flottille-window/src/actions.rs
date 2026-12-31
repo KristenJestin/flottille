@@ -146,12 +146,12 @@ impl ListenAct {
         }
     }
 
-    /// What its toast says: done, and refused.
-    pub fn said(self) -> (&'static str, &'static str) {
+    /// What its toast says when it is refused: done, the row shows it.
+    pub fn refused(self) -> &'static str {
         match self {
-            ListenAct::Pause => ("Paused", "Not paused"),
-            ListenAct::Resume => ("Listening again", "Not resumed"),
-            ListenAct::Remove => ("Removed", "Not removed"),
+            ListenAct::Pause => "Not paused",
+            ListenAct::Resume => "Not resumed",
+            ListenAct::Remove => "Not removed",
         }
     }
 }
@@ -1551,11 +1551,10 @@ pub enum Outcome {
     NewSessionModeSet {
         refused: Option<String>,
     },
-    /// An account was added, removed or chosen, and how many bots follow the active one to
-    /// another, or the daemon refused with why.
+    /// An account was added, removed or chosen, or the daemon refused with why.
     AccountWritten {
         asked: For<crate::accounts::Writing>,
-        written: Result<u64, String>,
+        written: Result<(), String>,
     },
     /// The daemon's answer to a start check asked again.
     ProviderChecked {
@@ -3663,7 +3662,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 ),
             };
             let written = match ask_alone(connect, method, params, bounds.quick) {
-                Ok(Ok(answer)) => Ok(answer["bots"].as_u64().unwrap_or(0)),
+                Ok(Ok(_)) => Ok(()),
                 Ok(Err(why)) | Err(why) => Err(why),
             };
             Outcome::AccountWritten { asked, written }

@@ -236,15 +236,6 @@ fn sign_is(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: u64, said: &st
     });
 }
 
-pub(crate) fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
-    until(shell, cx, said, |cx| {
-        shell.read_with(cx, |s, cx| {
-            let toasts = s.toasts().read(cx).toasts();
-            toasts.map(|toast| toast.title()).any(|title| title == said)
-        })
-    });
-}
-
 fn announce(bus: &Bus, name: &str, data: Value) {
     let connection = zbus::blocking::connection::Builder::address(bus.address())
         .unwrap()
@@ -341,13 +332,11 @@ fn the_bot_s_page_pauses_and_removes_a_subscription(cx: &mut TestAppContext) {
     assert_eq!(label(cx, part_id(id, "pause")).as_deref(), Some("Pause"));
     click(&shell, cx, part_id(id, "pause"));
     sign_is(&shell, cx, id, "Paused");
-    toasted(&shell, cx, "Paused");
     assert_eq!(titled(&user, "Practice under 60").unwrap()["paused"], true);
     settle(&shell, cx);
     assert_eq!(label(cx, part_id(id, "pause")).as_deref(), Some("Resume"));
     click(&shell, cx, part_id(id, "pause"));
     sign_is(&shell, cx, id, "Nothing heard yet");
-    toasted(&shell, cx, "Listening again");
     assert_eq!(titled(&user, "Practice under 60").unwrap()["paused"], false);
     settle(&shell, cx);
 
@@ -364,7 +353,6 @@ fn the_bot_s_page_pauses_and_removes_a_subscription(cx: &mut TestAppContext) {
     click(&shell, cx, part_id(id, "remove"));
     cx.update(|window, cx| window.click(format!("{REMOVAL}-action"), cx));
     until(&shell, cx, "the section gone", |cx| !present(cx, HEADING));
-    toasted(&shell, cx, "Removed");
     assert!(listens(&user).is_empty());
     assert!(present(cx, AGENTS_HEADING), "the others stay");
 }
@@ -485,6 +473,5 @@ fn what_a_bot_of_another_machine_listens_to_is_held_from_here(cx: &mut TestAppCo
     click(&shell, cx, part_id(id, "remove"));
     cx.update(|window, cx| window.click(format!("{REMOVAL}-action"), cx));
     until(&shell, cx, "the section gone", |cx| !present(cx, HEADING));
-    toasted(&shell, cx, "Removed");
     assert!(listens(&server.user).is_empty());
 }

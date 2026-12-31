@@ -584,7 +584,7 @@ fn removing_from_the_rail_once_its_sessions_ended(cx: &mut TestAppContext) {
     assert_eq!(workspaces_of_app(&user), 1);
 
     // Confirming runs `workspace.remove`: the section says so while it runs, then folds away,
-    // a toast says it, and the session's page stays open.
+    // and the session's page stays open.
     cx.update(|window, cx| window.click("workspace-menu", cx));
     settle(cx);
     cx.update(|window, cx| window.click("remove-workspace", cx));
@@ -595,28 +595,25 @@ fn removing_from_the_rail_once_its_sessions_ended(cx: &mut TestAppContext) {
         present(cx, "rail-removing"),
         "the section shows it is being removed"
     );
+    let whole = rect(cx, "rail-workspace").size.height;
     until(&shell, cx, "the daemon removed it", |_| {
         workspaces_of_app(&user) == 0
     });
-    until(&shell, cx, "a toast says it", |cx| {
-        toast_lines(cx)
-            .iter()
-            .any(|line| line.starts_with("Workspace login removed"))
-    });
-    let before = rect(cx, "rail-workspace").size.height;
-    for _ in 0..4 {
+    let seen = std::cell::RefCell::new(Vec::new());
+    until(&shell, cx, "the section folds away", |cx| {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-    }
-    let folding = if present(cx, "rail-workspace") {
-        rect(cx, "rail-workspace").size.height
-    } else {
-        px(0.)
-    };
+        let there = present(cx, "rail-workspace");
+        if there {
+            seen.borrow_mut()
+                .push(rect(cx, "rail-workspace").size.height);
+        }
+        !there
+    });
     assert!(
-        folding < before,
-        "it folds away: {before:?} then {folding:?}"
+        seen.borrow().iter().any(|height| *height < whole * 0.9),
+        "it folds away: {whole:?}, then {seen:?}"
     );
     settle(cx);
     assert!(
