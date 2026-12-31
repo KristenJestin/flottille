@@ -1424,13 +1424,14 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own ta
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind: session, your child, which wakes you when it reports, asks, ends, fails \
-        or idles, never at each end of its turns; helper, your agent for a short read. task \
-        (required for session): its id. title: its short name, one line. Never poll. brief: all \
-        it knows. {\"kind\": \"session\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \
-        \"...\", \"workspace\": \"login\"} machine: of project machines; project brought there. \
-        account, provider, model, effort: left out, the user's choice; only if they ask, model \
-        with provider. base, required with new_workspace or machine: \"base branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
+    description: "kind: session, your child: wakes you when it reports, asks, ends, fails \
+        or idles, never at each end of its turns; helper, for a short read. task (required for \
+        session): its id. title: its short name, one line. Never poll. brief: all it knows. {\"kind\": \
+        \"session\", \"task\": 3, \"title\": \"Login\", \"brief\": \"...\", \"workspace\": \
+        \"login\"} machine: of project machines. account, provider, model, effort: left out, \
+        the user's choice; only if they ask, model with provider. base, required with \
+        new_workspace or machine: \"base branch\", \"as it is\" (main) or a branch. \
+        project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
