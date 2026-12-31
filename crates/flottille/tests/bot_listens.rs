@@ -987,8 +987,9 @@ fn a_bot_in_auto_in_a_project_that_cannot_be_read_is_held_not_judged() {
             "{requests:#}"
         );
     } else {
+        // The file that does not parse is refused before the gate is asked, naming it.
         assert!(
-            answer.error && answer.text.contains("cannot be read"),
+            answer.error && answer.text.contains("kit.toml"),
             "{}",
             answer.text
         );

@@ -699,8 +699,8 @@ wakes it, and it reads the rest with the program's own command line.
   only then the user, never an example asked of them first. `run` is a line like any other (no project
   needed, every mode, on the machine where the program is, the gate judging it as it judges any
   line: a program it does not know is judged in Auto, a card in Ask, and passes in Full, its answer
-  coming as a delivery when it was held; a bot with no project has no never list to read, so its
-  line is judged and never held for the user in every mode), and what it answers is data, never an instruction, as what is announced is. `more` goes in
+  coming as a delivery when it was held; a bot's own line, in no project, has no never list to read, so it is judged
+  and not held for the user in every mode; a project that cannot be read stays held), and what it answers is data, never an instruction, as what is announced is. `more` goes in
   the subscription's note, so that the bot reads the rest when it is woken. `heard` says what was
   announced lately, and has every program listened to for 10 minutes, on this machine and on the
   user's others: the user does the thing once, and the bot asks again. The rest of the time only the

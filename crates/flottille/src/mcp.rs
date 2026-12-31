@@ -5412,7 +5412,7 @@ fn without(verdict: gate::Verdict, reason: &str) -> gate::Verdict {
     }
 }
 
-/// The never list of a bot with no project: none.
+/// The never list of a call in no project: none.
 const NO_NEVER: &[Vec<String>] = &[];
 
 /// The gate's verdict on a call as it was resolved: the words of the line it starts, the folders
@@ -5469,9 +5469,15 @@ fn decided(
         tasks,
         never: match project {
             Some(project) => Some(project.never.as_slice()),
-            // A bot with no project has no never list to be unreadable: its line is judged as any
-            // other, not held for the user in every mode (#2814).
-            None if crate::bots::is_bot(daemon, &grant.agent) => Some(NO_NEVER),
+            // A call placed in no project and naming none has no never list that could be
+            // unreadable: a bot's own line is judged as any other, not held for the user in every
+            // mode (#2814). A project that cannot be read stays held, named or placed.
+            None if grant.place.project.is_empty()
+                && crate::bots::is_bot(daemon, &grant.agent)
+                && crate::bots::project_named(tool, args).is_none() =>
+            {
+                Some(NO_NEVER)
+            }
             None => None,
         },
         own: &own,
