@@ -20,6 +20,12 @@ pub fn provider_title(provider: &str) -> &str {
     }
 }
 
+/// What each model proposed for a bot's list is for (`docs/bots.md`, "The models proposed for it"): the
+/// main program's recommended one, its small one, and the recommended one of a second program.
+pub const FOR_MOST: &str = "Most of the work";
+pub const FOR_SMALL: &str = "Small, clear tasks";
+pub const FOR_SECOND_LOOK: &str = "A second look at hard work";
+
 /// Why a base card comes back whatever the mode, said on it.
 pub const BASE_SAYS: &str = "Flottille always asks you for this, in Ask and in Auto: it may lose \
                              work or reach what must stay private, so no judge decides it.";

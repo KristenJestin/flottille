@@ -166,6 +166,14 @@ pub enum BotAction {
         #[arg(long)]
         json: bool,
     },
+    /// The models a bot could be given, from what the programs of its machine offer: a line each, as
+    /// `bot set --sessions-model` takes it. Nothing is changed
+    SuggestModels {
+        /// Its name or its id; left out, for a bot that is not made yet
+        bot: Option<String>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Write a bot's face, drawn as the window draws it: at rest, as an SVG or a PNG, or alive, as
     /// a sheet of pictures to play
     Face {
@@ -602,6 +610,10 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             let set = client()?.request("bot.set", Value::Object(params))?;
             say(json, &set, || format!("Set.\n{}", line(&set["bot"])));
+        }
+        BotAction::SuggestModels { bot, json } => {
+            let given = client()?.request("bot.suggest_models", json!({"bot": bot}))?;
+            say(json, &given, || suggested_text(&given));
         }
         BotAction::Face {
             bot,
@@ -1193,6 +1205,29 @@ fn line(bot: &Value) -> String {
     line
 }
 
+/// What `bot.suggest_models` answered: the models, then the programs that give none.
+fn suggested_text(given: &Value) -> String {
+    let text = |row: &Value, key: &str| row[key].as_str().unwrap_or_default().to_owned();
+    let models = rows(given, "models").iter().map(|line| {
+        let [provider, model, what_for] = ["provider", "model", "for"].map(|key| text(line, key));
+        format!("{provider}/{model}={what_for}")
+    });
+    let without = rows(given, "without").iter().map(|row| {
+        let provider = text(row, "provider");
+        let why = match text(row, "why").as_str() {
+            "signed_out" => "is not signed in",
+            "not_said" => "has not said yet which models it offers",
+            _ => "cannot run now: see `flottille doctor`",
+        };
+        format!("{} gives none: it {why}.", provider_title(&provider))
+    });
+    let lines: Vec<String> = models.chain(without).collect();
+    match lines.is_empty() {
+        true => "No program is enabled: see `flottille doctor`.".to_owned(),
+        false => lines.join("\n"),
+    }
+}
+
 fn shown_text(bot: &Value) -> String {
     let role = bot["role"].as_str().unwrap_or_default().trim();
     // What it launches runs on the bot's own provider when none is named; a machine of before names
@@ -1228,6 +1263,9 @@ fn shown_text(bot: &Value) -> String {
             }
             if let Some(words) = line["for"].as_str().filter(|words| !words.is_empty()) {
                 said.push_str(&format!(": {words}"));
+            }
+            if let Some(why) = line["cannot_run"].as_str() {
+                said.push_str(&format!(" (cannot run: {why})"));
             }
             said
         };

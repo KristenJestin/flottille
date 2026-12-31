@@ -323,15 +323,19 @@ pub fn usable(paths: &Paths, provider: &Provider, settings: &Settings) -> Vec<St
     let mut usable: Vec<String> = all(provider.name, &provider.accounts, settings)
         .into_iter()
         .map(|account| account.name)
-        .filter(|name| cannot_run(paths, provider.name, name).is_none())
-        // Offered to move an agent to by itself: only what shows a sign-in. A person who chose it
-        // is not refused (`cannot_run`).
-        .filter(|name| name != DEFAULT_ACCOUNT || first_shows_sign_in(provider))
+        .filter(|name| shows_sign_in(paths, provider, name))
         .collect();
     if provider.accounts.key_overrides && has_key(provider) {
         usable.truncate(1);
     }
     usable
+}
+
+/// Whether an agent of `provider` can run on `account` now and it shows a sign-in: what is offered
+/// with nobody naming it. A person who chose the account is not refused (`cannot_run`).
+pub fn shows_sign_in(paths: &Paths, provider: &Provider, account: &str) -> bool {
+    cannot_run(paths, provider.name, account).is_none()
+        && (account != DEFAULT_ACCOUNT || first_shows_sign_in(provider))
 }
 
 /// Whether a variable of the daemon's environment signs `provider` in.

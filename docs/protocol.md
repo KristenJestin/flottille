@@ -430,6 +430,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.listen_resume` | drive |
 | `bot.listen_remove` | drive |
 | `bot.set` | drive |
+| `bot.suggest_models` | read |
 | `bot.send` | drive |
 | `bot.remove` | drive |
 | `bot.hide` | local |
@@ -4342,7 +4343,9 @@ result:
   `sessions_models` and `helpers_models` are the models it may use for each (`docs/bots.md`, "The models
   it may use"), the usual one first, empty for any: `[{"provider", "model", "effort", "for"}]`, `provider`
   `null` for the bot's own, `for` what the model is for (`null` while the user wrote nothing, but in
-  `bot.show`, which gives what its provider says of it when it says something). `helpers_as_sessions`: its helpers follow the list of its
+  `bot.show`, which gives what its provider says of it when it says something). `bot.show` alone adds
+  `cannot_run` to a line whose provider cannot run on its machine any more, why, as a clause: `bot.set` refuses to
+  make it the usual one, and leaves it where it is. `helpers_as_sessions`: its helpers follow the list of its
   sessions, theirs being empty. `sessions`, `sessions_provider` and `sessions_effort` are the first
   line's, and so are the helpers', their sessions' while they follow them: all an older client knows. That `sessions_models` is there tells that a list
   can be given here.
@@ -4611,6 +4614,24 @@ covers) are given to its live process at once. `account` is the name of an accou
 provider, or `null` for the active one: its agent goes on there in a new session, with its next turn,
 at once when something waits (`docs/agents.md`, "A change of account"); `refused` for one its machine has not or
 that is not signed in, and for a provider without accounts.
+
+#### `bot.suggest_models`
+
+`{"bot"?}` → `{"models": […], "without": […]}`: the models proposed for a list of the bot, or of one that is
+not made yet when none is named (`docs/bots.md`, "The models proposed for it"). It changes nothing: `bot.set`
+takes what the user keeps.
+
+```json
+{"models": [
+   {"provider": "claude", "model": "opus", "effort": null, "for": "Most of the work"},
+   {"provider": "claude", "model": "haiku", "effort": null, "for": "Small, clear tasks"}],
+ "without": [{"provider": "codex", "why": "signed_out"}]}
+```
+
+- `models`: three at most, the usual one first, each as a line of `sessions_models`. Empty when the main
+  program gives none.
+- `without`: the programs turned on, and the bot's own, that give none, with `why`: `not_ready` (`why` of `provider.list`
+  says more), `signed_out`, or `not_said`, one that never said what it offers on that account.
 
 #### `bot.remove`
 
