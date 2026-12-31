@@ -357,7 +357,7 @@ fn on_another_machine_it_is_asked_before_it_leaves_and_once() {
         assert!(pc.requests().is_empty());
     }
     let models = server.agents();
-    let sonnets = models.iter().filter(|of| of["chosen"]["model"] == "sonnet");
+    let sonnets = models.iter().filter(|of| of["model"] == "sonnet");
     assert_eq!(sonnets.count(), 2, "{models:#?}");
 }
 
