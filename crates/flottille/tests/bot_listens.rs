@@ -820,45 +820,23 @@ fn auto_user(says: Option<&str>) -> User {
     user.with_env("PATH", &path)
 }
 
-/// What the bots were told of the calls the gate held, once performed, oldest first.
-fn answers(user: &User) -> Vec<String> {
-    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    let mut statement = store
-        .prepare("SELECT body FROM deliveries WHERE kind = 'approval' ORDER BY rowid")
-        .unwrap();
-    statement
-        .query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<rusqlite::Result<_>>()
-        .unwrap()
-}
-
-/// The line `line` run by the bot: held at once, as every line of a program the gate does not know
-/// is, then judged and performed, its output the delivery that comes: that delivery.
+/// The line `line` run by the bot in Auto, with no project: the judge allows it, and the program's
+/// own output is the answer, at once, with nothing held for the user.
 fn ran(user: &User, mcp: &Mcp, line: &str) -> String {
-    let before = answers(user).len();
-    let held = mcp.call("run", json!({"line": line}));
-    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while answers(user).len() <= before {
-        assert!(
-            Instant::now() < deadline,
-            "the answer of the line never came: {} | {:#?} | judge asked {} times",
-            held.text,
-            user.call("approval.list", json!({})).unwrap(),
-            user.judge_received().len()
-        );
-        std::thread::sleep(Duration::from_millis(50));
-    }
-    answers(user).pop().unwrap()
+    let answer = mcp.call("run", json!({"line": line}));
+    assert!(!answer.text.starts_with("Waiting for"), "{}", answer.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests, json!([]), "nothing waits for the user");
+    assert!(!user.judge_received().is_empty(), "the judge was asked");
+    answer.text
 }
 
-/// The bot `name` in Auto, with no project: its MCP session.
-fn auto_bot(user: &User, name: &str) -> Mcp {
+/// The bot `name` in `mode`, with no project: its MCP session.
+fn auto_bot(user: &User, name: &str, mode: &str) -> Mcp {
     let made = user
         .call(
             "bot.create",
-            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "auto"}),
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": mode}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
@@ -898,7 +876,7 @@ fn the_guide_of_listen_says_to_ask_the_program_first() {
 #[test]
 fn a_bot_in_auto_with_no_project_asks_the_program_and_subscribes_to_what_it_read() {
     let user = auto_user(Some(TIMER_EVENTS));
-    let mcp = auto_bot(&user, "Ada");
+    let mcp = auto_bot(&user, "Ada", "auto");
 
     let said = ran(&user, &mcp, "timer events --json");
     assert!(
@@ -915,22 +893,12 @@ fn a_bot_in_auto_with_no_project_asks_the_program_and_subscribes_to_what_it_read
     let listen = titled(&user, "Practice");
     assert_eq!(listen["events"], json!(["Finished"]));
     assert_eq!(listen["note"], "More: timer session show");
-    // Nothing was asked of the user: the judge let the line through.
-    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
-    assert!(
-        requests
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|request| request["held_by"] != "user"),
-        "{requests:#}"
-    );
 }
 
 #[test]
 fn a_program_that_does_not_know_the_command_ends_with_heard_and_then_the_user() {
     let user = auto_user(None);
-    let mcp = auto_bot(&user, "Ada");
+    let mcp = auto_bot(&user, "Ada", "auto");
 
     let asked = ran(&user, &mcp, "timer events --json");
     assert!(
@@ -962,4 +930,16 @@ fn a_program_that_does_not_know_the_command_ends_with_heard_and_then_the_user() 
     let heard = done(mcp.call("listen", json!({"action": "heard"})));
     assert!(heard.contains("Nothing was heard lately"), "{heard}");
     assert!(heard.contains(way), "{heard}");
+}
+
+#[test]
+fn in_ask_the_line_of_a_bot_with_no_project_is_a_card_to_judge_not_a_base_one() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let mcp = auto_bot(&user, "Ada", "ask");
+
+    let held = mcp.call("run", json!({"line": "timer events --json"}));
+
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert_eq!(requests[0]["class"], "judge", "{requests:#}");
 }

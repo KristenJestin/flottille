@@ -3694,7 +3694,8 @@ says who answers a call to judge (`docs/design.md` §7.1).
    - the project's `never` list: an entry matches a line's words from any position (its first
      word is a program, in any folder), or a task by its name, and then every task and line of
      the same words as that task's; and a run when the
-     project's configuration cannot be read, since what it never allows is not known;
+     project's configuration cannot be read, since what it never allows is not known (a bot with no
+     project has no list to read: its line is judged as any other, #2814);
    - a write under a `.git` folder or file (`fs_write`, `fs_edit`, a link that leads there), and a
      command any of whose words (or an option's value after `=`, or a `NAME=value`'s value) names
      a path in one;

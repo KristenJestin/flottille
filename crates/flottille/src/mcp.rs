@@ -5412,6 +5412,9 @@ fn without(verdict: gate::Verdict, reason: &str) -> gate::Verdict {
     }
 }
 
+/// The never list of a bot with no project: none.
+const NO_NEVER: &[Vec<String>] = &[];
+
 /// The gate's verdict on a call as it was resolved: the words of the line it starts, the folders
 /// it reaches and the task it runs; `sets` when it writes a task or a setup step.
 fn decided(
@@ -5464,7 +5467,13 @@ fn decided(
         paths,
         command,
         tasks,
-        never: project.map(|project| project.never.as_slice()),
+        never: match project {
+            Some(project) => Some(project.never.as_slice()),
+            // A bot with no project has no never list to be unreadable: its line is judged as any
+            // other, not held for the user in every mode (#2814).
+            None if crate::bots::is_bot(daemon, &grant.agent) => Some(NO_NEVER),
+            None => None,
+        },
         own: &own,
         pushed,
         search: search.as_deref(),
