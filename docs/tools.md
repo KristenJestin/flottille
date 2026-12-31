@@ -4000,6 +4000,9 @@ A deletion says how many files it takes when they can be counted: those `rm` nam
 
 **The card is true when it is answered.** What it states is read again once the user allowed it; when it
 differs (a file changed, another came), nothing is done and the request waits for them again, as below.
+One difference alone is less of the same, and goes on: a service that it no longer has to start first,
+as it came up meanwhile. A service more, or another, is asked again; so is a deletion that takes fewer
+files, as nothing says that they are some of those the card counted.
 A model asked for a bot's launch is held to by its provider and its id: the list may change meanwhile, and
 the Allow holds.
 
@@ -4015,8 +4018,8 @@ say it: a second `approval.requested`, a new notification, and nothing to the ag
 still. The answer is then to the new words: an Allow that names none is refused (a client's of
 before, which may show the old card), a denial is not. It holds for every tool, all that a card
 says being held to, but for About you of all machines, whose device's signature is what is checked,
-and for the services a call or a step of a setup starts first, which any session starts meanwhile
-and the gate judges. A workspace's removal
+and for the services a step of a setup starts first, which any session starts meanwhile and the
+gate judges (those a call starts first are in its deed, above). A workspace's removal
 refused once its teardown had begun is answered instead, with what stopped it: asked again, its
 steps would run twice.
 

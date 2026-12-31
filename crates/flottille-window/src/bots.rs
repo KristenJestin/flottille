@@ -80,6 +80,11 @@ pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
     ("clock", "Clock", Icon::Clock),
 ];
 
+/// The element id of what holds a bot's row, whose tooltip says its name once the list is closed.
+pub fn bot_row_tip_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-row-tip-{id}").into())
+}
+
 pub fn section_id() -> ElementId {
     "bots-section".into()
 }

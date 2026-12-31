@@ -2122,6 +2122,61 @@ fn a_service_already_up_edited_after_the_request_voids_no_allow_of_what_needs_it
     assert_eq!(service_runs(&user, "db"), 1);
 }
 
+/// An agent whose task needs the services `db` and `cache`, `up` running if it names one.
+fn needs_two(user: &User, up: &str) -> Mcp {
+    let both = ["db", "cache"].map(|name| listening(user, name, 0, &[]));
+    services_file(user, &both.concat());
+    project(user, &["db", "cache"]);
+    if !up.is_empty() {
+        user.call("service.start", json!({"name": up})).unwrap();
+        eventually(up, || show(user, up)["state"] == "ready");
+    }
+    let (agent, mcp) = root(user, None);
+    set_mode(user, &agent, "ask");
+    mcp
+}
+
+#[test]
+fn one_of_two_services_come_up_meanwhile_voids_no_allow_of_what_needs_both() {
+    let user = User::with_fake_agent();
+    let mcp = needs_two(&user, "");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+    assert_eq!(
+        request(&user, number)["deed"]["starts"],
+        json!(["db", "cache"])
+    );
+
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    eventually("db", || show(&user, "db")["state"] == "ready");
+    approve(&user, number);
+
+    let body = answered(&user, number);
+    assert!(body.contains("and Flottille has now done it"), "{body}");
+    assert_eq!(service_runs(&user, "db"), 1);
+    assert_eq!(service_runs(&user, "cache"), 1);
+}
+
+#[test]
+fn another_service_now_started_first_is_asked_again() {
+    let user = User::with_fake_agent();
+    let mcp = needs_two(&user, "cache");
+    let number = held(&mcp.call("run", json!({"task": "api"})));
+    assert_eq!(request(&user, number)["deed"]["starts"], json!(["db"]));
+
+    // As many as before, and not the same.
+    user.call("service.start", json!({"name": "db"})).unwrap();
+    eventually("db", || show(&user, "db")["state"] == "ready");
+    user.call("service.stop", json!({"name": "cache"})).unwrap();
+    eventually("cache stopped", || {
+        show(&user, "cache")["state"] == "stopped"
+    });
+    approve(&user, number);
+
+    let again = user.asked_again(number);
+    assert_eq!(again["deed"]["starts"], json!(["cache"]), "{again}");
+    assert_eq!(service_runs(&user, "cache"), 0);
+}
+
 #[test]
 fn a_service_edited_after_the_request_is_not_started_by_its_allow() {
     let user = User::with_fake_agent();

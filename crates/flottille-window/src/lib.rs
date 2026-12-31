@@ -110,6 +110,7 @@ pub mod shown_files;
 mod sight;
 pub mod sign_in;
 pub mod skills;
+pub mod slide;
 pub mod state;
 pub mod steps;
 mod stream_markdown;

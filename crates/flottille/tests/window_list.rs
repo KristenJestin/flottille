@@ -30,7 +30,7 @@ use gpui_kit::{
 use serde_json::json;
 
 /// A user with the project `app` over a throwaway repository, whose fake agent asks when told to.
-fn user() -> User {
+pub(crate) fn user() -> User {
     let user = User::with_fake_agent();
     user.fake_script(json!({"turns": [
         {"when": "ask me", "do": [
@@ -43,7 +43,7 @@ fn user() -> User {
     user
 }
 
-fn project(user: &User, name: &str) {
+pub(crate) fn project(user: &User, name: &str) {
     let folder = user.path(&format!("work/{name}"));
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
@@ -53,7 +53,7 @@ fn project(user: &User, name: &str) {
         .unwrap();
 }
 
-fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -69,7 +69,7 @@ fn state(user: &User, agent: &str) -> String {
 }
 
 /// A session the user starts in `project`, its first turn over: its id.
-fn started(user: &User, project: &str, message: &str) -> String {
+pub(crate) fn started(user: &User, project: &str, message: &str) -> String {
     let answer = user
         .call(
             "agent.start",
@@ -81,7 +81,7 @@ fn started(user: &User, project: &str, message: &str) -> String {
     id
 }
 
-fn bot(user: &User, name: &str) -> String {
+pub(crate) fn bot(user: &User, name: &str) -> String {
     let made = user
         .call(
             "bot.create",
@@ -93,7 +93,7 @@ fn bot(user: &User, name: &str) -> String {
 }
 
 /// What the bot `id` calls its tools with, its first turn over.
-fn tools_of(user: &User, id: &str) -> Mcp {
+pub(crate) fn tools_of(user: &User, id: &str) -> Mcp {
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
         .unwrap();
@@ -134,7 +134,7 @@ fn no_task_holds_any(user: &User) {
     assert!(held.unwrap() > 0);
 }
 
-fn window<'a>(
+pub(crate) fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
     (width, height): (f32, f32),
@@ -150,7 +150,7 @@ fn window<'a>(
     (shell, cx)
 }
 
-fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
     cx.executor().advance_clock(Duration::from_millis(16));
     cx.run_until_parked();
@@ -158,7 +158,7 @@ fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn until(
+pub(crate) fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -175,23 +175,23 @@ fn until(
     }
 }
 
-fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..40 {
         step(shell, cx);
     }
 }
 
-fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+pub(crate) fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
     let id = id.into();
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
-fn bounds(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Bounds<Pixels> {
+pub(crate) fn bounds(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Bounds<Pixels> {
     let id = id.into();
     cx.update(|window, _| window.find(id).bounds())
 }
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+pub(crate) fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -200,7 +200,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String>
     })
 }
 
-fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+pub(crate) fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update(|window, cx| window.click(id, cx));
     settle(shell, cx);
@@ -270,7 +270,7 @@ fn grown(from: &Snapshot, sessions: usize, projects: usize, bots: usize) -> Snap
 }
 
 /// The window with a snapshot of its own making, once it has read the user's.
-fn filled<'a>(
+pub(crate) fn filled<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
     (sessions, projects, bots): (usize, usize, usize),
@@ -626,9 +626,7 @@ fn its_head_and_its_foot_open_what_they_say(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_medium_window_has_a_narrower_list_and_a_narrow_one_a_bar_over_its_drawer(
-    cx: &mut TestAppContext,
-) {
+fn a_medium_window_has_a_narrower_list(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx, (1000., 900.));
     until(&shell, cx, "the project", |cx| {
@@ -636,22 +634,6 @@ fn a_medium_window_has_a_narrower_list_and_a_narrow_one_a_bar_over_its_drawer(
     });
     settle(&shell, cx);
     assert_eq!(bounds(cx, "sidebar").size.width, px(236. - 1.));
-
-    cx.simulate_resize(size(px(700.), px(900.)));
-    settle(&shell, cx);
-    assert!(!present(cx, "sidebar"), "it is a drawer");
-    for id in [
-        "open-tree",
-        "top-search",
-        "settings",
-        "machines",
-        "services",
-    ] {
-        assert!(bounds(cx, id).bottom() <= px(40.), "{id}");
-    }
-    assert!(bounds(cx, new_bot_id()).bottom() <= px(40.));
-    click(&shell, cx, "open-tree");
-    assert!(present(cx, project_id("app")) && present(cx, SESSIONS_HEADING));
 }
 
 #[gpui_kit::test]

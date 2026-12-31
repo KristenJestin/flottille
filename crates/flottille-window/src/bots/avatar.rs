@@ -310,7 +310,7 @@ pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
 }
 
 /// How wide a bot's mark is: the state icon's box.
-const MARK: f32 = 16.;
+pub(super) const MARK: f32 = 16.;
 
 /// The one mark a bot's row ends with, its state said once (#2112): the dashed ring while its
 /// machine is off, the pulsing dot while it needs the user, the spinner while it works when its look

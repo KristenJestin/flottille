@@ -85,6 +85,8 @@ fn slivers(cx: &mut VisualTestContext) -> Vec<String> {
             .elements()
             .iter()
             .filter(|element| element.visible())
+            // The edge one closes the list by holds no word.
+            .filter(|element| !format!("{element:?}").contains("list-edge"))
             .filter_map(|element| {
                 let bounds = element.bounds();
                 let (wide, high) = (f32::from(bounds.size.width), f32::from(bounds.size.height));

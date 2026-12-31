@@ -1,8 +1,8 @@
 //! The guard of #772: a text never leaves its card. `assert_stays_inside(shell, cx, id)` waits for
 //! `id` to be drawn, then looks at every element the window observes (`.test_support()`) under
 //! the element `id` and refuses one whose bounds go past the right or left edge of it, or a card
-//! that is wider than the window. A card is drawn at 360 px (`NARROW`) by the tests that use it,
-//! so that a long word has no room to hide in.
+//! that is wider than the window. A card is drawn in a page of 360 px, beside the closed list
+//! (`NARROW`), by the tests that use it, so that a long word has no room to hide in.
 //!
 //! The guard sees what is observed: a text that can leave its card gets an id and
 //! `.test_support()`, so that the guard sees it.
@@ -14,14 +14,15 @@ use flottille_window::Shell;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{ElementId, Entity, VisualTestContext, Window, px, size};
 
-/// The width of the window the guard's tests draw in.
-pub const NARROW: f32 = 360.;
+/// The width of the window the guard's tests draw in: a page of 360 px, and the list closed to its
+/// faces beside it.
+pub const NARROW: f32 = 360. + 76.;
 
 /// A word of 90 letters with no space: no way to wrap it but at its end.
 pub const UNBROKEN: &str =
     "Supercalifragilisticexpialidocious_Supercalifragilisticexpialidocious_Supercalifragilistic";
 
-/// Words with spaces, long enough for four lines of a card 360 px wide.
+/// Words with spaces, long enough for four lines of a card in a page 360 px wide.
 pub const SPACED: &str = "the answer is a long sentence of ordinary words that has to wrap \
     inside its card and never run past its right edge, however many of them the user wrote";
 

@@ -5502,7 +5502,7 @@ pub async fn deed(
     lasts: Option<&str>,
 ) -> Value {
     let (asked, held) = (daemon.clone(), grant.clone());
-    let (of, with, first) = (tool.to_owned(), args.clone(), first.to_vec());
+    let (of, with, starts) = (tool.to_owned(), args.clone(), first.to_vec());
     let look = move || {
         let place = &held.place;
         let (paths, mut words, named) = reached(&asked, place, &of, &with);
@@ -5516,7 +5516,7 @@ pub async fn deed(
             .and_then(|(name, project)| project.tasks.get_key_value(name))
             .map(|(name, task)| (name.as_str(), task));
         let resolved = (words.as_slice(), paths.as_slice(), task);
-        let look = |call: &gate::Call| gate::deeds::of(call, &first);
+        let look = |call: &gate::Call| gate::deeds::of(call, &starts);
         as_the_gate(
             &asked,
             &held,
@@ -5534,7 +5534,7 @@ pub async fn deed(
         Err(_) => Deed::unknown_call(),
     };
     let deed = crate::bot_models::deed(daemon, &grant.agent, tool, args, deed);
-    gate::deeds::lasting(deed, lasts).to_json()
+    gate::deeds::lasting(gate::deeds::starting(deed, first), lasts).to_json()
 }
 
 /// `look`, over a call resolved as the gate reads it.

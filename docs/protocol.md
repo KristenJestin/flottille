@@ -1702,7 +1702,9 @@ pictures decoded and written off the runtime's threads.
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail
-  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. A key per question whose
+  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. `"list-closed": true`, a key of its own too, is there while the user has closed the list at the
+  left to its faces (`docs/design.md` §10): a window of before 0.8 does not know it, and erases
+  nothing of it. A key per question whose
   card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
   agent that asks: there only while the question waits and is folded (`docs/design.md` §10, the
   dock), forgotten with its agent. Beside
@@ -5151,7 +5153,8 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 with its `mode` in Full), and `unknown`. `runs_on`, `{"provider", "model"}`, is there for what a bot
 starts on a model its user did not give it (`model` `null` for the provider's usual one). `outside` is there for what is outside of the project. A value that is not known is left
 out. `git` says that git keeps all (`true`) or none (`false`) of the files as they are. `lasts` is
-`exception` or `leave` when allowing it lifts a rule for longer than the call. `says` is the English: a client shows
+`exception` or `leave` when allowing it lifts a rule for longer than the call. `starts` names the
+services a run, or a service's start, starts first, left out when there is none. `says` is the English: a client shows
 it for a `code` it does not know. `undone` is `true` only when it is certain. No word of the agent's
 is in it: its reason is `call.why`, shown under its name.
 
