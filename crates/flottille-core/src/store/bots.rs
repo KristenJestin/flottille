@@ -497,6 +497,16 @@ impl Store {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
+    /// The tasks of every bot that are open, or were done since `since`, the oldest first.
+    pub fn bot_tasks_open_or_done_since(&self, since: u64) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE state NOT IN ('done', 'dropped') \
+             OR (state = 'done' AND updated_at >= ?1) ORDER BY id"
+        ))?;
+        let rows = statement.query_map(params![since], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Notes that the bot was woken at `at` for its task `id`, which did not move: nothing else of
     /// the task changes, its time of change included.
     pub fn bot_task_woken(&mut self, id: u64, at: u64) -> Result<()> {

@@ -111,6 +111,11 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("project hide", Window(&["project.hide"])),
     ("project unhide", Window(&["project.unhide"])),
     ("project show", Window(&["project.show"])),
+    // Until the project's page shows it (#2711).
+    (
+        "project work",
+        Script("the project's page, which shows it, is not there yet"),
+    ),
     ("project check", Window(&["project.check"])),
     ("project commit-checks", Window(&["project.commit_checks"])),
     (
@@ -397,7 +402,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 13,
+        scripts <= 14,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

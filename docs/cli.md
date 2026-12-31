@@ -816,6 +816,27 @@ A repository with no forge declared ends with `, no forge set`, and a key of the
 longer read (the old `[forges]`) is listed on a `Not read:` line (`docs/forges.md`). The forges
 and the tracker are set in the project's Settings in the window, or in its file.
 
+### `flottille project work <name>`
+
+The project's work (`docs/projects.md`, "Its work"): each ticket with its sessions and its pull
+requests as one piece, under the state it is in, what waits for you first and what was done in the
+last seven days at the end; each with its tickets and its pull requests, and what it is doing when
+Flottille knows it for sure. `No work in shop.` when there is none. `--json` prints `project.work`'s
+answer.
+
+```
+$ flottille project work shop
+Waiting for you
+  Make the export test reliable (#244)
+In progress
+  Fix the login redirect (#231, api #412): Waits for the checks, 3 of 4
+  Why does the nightly run twice?: A session works on it
+To do
+  Speed up the first page (#250)
+Done
+  Keep the map centred after a resize (api #405)
+```
+
 ### `flottille project check <name>`
 
 Detects the repositories again and says how they differ from the configuration, changing nothing.

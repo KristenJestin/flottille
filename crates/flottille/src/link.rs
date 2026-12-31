@@ -4204,6 +4204,18 @@ impl Remote {
             .collect()
     }
 
+    /// The remotes this machine's project `project` is told apart by; git is asked for those of a
+    /// repository only once they may have changed. Called on a blocking thread.
+    pub(crate) fn remotes_of(&self, daemon: &Daemon, project: &str) -> Vec<String> {
+        let usable = crate::projects::usable(daemon).unwrap_or_default();
+        compared(projects_of(usable, &self.addresses))
+            .projects
+            .into_iter()
+            .find(|listed| listed.name == project)
+            .map(|listed| listed.remotes)
+            .unwrap_or_default()
+    }
+
     /// The other machines whose list holds a project named `project`.
     pub(crate) fn holders_of(&self, daemon: &Daemon, project: &str) -> Vec<Holder> {
         let kept = daemon

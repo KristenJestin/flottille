@@ -259,6 +259,21 @@ impl Serving {
     /// session's; its tree marked to be sent again when it moves it, a child's too. A live child
     /// that machine launched here, not served yet, `joined`.
     fn take(&mut self, event: Event, touched: &mut HashSet<String>, joined: &mut HashSet<String>) {
+        // What ties a session to its project's work moves with the ticket and the branch of its
+        // workspace, which name no agent.
+        if matches!(
+            event.name.as_str(),
+            "workspace.ticket" | "workspace.changed"
+        ) {
+            let sent: Vec<String> = self.sent.keys().cloned().collect();
+            let agents = self.daemon.read(|store| store.agents_of(&sent));
+            let within = agents.unwrap_or_default().into_iter().filter(|agent| {
+                event.data["project"] == agent.project.as_str()
+                    && event.data["workspace"].as_str() == agent.workspace.as_deref()
+            });
+            self.stale.extend(within.map(|agent| agent.id));
+            return;
+        }
         let Some(agent) = event.data["agent"].as_str().map(str::to_owned) else {
             return;
         };
@@ -507,7 +522,9 @@ async fn view_of(daemon: &Arc<Daemon>, id: &str) -> Option<Value> {
     let subscriptions =
         crate::subscriptions::call(daemon, "subscription.list", json!({"tree": id})).ok()?;
     let mut view = json!({"tree": tree["agents"], "requests": requests["requests"], "asks": asks,
-        "subscriptions": subscriptions["subscriptions"]});
+        "subscriptions": subscriptions["subscriptions"],
+        // What ties it to a ticket and to pull requests, for the work of its project there.
+        "holds": crate::project_work::held_by(daemon, id)});
     // A tree whose runs cannot be read still has its tree and waits said, its runs left out: the
     // machine that keeps the ghost keeps the runs it last had (#1981).
     if let Ok(listed) = crate::run_methods::call(

@@ -67,6 +67,12 @@ The project's file was edited: the daemon noticed it at its next request about p
 | `name` | The project's name. |
 | `folder` | Its folder. |
 
+### `project.work_changed`
+
+`{"project"}`: a piece of the project's work changed since `project.work` was last answered
+(`docs/protocol.md`). Said once, then no more until a client reads it again: nothing is followed for
+a project no client reads.
+
 ### `project.folder_kept`
 
 The project made for another machine's launch that did not start is removed, and its folder is left
