@@ -211,7 +211,7 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let folder = trio(&user);
+    trio(&user);
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let section = open_settings(&shell, "trio", cx);
     until(&shell, cx, "the repositories are read", |cx| {

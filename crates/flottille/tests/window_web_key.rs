@@ -106,16 +106,6 @@ fn label(id: &str, cx: &mut VisualTestContext) -> Option<String> {
     })
 }
 
-fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
-    shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .map(|toast| toast.title().to_owned())
-            .collect()
-    })
-}
-
 fn settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     cx.update(|window, cx| window.click("settings", cx));
     until(shell, cx, "the settings page is shown", |cx| {
