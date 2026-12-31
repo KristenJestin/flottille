@@ -1294,7 +1294,10 @@ fn a_late_save_does_not_close_a_service_form_opened_since(cx: &mut TestAppContex
                 let mut toasts = s.toasts().read(cx).toasts();
                 toasts.any(|toast| toast.title() == said)
             }),
-            false => has("service-mongo", cx),
+            false => {
+                let listed = user.call("service.list", json!({})).unwrap();
+                listed.to_string().contains("mongo")
+            }
         });
         let held = form.read_with(cx, |f, cx| {
             let name = name.read(cx).value().to_string();

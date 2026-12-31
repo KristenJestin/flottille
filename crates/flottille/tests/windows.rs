@@ -612,7 +612,11 @@ mod window {
             "the switch shows it"
         );
 
-        // Off again: the key leaves the file.
+        // Off again: the key leaves the file. The window has the answer of the first save by then.
+        let since = Instant::now();
+        until(&shell, cx, "a moment", |_| {
+            since.elapsed() > Duration::from_millis(500)
+        });
         cx.update(|window, cx| window.click("project-windows", cx));
         until(&shell, cx, "the setting is saved off", |_| {
             !file().contains("windows")

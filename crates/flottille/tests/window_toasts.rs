@@ -65,20 +65,20 @@ fn a_toast_goes_under_the_field_of_the_search(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
     open_session(&shell, &lead, cx);
     cx.update(|window, cx| shell.update(cx, |shell, cx| shell.toggle_switcher(window, cx)));
-    until(&shell, cx, "the search", |cx| has("switcher-field", cx));
+    until(&shell, cx, "the search", |cx| has("switcher-input", cx));
     settle(cx);
 
     say("The folder was not removed", cx);
 
     apart(
         rect("toast-1", cx),
-        rect("switcher-field", cx),
+        rect("switcher-input", cx),
         "the search",
     );
     // Escape is the dialog's first, then the toast's.
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(!has("switcher-field", cx) && has("toast-1", cx));
+    assert!(!has("switcher-input", cx) && has("toast-1", cx));
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(!has("toast-1", cx), "closed by the keyboard");

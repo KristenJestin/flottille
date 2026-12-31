@@ -1542,8 +1542,10 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
         page.close_dialog(cx);
         page.open_tracker(window, cx);
     });
-    until(&shell, cx, "the repository is saved", |cx| {
-        page.read_with(cx, |page, _| page.dialog() == Some(&Dialog::Tracker))
+    // The save changes nothing one could wait for: its answer has the time to come.
+    let since = std::time::Instant::now();
+    until(&shell, cx, "a moment", |_| {
+        since.elapsed() > std::time::Duration::from_millis(500)
     });
     let dialog = page.read_with(cx, |page, _| page.dialog().cloned());
     assert_eq!(dialog, Some(Dialog::Tracker));
@@ -1555,6 +1557,9 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
         page.branch_prefix_field().cloned().unwrap()
     });
     field.update_in(cx, |f, window, cx| f.set_value("team", window, cx));
+    until(&shell, cx, "the repository's save is over", |cx| {
+        page.read_with(cx, |page, cx| page.branch_prefix_savable(cx))
+    });
     page.update_in(cx, |page, window, cx| {
         page.save_branch_prefix(cx);
         page.close_branch_prefix(cx);

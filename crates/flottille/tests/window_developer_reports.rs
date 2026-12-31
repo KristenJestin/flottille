@@ -614,6 +614,7 @@ fn export_findings_says_where_it_wrote_with_open_folder(cx: &mut TestAppContext)
         .map(|n| format!("toast-{n}-action"))
         .find(|id| label(cx, id).as_deref() == Some("Open folder"))
         .unwrap();
+    settle(cx);
     click(cx, &action);
 
     assert_eq!(*opened.lock().unwrap(), [user.path("state/flottille")]);

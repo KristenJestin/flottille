@@ -599,12 +599,22 @@ fn removing_from_the_rail_once_its_sessions_ended(cx: &mut TestAppContext) {
     until(&shell, cx, "the daemon removed it", |_| {
         workspaces_of_app(&user) == 0
     });
+    let seen = std::cell::RefCell::new(Vec::new());
     until(&shell, cx, "the section folds away", |cx| {
         cx.executor().advance_clock(Duration::from_millis(16));
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-        !present(cx, "rail-workspace") || rect(cx, "rail-workspace").size.height < whole
+        let there = present(cx, "rail-workspace");
+        if there {
+            seen.borrow_mut()
+                .push(rect(cx, "rail-workspace").size.height);
+        }
+        !there
     });
+    assert!(
+        seen.borrow().iter().any(|height| *height < whole * 0.9),
+        "it folds away: {whole:?}, then {seen:?}"
+    );
     settle(cx);
     assert!(
         !present(cx, "rail-workspace"),

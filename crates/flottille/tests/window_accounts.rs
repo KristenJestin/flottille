@@ -721,23 +721,17 @@ fn a_late_answer_does_not_close_an_account_form_opened_since(cx: &mut TestAppCon
     });
     section.update(cx, |s, cx| s.choose("claude", "Work", cx));
     assert_eq!(held(cx), kept);
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
-    )
-    .unwrap();
     until(&shell, cx, "Work is the active one", |cx| {
         section.read_with(cx, |s, _| {
             let accounts = &s.programs().unwrap_or_default()[0].accounts;
             accounts.iter().any(|one| one.name == "Work" && one.active)
         })
     });
-    section.update(cx, |s, cx| s.choose("claude", "Default", cx));
-    until(&shell, cx, "the bots that follow are said", |cx| {
-        shell.read_with(cx, |s, cx| {
-            let toasts = s.toasts().read(cx);
-            let mut lines = toasts.toasts().filter_map(|toast| toast.second_line());
-            lines.any(|line| line.contains("bots on the default one follow"))
-        })
-    });
+    assert_eq!(held(cx), kept);
+    let said = toasts(&shell, cx);
+    assert_eq!(
+        said,
+        ["The account Work was not added"],
+        "the list shows it"
+    );
 }

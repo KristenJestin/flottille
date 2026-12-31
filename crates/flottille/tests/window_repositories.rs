@@ -211,7 +211,7 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    trio(&user);
+    let folder = trio(&user);
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let section = open_settings(&shell, "trio", cx);
     until(&shell, cx, "the repositories are read", |cx| {
@@ -286,6 +286,13 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
         section.read_with(cx, |s, _| !s.is_busy())
     });
     settle(cx);
+    assert!(folder.join("lib/.git").is_dir(), "its folder is kept");
+    assert!(has("found-repository-lib", cx), "found again in the folder");
+    let text = std::fs::read_to_string(user.project_file("trio")).unwrap();
+    assert!(!text.contains("path = \"lib\""), "{text}");
+
+    // The window taking the focus back: a repository made since shows up.
+    user.git_init(&folder.join("tools"));
     leave_and_come_back(cx);
     until(&shell, cx, "tools is found", |cx| {
         section.read_with(cx, |s, _| {
