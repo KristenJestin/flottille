@@ -35,10 +35,16 @@ const FIRST_WORDS: usize = 3;
 pub fn look(number: usize, passage: &str) -> TokenLook {
     let words: Vec<&str> = passage.split_whitespace().collect();
     let first = words[..words.len().min(FIRST_WORDS)].join(" ");
-    let cut = if words.len() > FIRST_WORDS { "…" } else { "" };
+    // A passage of one long word (an address) is cut by its characters, not left whole.
+    let shown = crate::tokens::cut(&first);
+    let cut = if words.len() > FIRST_WORDS && shown == first {
+        "…"
+    } else {
+        ""
+    };
     TokenLook::new(format!("Quote {number}"))
         .glyph(Icon::Quote)
-        .detail(format!("«{first}{cut}»"))
+        .detail(format!("«{shown}{cut}»"))
 }
 
 /// The passages of the chips the window made, by key, for as long as it runs.

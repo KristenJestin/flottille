@@ -38,9 +38,22 @@ pub fn picture_look(number: usize) -> TokenLook {
     TokenLook::new(format!("Image {number}")).glyph(glyphs::PICTURE)
 }
 
+/// How many characters of a name or a passage a chip says: a chip is one line that never wraps, so
+/// what it holds is cut by its characters, and a word with no space (an address, a file name)
+/// cannot make it wider than its message (#2796).
+pub const CHIP_CHARS: usize = 40;
+
+/// `text` cut to `CHIP_CHARS` characters, with an ellipsis when it was cut. Whole when it fits.
+pub fn cut(text: &str) -> String {
+    match text.char_indices().nth(CHIP_CHARS) {
+        Some((at, _)) => format!("{}…", text[..at].trim_end()),
+        None => text.to_owned(),
+    }
+}
+
 /// How a picture's chip is drawn in a message, where no thumbnail says its name.
 pub fn sent_picture_look(number: usize, name: &str) -> TokenLook {
-    picture_look(number).detail(name.to_owned())
+    picture_look(number).detail(cut(name))
 }
 
 /// The id of a pasted text's chip in a composer: the text it stands for (#848).
@@ -76,9 +89,10 @@ pub fn file_of(id: &str) -> Option<u64> {
 /// How an attached file's chip is drawn: its glyph, `File <number>`, its name and its size (none
 /// yet for a message the daemon did not record).
 pub fn file_look(number: usize, name: &str, bytes: Option<usize>) -> TokenLook {
+    let name = cut(name);
     let detail = match bytes {
         Some(bytes) => format!("{name} · {}", size(bytes)),
-        None => name.to_owned(),
+        None => name,
     };
     TokenLook::new(format!("File {number}"))
         .glyph(glyphs::FILE)
