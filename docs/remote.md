@@ -791,8 +791,12 @@ is in the signed entry, and changes on the hub's host only (`flottille-hub role`
   offers only the runners that have that project and that agent signed in; a child launched there
   needs a free slot too (a session for the user counts in no children cap). A `controller` or a
   `viewer` runs no agent: a launch aimed at one is refused, naming it.
-- **Every method is `read` or `drive`**: a `controller` may call every `drive` method on a runner,
+- **Every method is `read` or `drive`**: a `controller` may call every `drive` method on a runner
+  but those that update it (below),
   a `viewer` only `read`.
+- **A machine is updated by a `runner` only** (`update.download`, `update.cancel`,
+  `update.restart`): `refused: pixel is a controller: a runner may update a machine`. No computer is
+  updated from a phone.
 - **`workspace.show` and `workspace.forge` are `read`, though they write**: the branch a
   worktree moved to and the forge's state are the daemon catching up on
   facts, not a decision of the user, so a `viewer` sees the workspaces and their pull requests. A `viewer` that asks `workspace.forge {watch: true}` keeps that forge polled while its
@@ -847,8 +851,20 @@ is `online · older build 0.7.0-next.54` (or `newer`), and every page of it the 
 line above it, which unfolds and fades in, and folds away once the builds are the same or another
 machine's page is shown: `server runs Flottille 0.7.0-next.54, this machine 0.7.0-next.70: what its
 pages show here may be missing or hidden. Update it: flottille update on server.`, or, this machine
-being the older, `… Update this machine: flottille update.` Updating stays each machine's own
-(`update.download` and `update.restart` are local), so the line says where to run it.
+being the older, `… Update this machine: flottille update.`
+
+**A machine is updated from another one (#2789).** `flottille --machine server update` sends the
+server `update.check`, `update.download` and `update.restart {"when": "idle"}`, which run there
+through the code of its own window: it takes the next build of its own channel and checks the file
+as it does for itself; the caller gives no version, no address and no channel, so a machine whose
+channel has nothing newer says so, though this one runs a later build. `update.show` says the rest:
+a build ready or not, what goes on, what failed, and whether that machine can install it by itself
+(`cannot_install`). Its restart waits until it is idle, and says it (`restart`: `"idle"`); it cuts
+the link, which comes back by itself, and `remote.machines` then says the new version. Nothing is
+kept for a machine that is off. A build of before this refuses the call, and the machine that
+carries it says so: ``server runs Flottille 0.7.5, which is not updated from another machine: run
+`flottille update` on server``; one with no protocol in common is not linked, and is said as above.
+`update.hold` stays each machine's own: it belongs to one connection.
 
 A field a build of before requires and this one no longer has is still said for it, and read by
 none here, rather than raising the number: a bot's home (#2072), gone since a bot has none, is said
