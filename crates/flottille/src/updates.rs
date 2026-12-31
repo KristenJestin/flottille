@@ -231,6 +231,7 @@ fn shown(daemon: &Daemon) -> Value {
         "installed": installed,
         "downloading": state.downloading.map(|(done, total)| json!({"done": done, "total": total})),
         "download_failed": state.download_failed,
+        "cannot_install": update::cannot_install(),
         "restart": state.when_idle.then_some("idle"),
         "holds": daemon.updates.holds.load(Ordering::SeqCst),
         "refused": REFUSED.get(),
@@ -313,13 +314,18 @@ pub async fn watch(daemon: Arc<Daemon>, mut stopping: watch::Receiver<bool>) {
 /// one is checked in its turn (a check that runs is not told to stop: it is not restarted, it is
 /// followed by another, which the choice's own request found running and left to this loop).
 async fn check(daemon: &Arc<Daemon>) {
-    {
-        let mut state = daemon.updates.state.lock().unwrap();
-        if state.checking {
-            return;
-        }
-        state.checking = true;
+    if begins_check(daemon) {
+        look(daemon).await;
     }
+}
+
+/// Marks a check as going on; false when one is already.
+fn begins_check(daemon: &Daemon) -> bool {
+    !std::mem::replace(&mut daemon.updates.state.lock().unwrap().checking, true)
+}
+
+/// The check `begins_check` marked.
+async fn look(daemon: &Arc<Daemon>) {
     changed(daemon);
     loop {
         let paths = daemon.paths.clone();
@@ -581,8 +587,11 @@ pub fn call(daemon: &Arc<Daemon>, method: &str, params: Value) -> Result<Value, 
             changed(daemon);
         }
         "update.check" => {
-            let checking = daemon.clone();
-            tokio::spawn(async move { self::check(&checking).await });
+            // Marked before the answer, which says it: who asked waits for its end.
+            if begins_check(daemon) {
+                let checking = daemon.clone();
+                tokio::spawn(async move { look(&checking).await });
+            }
         }
         "update.download" => start_download(daemon),
         "update.cancel" => {

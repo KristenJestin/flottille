@@ -278,7 +278,7 @@ pub(crate) fn edit(
     if let Some(hours) = asked.missed_hours {
         routine.missed_hours = hours;
     }
-    checked(daemon, &mut routine)?;
+    checked(daemon, &mut routine, edited_by.is_some())?;
     if let Some(session) = edited_by {
         routine.edited_by = Some(session.to_owned());
     }
@@ -335,7 +335,7 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
             .filter(|agent| crate::bot_sessions::bot_named(daemon, agent).is_some())
             .map(str::to_owned),
     };
-    checked(daemon, &mut routine)?;
+    checked(daemon, &mut routine, made_by.is_some())?;
     routine.next_at = next_of(&routine, now);
     daemon.read(|store| store.add_routine(&routine))?;
     changed(daemon, &routine)
@@ -392,8 +392,9 @@ pub(crate) fn find(daemon: &Daemon, key: &str) -> Result<Routine, Failure> {
 }
 
 /// What a routine must be before it is kept: a name, a project Flottille knows, a prompt, a
-/// schedule it reads, a zone it knows, a mode and a ring it has, an agent that can be chosen.
-fn checked(daemon: &Daemon, routine: &mut Routine) -> Result<(), Failure> {
+/// schedule it reads, a zone it knows, a mode and a ring it has, an agent that can be chosen. One an
+/// agent writes (`by_agent`) is told which provider to name with its model.
+fn checked(daemon: &Daemon, routine: &mut Routine, by_agent: bool) -> Result<(), Failure> {
     let invalid = |why: String| Failure::new("invalid-params", why);
     routine.name = routine.name.trim().to_owned();
     if routine.name.is_empty() {
@@ -446,6 +447,12 @@ fn checked(daemon: &Daemon, routine: &mut Routine) -> Result<(), Failure> {
         ));
     }
     let project = crate::projects::load_project(daemon, &routine.project)?;
+    let (provider, model) = (routine.provider.as_deref(), routine.model.as_deref());
+    if by_agent
+        && let Some(why) = crate::named_models::refusal_in(daemon, &project, provider, model)
+    {
+        return Err(Failure::refused(why));
+    }
     providers::choose(
         daemon,
         &project,

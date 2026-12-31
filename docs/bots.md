@@ -1042,7 +1042,7 @@ helpers, with a tool of their own, until then).
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
+  given, on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
   name none), else the smallest of that provider when this
   machine's offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
@@ -1137,7 +1137,8 @@ set for new sessions; what is set later changes nothing of it.
   account, no sign-in file is no reason to refuse it (OpenCode runs with none, and Claude on macOS
   keeps its sign-in in the Keychain).
 - **What it launches**: a model of its sessions or its helpers names its provider, on which they start.
-  Left alone, they start on the bot's own. A model chosen before its provider was kept is one of the
+  Left alone, they start on the bot's own. A launch that names a model and no provider looks for it there
+  too, never elsewhere (`docs/tools.md`, "A model goes with its provider"). A model chosen before its provider was kept is one of the
   provider the bot ran on: it stays so when the bot goes to another.
 - **The settings say what a change does**, in one line that unfolds under the choice while it differs from what the
   bot runs on (`runs_on` of `bot.show`): `Taken with its next turn. Its conversation goes on.`, or `It

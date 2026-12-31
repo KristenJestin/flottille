@@ -10,6 +10,8 @@
 
 #[path = "../common/mod.rs"]
 mod common;
+#[path = "../remote/mod.rs"]
+mod remote;
 
 #[path = "../android_apk.rs"]
 mod android_apk;
@@ -83,6 +85,8 @@ mod timings;
 mod told_notifications;
 #[path = "../tool_list_cost.rs"]
 mod tool_list_cost;
+#[path = "../update_another_machine.rs"]
+mod update_another_machine;
 #[path = "../update_next_channel.rs"]
 mod update_next_channel;
 #[path = "../update_restart.rs"]

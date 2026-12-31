@@ -393,6 +393,18 @@ fn every_method_of_the_catalogue_has_a_class() {
             assert_eq!(viewed.unwrap_err().to_string(), local);
             continue;
         }
+        if flottille_protocol::updates(method) {
+            // A machine is updated by a runner alone: from no phone.
+            assert_eq!(
+                controlled.unwrap_err().to_string(),
+                "refused: pixel is a controller: a runner may update a machine"
+            );
+            assert_eq!(
+                viewed.unwrap_err().to_string(),
+                "refused: tablet may only view: a runner may update a machine"
+            );
+            continue;
+        }
         assert!(controlled.is_ok(), "a controller may call {method}");
         match class {
             Class::Read => assert!(viewed.is_ok(), "a viewer may call {method}"),

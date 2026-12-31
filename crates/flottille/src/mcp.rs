@@ -615,8 +615,8 @@ const SERVED: [Definition; 46] = [
                 "zone": {"type": "string", "description": "create, edit: the schedule's time zone (Europe/Paris); the machine's when left out."},
                 "mode": {"type": "string", "enum": ["read_only", "ask", "auto"], "description": "create, edit: what its runs may do; read_only by default."},
                 "rings": {"type": "string", "enum": ["something", "new", "never"], "description": "create, edit: when its result rings the user."},
-                "provider": {"type": "string"},
-                "model": {"type": "string"},
+                "provider": {"type": "string", "description": "create, edit: the provider its runs use. Leave provider, model and effort out, as advised: they use what the user chose for new sessions. Name one only when the user, or the rules they gave, ask for it."},
+                "model": {"type": "string", "description": "create, edit: give provider with it: named alone, it is looked for in the provider of new sessions only."},
                 "effort": {"type": "string"},
                 "missed_hours": {"type": "integer", "minimum": 1, "maximum": 168, "description": "create, edit: a run missed while the machine was off runs within these hours."},
                 "date": {"type": "string", "description": "result: the day of the run, YYYY-MM-DD in the routine's zone; the last result when left out."}
@@ -811,19 +811,18 @@ const SERVED: [Definition; 46] = [
     Definition {
         name: "agent_launch",
         title: "Launch a helper, or start a session",
-        description: "kind (required): helper, a part of your own task, in your place, that gives \
-            you its answer and goes; session, your child session: an autonomous job of its own \
-            that the user sees, which asks you its questions and wakes you at each end of its \
-            turns. session: a root only, in workspace or new_workspace (its branch named by the \
-            repository's convention). Never poll. The brief is all it knows: task, reading, \
-            checks, deliverable. {\"kind\": \"helper\", \"title\": \"Write the tests\", \
-            \"brief\": \"...\"}; {\"kind\": \"session\", \"title\": \"Fix login\", \"brief\": \
-            \"...\", \"workspace\": \"login\"}; {\"kind\": \"session\", \"title\": \"Add API\", \
-            \"brief\": \"...\", \"new_workspace\": \"api\", \"base\": \"base branch\"} base, \
-            required with new_workspace or a session's machine: \"base branch\" (fetched), \"as \
-            it is\" (a copy of your place with your uncommitted changes) or a branch. machine, \
-            account (only if the user asks): of project machines. project: another registered \
-            project, held for the user.",
+        description: "kind (required): helper, a part of your own task, in your place, that gives its \
+            answer and goes; session, your child session: an autonomous job of its own that the \
+            user sees: it asks you its questions, wakes you at each end of its turns. session: a \
+            root only, in workspace or new_workspace (branch by the repository's convention). Never poll. brief: all it knows. {\"kind\": \"helper\", \
+            \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"session\", \
+            \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \
+            \"session\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \
+            \"base\": \"base branch\"} base, required with new_workspace or a session's machine: \
+            \"base branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
+            changes) or a branch. machine: of project machines. account, provider, model, \
+            effort: left out, the user's choice; only if they ask, model with provider. \
+            project: another registered project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,
@@ -834,10 +833,10 @@ const SERVED: [Definition; 46] = [
                 "project": {"type": "string", "description": "With session: another registered project to start it in, with that project's tools; yours when left out. Always held for the user."},
                 "title": {"type": "string", "description": "The task in a few words: how you and the user will name this session or helper."},
                 "brief": {"type": "string", "description": "Everything the session or the helper needs to know."},
-                "provider": {"type": "string", "description": "The provider it runs on: yours when left out."},
+                "provider": {"type": "string", "description": "The provider it runs on; yours when left out. Leave provider, model and effort out, as advised: it runs on what the user chose. Name one only when the user, or the rules they gave, ask for it."},
                 "account": {"type": "string", "description": "The account of its provider it runs on, on the machine it runs on, by the name project machines lists. Name one only when the user asked for it. Left out, as advised: the one the user chose for you when that machine has it, else that machine's default one; the answer says which. One that is not there, signed out or at its usage limit is refused, and nothing starts: ask the user, or leave it out."},
-                "model": {"type": "string", "description": "The model; the provider's default when left out."},
-                "effort": {"type": "string", "description": "The model's effort; its default when left out."},
+                "model": {"type": "string", "description": "Give provider with it: named alone, it is looked for in your provider only. Left out, as advised: the one the user chose. project machines lists the models of each provider."},
+                "effort": {"type": "string", "description": "One its model offers. Left out, as advised: the one the user chose, else the model's own."},
                 "role": {"type": "string", "enum": ["worker", "lead"], "description": "worker by default."},
                 "workspace": {"type": "string", "description": "With session: an existing workspace of the project, for it to work in; main is the project folder. A helper works in your place."},
                 "new_workspace": {"type": "string", "description": "With session: the name of a new workspace to make for it. Not with workspace."},
@@ -862,7 +861,7 @@ const SERVED: [Definition; 46] = [
             json!({"type": "object", "properties": {
                 "agent_id": {"type": "string", "description": "As agent_launch gave it."},
                 "message": {"type": "string"},
-                "model": {"type": "string", "description": "One its provider offers."},
+                "model": {"type": "string", "description": "One its provider offers: its provider never changes."},
                 "effort": {"type": "string", "description": "One its model offers."}
             }, "required": ["agent_id", "message"], "additionalProperties": false})
         },
@@ -1047,8 +1046,8 @@ const SERVED: [Definition; 46] = [
                 "instructions": {"type": "string", "description": "Its role: what it may do alone, and what it asks the user first."},
                 "scope": {"description": "\"all\", or a list of projects.", "anyOf": [{"type": "string", "enum": ["all"]}, {"type": "array", "items": {"type": "string"}}]},
                 "mode": {"type": "string", "enum": ["ask", "auto", "full"]},
-                "provider": {"type": "string", "description": "The provider it runs on; the one of new sessions when left out."},
-                "model": {"type": "string", "description": "Of the provider it runs on; its default when left out."},
+                "provider": {"type": "string", "description": "The provider it runs on. Leave provider, model and effort out, as advised: it runs on what the user chose for new sessions. Name one only when the user, or the rules they gave, ask for it."},
+                "model": {"type": "string", "description": "Give provider with it: named alone, it is looked for in the provider of new sessions only."},
                 "effort": {"type": "string"},
                 "look": {"type": "object", "description": format!(
                     "{{\"face\": {{\"head\": \"dome\", \"colour\": \"teal\"}}}}, {{\"colour\": \"#rrggbb\"}} or {{\"icon\": \"<name>\"}}. A face takes, each by its name: {}; its colour may be \"#rrggbb\", \"top\" is what is on its head, \"mouth\": true gives it a mouth.",
@@ -1409,7 +1408,7 @@ const PROJECT_WHOLE: &str = "This project's settings. settings reads each reposi
     (refused on a machine with no hub). machines lists the user's machines, whatever the \
     project: each one's name (what agent_launch and bot_create take as machine), its role (only a \
     runner runs agents), whether it is online, the agent providers signed in there and the \
-    accounts of each (its default one, those signed out or at their usage limit). done says what was done \
+    accounts of each (its default one, those signed out or at their usage limit) and its models. done says what was done \
     between two days, the totals first, from the forge, the tracker, git and Flottille: pull \
     requests merged, tickets closed or moved, time logged, commits with no pull request, sessions \
     that reported, bots' tasks done, decisions noted, and what could not be read. A forge is \
@@ -1440,7 +1439,9 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own ta
     base says where it starts, each time (so for a session with machine), and the answer what it \
     started from; name its branch by the repository's convention; steps chooses its setup steps, \
     as workspace create does. account: only when the user asked for one; left out, the usual one. \
-    provider, model and effort are yours when left out, and role is worker.";
+    provider, model and effort: leave them out, as advised, and it runs on your provider, on what \
+    the user chose; name one only when the user or their rules ask for it, a model always with its \
+    provider. role is worker when left out.";
 
 /// `agent_launch` as a bot has it (`docs/bots.md`, "The sessions it launches", "Its agents"):
 /// sessions, a led one waking it when its work ends, and its own agents for a short read, with
@@ -1448,13 +1449,14 @@ const AGENT_LAUNCH_WHOLE: &str = "kind (required): helper, a part of your own ta
 pub const BOT_LAUNCH: Definition = Definition {
     name: "agent_launch",
     title: "Start a session or an agent",
-    description: "kind: session, your child, which wakes you when it reports, asks, ends, fails \
-        or idles, never at each end of its turns; helper, your agent for a short read. task \
-        (required for session): its id. title: its short name, one line. Never poll. brief: all \
-        it knows. {\"kind\": \"session\", \"task\": 3, \"title\": \"Fix login\", \"brief\": \
-        \"...\", \"workspace\": \"login\"} machine, account (only if the user asks): of project \
-        machines; project brought there. base, required with new_workspace or machine: \"base \
-        branch\", \"as it is\" (main checkout) or a branch. project: one of your scope.",
+    description: "kind: session, your child: wakes you when it reports, asks, ends, fails \
+        or idles, never at each end of its turns; helper, for a short read. task (required for \
+        session): its id. title: its short name, one line. Never poll. brief: all it knows. {\"kind\": \
+        \"session\", \"task\": 3, \"title\": \"Login\", \"brief\": \"...\", \"workspace\": \
+        \"login\"} machine: of project machines. account, provider, model, effort: left out, \
+        the user's choice; only if they ask, model with provider. base, required with \
+        new_workspace or machine: \"base branch\", \"as it is\" (main) or a branch. \
+        project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
@@ -1463,6 +1465,12 @@ pub const BOT_LAUNCH: Definition = Definition {
             .expect("agent_launch is served")
             .schema)();
         schema["properties"]["kind"] = json!({"type": "string", "enum": ["session", "helper"], "description": "session: your child session, which wakes you when it reports, asks, ends or fails. helper: an agent of yours for a short read."});
+        schema["properties"]["provider"]["description"] = json!(
+            "The provider it runs on. Leave provider, model and effort out, as advised: it runs on what the user chose for your sessions or for your helpers. Name one only when the user, or the rules they gave, ask for it."
+        );
+        schema["properties"]["model"]["description"] = json!(
+            "Give provider with it: named alone, it is looked for only in the provider the user chose for your sessions or for your helpers, else in yours. Left out, as advised: the one the user chose. project machines lists the models of each provider."
+        );
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["machine"]["description"] = json!(
             "Another of the user's machines, by name (project machines lists them), to start it on, judged there, a session in a new workspace that starts where base says, a helper in a copy of the project's main checkout; the project need not be there, the launch brings it, code and settings. This machine when left out. In a project a launch brought, which has no remote there, it cannot push nor open a pull request: its commits come back here on refs/flottille/machines/<machine>/<launch>/<branch>, to be merged and pushed from here."
@@ -1537,7 +1545,7 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): session, your child session: a 
     your task it serves (bot_task add makes one); a launch without one is refused. helper: an \
     agent of yours for a short read (a lookup, a summary, many files): a title, its short name, \
     one line (\"Read the open pull requests\"), and a brief; it reads and reports, judged in your \
-    mode, in main of project, on your helpers' model unless you name model and effort, counted in \
+    mode, in main of project, on your helpers' model, counted in \
     the project's helpers cap; its question comes to you (answer with agent_send) as its report \
     does, and it ends with its report; anything long or that writes is a session. A session is \
     judged in your mode, in workspace (main is the project folder) or new_workspace; you and it \
@@ -1553,8 +1561,9 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): session, your child session: a 
     out of it is refused. new_workspace: base says where it starts, each time (so for a session \
     with machine), and the answer what it started from; name its branch by the repository's \
     convention; steps chooses its setup steps, as workspace create does. account: only when the \
-    user asked for one; left out, the usual one. provider and effort are yours when left out, \
-    model is your settings' session model, and role is lead.";
+    user asked for one; left out, the usual one. provider, model and effort: leave them out, as \
+    advised, and it runs on what the user chose for your sessions or your helpers; name one only \
+    when the user or their rules ask for it, a model always with its provider. role is lead.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
@@ -1838,7 +1847,15 @@ fn bot_definition(name: &str) -> Option<&'static Definition> {
 /// The guide of a family read on demand as `agent` is given it.
 fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<String> {
     match crate::bots::is_bot(daemon, agent) {
-        true => bot_guide(definition),
+        true => {
+            let chosen = (definition.name == BOT_LAUNCH.name)
+                .then(|| crate::bots::chosen_said(daemon, agent))
+                .flatten();
+            bot_guide(definition).map(|guide| match chosen {
+                Some(chosen) => format!("{guide}\n\n{chosen}"),
+                None => guide,
+            })
+        }
         false => guide_of(definition),
     }
 }
@@ -6431,6 +6448,56 @@ mod tests {
             "no edit afterwards",
         ] {
             assert!(said.contains(word), "{word}: {said}");
+        }
+    }
+
+    #[test]
+    fn each_tool_that_takes_a_model_says_to_give_its_provider_with_it() {
+        let mut takes = Vec::new();
+        for definition in SERVED.iter().chain([&BOT_LAUNCH]) {
+            let fields = (definition.schema)()["properties"].clone();
+            if fields["model"].is_null() {
+                continue;
+            }
+            takes.push(definition.name);
+            let said = fields["model"]["description"].as_str().unwrap_or_default();
+            match fields["provider"].is_null() {
+                true => assert!(said.contains("its provider never changes"), "{said}"),
+                false => assert!(
+                    said.to_lowercase()
+                        .contains("give provider with it: named alone"),
+                    "{}: {said}",
+                    definition.name
+                ),
+            }
+        }
+        takes.sort_unstable();
+        takes.dedup();
+        assert_eq!(
+            takes,
+            ["agent_launch", "agent_send", "bot_create", "routine"]
+        );
+    }
+
+    #[test]
+    fn a_launch_says_what_is_left_out_is_the_user_s_choice_and_when_to_name_another() {
+        let guides = [
+            guide_of(definition("agent_launch").unwrap()).unwrap(),
+            bot_guide(&BOT_LAUNCH).unwrap(),
+        ];
+        for guide in guides {
+            for said in [
+                "Leave provider, model and effort out, as advised: it runs on what the user chose",
+                "Name one only when the user, or the rules they gave, ask for it",
+            ] {
+                assert!(guide.contains(said), "{said}: {guide}");
+            }
+        }
+        // And where it is listed short, before its guide is read.
+        for definition in [definition("agent_launch").unwrap(), &BOT_LAUNCH] {
+            let said = definition.description;
+            assert!(said.contains("left out, the user's choice"), "{said}");
+            assert!(said.len() < 1000, "{}", said.len());
         }
     }
 
