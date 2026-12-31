@@ -213,7 +213,7 @@ pub fn tool(tool: &str, action: &str, args: &Value) -> Deed {
                 ),
             };
             match args["scope"] == "all" {
-                true => deed.and("It is given every project."),
+                true => deed.and("Here, that is every project."),
                 false => deed,
             }
         }
@@ -1333,9 +1333,9 @@ mod tests {
             call(&place, "fs_read", json!({"path": ".npmrc"})).does,
             deed(&place, "cat .npmrc").does,
         ] {
-            assert!(does.contains("passwords or keys"), "{does}");
+            assert!(does.contains("Passwords or keys"), "{does}");
         }
-        assert!(!deed(&place, "cat new.md").does.contains("passwords"));
+        assert!(!deed(&place, "cat new.md").does.contains("Passwords"));
     }
 
     #[test]
