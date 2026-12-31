@@ -15,8 +15,8 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
     Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Progress, ReorderGroup,
-    Reorderable, TreeRow, Type as _, changed, changing, fade, growing, hoverable, meta, palette,
-    presence, presence_of, space, tipped, tipped_when_cut, turning,
+    Reorderable, TreeRow, changed, changing, fade, growing, hoverable, meta, palette, presence,
+    presence_of, space, tipped, tipped_when_cut, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
