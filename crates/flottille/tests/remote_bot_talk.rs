@@ -82,6 +82,24 @@ fn talked(machine: &Machine, id: &str) -> Vec<(u64, String)> {
     talked
 }
 
+/// Waits until the page of each bot of `pages` says `line` of the exchange.
+fn says(pages: &[(&Machine, &String)], line: &str) {
+    for (machine, id) in pages {
+        eventually(&format!("a page that says {line}"), || {
+            exchange(machine, id) == line
+        });
+    }
+}
+
+fn exchange(machine: &Machine, id: &str) -> String {
+    let shown = machine.user.call("agent.show", json!({"agent": id}));
+    common::exchange(&shown.unwrap()).0
+}
+
+fn write(mcp: &Mcp, bot: &str, text: &str) {
+    passed(&mcp.call("bot_send", json!({"bot": bot, "text": text})));
+}
+
 fn ask(mcp: &Mcp) -> common::mcp::Answer {
     mcp.call(
         "bot_send",
@@ -128,6 +146,7 @@ fn a_message_waits_for_a_machine_that_is_off() {
 
     assert!(passed(&sent).contains("once it is back"), "{}", sent.text);
     assert_eq!(waiting(&pc, &ada), [("bot.talked".to_owned(), true)]);
+    says(&[(&pc, &ada)], "Ada → Grace · 1 message · waits to be read");
     on(&server);
     prompted(&pc, "Yes: #12 is in.");
     a_while();
@@ -415,4 +434,83 @@ fn a_launch_found_again_keeps_the_bound_it_was_made_under() {
     }
     a_while();
     assert_eq!(server.agent(&child)["gate_mode"], "auto");
+}
+
+#[test]
+fn a_message_read_on_another_machine_is_said_on_both_pages() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (id, hers) = grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    lists(&hers, "Ada · pc · at rest");
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "Hold on."}))
+        .unwrap();
+    eventually("her turn", || server.agent(&id)["state"] == "working");
+
+    write(&mcp, "Grace", "The release is out.");
+
+    let both = [(&pc, &ada), (&server, &id)];
+    says(&both, "Ada → Grace · 1 message · waits to be read");
+    release(&server);
+    says(&both, "Ada → Grace · 1 message · read, no answer");
+    write(&hers, "Ada", "I saw it.");
+    says(&both, "Ada → Grace · 2 messages");
+    a_while();
+    says(&both, "Ada → Grace · 2 messages");
+}
+
+#[test]
+fn what_became_of_a_message_waits_for_the_machine_of_its_writer() {
+    let (_hub, pc, server) = machines();
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (id, _) = grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    server
+        .user
+        .call("bot.send", json!({"bot": id, "message": "Hold on."}))
+        .unwrap();
+    eventually("her turn", || server.agent(&id)["state"] == "working");
+    write(&mcp, "Grace", "The release is out.");
+    off(&pc);
+    offline(&server, "pc");
+
+    release(&server);
+    says(
+        &[(&server, &id)],
+        "Ada → Grace · 1 message · read, no answer",
+    );
+    on(&pc);
+
+    says(&[(&pc, &ada)], "Ada → Grace · 1 message · read, no answer");
+}
+
+#[test]
+fn a_machine_of_before_says_nothing_of_a_message_nor_is_told() {
+    let before = server_user(allowing()).with_env("FLOTTILLE_TEST_NO_BOT_READS", "1");
+    let (_hub, pc, server, _, _) = machines_with(before);
+    let (ada, mcp) = bot(&pc, "full", json!("all"));
+    let (id, hers) = grace(&server);
+    lists(&mcp, "Grace · server · at rest");
+    lists(&hers, "Ada · pc · at rest");
+
+    // It wrote: the reader's page says what became of it, and it is told nothing.
+    write(&hers, "Ada", "The release is out.");
+    says(&[(&pc, &ada)], "Grace → Ada · 1 message · read, no answer");
+    a_while();
+    says(&[(&server, &id)], "Grace → Ada · 1 message");
+    assert!(waiting(&server, &id).is_empty());
+    assert_eq!(store(&pc).outgoing(None).unwrap().len(), 0);
+
+    // It read: nothing is known of it, and nothing said.
+    write(&mcp, "Grace", "I saw it.");
+    prompted(&server, "I saw it.");
+    a_while();
+    let both = [(&pc, &ada), (&server, &id)];
+    says(&both, "Grace → Ada · 2 messages");
+    write(&mcp, "Grace", "Is the site too?");
+    prompted(&server, "Is the site too?");
+    a_while();
+    says(&both, "Grace → Ada · 3 messages");
 }
