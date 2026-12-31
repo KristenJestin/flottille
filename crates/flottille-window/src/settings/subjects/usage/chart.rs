@@ -17,7 +17,8 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
     MouseMoveEvent, ParentElement, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, point, px, relative,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, point, px,
+    relative,
 };
 
 use super::figures::{Bar, Grain, Spot, is_said, scale, tokens};
@@ -57,6 +58,8 @@ pub struct Chart {
     told: usize,
     grown: Motion,
     focus: FocusHandle,
+    /// It is drawn again as the keyboard comes and goes.
+    _focused: Vec<Subscription>,
     scroll: ScrollHandle,
     /// It is to be scrolled to the latest bar.
     to_end: bool,
@@ -80,6 +83,7 @@ impl Chart {
             told: 0,
             grown: Motion::settled(1.),
             focus: cx.focus_handle().tab_stop(true),
+            _focused: Vec::new(),
             scroll: ScrollHandle::new(),
             to_end: false,
             on_go: Rc::new(on_go),
@@ -408,6 +412,13 @@ impl Chart {
 
 impl Render for Chart {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self._focused.is_empty() {
+            let focus = self.focus.clone();
+            self._focused = vec![
+                cx.on_focus(&focus, window, |_, _, cx| cx.notify()),
+                cx.on_blur(&focus, window, |_, _, cx| cx.notify()),
+            ];
+        }
         let now = cx.background_executor().now();
         if self.grown.is_running(now) {
             window.request_animation_frame();

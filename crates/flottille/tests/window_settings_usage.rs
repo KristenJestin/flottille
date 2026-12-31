@@ -492,7 +492,7 @@ fn the_chart_is_read_and_gone_into_by_keyboard(cx: &mut TestAppContext) {
         if focused(cx) {
             break;
         }
-        cx.simulate_keystrokes("tab");
+        cx.update(|window, cx| window.press("tab", cx));
         step(&shell, cx);
     }
     assert!(focused(cx), "Tab never reaches the chart");
@@ -501,14 +501,16 @@ fn the_chart_is_read_and_gone_into_by_keyboard(cx: &mut TestAppContext) {
     settle(&shell, cx);
     let day = |at: Timestamp| day_of(at).day().to_string();
     assert!(tip(cx).contains(&day(last)), "{}", tip(cx));
-    cx.simulate_keystrokes("left");
+    cx.update(|window, cx| window.press("left", cx));
     settle(&shell, cx);
     assert!(tip(cx).contains(&day(first)), "{}", tip(cx));
-    cx.simulate_keystrokes("end home");
+    cx.update(|window, cx| window.press("end", cx));
+    step(&shell, cx);
+    cx.update(|window, cx| window.press("home", cx));
     settle(&shell, cx);
     assert!(tip(cx).contains(&day(first)), "{}", tip(cx));
 
-    cx.simulate_keystrokes("enter");
+    cx.update(|window, cx| window.press("enter", cx));
     total_is(&shell, cx, "1k");
     assert!(present(cx, &format!("used-bar-{}", hour_key(first))));
 }
@@ -535,11 +537,13 @@ fn the_chart_is_read_by_a_screen_reader() {
 
     // Each day that has something is a button that says its date and its figure.
     let chart = client.find(Role::Group, chart);
-    let bars: Vec<String> = (client.under(&chart).iter())
+    let mut bars: Vec<String> = (client.under(&chart).iter())
         .filter(|found| found.node.role() == Role::Button)
         .map(|found| found.name.clone())
         .collect();
     assert_eq!(bars.len(), 2, "{bars:?}");
+    // `under` says the last first.
+    bars.reverse();
     let day = |at: Timestamp| format!(" {} ", day_of(at).day());
     assert!(bars[0].contains(&day(first)) && bars[0].ends_with(": 1k tokens"));
     assert!(bars[1].contains(&day(last)) && bars[1].ends_with(": 2k tokens"));
