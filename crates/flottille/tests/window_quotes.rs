@@ -2113,7 +2113,6 @@ fn a_waiting_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble(
     let user = user();
     let lead = lead(&user);
     let (shell, page, cx) = open_session(&user, &lead, cx);
-    cx.simulate_resize(size(px(700.), px(800.)));
     user.call("agent.send", json!({"agent": lead, "message": "hold on"}))
         .unwrap();
     let reply = reply_of(&shell, &lead, cx);
@@ -2127,29 +2126,30 @@ fn a_waiting_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble(
         )
         .unwrap();
     let delivery = sent["delivery"].as_str().unwrap().to_owned();
-    until(&shell, cx, "the waiting message shows its chip", |cx| {
-        has(
-            gpui_kit::ElementId::NamedInteger(format!("queued-{delivery}-tokens-token").into(), 0),
-            cx,
-        )
+    until(&shell, cx, "the message waits with its quote", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.queued()
+                .read(cx)
+                .messages()
+                .iter()
+                .any(|m| m.quotes.len() == 1)
+        })
     });
+    cx.simulate_resize(size(px(700.), px(800.)));
     settle(cx);
+    let chip =
+        gpui_kit::ElementId::NamedInteger(format!("queued-{delivery}-tokens-token").into(), 0);
+    until(&shell, cx, "the waiting message shows its chip", |cx| {
+        has(chip.clone(), cx)
+    });
     cx.update(|window, _| {
-        let chip = window
-            .find(gpui_kit::ElementId::NamedInteger(
-                format!("queued-{delivery}-tokens-token").into(),
-                0,
-            ))
-            .bounds();
-        let bubble = window
-            .find(format!("queued-{delivery}").to_string())
-            .bounds();
+        let chip = window.find(chip.clone()).bounds();
+        let bubble = window.find(format!("queued-{delivery}")).bounds();
         ends_inside(
             (f32::from(chip.left()), f32::from(chip.right())),
             (f32::from(bubble.left()), f32::from(bubble.right())),
         );
     });
-    let _ = page;
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
