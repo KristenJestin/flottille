@@ -510,7 +510,7 @@ fn an_icon_of_a_workspace_menu_is_on_one_row_alone(cx: &mut TestAppContext) {
     // Leaving the ticket would take the drawing of the row above it: its words are alone (#2673).
     let bare: Vec<_> = rows.iter().filter(|(_, _, icon)| icon.is_none()).collect();
     assert_eq!(bare.len(), 1, "{rows:?}");
-    assert_eq!(bare[0].1, "Leave the ticket");
+    assert_eq!(bare[0].1.to_string(), "Leave the ticket");
     let mut icons: Vec<_> = rows.iter().filter_map(|(_, _, icon)| *icon).collect();
     icons.sort_by_key(|icon| format!("{icon:?}"));
     icons.dedup();
