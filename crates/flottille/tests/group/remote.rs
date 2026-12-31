@@ -37,6 +37,8 @@ mod launch_accounts;
 mod launch_starts;
 #[path = "../mcp.rs"]
 mod mcp;
+#[path = "../model_provider.rs"]
+mod model_provider;
 #[path = "../remote_accounts.rs"]
 mod remote_accounts;
 #[path = "../remote_asks.rs"]

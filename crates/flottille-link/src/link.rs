@@ -222,6 +222,10 @@ pub enum MachineMessage {
     /// the link lasts, for its agents to name one. A message of its own for the reason of
     /// `projects`. Answered `{}`, or refused.
     Accounts(crate::AccountList),
+    /// The models each of the sender's programs offers, sent and kept as its accounts are, for the
+    /// receiver's agents to name one with its provider. A message of its own for the same reason.
+    /// Answered `{}`, or refused.
+    Models(crate::ModelList),
     /// Events a program announced on the sender, for the receiver's bots that listen to it: only to
     /// a machine that said so (`listens`), kept by the sender until it is answered, each event
     /// taken once. Answered `{}`, `{"later": why}`, or refused.

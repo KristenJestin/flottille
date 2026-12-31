@@ -393,6 +393,11 @@ impl Launch {
     ) -> Result<crate::accounts::Runs, Outcome> {
         // A child runs on its parent's provider unless it names another.
         let provider = self.provider.as_ref().unwrap_or(&caller.provider);
+        if let Some(model) = &self.model
+            && let Some(why) = crate::named_models::refusal(daemon, provider, model)
+        {
+            return Err(refused(format!("refused: {why}")));
+        }
         let on = providers::Asked {
             provider: Some(provider.clone()),
             model: self.model.clone(),
@@ -428,28 +433,21 @@ impl Launch {
         // A bot's sessions run on the model its settings give them, on the provider they name, its
         // own when they name none, unless the launch names one. Its own agents on its helpers'
         // model, else the smallest of that provider when this machine's offers it.
-        if self.model.is_some() || self.provider.is_some() {
+        if self.provider.is_some() {
             return;
         }
-        let Some(models) = crate::bots::of_record(daemon, &caller.id).map(|bot| bot.models) else {
+        let Some(chosen) = crate::bots::launches_on(daemon, caller, self.session()) else {
             return;
         };
-        let (provider, model, effort) = match self.session() {
-            false => {
-                let on = models.helpers_provider.as_ref().unwrap_or(&caller.provider);
-                let model = models.helpers.or_else(|| crate::bots::smallest(daemon, on));
-                (models.helpers_provider, model, models.helpers_effort)
-            }
-            true => (
-                models.sessions_provider,
-                models.sessions,
-                models.sessions_effort,
-            ),
-        };
-        self.provider = provider;
-        self.model = model;
+        self.provider = chosen.0;
+        // A model named alone is one of the provider the user chose for what it launches: the model
+        // and the effort they chose there go with one another.
+        if self.model.is_some() {
+            return;
+        }
+        self.model = chosen.1;
         if self.effort.is_none() {
-            self.effort = effort;
+            self.effort = chosen.2;
         }
     }
 
