@@ -2215,7 +2215,7 @@ turns. `--since` reads from a number of days (`7d`) or of hours (`12h`) back, or
 default), `hour` (the machine's own), `model`, `provider`, `role`, `tuning`, `effort`, `purpose` (what the turn was for:
 `session`, `review`, `judge`, `compaction`, `routine`, `memory`, `bot`), `account` (the account the
 turn ran on, `docs/agents.md`, "Accounts"), `bot` (each bot with all it launched, `No bot`, and
-`Not recorded` for the turns whose bot is not known, `docs/usage.md`, "The bot") or `session` (the 20 costliest,
+`Not recorded` for the turns whose bot is not known, `docs/usage.md`, "The bot"), `project` or `session` (the 20 costliest,
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of
 its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints

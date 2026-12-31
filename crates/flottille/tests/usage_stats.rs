@@ -1941,3 +1941,78 @@ fn a_period_under_a_day_is_said_with_the_period_before() {
     assert_eq!(stats["before"]["since"], until - 12 * HOUR, "{stats}");
     assert_eq!(stats["before"]["until"], until - 6 * HOUR, "{stats}");
 }
+
+/// #2707: split by project, the turns of none are a part of their own, and the parts add up.
+#[test]
+fn the_split_by_project_adds_up_to_the_total() {
+    let user = User::new();
+    write(
+        &user,
+        &[
+            spent("app", Some("w"), "s1", "s1", 300),
+            spent("site", None, "s2", "s2", 200),
+            spent("", None, "s3", "s3", 7),
+        ],
+    );
+
+    let stats = stats(&user, None, "project");
+
+    assert_eq!(
+        parts(&stats["groups"]),
+        owned(&[("", 7.0), ("app", 300.0), ("site", 200.0)]),
+        "{stats}"
+    );
+    assert_eq!(weighted(&stats["total"]), 507.0, "{stats}");
+}
+
+/// #2707: the answer says the machine's time zone, which its days are of, and when its first turn
+/// was, whatever the period asked: before any, there is none.
+#[test]
+fn the_answer_says_the_time_zone_and_the_first_turn() {
+    let user = User::new().with_env("TZ", "Asia/Tokyo");
+    let before = stats(&user, None, "day");
+    assert_eq!(before["zone"], "Asia/Tokyo", "{before}");
+    assert_eq!(before["first"], Value::Null, "{before}");
+
+    let at = now() - 400 * 24 * HOUR;
+    let old = Row {
+        at: Some(at),
+        ..spent("app", None, "s1", "s1", 5)
+    };
+    write(&user, &[old, spent("app", None, "s1", "s1", 1)]);
+
+    let after = stats(&user, None, "day");
+    assert_eq!(after["first"], at, "{after}");
+    assert_eq!(weighted(&after["total"]), 1.0, "{after}");
+}
+
+/// #2707: a costly task says whose it was, what its session is called and when it last worked.
+#[test]
+fn a_costly_task_says_its_session_s_title_its_bot_and_its_last_turn() {
+    let user = User::new();
+    let at = now() - 3 * HOUR;
+    let turn = |session: &'static str, at: u64, input: u64, bot: Option<&'static str>| Row {
+        at: Some(at),
+        title: Some(if session == "s1" {
+            "Draw the map"
+        } else {
+            "Look"
+        }),
+        bot: bot.map(|bot| (bot, Some("Ada"))),
+        ..spent("app", Some("map"), session, session, input)
+    };
+    write(
+        &user,
+        &[
+            turn("s1", at, 900, Some("b1")),
+            turn("s2", at + HOUR, 100, Some("")),
+        ],
+    );
+
+    let task = stats(&user, None, "day")["costliest"][0].clone();
+
+    assert_eq!(task["session"], "s1", "{task}");
+    assert_eq!(task["title"], "Draw the map", "{task}");
+    assert_eq!(task["bot"], "b1", "{task}");
+    assert_eq!(task["last"], at + HOUR, "{task}");
+}

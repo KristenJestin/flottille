@@ -8055,6 +8055,14 @@ impl Store {
         )
     }
 
+    /// When the first turn recorded started; `None` before any was.
+    pub fn first_turn_at(&self) -> Result<Option<u64>> {
+        Ok(self
+            .connection
+            .prepare_cached("SELECT min(started_at) FROM turn_usage")?
+            .query_row([], |row| row.get(0))?)
+    }
+
     /// The tool calls that ended `refused` or `failed` in `[since, until)` (`agent.tool_served`),
     /// of `project`'s agents or of every agent, in no order: when each was answered and how, its
     /// agent and tool, and the agent's own report of the call that holds what it was told
