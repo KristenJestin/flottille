@@ -65,6 +65,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ),
     // The summary under Record timings, in Settings' Developer mode.
     ("timings", Window(&["developer.timings"])),
+    // This machine's. Another machine's (`--machine`) has its place in the window of the redesign,
+    // beside what says that it runs an older version (#2790).
     (
         "update",
         Window(&[

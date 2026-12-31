@@ -253,9 +253,16 @@ impl Requests {
             ));
         };
         if class == Class::Local {
+            return refused(local_only(&signed.method));
+        }
+        if flottille_protocol::updates(&signed.method) && member.role != Role::Runner {
             return refused(format!(
-                "{} is answered only on its own machine, never over a link",
-                signed.method
+                "{} {}: a runner may update a machine",
+                member.name,
+                match member.role {
+                    Role::Viewer => "may only view".to_owned(),
+                    role => format!("is a {}", role.word()),
+                }
             ));
         }
         if member.role == Role::Viewer && class == Class::Drive {
@@ -298,6 +305,17 @@ impl Requests {
             !seen.is_empty()
         });
     }
+}
+
+/// What a machine says of a method it answers to its own clients alone.
+fn local_only(method: &str) -> String {
+    format!("{method} is answered only on its own machine, never over a link")
+}
+
+/// The refusal of `method` by a machine that answers it to its own clients alone: a build of before
+/// says it of the methods that update it.
+pub fn refused_as_local(method: &str) -> RequestError {
+    RequestError(local_only(method))
 }
 
 /// Refused when `method` starts an agent (`flottille_protocol::LAUNCHES`) and `machine` is the

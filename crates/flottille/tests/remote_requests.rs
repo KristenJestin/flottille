@@ -578,7 +578,6 @@ fn the_commands_that_run_here_refuse_the_flag() {
         &["doctor"][..],
         &["read-page", "web", "http://app.example.com/"],
         &["mcp"],
-        &["update"],
         &["remote", "members"],
     ] {
         let flagged = pc.user.run(&[&["--machine", "server"], line].concat());

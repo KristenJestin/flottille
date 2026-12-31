@@ -478,6 +478,15 @@ pub(crate) fn hello() -> Hello {
         .unwrap_or_else(|| Hello::ours(VERSION))
 }
 
+/// Whether a test makes this machine one of before for `method`: in a test build only, those
+/// `FLOTTILLE_TEST_LOCAL_METHODS` lists are refused as a machine that answers them to its own
+/// clients alone refuses them.
+fn local_as_before(method: &str) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("FLOTTILLE_TEST_LOCAL_METHODS")
+            .is_ok_and(|methods| methods.split(',').any(|local| local == method))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -4746,6 +4755,10 @@ impl Remote {
             .unwrap()
             .check(&text, &name, &members, SystemTime::now())
             .map_err(|error| refused(error.to_string()))?;
+        if local_as_before(&accepted.method) {
+            let error = flottille_link::refused_as_local(&accepted.method);
+            return Err(Box::new(refused(error.to_string())));
+        }
         Ok(accepted)
     }
 
@@ -5156,7 +5169,11 @@ pub(crate) async fn forward(
         .await;
         return false;
     };
-    let watch = request["signed"]["method"] == "events.watch";
+    let method = request["signed"]["method"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let watch = method == "events.watch";
     let remote = match remote_of(&daemon) {
         Ok(remote) => remote,
         Err(failure) => {
@@ -5261,7 +5278,7 @@ pub(crate) async fn forward(
     loop {
         match answers.next().await {
             Some(Ok(value)) => {
-                let Ok(message) = serde_json::from_value::<Answer>(value) else {
+                let Ok(mut message) = serde_json::from_value::<Answer>(value) else {
                     continue;
                 };
                 // Only this request's answer, or a watch's events: nothing under another id.
@@ -5273,6 +5290,17 @@ pub(crate) async fn forward(
                     continue;
                 }
                 let failed = message.error.is_some();
+                if let Some(error) = &mut message.error
+                    && flottille_protocol::updates(&method)
+                    && error.message == flottille_link::refused_as_local(&method).to_string()
+                {
+                    // A machine of before is updated by its own clients alone.
+                    error.message = format!(
+                        "{machine} runs Flottille {}, which is not updated from another machine: \
+                         run `flottille update` on {machine}",
+                        number(&link.theirs().flottille)
+                    );
+                }
                 answered = true;
                 if !send(message).await || failed || !watch {
                     return false;
