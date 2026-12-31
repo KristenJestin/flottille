@@ -121,7 +121,7 @@ impl Shell {
 
     /// Opens the form that adds a project.
     pub fn add_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_panels(window, cx);
+        self.leave_panels(window, cx);
         let asks_machine = self
             .machines
             .read(cx)
@@ -143,7 +143,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_panels(window, cx);
+        self.leave_panels(window, cx);
         // A bot's conversation of this machine names a folder of one never shown yet: reached first.
         self.reach_then(
             Some(machine.clone()),
@@ -258,7 +258,7 @@ impl Shell {
             .name_on(row, machine.as_deref())
             .unwrap_or_else(|| row.to_owned());
         let selection = Selection::ProjectSettings(name);
-        self.close_panels(window, cx);
+        self.leave_panels(window, cx);
         if machine == self.front {
             self.select(selection, window, cx);
         } else {

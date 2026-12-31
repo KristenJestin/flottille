@@ -664,7 +664,7 @@ impl Shell {
                             // A dialog asked from a panel of the closed list takes its place.
                             if opened {
                                 panels
-                                    .update(cx, |shell, cx| shell.close_panels(window, cx))
+                                    .update(cx, |shell, cx| shell.leave_panels(window, cx))
                                     .ok();
                             }
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
@@ -1230,7 +1230,7 @@ impl Shell {
         let layout = Layout::of(width);
         let closes = f32::from(width) < CLOSES;
         if self.slide.read(cx).can_open() == closes {
-            self.close_panels(window, cx);
+            self.leave_panels(window, cx);
         }
         let full = match layout {
             Layout::Wide => design::list::WIDTH,

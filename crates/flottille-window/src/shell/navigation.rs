@@ -152,7 +152,7 @@ impl Shell {
     /// Opens a project's page or a session's: a choice made in a panel of the closed list
     /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_panels(window, cx);
+        self.leave_panels(window, cx);
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -307,7 +307,7 @@ impl Shell {
                 self.feed_progress(cx);
             }
         }
-        self.close_panels(window, cx);
+        self.leave_panels(window, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
     }

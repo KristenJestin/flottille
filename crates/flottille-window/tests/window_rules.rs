@@ -1567,7 +1567,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 38] = [
     (
         "extensions/connection_request.rs",
         "answered",
@@ -1740,24 +1740,6 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
         "go",
         "self.close_modal(window, cx);",
         "the user goes to another page",
-    ),
-    (
-        "shell/forms.rs",
-        "add_project",
-        "self.close_panels(window, cx);",
-        "a panel of the closed list, not a form",
-    ),
-    (
-        "shell/forms.rs",
-        "browse_folder_of",
-        "self.close_panels(window, cx);",
-        "a panel of the closed list, not a form",
-    ),
-    (
-        "shell/forms.rs",
-        "open_project_settings_of_row",
-        "self.close_panels(window, cx);",
-        "a panel of the closed list, not a form",
     ),
     ("shell/switcher.rs", "toggle", "self.close(cx);", CLICKED),
     ("shell/switcher.rs", "choose", "self.close(cx);", CLICKED),

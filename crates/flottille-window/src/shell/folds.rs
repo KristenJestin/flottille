@@ -118,7 +118,7 @@ impl Shell {
     }
 
     /// Closes the panel of the closed list that is open.
-    pub(super) fn close_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn leave_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.close_panels(window, cx));
     }
