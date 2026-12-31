@@ -138,6 +138,36 @@ fn a_session_that_starts_and_ends_elsewhere_moves_the_piles(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
+fn a_bot_at_work_on_another_machine_has_its_face_there(cx: &mut TestAppContext) {
+    let there = runner();
+    there.fake_script(json!({"turns": [
+        {"when": "LAUNCH", "do": [
+            {"mcp": {"tool": "bot_task", "arguments": {"action": "add", "title": "The tests"}}},
+            {"mcp": {"tool": "agent_launch", "arguments": {"kind": "led", "task": 1,
+                "project": "app", "title": "The tests", "brief": "KEEP AT IT"}}}
+        ]},
+        {"when": "KEEP AT IT", "do": [{"say": "Reading."}, {"hang": true}]}
+    ]}));
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), there);
+    project(&server.user, "app");
+    let made = server.user.call("bot.create", json!({"name": "Edda"}));
+    let id = made.unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    let set = server.user.run(&["bot", "set", "Edda", "--mode", "full"]);
+    assert!(set.status.success(), "{set:?}");
+    let sent = json!({"bot": id, "message": "LAUNCH"});
+    server.user.call("bot.send", sent).unwrap();
+
+    let (shell, cx) = page(&pc, Reveal::Machines, cx);
+    until(&shell, cx, "the session it launched is there", |cx| {
+        label(cx, "member-projects-server").as_deref() == Some("Projects: app")
+    });
+    assert_eq!(
+        label(cx, "member-bots-server").as_deref(),
+        Some("Bots: Edda")
+    );
+}
+
+#[gpui_kit::test]
 fn a_machine_that_is_off_says_so_and_since_when(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), runner());
     let (shell, cx) = page(&pc, Reveal::Machines, cx);

@@ -1287,8 +1287,11 @@ impl Seen {
             hub: (read.hub.as_ref()).is_some_and(|hub| holds_hub(&hub.url, &member.name, this)),
             this,
             older,
-            added_by: Some(member.added_by.clone())
-                .filter(|by| !by.is_empty() && *by != member.name),
+            // By the hub, as every one now: only another machine says something.
+            added_by: (read.members.iter())
+                .map(|other| &other.name)
+                .find(|name| **name == member.added_by && **name != member.name)
+                .cloned(),
             machine,
         }
     }

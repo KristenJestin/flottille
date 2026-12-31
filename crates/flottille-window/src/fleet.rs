@@ -41,10 +41,42 @@ impl Fleet {
             let row = snapshot.projects.iter().find(|p| p.name == key);
             row.map_or(key, |project| project.title()).to_owned()
         };
+        // Another machine's list names who leads each session, a bot among them.
+        for (name, listed) in &machines.lists.machines {
+            for session in listed {
+                let Some(waits) = at_work(crate::model::listed_mark(&session.state)) else {
+                    continue;
+                };
+                let elsewhere = session.pilot_elsewhere.as_ref().map(|(_, id)| id.as_str());
+                let by = [
+                    session.line["bot"].as_str(),
+                    session.pilot.as_deref(),
+                    elsewhere,
+                ];
+                let bot = by
+                    .into_iter()
+                    .flatten()
+                    .find(|id| snapshot.bot(id).is_some());
+                fleet.add(
+                    name,
+                    Working {
+                        bot: bot.map(str::to_owned),
+                        project: Some(session.project.clone()),
+                        waits,
+                    },
+                );
+            }
+        }
+        // This one's, and what it launched on the others that their lists do not hold.
         for session in snapshot.sessions.iter().chain(&snapshot.elsewhere) {
             let name = snapshot.machine_of(session);
             let helps = session.child && session.elsewhere.is_none();
-            if session.ended || helps || is_off(name) {
+            let listed = session.elsewhere.as_ref().is_some_and(|there| {
+                let mut lists = machines.lists.machines.iter();
+                let list = lists.find(|(machine, _)| *machine == there.machine);
+                list.is_some_and(|(_, listed)| listed.iter().any(|s| s.id == there.agent))
+            });
+            if session.ended || helps || listed || is_off(name) {
                 continue;
             }
             let Some(waits) = at_work(session.mark) else {
@@ -59,24 +91,6 @@ impl Fleet {
                     waits,
                 },
             );
-        }
-        for (name, listed) in &machines.lists.machines {
-            for session in listed.iter().filter(|_| is_off(name)) {
-                let Some(waits) = at_work(crate::model::listed_mark(&session.state)) else {
-                    continue;
-                };
-                let bot = (session.line["bot"].as_str())
-                    .or(session.pilot.as_deref())
-                    .filter(|id| snapshot.bot(id).is_some());
-                fleet.add(
-                    name,
-                    Working {
-                        bot: bot.map(str::to_owned),
-                        project: Some(session.project.clone()),
-                        waits,
-                    },
-                );
-            }
         }
         // A bot in its own conversation, which no list of sessions says.
         for bot in &snapshot.bots {
@@ -94,6 +108,16 @@ impl Fleet {
                     },
                 );
             }
+        }
+        // In the order of the bots, whoever spoke last: a pile does not shuffle.
+        let place = |working: &Working| {
+            let mut bots = snapshot.bots.iter();
+            let bot = working.bot.as_deref();
+            bots.position(|known| Some(known.id.as_str()) == bot)
+                .unwrap_or(usize::MAX)
+        };
+        for (_, working) in &mut fleet.machines {
+            working.sort_by(|a, b| (place(a), &a.project).cmp(&(place(b), &b.project)));
         }
         let works = |id: &String| {
             let mut all = fleet.machines.iter().flat_map(|(_, working)| working);
@@ -235,7 +259,7 @@ mod tests {
         let read = machines("offline");
         let fleet = fleet(&read);
         let there = fleet.on("server");
-        assert_eq!(projects(there), [("school", false), ("garden", true)]);
+        assert_eq!(projects(there), [("garden", true), ("school", false)]);
         assert_eq!(Doing::of(Some("offline"), there), Doing::Off);
     }
 
