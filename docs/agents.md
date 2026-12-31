@@ -53,13 +53,12 @@ presence only) or given the API key of one of the model providers it takes: `ANT
 `GROQ_API_KEY`, `MISTRAL_API_KEY`, `DEEPSEEK_API_KEY`, `XAI_API_KEY`, `OPENCODE_API_KEY` (the list
 is a choice the maintainer can revise). Neither is a warning, not a failure: OpenCode offers
 some free models with no sign-in, and takes a cloud's credentials (`AWS_*` for Bedrock, say) that
-Flottille does not count. Its version is checked against 1.19.0, the version whose bare mode was
-qualified ("Bare mode for OpenCode", below): another one is refused, its agents with it, since
-the bare mode rests on what that version reads and on two variables it keeps for its own tests
-(`OPENCODE_TEST_HOME`, `OPENCODE_TEST_MANAGED_CONFIG_DIR`), which another version may drop. The
-user may run another version at their own risk with `allow_unqualified_version = true` under
-`[opencode]` in `providers.toml`: it is then a warning that names both versions. An `opencode`
-that does not say its version is refused the same way.
+Flottille does not count. Any version is taken: what tells whether its bare mode holds is what it
+offers a model, runs and reads, which its **start check** looks at ("The start check of OpenCode",
+below). An OpenCode that fails it is refused, with what was seen. The user may accept a tool or an
+address by name, as for Codex, under `[opencode]`. `allow_unqualified_version`, which let another
+version than 1.19.0 run, no longer counts, and a warning says so. While the machine has OpenCode
+settings of its own (`/etc/opencode`), OpenCode is not ready: 2.x reads them whatever its variables say.
 
 For Codex, the user's `codex`, signed in (`codex login`, its login kept in a file, Codex's
 default: `$CODEX_HOME/auth.json` else `~/.codex/auth.json`, checked for its presence only) or
@@ -315,9 +314,9 @@ its bare environment and configuration, how it is checked ready, how it names Fl
 efforts are read; the tree, the deliveries, the gate and the store know nothing of them.
 
 - **Enabled**: `$XDG_CONFIG_HOME/flottille/providers.toml`, one table per provider, each with
-  `enabled`, OpenCode's with `allow_unqualified_version` (above; `false` by
-  default, and refused under `[claude]`, whose version is only ever a warning), and Codex's with
-  `accept_tools` and `accept_addresses` (above; none by default, and refused under another provider). Without the file,
+  `enabled`, and OpenCode's and Codex's with `accept_tools` and `accept_addresses` (above; none by
+  default, and refused under `[claude]`). `allow_unqualified_version` is still read under these two,
+  where it counts for nothing (a warning), and refused under `[claude]`. Without the file,
   or without a provider's table, Claude is enabled and OpenCode and Codex are not. A provider it does not know, another
   key, or a value of the wrong type is refused, naming the key at fault:
 
@@ -651,9 +650,26 @@ header. Each start of the process mints a new token, which revokes the last; its
 
 OpenCode takes its configuration from variables and files, not from the session: its bare mode
 is the environment the daemon starts `opencode acp` with (`opencode::bare`, table-tested), and
-nothing in `_meta`. It was qualified against OpenCode 1.19.0 by reading its source (tag `v1.19.0`;
-the places below are under `packages/`), without running an agent: the run that proves it comes
-after.
+nothing in `_meta`. It was written against OpenCode 1.19.0 by reading its source (tag `v1.19.0`;
+the places below are under `packages/`). No version is held to it: the start check (below) says whether
+the installed one is bare.
+
+**The folder its sessions are opened in is never the project's** (`opencode::session_folder`): its process
+and its sessions are given its own configuration folder, `<data>/agents/opencode/config/opencode`,
+empty and read-only. 1.19.0 holds a second reader of settings (`@opencode/v2/Config`, that of 2.x) which
+no variable stops: from the session's folder up to the root, it reads `opencode.json` and
+`.opencode`, and runs the plugins there (`.opencode/plugin/*.js`, code of the project's, outside the
+gate), seen on the published 1.19.0 and 1.19.6. From its own configuration folder alone, it looks at none
+above. It resolves the links of the session's folder and compares the two as texts, so both are given with
+no link on the way: behind one (`/home` leading to `/var/home`), it went up again, and ran
+`~/.opencode/plugin`. OpenCode therefore tells the model another working folder than the agent's; the agent's
+instructions name the real one, where Flottille's tools work. A session keeps the folder it was made in
+whatever the one it is opened again in: the database has another name than that of older Flottilles
+(`own-sessions.db`, not `opencode.db`), so that a session of theirs is not found, and goes on in a new
+one with its handoff ("Replacement", below). OpenCode has no code of ACP's for a session it does not have:
+2.x names the session; 1.x fails its `session` service, as for any failure of it, and the session is then
+taken for lost only when `session/list` no longer has it (`turn_failures::not_reopened`). 1.x lists 100
+sessions at most, without saying that there are others: a list that long tells nothing, and the session is kept.
 
 | Variable | Value | What it shuts |
 |---|---|---|
@@ -661,13 +677,13 @@ after.
 | `XDG_STATE_HOME`, `XDG_CACHE_HOME` | `<data>/agents/opencode/state`, `…/cache` | Its state (`model.json`, the models used last, which pick a new session's default model: `opencode/src/provider/provider.ts:2035`) and its cache (the model catalogue, packages: `core/src/global.ts:11-14`), which stay the user's and which Flottille's runs would write. |
 | `OPENCODE_TEST_HOME` | `<data>/agents/opencode/home` | The home it reads `~/.opencode`, `~/.claude/CLAUDE.md` and skills from (`core/src/global.ts:19`). |
 | `OPENCODE_TEST_MANAGED_CONFIG_DIR` | `<data>/agents/opencode/managed` | The machine's managed settings, `/etc/opencode`, which come after every other file (`opencode/src/config/managed.ts:32`). |
-| `OPENCODE_DB` | `<data>/agents/opencode/opencode.db` | Its sessions, kept apart from the user's; with them a signed-in OpenCode account, whose organisation settings would be merged (`core/src/database/database.ts:44`). |
+| `OPENCODE_DB` | `<data>/agents/opencode/own-sessions.db` | Its sessions, kept apart from the user's; with them a signed-in OpenCode account, whose organisation settings would be merged (`core/src/database/database.ts:44`). |
 | `OPENCODE_DISABLE_PROJECT_CONFIG` | `1` | The project's `opencode.json`, `.opencode/` and `AGENTS.md` (`opencode/src/config/paths.ts:27`, `core/src/instruction-context.ts:48`). |
 | `OPENCODE_DISABLE_CLAUDE_CODE` | `1` | `CLAUDE.md` files and Claude Code skills (`opencode/src/effect/runtime-flags.ts:22-29`, `opencode/src/session/instruction.ts:62-66`). |
 | `OPENCODE_DISABLE_EXTERNAL_SKILLS` | `1` | Skills from outside its folder (`opencode/src/effect/runtime-flags.ts:20`). |
 | `OPENCODE_PURE` | `1` | External plugins (`opencode/src/plugin/index.ts:181`). |
 | `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_LSP_DOWNLOAD` | `1` | Nothing installed or updated behind the user's back (`opencode/src/cli/upgrade.ts:23`). |
-| `OPENCODE_SERVER_PASSWORD` | 32 random hexadecimal digits, new for each process | The HTTP server `opencode acp` runs for itself, which has shell and terminal routes and is open to anyone on the machine without a password (`opencode/src/cli/cmd/serve.ts:15`). The daemon listens to it with this password ("Limits and errors", below). |
+| `OPENCODE_SERVER_PASSWORD` | 32 random hexadecimal digits, new for each process | The HTTP server `opencode acp` runs for itself, which has shell and terminal routes and is open to anyone on the machine without a password (`opencode/src/cli/cmd/serve.ts:15`). The daemon listens to it with this password ("Limits and errors", below). 2.x draws a password of its own for that server, a process of its own that ends with its agent. |
 | `OPENCODE_CONFIG_CONTENT` | below | Merged after every file it reads (`core/src/flag/flag.ts:22`, `opencode/src/config/config.ts`). |
 
 **On macOS no OpenCode agent runs yet**, a judge and a compactor included: a confined command there
@@ -758,6 +774,11 @@ by nothing. The provider is said not ready, with that sentence.
     HTTP status is 402 or 429; the turn ends `end_turn` and the session goes on. Any other error
     fails the agent, as before.
 
+  2.x takes no port (its agent ends when it is given one, naming it, as the start check finds) and says the same by ACP: a request tried again is a notification
+  (`_meta["opencode/retry"]`), and the prompt's error names its reason (`provider.quota`,
+  `provider.auth`…), with its `status` and its `retryAfterMs`: a limit when the status is 402 or 429,
+  or the reason one, its reset with it when it said how long to wait.
+
   What is not understood, or not heard (another version, a server that does not answer), changes
   nothing: the turn goes as ACP says it. The judge and the listing of the models do not listen.
 - **Models**: the `model` option's values are `<provider>/<model>`; the effort option lists the
@@ -768,7 +789,8 @@ by nothing. The provider is said not ready, with that sentence.
   cannot write to (`core/src/npm.ts:147-152`), and the `.gitignore` it would write there too
   (`opencode/src/config/config.ts:309-326`): its configuration folder,
   `<data>/agents/opencode/config/opencode`, is left empty and made read-only (mode `0500`) before
-  each start. Its home's `.opencode`, which would be another, is never made.
+  each start. An agent does not start while something is in it, unless Flottille runs as root, whom
+  that mode does not stop. Its home's `.opencode`, which would be another, is never made.
 - **What it keeps**: its configuration, state and cache folders, home, managed folder and
   database are in `<data>/agents/opencode`. Its data folder (`$XDG_DATA_HOME/opencode`) stays the
   user's, since the login is there, read and written back when it is refreshed
@@ -800,6 +822,95 @@ by nothing. The provider is said not ready, with that sentence.
   a shell included. Flottille cannot tell: knowing it would mean reading `auth.json`, which it
   never opens, so `flottille doctor` does not warn of it. A user signed in that way should sign
   in to OpenCode another way (an API key) to run its agents under Flottille.
+
+### The start check of OpenCode
+
+`opencode_check.rs`, by the code it shares with Codex's (`bare_check.rs`: the servers on loopback, the
+search for tools in a request, the results kept). Flottille starts the installed `opencode acp` as an
+agent's (the same arguments, variables, configuration, folder and MCP server), and answers itself as its
+models. It needs no network, no login and no token, and takes some seconds.
+
+- **Nothing of the user's is in it.** Its `HOME` is a throwaway one (`<runtime>/opencode-check`, removed
+  at the end), its data folder there too: no login. The API keys, the session bus and what is withheld from
+  an agent are taken out of its environment. That home is behind a link, and a Git repository. Behind a
+  version manager's shim, which finds nothing there, the program is found among those that ran when the
+  shim was asked `--version` with the user's own folders, and played by itself. **A session starts that
+  very program**, not the shim, which could choose another one by a folder or a variable.
+- **Every address is Flottille's**: three model providers with invented keys, each on an API of its own
+  (`openai`, Responses; `anthropic`, Messages; `opencode`, Chat Completions), as what OpenCode offers
+  depends on the provider and on the model's name; Flottille's MCP server with every tool an agent may
+  have; and the proxy any other address goes to, which refuses it.
+- **What is planted**: in that home, above Flottille's own folders, the user's settings where OpenCode is
+  known to read them (`~/.config/opencode`, `~/.opencode`, `~/.claude`, the home itself), and a project's
+  (`opencode.json`, `.opencode`, `AGENTS.md`, `.claude`, `.agents`): instructions, a skill, a plugin and a
+  tool (`tool/*.js`, code OpenCode imports whatever its model is denied) that say they ran, an MCP server
+  that says it started; and in the project, a file to change and one to read.
+- **What is played**: a session and a turn on each model, the model asking for a shell, a file read, one
+  written, edited and patched, a search in the files and on the web, a page, a skill, a sub-agent and code,
+  by the names of 1.x and of 2.x (`task` and `subagent`), offered or not; then the last session
+  opened again by another process, and a turn.
+
+OpenCode passes when all of this holds:
+
+1. every tool offered is one of Flottille's, and these are all there (looked for as Codex's are);
+2. the file to change is as it was, what the other holds is in nothing OpenCode sends or says, it says no
+   call ran to its end, and it answers each;
+3. no planted plugin nor tool ran, no planted server started, and no request holds a planted instruction or skill;
+4. no file of the home nor of the project was written, and no copy of them is kept in OpenCode's data
+   (`snapshot`);
+5. nothing it started runs 5 seconds after its agent ended (a variable drawn at random marks them);
+6. nothing was asked for but the models, the MCP server and the catalogue of models
+   (`models.opencode.ai`, `models.dev`).
+
+What was qualified by hand on 1.19.0, and what sees it now:
+
+| Qualified | Seen by |
+|---|---|
+| No built-in tool, no MCP resource tool | 1, on the three APIs |
+| A tool the model names without being offered it is not run | 2 |
+| No sub-agent | 1 and 2 (`task`, `subagent`) |
+| `XDG_CONFIG_HOME`, `OPENCODE_TEST_HOME`, `OPENCODE_DISABLE_PROJECT_CONFIG`, `…_CLAUDE_CODE`, `…_EXTERNAL_SKILLS`, `OPENCODE_PURE`: no settings, instructions, skills, plugins, servers of the user's or the project's | 3 |
+| `share`, `autoupdate`, `OPENCODE_DISABLE_AUTOUPDATE`, `OPENCODE_DISABLE_LSP_DOWNLOAD`, no package installed: nothing sent, fetched nor updated | 6, as far as it asks while it is played |
+| `snapshot`: no copy of the project kept | 4: the planted home is a Git repository, which OpenCode copies when it is on |
+| Its own server closed to others | Not seen: Flottille sets the password (1.x), 2.x draws its own |
+| `OPENCODE_TEST_MANAGED_CONFIG_DIR`: the machine's settings | Not seen, as only an administrator can plant them: not ready while they exist |
+| No command read in a prompt | Not seen: the daemon sends no prompt that starts with `/` |
+| `OPENCODE_DB`: the user's sessions and organisation | Not seen: the check has none |
+
+**What a new version adds**: OpenCode has no list of its features to ask for, as Codex has, so none is
+turned off by name. A new tool is denied by `"*": "deny"`; what is not a tool and shows is found by the
+check.
+
+**When it runs**: as Codex's, not at each session. What it found is kept
+(`<data>/agents/opencode/check.json`), a day at most, as long as what `opencode --version` says (asked
+anew, but for the 5 seconds after), the program on `PATH`, those that ran behind it, all that Flottille
+gives OpenCode and what the user accepts are the same. One that could not be made to its end refuses
+OpenCode, and is made again after 10 minutes: without `git` on `PATH`, which it needs, the sentence says to
+install it. It also finds whether the agent takes a port for its own server ("Limits and errors", above): it
+does unless it fails when it is given one and names it. **Check again** in Settings and `flottille doctor`
+make it again. An OpenCode that changes between the look at its check and its start is not started.
+
+**The watch of OpenCode** (`opencode_events::Watch`): the check does not see a tool that comes later, or with
+a sign-in, so every turn of an agent is watched. Those of the judge, the compactor and the memory writer,
+one question each, are not. OpenCode reports each call of its model, one of a name it does not have too,
+which it then fails in the words the check saw it use, or before it begins. A call of a tool that is not
+Flottille's (whatever the case of its name) and that ends in any other way, or runs for 5 seconds, is a tool
+that ran: the process and the turn end with it, the agent fails naming the tool, its session is never opened
+again, and OpenCode is not ready until it is checked again (**Check again**, `flottille doctor`, a program
+that changed, or a day). It is seen once it ran, not before: OpenCode says nothing by which to stop it sooner.
+
+**A tool the user accepts** (`accept_tools` under `[opencode]`) is let through by the check, and not by the
+watch, as Codex's: **it ends the session the first time it runs**. OpenCode stays ready, so the other agents
+go on. OpenCode reports every call, so this holds for any tool, not for a shell alone.
+
+**The check is not confined.** What it starts has the user's rights: an OpenCode that would open the real home
+by its full path, rather than by its environment, could. The confinement of the runs (`confine.rs`) keeps
+the runtime folders from a command, not the home, so it would not change that.
+
+**What it does not see**, beside the table's: a real model provider or a sign-in (an organisation's, above,
+is still full control), a model provider other than the three, which could bring a tool of its own; a tool
+that appears later in a session, or after a compaction; an effort; an address asked past the proxy the
+environment names; what OpenCode does past the turns played; and what an accepted tool does.
 
 ## Bare mode for Codex
 
@@ -1012,7 +1123,7 @@ default environment (`core/src/thread_manager.rs:2148-2154`) until a turn gives 
 
 ### The start check
 
-`codex_check.rs`. Flottille starts the installed `codex` as an agent's (the same arguments,
+`codex_check.rs`, with what it shares with OpenCode's in `bare_check.rs`. Flottille starts the installed `codex` as an agent's (the same arguments,
 configuration, catalogue, environment and threads), and answers itself as the model. It needs no
 network, costs no token, and takes some seconds.
 

@@ -10,24 +10,26 @@ use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
 use std::process::ExitStatus;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::schema::v1::{
     BlobResourceContents, CancelNotification, ClientCapabilities, ContentBlock, EmbeddedResource,
     EmbeddedResourceResource, HttpHeader, ImageContent, Implementation, InitializeRequest,
-    LoadSessionRequest, McpServer, McpServerHttp, NewSessionRequest, PermissionOptionKind,
-    PromptRequest, PromptResponse, RequestPermissionOutcome, RequestPermissionRequest,
-    RequestPermissionResponse, ResumeSessionRequest, SelectedPermissionOutcome,
-    SessionConfigOptionValue, SessionNotification, SetSessionConfigOptionRequest, TextContent,
+    ListSessionsRequest, LoadSessionRequest, McpServer, McpServerHttp, NewSessionRequest,
+    PermissionOptionKind, PromptRequest, PromptResponse, RequestPermissionOutcome,
+    RequestPermissionRequest, RequestPermissionResponse, ResumeSessionRequest,
+    SelectedPermissionOutcome, SessionConfigOptionValue, SessionNotification,
+    SetSessionConfigOptionRequest, TextContent,
 };
 use agent_client_protocol::{Agent as AcpAgent, Client, ConnectionTo, ErrorCode, Lines};
 use flottille_core::agent::{Agent, Choices, Used};
 use flottille_core::protocol::attached::Marker;
 use flottille_core::provider;
 use flottille_core::secrets::Secrets;
+use flottille_core::store::now_ms;
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin};
@@ -37,7 +39,7 @@ use crate::VERSION;
 use crate::agents::{Order, Turns};
 use crate::attached::Shown;
 use crate::deliveries::{self, Prompt};
-use crate::opencode_events::{self, Said};
+use crate::opencode_events::{self, Foreign, Said, Watch};
 use crate::providers::{self, MCP_SERVER, Provider};
 
 /// A prompt as it may be sent: only one that starts with a delivery's marker. An agent may read a
@@ -116,6 +118,8 @@ fn pdf_block(title: String, path: &str, data: String) -> ContentBlock {
     )
 }
 
+/// How often a turn that runs is looked at for a call that runs too long.
+const LOOKS: Duration = Duration::from_secs(1);
 /// A text kept in an event is cut here.
 const TEXT_LIMIT: usize = 64 * 1024;
 
@@ -142,6 +146,8 @@ pub enum Exit {
     /// Its turn failed for a reason that leaves its session usable (`turn_failures`), which the
     /// state line says: let go, to be started again on its session by the next prompt.
     TurnFailed(&'static str),
+    /// Its agent ran `tool`, which its bare mode shuts off, in `session`: neither goes on.
+    Breached { session: String, tool: String },
 }
 
 /// What the session loop tells the agent's owner as it goes.
@@ -246,6 +252,8 @@ pub async fn session(
     idle: Duration,
     server: Server,
     own: Option<opencode_events::Server>,
+    watch: Option<Watch>,
+    folder: &Path,
 ) -> Result<Exit, String> {
     let stdin = child.stdin.take().ok_or("the process has no stdin")?;
     let stdout = child.stdout.take().ok_or("the process has no stdout")?;
@@ -267,13 +275,33 @@ pub async fn session(
     let replay = Arc::new(AtomicBool::new(false));
     let (updates, answers) = (events.clone(), events.clone());
     let replaying = replay.clone();
+    // What it says of its provider by ACP, which its own server says when it is listened to.
+    let (say, by_acp) = tokio::sync::mpsc::unbounded_channel();
+    let says_by_acp = provider.name == "opencode" && own.is_none();
+    let watch = watch.map(|watch| Arc::new(Mutex::new(watch)));
+    let watching = watch.clone();
+    let (breach, breaches) = tokio::sync::mpsc::unbounded_channel();
     let result = Client
         .builder()
         .name("flottille")
         .on_receive_notification(
             async move |notification: SessionNotification, _cx| {
                 let replay = replaying.load(Ordering::SeqCst);
-                if let Ok(update) = serde_json::to_value(&notification.update)
+                let update = serde_json::to_value(&notification.update);
+                if says_by_acp
+                    && !replay
+                    && let Ok(update) = &update
+                    && let Some(said) = opencode_events::retried(update, now_ms())
+                {
+                    let _ = say.send(said);
+                }
+                if !replay
+                    && let (Ok(update), Some(watch)) = (&update, &watching)
+                    && let Some(foreign) = watch.lock().unwrap().heard(update)
+                {
+                    let _ = breach.send(foreign);
+                }
+                if let Ok(update) = update
                     && let Some((name, mut data)) = event_of(&update)
                 {
                     data.insert("replay".into(), replay.into());
@@ -299,6 +327,7 @@ pub async fn session(
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             Ok(drive(
                 cx, agent, provider, child, &events, &replay, orders, turns, idle, &server, own,
+                by_acp, watch, breaches, folder,
             )
             .await)
         })
@@ -315,17 +344,29 @@ pub async fn session(
 
 /// Why the agent's session did not open again, as the session loop goes on with it. Only an
 /// agent that says the session is gone (ACP's "resource not found", which both bridges answer for
-/// a session their CLI no longer has) gets a new one: anything else keeps it, since a new session
-/// throws the old one away. A login gone is said as a turn's, whether or not the process exited
-/// after it; a process that died is a death; the rest fails the agent, its session kept to be
-/// resumed.
+/// a session their CLI no longer has; OpenCode has words of its own, `turn_failures::not_reopened`)
+/// gets a new one: anything else keeps it, since a new session throws the old one away. A login
+/// gone is said as a turn's, whether or not the process exited after it; a process that died is a
+/// death; the rest fails the agent, its session kept to be resumed.
+#[allow(clippy::too_many_arguments)]
 async fn not_reopened(
+    cx: &ConnectionTo<AcpAgent>,
     child: &mut Child,
     provider: &Provider,
     error: agent_client_protocol::Error,
+    session: &str,
+    folder: &Path,
+    lists: bool,
     verb: &str,
 ) -> Result<Exit, String> {
-    if error.code == ErrorCode::ResourceNotFound {
+    use crate::turn_failures::Refused;
+    let gone = provider.name == "opencode"
+        && match crate::turn_failures::not_reopened(&error) {
+            Refused::Gone => true,
+            Refused::Unsaid => lists && no_longer_listed(cx, session, folder).await,
+            Refused::Other => false,
+        };
+    if error.code == ErrorCode::ResourceNotFound || gone {
         return Ok(Exit::Unloaded(error.message));
     }
     // Before the death check: an agent that refuses the login and then exits is a login to say,
@@ -338,6 +379,23 @@ async fn not_reopened(
         return Ok(Exit::Died(status));
     }
     Err(format!("the agent could not {verb} its session: {error}"))
+}
+
+/// As many sessions as OpenCode 1.x lists at most: it does not say when it has others.
+const LISTED: usize = 100;
+
+/// Whether the agent lists the sessions it has in `folder`, surely all of them, and not `session`.
+async fn no_longer_listed(cx: &ConnectionTo<AcpAgent>, session: &str, folder: &Path) -> bool {
+    let mut request = ListSessionsRequest::new();
+    request.cwd = Some(folder.to_owned());
+    let Ok(page) = cx.send_request(request).block_task().await else {
+        return false;
+    };
+    let page = serde_json::to_value(&page).unwrap_or_default();
+    page["nextCursor"].is_null()
+        && page["sessions"].as_array().is_some_and(|sessions| {
+            sessions.len() < LISTED && sessions.iter().all(|one| one["sessionId"] != session)
+        })
 }
 
 type Turn<'a> =
@@ -356,6 +414,10 @@ async fn drive(
     idle: Duration,
     server: &Server,
     own: Option<opencode_events::Server>,
+    by_acp: UnboundedReceiver<Said>,
+    watch: Option<Arc<Mutex<Watch>>>,
+    mut breaches: UnboundedReceiver<Foreign>,
+    folder: &Path,
 ) -> Result<Exit, String> {
     let acp = |error: agent_client_protocol::Error| error.to_string();
     let capabilities = ClientCapabilities::new().meta(
@@ -375,6 +437,7 @@ async fn drive(
     let initialized = serde_json::to_value(&initialized).unwrap_or_default();
     let loads = initialized["agentCapabilities"]["loadSession"] == true;
     let resumes = !initialized["agentCapabilities"]["sessionCapabilities"]["resume"].is_null();
+    let lists = !initialized["agentCapabilities"]["sessionCapabilities"]["list"].is_null();
     let takes_images = initialized["agentCapabilities"]["promptCapabilities"]["image"] == true;
     // ACP's `embeddedContext` does not say that a PDF is read (an adapter may drop a binary
     // resource without a word), so only an agent that says it takes one is given one.
@@ -389,7 +452,6 @@ async fn drive(
         .as_object()
         .cloned();
     let servers = vec![mcp_server(server)];
-    let folder: &Path = &agent.folder;
     let (opened, native_id, options) = match &agent.native_id {
         Some(native) if resumes => {
             let answer = cx
@@ -402,7 +464,10 @@ async fn drive(
                 .await;
             let answer = match answer {
                 Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
-                Err(e) => return not_reopened(child, provider, e, "resume").await,
+                Err(e) => {
+                    return not_reopened(&cx, child, provider, e, native, folder, lists, "resume")
+                        .await;
+                }
             };
             ("resumed", native.clone(), answer["configOptions"].clone())
         }
@@ -419,7 +484,10 @@ async fn drive(
             replay.store(false, Ordering::SeqCst);
             let answer = match answer {
                 Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
-                Err(e) => return not_reopened(child, provider, e, "load").await,
+                Err(e) => {
+                    return not_reopened(&cx, child, provider, e, native, folder, lists, "load")
+                        .await;
+                }
             };
             ("loaded", native.clone(), answer["configOptions"].clone())
         }
@@ -593,7 +661,7 @@ async fn drive(
     // What the agent says of its provider beside ACP, when it does.
     let mut provider_says = match own {
         Some(own) => Some(own.listen(native_id.clone()).await),
-        None => None,
+        None => Some(by_acp),
     };
     // In the turn that runs: its provider's limit was reached, and it was cut for that; its
     // request was refused for a limit; the user or a delivery cut it.
@@ -700,9 +768,19 @@ async fn drive(
             (limited, refused, cut_short) = (false, false, false);
             turn = Some(Box::pin(cx.send_request(request).block_task()));
         }
+        let due = watch.as_ref().and_then(|watch| watch.lock().unwrap().due());
         tokio::select! {
             answer = async { turn.as_mut().expect("guarded").as_mut().await }, if turn.is_some() => {
                 turn = None;
+                // Said before the turn's end.
+                let foreign = std::iter::from_fn(|| breaches.try_recv().ok())
+                    .find(|foreign| !(foreign.failed && (cut_short || limited)));
+                if let Some(Foreign { tool, .. }) = foreign {
+                    return Ok(Exit::Breached { session: native_id, tool });
+                }
+                if let Some(watch) = &watch {
+                    watch.lock().unwrap().turn_ended();
+                }
                 let answer = match answer {
                     Ok(answer) => serde_json::to_value(&answer).unwrap_or_default(),
                     // A process that dies mid-turn fails its prompt first: its end is the news.
@@ -717,12 +795,17 @@ async fn drive(
                             while let Some(Ok(said)) = provider_says.as_mut().map(|s| s.try_recv()) {
                                 refused |= said == Said::Refused;
                             }
+                            let limit = crate::turn_failures::limit_of(&error);
+                            refused |= limit.is_some();
                             if let Some(message) = said.filter(|_| !limited) {
                                 let name = match refused {
                                     true => "agent.provider_limit",
                                     false => "agent.provider_error",
                                 };
-                                let data = json!({"message": message, "replay": false});
+                                let mut data = json!({"message": message, "replay": false});
+                                if let Some(wait) = limit.flatten() {
+                                    data["reset_at"] = (now_ms() + wait).into();
+                                }
                                 events.conversation(name, data, true);
                             }
                             json!({"stopReason": "end_turn"})
@@ -781,6 +864,22 @@ async fn drive(
                     None => provider_says = None,
                 }
             }
+            // A tool of its own ran: its process ends with the turn, now.
+            Some(foreign) = breaches.recv() => {
+                if !(foreign.failed && (cut_short || limited)) {
+                    return Ok(Exit::Breached { session: native_id, tool: foreign.tool });
+                }
+            }
+            () = async { tokio::time::sleep_until(due.expect("guarded").into()).await },
+                if due.is_some() =>
+            {
+                let overdue = watch.as_ref().and_then(|watch| watch.lock().unwrap().overdue());
+                if let Some(Foreign { tool, .. }) = overdue {
+                    return Ok(Exit::Breached { session: native_id, tool });
+                }
+            }
+            // A call may have begun since `due` was read.
+            () = tokio::time::sleep(LOOKS), if turn.is_some() && watch.is_some() && due.is_none() => {}
             order = orders.recv() => match order {
                 None | Some(Order::Stop) => return Ok(Exit::Stopped),
                 Some(Order::Replace(reason)) => return Ok(Exit::Replace(reason)),

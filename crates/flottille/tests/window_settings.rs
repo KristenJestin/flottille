@@ -994,26 +994,45 @@ fn a_provider_whose_models_asked_for_a_sign_in_says_it_on_its_row(cx: &mut TestA
 #[gpui_kit::test]
 fn settings_still_say_the_version_drift_of_a_provider(cx: &mut TestAppContext) {
     let user = User::with_fake_codex();
+    user.write_providers("[claude]\nenabled = true\n");
+    let claude = user.path("bin/claude");
+    std::fs::write(&claude, "#!/bin/sh\necho 9.9.9\n").unwrap();
+    std::fs::set_permissions(&claude, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    std::fs::create_dir_all(user.path("home/.claude")).unwrap();
+    std::fs::write(user.path("home/.claude/.credentials.json"), "{}").unwrap();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, cx);
+
+    until(&shell, cx, "the version drift is said", |cx| {
+        label(cx, "provider-warning-claude")
+            .is_some_and(|said| said.contains("9.9.9") && said.contains("was checked against"))
+    });
+}
+
+#[gpui_kit::test]
+fn opencode_of_any_version_is_ready_in_settings_and_its_old_line_said_useless(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_opencode("97.3.1");
     user.write_providers(
         "[claude]\nenabled = false\n[opencode]\nenabled = true\nallow_unqualified_version = true\n",
     );
-    let opencode = user.path("bin/opencode");
-    std::fs::write(&opencode, "#!/bin/sh\necho 9.9.9\n").unwrap();
-    std::fs::set_permissions(
-        &opencode,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
     std::fs::create_dir_all(user.path("data/opencode")).unwrap();
     std::fs::write(user.path("data/opencode/auth.json"), "{}").unwrap();
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
 
-    until(&shell, cx, "the version drift is said", |cx| {
-        label(cx, "provider-warning-opencode")
-            .is_some_and(|said| said.contains("9.9.9") && said.contains("was checked against"))
+    until(&shell, cx, "it was checked", |cx| {
+        label(cx, "provider-state-opencode").is_some_and(|state| state.starts_with("Ready"))
     });
+    until(&shell, cx, "the line is said useless", |cx| {
+        label(cx, "provider-warning-opencode")
+            .is_some_and(|said| said.contains("no longer counts for OpenCode"))
+    });
+    settle(cx);
+    assert!(visible(cx, "provider-check-opencode"));
 }
 
 #[gpui_kit::test]
