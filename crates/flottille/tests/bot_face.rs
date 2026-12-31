@@ -1379,7 +1379,7 @@ fn a_bot_s_own_agent_in_auto_reads_its_face_file_with_a_command_and_with_a_tool(
     let opened = user.received_requests("session/new").len();
     let launched = bot.call(
         "agent_launch",
-        json!({"kind": "child", "title": "Face", "brief": "Look at the face."}),
+        json!({"kind": "child", "title": "Face", "brief": "hold on"}),
     );
     assert!(!launched.error, "{}", launched.text);
     let (url, authorization) = server_of(&user, opened);
