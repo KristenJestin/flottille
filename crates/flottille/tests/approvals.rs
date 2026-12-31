@@ -245,9 +245,10 @@ fn a_call_nobody_knows_says_so() {
     let number = held(mcp.call("run", json!({"line": "./migrate --all"})));
     let deed = &listed(&user, number)["deed"];
     assert_eq!(deed["code"], "unknown", "{deed}");
-    assert_eq!(
-        deed["says"]["does"],
-        "Flottille does not know what this does."
+    let does = deed["says"]["does"].as_str().unwrap();
+    assert!(
+        does.starts_with("Flottille does not know what this does."),
+        "{does}"
     );
 }
 

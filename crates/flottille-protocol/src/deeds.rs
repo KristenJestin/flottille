@@ -10,6 +10,9 @@ use crate::words::thousands;
 /// Said of a request whose deed can be undone for certain; nothing is said of any other.
 pub const CAN_BE_UNDONE: &str = "Can be undone";
 
+const UNKNOWN: &str = "Flottille does not know what this does. If you do not either, ask the agent \
+                       before you let it.";
+
 /// Who gives a reason: never said by a name alone, which could be Flottille's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Who<'a> {
@@ -135,7 +138,7 @@ impl Deed {
         Deed::new(
             "unknown",
             "Run a command Flottille does not know?",
-            "Flottille does not know what this does.",
+            UNKNOWN,
             "Run it",
         )
     }
@@ -145,7 +148,7 @@ impl Deed {
         Deed::new(
             "unknown",
             "Make a call Flottille does not know?",
-            "Flottille does not know what this does.",
+            UNKNOWN,
             "Do it",
         )
     }
@@ -155,21 +158,21 @@ impl Deed {
             Push::Add => Deed::new(
                 "put_online",
                 "Put this work online?",
-                "It goes on a remote, where others may see it.",
+                "It goes to the repository the project is shared on, where others may see it.",
                 "Put it online",
             )
             .with("push", "add"),
             Push::Overwrite => Deed::new(
                 "put_online",
                 "Overwrite what is online?",
-                "It can rewrite or remove what others have on the remote.",
+                "It can rewrite or remove what others put in the repository the project is shared on.",
                 "Overwrite it",
             )
             .with("push", "overwrite"),
             Push::Remove => Deed::new(
                 "put_online",
-                "Remove a branch online?",
-                "What it names is removed from the remote, for everyone.",
+                "Remove a branch or a tag online?",
+                "What it names is removed from the repository the project is shared on, for everyone.",
                 "Remove it",
             )
             .with("push", "remove"),
@@ -180,7 +183,7 @@ impl Deed {
         Deed::new(
             "publish",
             "Publish a package?",
-            "It goes on a registry, where others can install it.",
+            "It goes on a registry, where others can install it. The project's own scripts can run.",
             "Publish it",
         )
     }
@@ -201,22 +204,23 @@ impl Deed {
             [] => Deed::new(
                 "install",
                 "Install the project's packages?",
-                "They are downloaded into the project. A package can run code of its own.",
+                "They are downloaded into the project. The packages and the project's own scripts \
+                 can run code.",
                 "Install them",
             ),
             [name] => Deed::new(
                 "install",
                 format!("Add “{name}” to the project?"),
-                "It is downloaded, and the project then depends on it. A package can run code of \
-                 its own.",
+                "It is downloaded, and the project then depends on it. The package and the \
+                 project's own scripts can run code.",
                 "Add it",
             )
             .with("package", *name),
             many => Deed::new(
                 "install",
                 format!("Add {} packages to the project?", many.len()),
-                "They are downloaded, and the project then depends on them. A package can run code \
-                 of its own.",
+                "They are downloaded, and the project then depends on them. The packages and the \
+                 project's own scripts can run code.",
                 "Add them",
             ),
         }
@@ -312,7 +316,7 @@ impl Deed {
         Deed::new(
             "read_page",
             format!("Read a page of {host}?"),
-            "The site sees the address it is asked for.",
+            "The site sees the whole address, with whatever the agent put in it.",
             "Read it",
         )
         .with("host", host)
@@ -335,15 +339,14 @@ impl Deed {
             true => Deed::new(
                 "pull_request",
                 "Approve a pull request?",
-                "The approval goes on the forge, where others can see it, and it may then be \
-                 merged.",
+                "The approval goes online, where others can see it, and it may then be merged.",
                 "Approve it",
             )
             .with("verdict", "approve"),
             false => Deed::new(
                 "pull_request",
                 "Ask for changes on a pull request?",
-                "It goes on the forge, where others can see it, and blocks the pull request.",
+                "It goes online, where others can see it, and blocks the pull request.",
                 "Ask for them",
             )
             .with("verdict", "request_changes"),
@@ -385,7 +388,8 @@ impl Deed {
     }
 
     pub fn remove_workspace(name: Option<&str>) -> Deed {
-        let does = "Its folder goes, with its branches that hold nothing of their own.";
+        let does = "Its folder goes, with its branches that hold nothing of their own. The steps \
+                    the project has for a removal run first.";
         match name {
             Some(name) => Deed::new(
                 "workspace",
@@ -450,14 +454,15 @@ type Own = (
     &'static str,
 );
 const TASK_RUNS: &str = "The project's agents can run it by its name.";
-const SETUP: &str = "It changes what is played each time a workspace is made or removed.";
+const SETUP: &str = "It changes what is done each time a workspace is made or removed.";
 const SKILL: &str = "The project's agents read it when their work calls for it.";
 const COMMAND: &str = "It is offered in the project's sessions.";
 const SHARED: &str = "Every project of this computer shares it.";
 const ROUTINE: &str = "A routine starts sessions by itself, with nobody there.";
-const ON_FORGE: &str = "It goes on the forge, where others can see it.";
-const ON_TRACKER: &str = "It goes on the tracker, where others can see it.";
-const CHECKS: &str = "It acts on the forge, where the project's checks run.";
+const ON_FORGE: &str = "It goes online, beside the project's code, where others can see it.";
+const ON_TRACKER: &str = "It goes online, in the project's tickets, where others can see it.";
+const CHECKS: &str =
+    "It acts on what the project runs online: its checks, or what puts it in service.";
 // A line each, as a table.
 #[rustfmt::skip]
 const OWN: &[Own] = &[
@@ -475,12 +480,12 @@ const OWN: &[Own] = &[
     ("commands", "remove", "project", "Remove a command of the project?", "It is no longer offered in the project's sessions.", "Remove it"),
     ("project", "set_settings", "project", "Change the project's settings?", "They hold for all the project's sessions.", "Change them"),
     ("project", "set_rules", "project", "Change the project's rules?", "The agents started after it in this project follow them.", "Change them"),
-    ("project", "set_about", "about", "Change About you?", "Every agent started after it reads it.", "Change it"),
-    ("workspace", "create", "workspace", "Make a workspace?", "It plays the project's setup steps, whose commands run on this computer.", "Make it"),
-    ("workspace", "prepare", "workspace", "Prepare a workspace again?", "It plays the project's setup steps, whose commands run on this computer.", "Prepare it"),
+    ("project", "set_about", "about", "Change what agents are told about you?", "Every agent started after it reads it.", "Change it"),
+    ("workspace", "create", "workspace", "Make a workspace?", "The project's setup steps are done, and their commands run on this computer.", "Make it"),
+    ("workspace", "prepare", "workspace", "Prepare a workspace again?", "The project's setup steps are done, and their commands run on this computer.", "Prepare it"),
     ("workspace", "link_ticket", "workspace", "Link a workspace to a ticket?", "The agents of the workspace then read the ticket.", "Link it"),
     ("workspace", "rename_branch", "workspace", "Rename the branch of a workspace?", "Its pull requests then follow the new name.", "Rename it"),
-    ("services", "add", "service", "Add a service to this computer?", SHARED, "Add it"),
+    ("services", "add", "service", "Add a service to this computer?", "A program that runs on this computer when it is needed. Every project shares it.", "Add it"),
     ("services", "edit", "service", "Change a service of this computer?", SHARED, "Change it"),
     ("services", "remove", "service", "Remove a service of this computer?", SHARED, "Remove it"),
     ("services", "start", "service", "Start a service?", "It runs on this computer until it is stopped. Every project shares it.", "Start it"),
@@ -494,7 +499,7 @@ const OWN: &[Own] = &[
     ("agent_launch", "", "session", "Start a session?", "An agent starts to work, with the tools of its project.", "Start it"),
     ("agent_stop", "", "session", "End a session?", "Its agents and what they run stop.", "End it"),
     ("bot_create", "", "bot", "Make a bot?", "It works on its own, in the projects it is given.", "Make it"),
-    ("session_send", "", "send", "Write to another session?", "The agent of that session reads it as a message.", "Send it"),
+    ("session_send", "", "send", "Write to another session?", "The agent of that session reads it as a message, and may act on it.", "Send it"),
     ("session_read", "", "read_session", "Read another session's conversation?", "The agent sees what was said there. Nothing is changed.", "Let it read"),
     ("connections", "remove", "connections", "Remove a connection?", "No agent of any project has it any more.", "Remove it"),
     ("connections", "off", "connections", "Turn a connection off?", "No agent of any project has it until it is turned on.", "Turn it off"),
@@ -522,10 +527,10 @@ const OWN: &[Own] = &[
     ("tickets", "link", "ticket", "Link two tickets?", ON_TRACKER, "Link them"),
     ("tickets", "unlink", "ticket", "Remove a link between tickets?", ON_TRACKER, "Remove it"),
     ("tickets", "comment_edit", "ticket", "Change a comment of a ticket?", ON_TRACKER, "Change it"),
-    ("tickets", "comment_delete", "ticket", "Delete a comment of a ticket?", "It goes from the tracker, for everyone.", "Delete it"),
+    ("tickets", "comment_delete", "ticket", "Delete a comment of a ticket?", "It is removed online, for everyone.", "Delete it"),
     ("tickets", "milestone_create", "ticket", "Make a milestone?", ON_TRACKER, "Make it"),
     ("tickets", "milestone_edit", "ticket", "Change a milestone?", ON_TRACKER, "Change it"),
     ("tickets", "log_time", "ticket", "Log time on a ticket?", ON_TRACKER, "Log it"),
     ("tickets", "worklog_edit", "ticket", "Change time logged on a ticket?", ON_TRACKER, "Change it"),
-    ("tickets", "worklog_delete", "ticket", "Delete time logged on a ticket?", "A deleted worklog cannot be got back.", "Delete it"),
+    ("tickets", "worklog_delete", "ticket", "Delete time logged on a ticket?", "What is deleted cannot be got back.", "Delete it"),
 ];

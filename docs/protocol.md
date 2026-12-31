@@ -5020,8 +5020,9 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 `code` is of a closed list, with the values of its kind beside it: `put_online` (`push`: `add`,
 `overwrite` or `remove`),
 `publish`, `commit`, `install` (`into` `project` or `computer`, `packages`, `package`), `delete`
-(`files`, `more` when there are more than that, `git`), `change_file` (`name`, `new`, `git`), `read`
-(`name`), `write_server` (`host`, `file`, `entry`, `headers`), `read_page` (`host`, `entry`,
+(`files`, `more` when there are more than that, `git`, `history` when a `.git` folder goes with them), `change_file` (`name`, `new`, `git`), `read`
+(`name`, `secrets` for a place where some are kept), `write_server` (`host`, `file`, `delete`, `entry`,
+`headers`), `read_page` (`host`, `entry`,
 `headers`), `connection` (`name`, `action`), `send`, `read_session`, `project`, `about`,
 `workspace`, `service`, `routine`, `session`, `bot`, `connections`, `pull_request`, `checks`,
 `ticket` (each with its `action` when it is known; `pull_request` with its `verdict` or `waived`, `bot`

@@ -3921,20 +3921,26 @@ link is not named, nor what is outside of the project, which the card says it is
 says less than the call does is worse than one that says nothing. An option the list does not hold, a
 push to a path or an address, a wrapper that may change what runs (`env`, `sudo`, a shell), a program
 the gate takes for the agent's own, a link followed by a deletion, a task that starts more than its
-line: Flottille says that it does not know what it does. What a card states decides nothing, and the
+line, a push whose refs the repository's settings choose (`remote.<name>.push`, `mirror`,
+`push.default=matching`), an install where a `.npmrc` makes it global or a `.yarnrc` runs another Yarn:
+Flottille says that it does not know what it does. What a card states decides nothing, and the
 gate's verdicts do not depend on it.
 
 What leaves the computer is said (a file `curl` sends, a secret of the vault or headers the agent wrote
 in a call of the web), and so is a decision: a pull request approved, blocked, or merged in spite of
-what blocks it, its branch deleted, a bot made in Full.
+what blocks it, its branch deleted, a bot made in Full. So is what the call leaves behind it: the
+project's own scripts an install or a publish runs, a connection's program and the secret it is given,
+an action set to pass, a bot or a routine whose requests the judge answers, a file that runs by itself
+later, the history that goes with a `.git` folder; and a read of a place where passwords or keys are.
 
 It can be undone in two cases, and nothing is said in any other:
 
 - a file is made where there is none: removing it undoes it;
 - files are deleted with `rm`, or one is changed, and git keeps every one of them exactly as it is now
-  (tracked, with no change since the last commit). "As they are" is as git compares them: with a filter
-  or `core.autocrlf`, what it gives back may differ in what the filter or the line ends change, and
-  with `core.fileMode=false` in whether the file can be executed.
+  (tracked, with no change since the last commit). Never for a file git filters, which may have left out
+  of what it keeps what it takes for no change, nor for another repository's folder (a submodule).
+  "As they are" is as git compares them: with `core.autocrlf`, what it gives back may differ in its
+  line ends, and with `core.fileMode=false` in whether the file can be executed.
 
 Never for a file in a `.git` folder, nor for one the gate says may run code or is a sensitive place: it
 may have run by the time it is removed.

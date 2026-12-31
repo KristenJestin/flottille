@@ -22,10 +22,13 @@ const COUNTED_MAX: usize = 20_000;
 const LOOKED_MAX: usize = 100_000;
 const OUTSIDE: &str = "It is outside of the project.";
 
-/// A deed, and the files whose state in git says whether it can be undone.
+/// A deed, and what git is asked before it is said.
 pub struct Told {
     deed: Deed,
+    /// The files whose state in git says whether it can be undone.
     files: Option<Files>,
+    /// The folder a push runs in, whose settings may choose what it sends.
+    pushes: Option<PathBuf>,
 }
 
 struct Files {
@@ -36,13 +39,26 @@ struct Files {
 
 impl Told {
     fn of(deed: Deed) -> Told {
-        Told { deed, files: None }
+        Told {
+            deed,
+            files: None,
+            pushes: None,
+        }
     }
 
     /// The deed, with what git says of its files. **It can be undone when git keeps every one of
     /// them exactly as it is now**; that git keeps none is said, and anything between is not.
     pub async fn asked_of_git(self) -> Deed {
-        let Told { deed, files } = self;
+        let Told {
+            deed,
+            files,
+            pushes,
+        } = self;
+        if let Some(folder) = pushes
+            && !sends_what_it_says(&folder).await
+        {
+            return Deed::unknown_command();
+        }
         let kept = match &files {
             Some(files) => kept(files).await,
             None => None,
@@ -60,6 +76,25 @@ impl Told {
     }
 }
 
+/// Whether no setting git reads in `folder` changes which refs a push sends, or forces them. The
+/// push of a session that is not in Full is refused with one (`push_folder`); in Full it runs.
+async fn sends_what_it_says(folder: &Path) -> bool {
+    let Ok(settings) = git::output(folder, &["config", "-z", "--list"], Class::Read).await else {
+        return false;
+    };
+    settings.split('\0').all(|setting| {
+        let (key, value) = setting.split_once('\n').unwrap_or((setting, "true"));
+        let value = value.to_ascii_lowercase();
+        match key.strip_prefix("remote.") {
+            Some(rest) if rest.ends_with(".push") => false,
+            Some(rest) if rest.ends_with(".mirror") => {
+                ["false", "no", "off", "0", ""].contains(&value.as_str())
+            }
+            _ => key != "push.default" || value != "matching",
+        }
+    })
+}
+
 /// Whether git keeps every one of `files` as it is now (`true`) or none (`false`); `None` for
 /// anything else, git's own failure included.
 async fn kept(files: &Files) -> Option<bool> {
@@ -72,7 +107,7 @@ async fn kept(files: &Files) -> Option<bool> {
             .chain(files.paths.iter().map(|path| path.clone().into()))
             .collect()
     };
-    let listed = git::output(dir, &asked(&["ls-files", "-v", "-z"]), Class::Read)
+    let listed = git::output(dir, &asked(&["ls-files", "-v", "-s", "-z"]), Class::Read)
         .await
         .ok()?;
     let listed: Vec<&str> = listed
@@ -82,9 +117,25 @@ async fn kept(files: &Files) -> Option<bool> {
     if listed.is_empty() {
         return Some(false);
     }
-    // Any other mark (`h`, `S`) is a file git was told not to look at.
-    if listed.len() as u64 != files.count || !listed.iter().all(|entry| entry.starts_with("H ")) {
+    // Any other mark (`h`, `S`) is a file git was told not to look at, and the mode 160000 another
+    // repository, whose files it does not look at either.
+    let looked_at = |entry: &&str| entry.starts_with("H 100") || entry.starts_with("H 120");
+    if listed.len() as u64 != files.count || !listed.iter().all(looked_at) {
         return None;
+    }
+    // A filter may have left out of what git keeps what it takes for no change.
+    let names: Vec<&str> = listed
+        .iter()
+        .filter_map(|entry| Some(entry.split_once('\t')?.1))
+        .collect();
+    for some in names.chunks(1000) {
+        let filters = ["check-attr", "-z", "filter", "--"];
+        let args: Vec<&str> = filters.iter().chain(some).copied().collect();
+        let said = git::output(dir, &args, Class::Read).await.ok()?;
+        let none = |value: &str| ["unspecified", "unset"].contains(&value);
+        if !said.split('\0').skip(2).step_by(3).all(none) {
+            return None;
+        }
     }
     let status = ["status", "--porcelain", "-z", "--untracked-files=all"];
     let changed = git::output(dir, &asked(&status), Class::Read).await.ok()?;
@@ -138,7 +189,10 @@ pub fn of(call: &Call, first: &[String]) -> Told {
         "run" => line(call).unwrap_or_else(|| Told::of(Deed::unknown_command())),
         "fs_write" | "fs_edit" => file(call),
         "fs_read" | "fs_list" | "search" => Told::of(match call.paths {
-            [path] if path.unfollowed.is_none() => placed(Deed::read(name_of(path)), path.inside),
+            [path] if path.unfollowed.is_none() => {
+                let deed = placed(Deed::read(name_of(path)), path.inside);
+                secret(deed, holds_secrets(call, path))
+            }
             _ => Deed::unknown_call(),
         }),
         _ => Told::of(tool(call.tool, action, call.args)),
@@ -150,16 +204,74 @@ pub fn tool(tool: &str, action: &str, args: &Value) -> Deed {
     let text = |key: &str| args[key].as_str();
     match tool {
         "workspace" if action == "remove" => Deed::remove_workspace(text("name").and_then(plain)),
-        "bot_create" if text("mode") == Some("full") => Deed::bot_in_full(),
+        "bot_create" => {
+            let deed = match text("mode") {
+                Some("full") => Deed::bot_in_full(),
+                mode => judged(
+                    Deed::own(tool, action).unwrap_or_else(Deed::unknown_call),
+                    mode,
+                ),
+            };
+            match args["scope"] == "all" {
+                true => deed.and("It is given every project."),
+                false => deed,
+            }
+        }
         // A file shown to the user (`show.rs`), which is read as `fs_read` does.
         "web" if text("path").is_some() => Deed::read(None),
         "web" => web(args).unwrap_or_else(Deed::unknown_call),
         "forge" => forge(action, args).unwrap_or_else(Deed::unknown_call),
         _ => match crate::extensions::connection_of(tool) {
             Some(name) => Deed::connection(plain(name), plain(action)),
-            None => Deed::own(tool, action).unwrap_or_else(Deed::unknown_call),
+            None => own(tool, action, args).unwrap_or_else(Deed::unknown_call),
         },
     }
+}
+
+/// `deed` of what then works in the mode `auto`: the judge answers for the user.
+fn judged(deed: Deed, mode: Option<&str>) -> Deed {
+    match mode {
+        Some("auto") => deed.and("Flottille's judge, not you, answers most of what it asks."),
+        _ => deed,
+    }
+}
+
+/// A call of Flottille's own tools, with what it leaves running, lets through or gives away.
+fn own(tool: &str, action: &str, args: &Value) -> Option<Deed> {
+    let mut deed = Deed::own(tool, action)?;
+    let given = |key: &str| !args[key].is_null();
+    match (tool, action) {
+        ("routine", "create" | "edit") => deed = judged(deed, args["mode"].as_str()),
+        ("tasks", "add" | "edit") if args["restart_after_stop"] == true => {
+            deed = deed.and("A run of it that was cut starts again by itself with Flottille.");
+        }
+        ("project", "set_about") if args["all"] == true => {
+            deed = deed.and("It is changed on all your computers.");
+        }
+        ("agent_launch", _) if given("new_workspace") => {
+            deed = deed.and(
+                "A workspace is made for it first, with the project's setup steps, whose commands \
+                 run on this computer.",
+            );
+        }
+        ("connections", "add" | "edit") => {
+            if given("command") {
+                deed = deed.and("It runs a program on this computer, with your rights.");
+            }
+            if ["env", "headers", "secrets"].into_iter().any(given) {
+                deed = deed.and("It is given a secret of the vault.");
+            }
+        }
+        ("connections", "set")
+            if args["settings"]
+                .as_object()
+                .is_some_and(|settings| settings.values().any(|setting| setting == "passes")) =>
+        {
+            deed = deed.and("Some of it is then done without asking you.");
+        }
+        _ => {}
+    }
+    Some(deed)
 }
 
 /// A read of the web, or a call of an API: where it goes, and what of the user's goes with it.
@@ -168,7 +280,8 @@ fn web(args: &Value) -> Option<Deed> {
     let method = args["method"].as_str().unwrap_or("GET");
     let mut deed = match method.to_ascii_uppercase().as_str() {
         "GET" | "HEAD" => Deed::read_page(host),
-        "POST" | "PUT" | "PATCH" | "DELETE" => Deed::write_server(host, false),
+        "DELETE" => asks_to_delete(Deed::write_server(host, false)),
+        "POST" | "PUT" | "PATCH" => Deed::write_server(host, false),
         _ => return None,
     };
     if !args["entry"].is_null() {
@@ -182,6 +295,11 @@ fn web(args: &Value) -> Option<Deed> {
             .and("It sends headers the agent wrote.");
     }
     Some(deed)
+}
+
+fn asks_to_delete(deed: Deed) -> Deed {
+    deed.with("delete", true)
+        .and("It asks for something to be deleted.")
 }
 
 /// A write to the forge, with the decision it takes and what becomes of the branch.
@@ -236,6 +354,21 @@ fn may_run(call: &Call, path: &Resolved) -> bool {
         || sensitive(call.own, home, path).is_some()
 }
 
+/// Whether the gate says that what is at `path` is a sensitive place: a login, a key, a password.
+fn holds_secrets(call: &Call, path: &Resolved) -> bool {
+    sensitive(call.own, call.grant.place.home.as_deref(), path).is_some()
+}
+
+/// `deed`, a read, saying so when what it reads may be a secret.
+fn secret(deed: Deed, holds: bool) -> Deed {
+    match holds {
+        true => deed
+            .with("secrets", true)
+            .and("Passwords or keys may be kept there."),
+        false => deed,
+    }
+}
+
 /// A file written: one that is not there yet **can be undone**, by removing it; one that is, when git
 /// keeps it. Neither where it may run code (`may_run`).
 fn file(call: &Call) -> Told {
@@ -251,15 +384,18 @@ fn file(call: &Call) -> Told {
         && std::fs::symlink_metadata(&path.path)
             .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
     let mut deed = placed(Deed::change_file(name_of(path), new), path.inside);
-    if in_git(path) {
-        deed = deed.and("What is in a .git folder may run at Git's next command.");
+    if in_git(path) || startup(call.grant.place.home.as_deref(), path).is_some() {
+        deed = deed.and("What is written there may run by itself later.");
     }
     deed.undone = new && !runs;
     let files = (!new && !runs && path.path.is_file()).then(|| Files {
         paths: vec![path.path.clone()],
         count: 1,
     });
-    Told { deed, files }
+    Told {
+        files,
+        ..Told::of(deed)
+    }
 }
 
 /// What a line does; `None` when Flottille does not know it.
@@ -288,10 +424,10 @@ fn line(call: &Call) -> Option<Told> {
     known(call, &args, &base(&layer[0])).or_else(|| {
         // What the gate's own lists say only reads.
         matches!(program(call, layer), Line::Reads).then(|| {
-            let inside = named(call, &layers)
-                .iter()
-                .all(|(_, path, soft)| *soft || path.inside);
-            Told::of(placed(Deed::read(None), inside))
+            let named = named(call, &layers);
+            let inside = named.iter().all(|(_, path, soft)| *soft || path.inside);
+            let secrets = named.iter().any(|(_, path, _)| holds_secrets(call, path));
+            Told::of(secret(placed(Deed::read(None), inside), secrets))
         })
     })
 }
@@ -314,6 +450,9 @@ fn wraps(wrapper: &[String], inner: &[String]) -> bool {
 
 /// What a program whose lines Flottille knows does with these arguments.
 fn known(call: &Call, args: &[&str], program: &str) -> Option<Told> {
+    if ["npm", "pnpm", "yarn", "bun"].contains(&program) && steered(&call.paths.first()?.path) {
+        return None;
+    }
     let deed = match (program, args) {
         ("rm", _) => return remove(call, args),
         ("git", ["--no-pager", rest @ ..]) => git_line(call, rest)?,
@@ -335,7 +474,39 @@ fn known(call: &Call, args: &[&str], program: &str) -> Option<Told> {
         }
         _ => return None,
     };
-    Some(Told::of(deed))
+    let pushes = (deed.code == "put_online")
+        .then(|| call.paths.first().map(|folder| folder.path.clone()))
+        .flatten();
+    Some(Told {
+        pushes,
+        ..Told::of(deed)
+    })
+}
+
+/// Whether a settings file `folder` is under makes npm's, or Yarn's, commands do something else:
+/// install on the computer in place of the project, or run another program, a file of the project.
+fn steered(folder: &Path) -> bool {
+    const SET: [(&str, &[&str]); 3] = [
+        (".npmrc", &["global", "location"]),
+        (".yarnrc", &["yarn-path"]),
+        (".yarnrc.yml", &["yarnPath"]),
+    ];
+    let sets = |file: PathBuf, keys: &[&str]| {
+        file.is_file()
+            && std::fs::read_to_string(file).map_or(true, |text| {
+                text.lines().any(|line| {
+                    let key = line
+                        .trim_start()
+                        .split(['=', ':', ' ', '\t'])
+                        .next()
+                        .unwrap_or_default();
+                    keys.contains(&key.trim_matches(['"', '\'']))
+                })
+            })
+    };
+    folder
+        .ancestors()
+        .any(|dir| SET.iter().any(|(file, keys)| sets(dir.join(file), keys)))
 }
 
 fn all_operands(words: &[&str]) -> bool {
@@ -368,13 +539,20 @@ fn git_line(call: &Call, args: &[&str]) -> Option<Deed> {
                         letters.chars().all(|letter| "fdxXq".contains(letter))
                     })
             };
-            let forces = rest
+            // Forced twice, it takes the repositories it finds too, with all they keep.
+            let forces: usize = rest
                 .iter()
-                .any(|word| *word == "--force" || (letters(word) && word.contains('f')));
-            (forces && rest.iter().all(|word| *word == "--force" || letters(word))).then(|| {
-                Deed::delete(Counted::Unknown, "It deletes files that Git does not keep.")
-                    .with("git", false)
-            })
+                .map(|word| match *word {
+                    "--force" => 1,
+                    word => word.matches('f').count(),
+                })
+                .sum();
+            (forces == 1 && rest.iter().all(|word| *word == "--force" || letters(word))).then(
+                || {
+                    Deed::delete(Counted::Unknown, "It deletes files that Git does not keep.")
+                        .with("git", false)
+                },
+            )
         }
         "rm" => {
             let (options, named): (Vec<&str>, Vec<&str>) =
@@ -482,7 +660,26 @@ fn find(call: &Call, args: &[&str]) -> Option<Deed> {
         .collect::<Option<_>>()?;
     let inside = targets.iter().all(|target| target.inside);
     let deed = Deed::delete(Counted::Unknown, "It deletes whatever it finds there.");
+    let deed = match rest[folders..].is_empty() {
+        true => history(call, deed, &targets),
+        // Tests choose what goes: whether they choose a `.git` is not known.
+        false => deed,
+    };
     (folders > 0).then(|| placed(deed, inside))
+}
+
+/// `deed`, a deletion, saying so when `targets` reach a repository's `.git`.
+fn history(call: &Call, deed: Deed, targets: &[Target]) -> Deed {
+    let holds = |target: &Target| {
+        !target.link
+            && (in_git(&call.grant.place.at(&target.path)) || target.path.join(".git").is_dir())
+    };
+    match targets.iter().any(holds) {
+        true => deed
+            .with("history", true)
+            .and("It touches the folder where Git keeps the history."),
+        false => deed,
+    }
 }
 
 /// `rm`: the files it names, counted on the disk as they are now.
@@ -535,19 +732,23 @@ fn remove(call: &Call, args: &[&str]) -> Option<Told> {
     let runs = targets
         .iter()
         .any(|target| may_run(call, &call.grant.place.at(&target.path)));
-    let paths: Vec<PathBuf> = targets.into_iter().map(|target| target.path).collect();
+    let paths: Vec<PathBuf> = targets.iter().map(|target| target.path.clone()).collect();
     let counted = count(&paths, folders);
+    let deed = history(call, Deed::delete(counted, does), &targets);
     let deed = match (inside, paths.len()) {
-        (false, 2..) => Deed::delete(counted, does)
+        (false, 2..) => deed
             .with("outside", true)
             .and("Some of it is outside of the project."),
-        _ => placed(Deed::delete(counted, does), inside),
+        _ => placed(deed, inside),
     };
     let files = match counted {
         Counted::Files(count) if !runs => Some(Files { paths, count }),
         _ => None,
     };
-    Some(Told { deed, files })
+    Some(Told {
+        files,
+        ..Told::of(deed)
+    })
 }
 
 /// What a word of `rm` names, no link of its own followed, as `rm` takes it.
@@ -647,8 +848,9 @@ fn install(args: &[&str]) -> Option<Deed> {
 /// Whether every word is a package's name, `name`, `name@version` or `@scope/name`: never a file, a
 /// folder, an address or another's repository.
 fn packages(words: &[&str]) -> bool {
-    const FILES: [&str; 9] = [
-        ".tgz", ".tar", ".gz", ".bz2", ".xz", ".zip", ".whl", ".git", ".crate",
+    const FILES: [&str; 15] = [
+        ".tgz", ".tar", ".gz", ".bz2", ".xz", ".zip", ".whl", ".git", ".crate", ".tbz", ".txz",
+        ".tlz", ".lz", ".lzma", ".egg",
     ];
     words.iter().copied().all(|word| {
         let lower = word.to_ascii_lowercase();
@@ -721,6 +923,10 @@ fn curl(args: &[&str]) -> Option<Deed> {
             "--form" => {
                 body = true;
                 let (_, given) = value.split_once('=')?;
+                // A part's headers may be read from a file too (`a=b;headers=@file`).
+                if given.contains("=@") || given.contains("=<") {
+                    return None;
+                }
                 file |= given.starts_with(['@', '<']);
             }
             "--upload-file" => (body, file) = (true, true),
@@ -729,7 +935,10 @@ fn curl(args: &[&str]) -> Option<Deed> {
                 Some(_) => (body, file) = (true, true),
                 None => {
                     let (name, _) = value.split_once(':')?;
-                    if !["accept", "content-type"].contains(&&*name.to_ascii_lowercase()) {
+                    // Another header may stand after a line's end.
+                    if value.contains(char::is_control)
+                        || !["accept", "content-type"].contains(&&*name.to_ascii_lowercase())
+                    {
                         return None;
                     }
                 }
@@ -745,7 +954,11 @@ fn curl(args: &[&str]) -> Option<Deed> {
     };
     match addresses.as_slice() {
         [address] if writes && !address.contains(['{', '}', '[', ']']) => {
-            Some(Deed::write_server(host(address)?, file))
+            let deed = Deed::write_server(host(address)?, file);
+            Some(match method {
+                Some("DELETE") => asks_to_delete(deed),
+                _ => deed,
+            })
         }
         _ => None,
     }
@@ -1010,6 +1223,179 @@ mod tests {
         );
     }
 
+    // What a second reading found (#2684), a test each.
+
+    #[test]
+    fn a_clean_that_takes_whole_repositories_is_not_said_to_take_what_git_does_not_keep() {
+        let place = place();
+        unknown(
+            &place,
+            &[
+                "git clean -ffd",
+                "git clean -f -fd",
+                "git clean --force -fdx",
+            ],
+        );
+        assert_eq!(deed(&place, "git clean -fdx").code, "delete");
+    }
+
+    #[test]
+    fn a_form_or_a_header_that_sends_more_than_its_words_is_not_known() {
+        unknown(
+            &place(),
+            &[
+                "curl -F 'a=b;headers=@src/a' https://staging.example.com",
+                "curl -F 'a=b;headers=<src/a' https://staging.example.com",
+                "curl -d a=1 -H 'Accept: x\nAuthorization: y' https://staging.example.com",
+            ],
+        );
+    }
+
+    #[test]
+    fn what_is_asked_to_be_deleted_on_a_server_is_said() {
+        let place = place();
+        let url = "https://staging.example.com/flags";
+        let line = deed(&place, &format!("curl -X DELETE {url}")).does;
+        let web = tool("web", "read", &json!({"url": url, "method": "DELETE"})).does;
+        for does in [line, web] {
+            assert!(does.contains("asks for something to be deleted"), "{does}");
+        }
+        let post = deed(&place, &format!("curl -X POST {url}")).does;
+        assert!(!post.contains("deleted"), "{post}");
+    }
+
+    #[test]
+    fn a_setting_of_the_project_that_changes_what_an_install_does_makes_it_unknown() {
+        for (file, text, line) in [
+            (".npmrc", "global = true\n", "npm install leaflet"),
+            (".npmrc", "location=global\n", "npm install leaflet"),
+            (".yarnrc.yml", "yarnPath: ./x.cjs\n", "yarn add leaflet"),
+            (".yarnrc", "yarn-path \"./x.js\"\n", "yarn add leaflet"),
+        ] {
+            let place = place();
+            assert_eq!(deed(&place, line).code, "install", "{line}");
+            std::fs::write(place.root.join(file), text).unwrap();
+            assert_eq!(deed(&place, line).code, "unknown", "{file}: {text}");
+        }
+        let place = place();
+        std::fs::write(place.root.join(".npmrc"), "registry=https://example.com\n").unwrap();
+        assert_eq!(deed(&place, "npm install leaflet").code, "install");
+    }
+
+    #[test]
+    fn the_project_s_own_scripts_are_said_to_run() {
+        let place = place();
+        for line in ["npm install", "npm install a", "npm i a b", "npm publish"] {
+            let does = deed(&place, line).does;
+            assert!(does.contains("project's own scripts"), "{line}: {does}");
+        }
+    }
+
+    #[test]
+    fn an_archive_is_not_a_package_s_name() {
+        unknown(
+            &place(),
+            &[
+                "pip install maps.txz",
+                "pip install maps.tbz",
+                "pip install maps.tar.lzma",
+            ],
+        );
+    }
+
+    #[test]
+    fn the_history_that_goes_with_a_folder_is_said() {
+        let place = place();
+        std::fs::create_dir_all(place.root.join("app/.git")).unwrap();
+        std::fs::write(place.root.join("app/.git/HEAD"), "x").unwrap();
+        std::fs::create_dir_all(place.root.join("src")).unwrap();
+        for line in ["rm -r app", "rm -r app/.git", "find app -delete"] {
+            let does = deed(&place, line).does;
+            assert!(does.contains("history"), "{line}: {does}");
+        }
+        for line in ["rm -r src", "find app -name x -delete"] {
+            let does = deed(&place, line).does;
+            assert!(!does.contains("history"), "{line}: {does}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_runs_by_itself_and_one_that_holds_secrets_say_so() {
+        let place = place();
+        let write =
+            |path: &str| call(&place, "fs_write", json!({"path": path, "content": "x"})).does;
+        for path in ["~/.bashrc", "~/.config/autostart/x", ".git/hooks/pre-push"] {
+            assert!(write(path).contains("may run by itself"), "{path}");
+        }
+        assert!(!write("new.md").contains("may run"));
+        std::fs::write(place.root.join(".npmrc"), "x").unwrap();
+        for does in [
+            call(&place, "fs_read", json!({"path": ".npmrc"})).does,
+            deed(&place, "cat .npmrc").does,
+        ] {
+            assert!(does.contains("passwords or keys"), "{does}");
+        }
+        assert!(!deed(&place, "cat new.md").does.contains("passwords"));
+    }
+
+    #[test]
+    fn what_a_call_of_flottille_s_own_tools_leaves_running_or_lets_through_is_said() {
+        for (name, args, said) in [
+            (
+                "connections",
+                json!({"action": "add", "command": "notes mcp"}),
+                "a program on this computer",
+            ),
+            (
+                "connections",
+                json!({"action": "edit", "env": {"A": "notes-token"}}),
+                "a secret of the vault",
+            ),
+            (
+                "connections",
+                json!({"action": "set", "settings": {"send": "passes"}}),
+                "without asking you",
+            ),
+            (
+                "routine",
+                json!({"action": "create", "mode": "auto"}),
+                "judge, not you",
+            ),
+            ("bot_create", json!({"mode": "auto"}), "judge, not you"),
+            ("bot_create", json!({"scope": "all"}), "every project"),
+            (
+                "tasks",
+                json!({"action": "add", "restart_after_stop": true}),
+                "starts again by itself",
+            ),
+            (
+                "agent_launch",
+                json!({"kind": "session", "new_workspace": "login"}),
+                "setup steps",
+            ),
+            (
+                "project",
+                json!({"action": "set_about", "all": true}),
+                "all your computers",
+            ),
+            (
+                "workspace",
+                json!({"action": "remove"}),
+                "steps the project has for a removal",
+            ),
+        ] {
+            let action = args["action"].as_str().unwrap_or_default();
+            let does = tool(name, action, &args).does;
+            assert!(does.contains(said), "{name} {args}: {does}");
+        }
+        let asks = tool(
+            "connections",
+            "set",
+            &json!({"settings": {"send": "asked"}}),
+        );
+        assert!(!asks.does.contains("without asking"), "{}", asks.does);
+    }
+
     #[test]
     fn a_file_is_not_a_package_s_name() {
         unknown(
@@ -1035,7 +1421,7 @@ mod tests {
         ] {
             assert_eq!(
                 deed(&place, line).title,
-                "Remove a branch online?",
+                "Remove a branch or a tag online?",
                 "{line}"
             );
         }
@@ -1294,11 +1680,17 @@ mod tests {
                 deed.title, "Run a command Flottille does not know?",
                 "{line}"
             );
-            assert_eq!(deed.does, "Flottille does not know what this does.");
+            assert!(
+                deed.does
+                    .starts_with("Flottille does not know what this does.")
+            );
             assert!(!deed.undone);
         }
         let deed = tool("a_later_tool", "burn", &json!({}));
-        assert_eq!(deed.does, "Flottille does not know what this does.");
+        assert!(
+            deed.does
+                .starts_with("Flottille does not know what this does.")
+        );
     }
 
     #[test]
@@ -1410,6 +1802,89 @@ mod tests {
                 (&git, &json!(undone)),
                 "{line}"
             );
+        }
+    }
+
+    /// A repository in the place, `name` committed, and what runs git in it.
+    fn repository(place: &Fixture, files: &[&str]) -> impl Fn(&[&str]) -> String {
+        let root = place.root.clone();
+        let git = move |args: &[&str]| {
+            let done = std::process::Command::new("git")
+                .args(["-c", "user.name=a", "-c", "user.email=a@example.com"])
+                .args(args)
+                .current_dir(&root)
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .output()
+                .unwrap();
+            assert!(done.status.success(), "{done:?}");
+            String::from_utf8(done.stdout).unwrap().trim().to_owned()
+        };
+        for file in files {
+            std::fs::write(place.root.join(file), "x").unwrap();
+        }
+        git(&["init", "--quiet"]);
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "start"]);
+        git
+    }
+
+    async fn asked(place: &Fixture, line: &str) -> Deed {
+        let args = json!({"line": line});
+        let told = place.as_a_call("run", args, Some(&[]), |call| of(call, &[]));
+        told.asked_of_git().await
+    }
+
+    /// Git lists the folder of another repository as one entry, and looks at none of its files.
+    #[tokio::test]
+    async fn a_file_in_a_submodule_s_folder_is_not_said_kept() {
+        let place = place();
+        let git = repository(&place, &["a"]);
+        let commit = git(&["rev-parse", "HEAD"]);
+        let entry = format!("160000,{commit},sub");
+        git(&["update-index", "--add", "--cacheinfo", &entry]);
+        git(&["commit", "--quiet", "-m", "sub"]);
+        std::fs::create_dir_all(place.root.join("sub")).unwrap();
+        std::fs::write(place.root.join("sub/work"), "x").unwrap();
+        let deed = asked(&place, "rm -r sub").await;
+        assert_eq!(deed.title, "Delete 1 file?");
+        assert!(!deed.undone, "{deed:?}");
+    }
+
+    /// A filter may take out of the file what git then never had (the outputs of a notebook).
+    #[tokio::test]
+    async fn a_file_git_filters_is_not_said_kept() {
+        let place = place();
+        let git = repository(&place, &["a.nb", "b"]);
+        std::fs::write(place.root.join(".gitattributes"), "*.nb filter=strip\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "--quiet", "-m", "filter"]);
+        assert!(!asked(&place, "rm a.nb").await.undone);
+        assert!(asked(&place, "rm b").await.undone);
+    }
+
+    #[tokio::test]
+    async fn a_push_whose_refs_the_repository_s_settings_choose_is_not_known() {
+        let place = place();
+        let git = repository(&place, &["a"]);
+        assert_eq!(asked(&place, "git push").await.code, "put_online");
+        for (key, value) in [
+            ("remote.origin.push", "+refs/heads/*:refs/heads/*"),
+            ("remote.origin.mirror", "true"),
+            ("push.default", "matching"),
+        ] {
+            git(&["config", key, value]);
+            for line in ["git push", "git push origin login"] {
+                let deed = asked(&place, line).await;
+                assert_eq!(deed.code, "unknown", "{key}: {line}");
+            }
+            git(&["config", "--unset-all", key]);
+        }
+        for (key, value) in [
+            ("push.default", "simple"),
+            ("remote.origin.mirror", "false"),
+        ] {
+            git(&["config", key, value]);
+            assert_eq!(asked(&place, "git push").await.code, "put_online", "{key}");
         }
     }
 }

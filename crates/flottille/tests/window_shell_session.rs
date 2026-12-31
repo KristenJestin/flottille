@@ -570,7 +570,7 @@ fn a_waiting_card_says_what_the_call_does_apart_from_the_agent_s_reason(cx: &mut
     );
     assert_eq!(
         says("approval-does", cx).as_deref(),
-        Some("It goes on a remote, where others may see it.")
+        Some("It goes to the repository the project is shared on, where others may see it.")
     );
     assert_eq!(
         says("approval-said", cx).as_deref(),
