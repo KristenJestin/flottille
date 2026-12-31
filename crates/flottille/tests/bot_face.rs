@@ -1377,6 +1377,11 @@ fn a_bot_in_auto_reads_its_face_file_with_a_command() {
 
     let read = mcp.call("run", json!({"line": "wc -c face.png"}));
     assert!(!read.error, "{}", read.text);
-    assert!(!read.text.starts_with("Waiting for"), "{}", read.text);
+    assert!(
+        !read.text.starts_with("Waiting for"),
+        "{} {}",
+        read.text,
+        user.call("approval.list", json!({})).unwrap()
+    );
     assert!(read.text.contains(&size.to_string()), "{}", read.text);
 }
