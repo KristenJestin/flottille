@@ -4,9 +4,9 @@ use gpui_kit::{AppContext as _, Context, Entity, Window};
 
 use super::{Selection, Shell};
 use crate::actions::Command;
-use crate::add_project::AddProject;
+use crate::add_project::{AddProject, Then};
 use crate::composer::Composer;
-use crate::kept::DraftKey;
+use crate::kept::{Draft, DraftKey};
 use crate::page::Page;
 use crate::project::NewWorkspace;
 use crate::project_settings::ProjectSettingsPage;
@@ -133,6 +133,70 @@ impl Shell {
         self.read_folders(cx);
     }
 
+    /// Opens the form that adds a project on `machine`, over the form it is asked from, which
+    /// `then` gives it to.
+    pub fn add_project_for(
+        &mut self,
+        machine: Option<String>,
+        then: Then,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.reach_then(machine.clone(), window, cx, move |shell, window, cx| {
+            shell.ensure_pages(machine.as_deref(), window, cx);
+            shell
+                .add_project
+                .update(cx, |form, cx| form.open_for(machine, then, window, cx));
+            shell.read_folders(cx);
+        });
+    }
+
+    /// Opens the form that adds a project for a new session: its page then opens, its composer
+    /// holding `draft`, what was written before there was a project to start it in.
+    pub fn add_project_for_session(
+        &mut self,
+        draft: Draft,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let machine = self.front.clone();
+        let there = machine.clone();
+        let then: Then = Box::new(move |shell, name, window, cx| {
+            shell.awaited = Some((there.clone(), name.clone(), draft));
+            // Another machine's page reads what it shows; this one's waits to be listed.
+            if there.is_some() {
+                shell.reach(there, Selection::Project(name), window, cx);
+            }
+            shell.show_awaited(window, cx);
+        });
+        self.add_project_for(machine, then, window, cx);
+    }
+
+    /// Shows the project made for a new session as soon as it is read, and gives its composer what
+    /// was written before.
+    pub(super) fn show_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((machine, name, draft)) = self.awaited.take() else {
+            return;
+        };
+        let own = self.read.as_ref().unwrap_or(&self.snapshot);
+        let listed = own.projects.iter().any(|project| project.name == name);
+        if machine.is_none() && listed {
+            self.reach(None, Selection::Project(name.clone()), window, cx);
+        }
+        let composer = self
+            .composer_of(&name)
+            .filter(|_| self.front == machine)
+            .cloned();
+        let Some(composer) = composer else {
+            self.awaited = (machine.is_some() || !listed).then_some((machine, name, draft));
+            return;
+        };
+        composer.update(cx, |composer, cx| {
+            composer.take_draft(draft, window, cx);
+            composer.focus_end(window, cx);
+        });
+    }
+
     /// A folder of another machine a message wrote (`crate::inline_paths`): that machine's folder
     /// picker (the form that adds a project, at its folder step) opens on it, listed by
     /// `project.folders` as any folder of that machine is.
@@ -165,21 +229,34 @@ impl Shell {
         );
     }
 
-    /// The folders the machine shown offers to add a project from, while the form is open on
-    /// another machine: this one's are picked with the system's dialog.
+    /// The folders the machine of the form offers to add a project from: another machine's from
+    /// its home, this one's beside its first project, the others being picked with the system's
+    /// dialog.
     pub(super) fn read_folders(&mut self, cx: &mut Context<Self>) {
         let form = self.add_project.read(cx);
-        if form.is_open()
-            && let Some(machine) = form.machine().map(str::to_owned)
-        {
-            self.perform_on(
-                Some(&machine),
-                Command::ProjectFolders {
-                    machine: Some(machine.clone()),
-                    path: None,
-                },
-            );
+        if !form.is_open() {
+            return;
         }
+        let machine = form.machine().map(str::to_owned);
+        let path = match machine {
+            Some(_) => None,
+            None => {
+                let own = self.read.as_ref().unwrap_or(&self.snapshot);
+                let first = own.projects.first().map(|project| project.folder.as_str());
+                let beside = first.and_then(|folder| std::path::Path::new(folder).parent());
+                let Some(beside) = beside else {
+                    return;
+                };
+                Some(beside.display().to_string())
+            }
+        };
+        self.perform_on(
+            machine.as_deref(),
+            Command::ProjectFolders {
+                machine: machine.clone(),
+                path,
+            },
+        );
     }
 
     /// The dialog that asks the values of a task's parameters before it runs.

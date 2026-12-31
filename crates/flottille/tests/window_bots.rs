@@ -1224,6 +1224,8 @@ fn new_bot_shows_each_machine_with_its_icon_in_its_colour(cx: &mut TestAppContex
         User::with_fake_agent(),
     );
     let (shell, cx) = window_signing(&pc, cx);
+    // High enough for the whole form: its machines are at its end.
+    cx.simulate_resize(size(px(1280.), px(2000.)));
     until(&shell, cx, "the server among the machines", |cx| {
         shell.read_with(cx, |shell, cx| {
             shell.new_bot_dialog().read(cx).machines(cx).len() == 2

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use clap::Subcommand;
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
 use flottille_core::paths::Paths;
-use flottille_core::protocol::{ProjectFolder, ProjectName};
+use flottille_core::protocol::{Author, ProjectCreate, ProjectFolder, ProjectName, ProjectPlace};
 use serde_json::Value;
 
 use crate::client::Client;
@@ -16,15 +16,30 @@ type Result<T> = std::result::Result<T, Box<dyn std::error::Error>>;
 
 #[derive(Subcommand)]
 pub enum ProjectAction {
-    /// Register a folder: its repositories are detected and shown, and you confirm them
+    /// Register a folder: its repositories are detected and shown, and you confirm them. One with
+    /// none gets a repository and a first commit of what it holds, its files as they are
     Add {
         folder: PathBuf,
         /// The project's name (default: a slug of the folder's name)
         #[arg(long)]
         name: Option<String>,
+        #[command(flatten)]
+        author: AuthorArgs,
         /// Register without asking
         #[arg(short, long)]
         yes: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Make a project from nothing: its folder, its repository and a first commit
+    New {
+        /// In your words: the folder and the project are named by a slug of it
+        name: String,
+        /// The folder it goes in (default: beside your other projects, else ~/Flottille)
+        #[arg(long = "in", value_name = "FOLDER")]
+        parent: Option<PathBuf>,
+        #[command(flatten)]
+        author: AuthorArgs,
         #[arg(long)]
         json: bool,
     },
@@ -120,6 +135,34 @@ pub enum ProjectAction {
     },
 }
 
+/// Who signs the first commit, when Git was told no name.
+#[derive(clap::Args)]
+pub struct AuthorArgs {
+    /// The name on the commits of this project alone, when Git has none
+    #[arg(long, requires = "author_email")]
+    author_name: Option<String>,
+    /// The email address on the commits of this project alone, when Git has none
+    #[arg(long, requires = "author_name")]
+    author_email: Option<String>,
+}
+
+impl AuthorArgs {
+    fn given(self) -> Option<Author> {
+        Some(Author {
+            name: self.author_name?,
+            email: self.author_email?,
+        })
+    }
+}
+
+/// `path` as the daemon takes it, which does not know where the command runs.
+fn absolute(path: &std::path::Path) -> Result<String> {
+    Ok(std::path::absolute(path)?
+        .to_str()
+        .ok_or("the folder's path is not valid UTF-8")?
+        .to_owned())
+}
+
 /// Fails (without a message of its own) when `list` found a file it cannot use, or `check` a
 /// difference: the output says what.
 pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
@@ -141,18 +184,14 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
         ProjectAction::Add {
             folder,
             name,
+            author,
             yes,
             json,
         } => {
-            let folder = std::path::absolute(&folder)?;
-            let folder = folder
-                .to_str()
-                .ok_or("the folder's path is not valid UTF-8")?
-                .to_owned();
             let found = ask(
                 "project.detect",
                 serde_json::to_value(ProjectFolder {
-                    folder,
+                    folder: absolute(&folder)?,
                     name,
                     repositories: None,
                 })?,
@@ -176,6 +215,8 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
                     "folder": found["folder"],
                     "name": found["name"],
                     "repositories": found["repositories"],
+                    "start": !found["start"].is_null(),
+                    "author": author.given(),
                 }),
             )?;
             if json {
@@ -186,6 +227,31 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
                     project["name"].as_str().unwrap_or_default(),
                     file.display()
                 );
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectAction::New {
+            name,
+            parent,
+            author,
+            json,
+        } => {
+            let place = ProjectPlace {
+                name,
+                parent: parent.as_deref().map(absolute).transpose()?,
+            };
+            let author = author.given();
+            let project = ask(
+                "project.create",
+                serde_json::to_value(ProjectCreate { place, author })?,
+            )?;
+            match json {
+                true => println!("{project}"),
+                false => println!(
+                    "Made project {} in {}, with its repository and a first commit.",
+                    text(&project, "name"),
+                    text(&project, "folder")
+                ),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -539,19 +605,33 @@ fn text<'a>(value: &'a Value, key: &str) -> &'a str {
 fn detected_text(found: &Value, file: &std::path::Path) -> String {
     let repositories = list_of(&found["repositories"]);
     let mut shown = format!(
-        "Project {}, folder {}\n{}:\n",
+        "Project {}, folder {}\n",
         text(found, "name"),
-        text(found, "folder"),
-        match repositories.len() {
-            1 => "1 repository".to_owned(),
-            count => format!("{count} repositories"),
-        },
+        text(found, "folder")
     );
+    if repositories.is_empty() {
+        shown.push_str(
+            "There is no Git repository yet: Flottille starts one there and records its files in \
+             a first commit. None of them is changed.",
+        );
+        let left = list_of(&found["start"]["left_out"]);
+        if !left.is_empty() {
+            shown.push_str(&format!("\nLeft out: {}.", left.join(", ")));
+        }
+        return shown;
+    }
+    shown.push_str(&match repositories.len() {
+        1 => "1 repository:\n".to_owned(),
+        count => format!("{count} repositories:\n"),
+    });
     for repository in &repositories {
-        shown.push_str(&format!("  {repository}\n"));
+        shown.push_str(&format!(
+            "  {repository}, base branch {}\n",
+            text(&found["base"], repository)
+        ));
     }
     shown.push_str(&format!(
-        "Each takes the remote origin and the base branch main; edit {} to change that.",
+        "Each takes the remote origin; edit {} to change that.",
         file.display()
     ));
     shown

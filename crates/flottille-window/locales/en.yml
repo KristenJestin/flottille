@@ -332,7 +332,77 @@ sign_in:
     waits: "It goes on by itself once you are signed in."
     not_yet: "You are not signed in yet. Is the terminal done?"
 
+new_project:
+  title: "New project"
+  title_there: "New project on %{machine}"
+  from_form: "New project"
+  menu: "New project…"
+  way: "What it starts from"
+  folder:
+    title: "A folder"
+    path: "The path of a folder"
+    browse: "Browse…"
+    choose: "Choose this folder"
+    nearby: "Found on this computer, not added yet"
+    no_repository: "No repository"
+    is_project: "Already a project"
+    reading: "Reading its folders…"
+    not_read: "Its folders cannot be read: %{why}"
+    above: "The folder above"
+    empty: "%{folder} holds no folder."
+  nothing:
+    title: "From nothing"
+    name: "Its name"
+    hint: "An empty folder with its repository. The bot starts the rest."
+  name:
+    label: "Name"
+    change: "Give it another name"
+    example: "Another name"
+  place:
+    label: "It goes in"
+    beside: "%{folder}, beside your others"
+    another: "Another folder…"
+    example: "~/work"
+  machine:
+    which: "On which machine?"
+    lives: "The project lives in that machine's folders, and its sessions run there."
+    next: "Next: the project"
+  back: "Back"
+  looking: "Looks for its repositories"
+  will_be: "What it will be"
+  repository: "Repository"
+  repositories: "Repositories"
+  starts: "None yet: Flottille starts one"
+  starts_from: "Work starts from"
+  starts_from_hint: "The branch each session leaves from"
+  pulls: "Pull requests"
+  pulls_hint: "Read from its address"
+  tickets: "Tickets"
+  github: "GitHub"
+  bitbucket: "Bitbucket"
+  issues: "GitHub issues"
+  no_tickets: "None"
+  left_out: "Left out: %{names}."
+  names_and: "%{names} and %{last}"
+  names_more:
+    one: "%{names} and 1 more"
+    other: "%{names} and %{count} more"
+  repositories_there:
+    one: "1 repository"
+    other: "%{count} repositories"
+  defaults: "The rest has its defaults, in the project's settings."
+  author:
+    why: "Git has no name here to sign the first record with. For this project alone:"
+    name_example: "Your name"
+    email_example: "Your email address"
+  add: "Add this project"
+  adding: "Adding…"
+  not_added: "The project %{project} was not added"
+
 settings:
+  projects:
+    title: "Projects"
+    sentence: "The folders your bots and your sessions work in."
   page:
     title: "Settings"
     find: "Find a setting"

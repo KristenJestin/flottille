@@ -650,6 +650,10 @@ fn the_agent_has_no_tool_or_network_to_move_code() {
     let text = refused(&answer);
     assert!(text.contains("no machine of the user's is named"), "{text}");
     // A push by a line is the gate's as ever: base, held for the user, never run.
+    // Its repository has somewhere to push: with no remote, it is refused before it is held.
+    let remote = pc.user.path("remotes/app.git");
+    let remote = remote.to_str().unwrap();
+    pc.git(&pc.folder(), &["remote", "add", "origin", remote]);
     let answer = mcp.call("run", json!({"line": "git push origin feat/export"}));
     assert!(
         answer.text.contains("Waiting for the user's approval"),

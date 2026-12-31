@@ -949,6 +949,13 @@ pub async fn output<S: AsRef<OsStr>>(
     output_with(dir, args, class, &[]).await
 }
 
+/// Whether the repository in `folder` has no remote at all; not when git cannot say it.
+pub async fn is_local_only(folder: &Path) -> bool {
+    output(folder, &["remote"], Class::Read)
+        .await
+        .is_ok_and(|remotes| remotes.trim().is_empty())
+}
+
 /// [`output`], with `env` set on git besides its own environment.
 pub async fn output_with<S: AsRef<OsStr>>(
     dir: &Path,

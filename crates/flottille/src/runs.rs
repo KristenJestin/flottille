@@ -584,6 +584,63 @@ pub fn params_refused(daemon: &Daemon, place: &Place, args: &Value) -> Option<St
     }
 }
 
+/// Why the push of `words`, run in `folder`, has nowhere to go: its repository has no remote. None
+/// for a line that is no push, one that names an address, and one that forces or deletes, which
+/// the gate says in its own words.
+async fn nowhere_to_push(folder: &Path, words: &[String]) -> Option<String> {
+    if !gate::is_push(words) {
+        return None;
+    }
+    let (at, globals) = gate::git_globals(&words[1..]);
+    let mut from = folder.to_owned();
+    for (option, value) in globals {
+        match option {
+            "-C" => from.push(value.unwrap_or_default()),
+            option if HARMLESS_GLOBALS.contains(&option) => {}
+            // It may give a remote, or another git folder.
+            _ => return None,
+        }
+    }
+    let rest = &words[at + 2..];
+    let forces = |word: &String| {
+        ["-f", "-d", "--delete", "--mirror", "--prune"].contains(&word.as_str())
+            || word.starts_with("--force")
+            || word.starts_with(['+', ':'])
+    };
+    let elsewhere = |named: &String| named.contains(['/', ':']);
+    let named = crate::message_checks::pushed_to(rest).ok()?;
+    if rest.iter().any(forces) || rest.iter().any(|word| word.starts_with("--repo")) {
+        return None;
+    }
+    if named.as_ref().is_some_and(elsewhere) || !crate::git::is_local_only(&from).await {
+        return None;
+    }
+    Some(
+        "refused: this repository has no remote, so there is nowhere to push and no pull request \
+         to open: the work is saved by its commits, on their branch in the repository on this \
+         machine, and nothing is left to send. Tell the user so, with the branch's name; a remote \
+         is theirs to add (git remote add origin <address>)"
+            .to_owned(),
+    )
+}
+
+/// [`nowhere_to_push`] of a `run` call, before anyone is asked for it.
+pub async fn refused_before(place: &Place, args: &Value) -> Result<(), Outcome> {
+    let Some(words) = args["line"]
+        .as_str()
+        .and_then(|line| flottille_core::command::split_line(line).ok())
+    else {
+        return Ok(());
+    };
+    let Some((_, folder)) = place.known_base(args["repository"].as_str()) else {
+        return Ok(());
+    };
+    match nowhere_to_push(folder, &words).await {
+        Some(why) => Err(Outcome::Refused(why)),
+        None => Ok(()),
+    }
+}
+
 /// Why a run cannot be told ready, for `notify` on a task that does not say when it is.
 fn says_no_ready(name: Option<&str>) -> Outcome {
     Outcome::Refused(match name {
@@ -811,6 +868,9 @@ pub async fn run(
     let words = [words, args].concat();
     if notify && ready.is_none() {
         return says_no_ready(name.as_deref());
+    }
+    if let Some(why) = nowhere_to_push(&folder.path, &words).await {
+        return Outcome::Refused(why);
     }
     let (task, from) = (name.clone(), now_ms());
     let said_elsewhere = || elsewhere_before(daemon, place, task.as_deref(), from);

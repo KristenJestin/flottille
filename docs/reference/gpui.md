@@ -277,10 +277,11 @@ the wrong code first).
    only an example); a switch draws its label beside it. **[test]** `Field` takes a label;
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
    on or off; a segmented control only for two to four short words that switch a mode, a view or
-   a level at once (Ask | Auto), sized to its words, never in a form; radio choices for two to four kinds
+   a level at once (Ask | Auto) or choose between the ways of one dialog, at its top, what is under it
+   being the way's (New project: A folder | From nothing), sized to its words, never among the fields of a form; radio choices for two to four kinds
    in a form that each need a line; a select for a list that may grow, more than four options or
    long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
-   dialog. A switch's label names what it turns on, with a verb or a name ("Review changes",
+   dialog, but for the ways named in it (`WAYS`). A switch's label names what it turns on, with a verb or a name ("Review changes",
    "Claude"), never its state ("On", "Enabled", "Use"): the switch already draws whether it is
    on. A setting that only means something for one choice (a switch on, a radio chosen) unfolds
    right under it, its label read after the choice's ("Compact automatically", then "When the
@@ -462,7 +463,7 @@ The components that hold them:
 | `Switch::new(id, on, label)` | `.hint(h)`, `.on_click(f)`; the whole row toggles |
 | `Tag::new(id, text)` | the small bordered mono word after a title (a state, a kind): the element `<id>`, cut at 160 px with its whole text as a tooltip, fading in when its text changes. `ListRow::tag` and `Section::tag` draw theirs through it; a tag anywhere else (the Changed / New mark of a block of a review) is a `Tag`, never a styled div |
 | `ChipPicker::new(id, label, &input, options, chosen)` | a list that grows with the data (a service's or a task's needs, a repository's dependencies) is never a switch per item: it is this multi-select of keys. `ChipOption::new(key, label).detail(line)`, `.placeholder(p)`, `.on_change(f)` (given the whole list, in the order added); chips (`RemovableChip`, each its label, a detail and a remove button) unfold in and fold away, a count after the label, a line when none, a field that opens a menu of what is not chosen yet (searched with `fuzzy`, arrows and Enter add, Backspace removes the last); ids `<id>-chip-<key>`, `<id>-chip-<key>-remove`, `<id>-search`, `<id>-menu`, `<id>-item-<key>`, `<id>-count`, `<id>-none` |
-| `Segmented::new(id, label, choices, chosen)` | at most four choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
+| `Segmented::new(id, label, choices, chosen)` | at most four choices, in a dialog only to choose between its ways; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
 | `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; `.searchable(label)` for a list too long to look through (the sounds): a search field above the options, which filters them by title and `.group(g)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
 | `ModelPicker::new(id, chosen)` | rule 15's button and its panel: `.models(entries)`, `.providers(..)`, `.words(..)`, `.effort(e)`, `.account(a)`, `.on_choose(f)`, `.on_account(f)`, `.on_see(f)`; ids `<id>-search`, `<id>-provider-<key>`, `<id>-model-<provider>-<model>` (its `-note`, its `-end`), `<id>-effort-<level>`, `<id>-account`, `<id>-account-<key>`, `<id>-lacks`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
