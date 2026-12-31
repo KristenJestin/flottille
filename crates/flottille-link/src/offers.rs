@@ -85,6 +85,56 @@ impl AccountList {
     }
 }
 
+/// The most models of one provider a list may name.
+const MOST_MODELS: usize = 512;
+
+/// The models of a runner's programs: what an agent of another machine names one from, with its
+/// provider (`docs/tools.md`, "A model goes with its provider").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModelList {
+    pub providers: Vec<OfferedModels>,
+}
+
+/// What a provider ready on a runner offers, as it said last.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OfferedModels {
+    pub provider: String,
+    /// Their ids.
+    pub models: Vec<String>,
+}
+
+impl ModelList {
+    /// The list of `providers`, within its bounds.
+    pub fn of(mut providers: Vec<OfferedModels>) -> ModelList {
+        for offered in &mut providers {
+            offered.models.retain(|model| fits(model, ACCOUNT_LIMIT));
+            offered.models.truncate(MOST_MODELS);
+        }
+        ModelList { providers }
+    }
+
+    /// Whether another machine's list is one to keep.
+    pub fn check(&self) -> Result<(), String> {
+        let kept = self.providers.len() <= MOST_AGENTS
+            && self.providers.iter().all(|offered| {
+                fits(&offered.provider, NAME_LIMIT)
+                    && offered.models.len() <= MOST_MODELS
+                    && offered
+                        .models
+                        .iter()
+                        .all(|model| fits(model, ACCOUNT_LIMIT))
+            });
+        kept.then_some(()).ok_or_else(|| {
+            format!(
+                "a list names {MOST_MODELS} models of a provider at most, each by one line of \
+                 {ACCOUNT_LIMIT} characters at most"
+            )
+        })
+    }
+}
+
 /// Whether `name` is one a client may show as it is, of `limit` characters at most.
 fn fits(name: &str, limit: usize) -> bool {
     !name.is_empty()

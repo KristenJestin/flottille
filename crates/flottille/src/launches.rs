@@ -231,7 +231,17 @@ pub async fn launch(
             false => String::new(),
         };
         let why = actioned(&why, machine, &asked.provider);
-        return Err(refused(format!("refused: {why}{others}{signed_in}")));
+        let runs_there = offers
+            .iter()
+            .find(|(name, _)| name == machine)
+            .is_some_and(|(_, offers)| offers.agents.contains(&asked.provider));
+        let way = match &asked.model {
+            Some(model) if !runs_there => {
+                crate::named_models::way_out(model, &remote.models_of(machine))
+            }
+            _ => String::new(),
+        };
+        return Err(refused(format!("refused: {why}{others}{signed_in}{way}")));
     }
     // A child counts in its parent's project cap here too, refused above it, never queued.
     let _slot = match child {
@@ -1153,6 +1163,11 @@ async fn judged(
             &programs,
             &accounts,
         ));
+    }
+    if let Some(model) = &asked.model
+        && let Some(why) = crate::named_models::refusal(daemon, &asked.provider, model)
+    {
+        return Err(why);
     }
     let unsigned = || {
         let signed_in = crate::accounts::signed_in_said(&asked.provider, &accounts);

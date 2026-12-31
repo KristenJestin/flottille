@@ -106,6 +106,7 @@ mod messages;
 mod models;
 #[cfg(target_os = "linux")]
 mod mounts;
+mod named_models;
 mod nofollow;
 mod notification_settings;
 mod notifications;
