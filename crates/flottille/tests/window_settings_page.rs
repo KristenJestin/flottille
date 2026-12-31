@@ -363,6 +363,38 @@ fn another_machine_s_settings_are_the_same_page(cx: &mut TestAppContext) {
     assert!(!present(cx, "settings-subject-memory"));
 }
 
+#[gpui_kit::test]
+fn the_usage_is_the_chosen_machine_s(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), runner());
+    for (user, input) in [(&pc.user, 1_000), (&server.user, 7_000)] {
+        user.call("daemon.status", json!({})).unwrap();
+        let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+        store.busy_timeout(Duration::from_secs(10)).unwrap();
+        let at = jiff::Timestamp::now().as_millisecond();
+        store
+            .execute(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason, input) \
+                 VALUES ('s1', 's1', 'app', 'claude', 'lead', ?1, ?1, 'end_turn', ?2)",
+                rusqlite::params![at, input],
+            )
+            .unwrap();
+    }
+    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
+    let (shell, cx) = window_any_machine::window(&pc, cx);
+    click(&shell, "settings", cx);
+    click(&shell, "settings-subject-usage", cx);
+    until(&shell, cx, "this machine's usage", |cx| {
+        label(cx, "used-total").as_deref() == Some("1k")
+    });
+
+    click(&shell, "settings-machine", cx);
+    click(&shell, "settings-machine-server", cx);
+    until(&shell, cx, "the server's usage", |cx| {
+        label(cx, "used-total").as_deref() == Some("7k")
+    });
+}
+
 /// Settings that are no machine's, as a project's will be: a setting under a fold, in a subject
 /// inside another.
 struct Kitchen {

@@ -4746,12 +4746,13 @@ before it when left out (`invalid-params` when `since` is after `until`). `proje
 project's turns, every project's without. `by` splits them: `day` (the default, a day of the
 machine's time zone, `2026-11-30`), `hour` (an hour there with its offset from UTC,
 `2026-11-30T14:00+01:00`), `model`, `provider`, `role`, `tuning`, `effort`, `purpose`,
-`account`, `bot` or `session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
+`account`, `bot`, `project` or `session`, or by two joined by a comma (`purpose,effort`), each part of the first split by the
 second (`invalid-params` for another word, or the same twice); `also` lists other splits of the same turns, answered in one call. It answers:
 
 ```json
 {
   "project": null, "since": 1793000000000, "until": 1795592000000, "by": "tuning",
+  "zone": "Europe/Paris", "first": 1788000000000,
   "weights": {"input": 1.0, "cache_write": 1.25, "cache_read": 0.1, "output": 5.0},
   "total": {"weighted": 1350.0, "input": 300, "output": 20, "cache_read": 1000,
             "cache_write": 40, "missing": 0, "cache_read_share": 0.074,
@@ -4771,7 +4772,8 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
                         "cache_read_share": 0.1, "refused": -2}}],
   "costliest": [{"project": "app", "workspace": "login", "weighted": 900.0, "outcome": "merged",
                  "turns": 12, "refused": 3, "compactions": 1, "tool_output_share": 0.61,
-                 "filled": {"instructions": 120.0, "...": "..."}, "session": "4f2a9c01d3e8"}],
+                 "filled": {"instructions": 120.0, "...": "..."}, "session": "4f2a9c01d3e8",
+                 "title": "Add the login", "bot": "b71c", "last": 1795500000000}],
   "reviews": {"count": 2, "weighted": 600.0, "per_review": 300.0, "agents": 4,
               "agents_per_review": 2.0, "efforts": ["xhigh"], "share_of_task": 0.24},
   "groups": [{"key": "outline", "weighted": 1350.0, "input": 300, "...": "...",
@@ -4783,7 +4785,9 @@ second (`invalid-params` for another word, or the same twice); `also` lists othe
 }
 ```
 
-`total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
+`zone` is the machine's time zone by its IANA name, which its days and hours are of (`null` when it
+has none), and `first` when the first turn ever recorded started, whatever the period (`null` before
+any). `total` sums every turn, those in `main` included: `weighted`, the counts it is made of, `missing`
 (the rows that lacked one of them, counted 0), `cache_read_share`, the part of `weighted` that
 was cache reads (`null` with nothing used), `cache_hit`, the part of the context (`input`,
 `cache_read` and `cache_write`) read from the cache (`null` with no context; `docs/usage.md`, "The
@@ -4841,7 +4845,9 @@ the most in the period, the costliest first (then by project and workspace): its
 `turns`, `refused` (the calls refused of the agents whose turns it holds), `compactions` (the
 compactor's turns in it), `tool_output_share` (the part of `weighted` that files read and tool
 outputs filled, `null` when none of its turns recorded what filled its context), `filled` (as
-above), and `session`, the session that cost it the most, which a client opens. The cost in US
+above), `session`, the session that cost it the most, which a client opens, with its `title` (`null`
+when it has none) and the `bot` it was for (its id, empty for none, `null` when not known), and
+`last`, when the last turn of the task in the period started. The cost in US
 dollars is never in it.
 
 ### `done.show`
