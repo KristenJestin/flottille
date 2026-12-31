@@ -5,7 +5,7 @@
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius};
 use crate::glyphs;
-use crate::sight::in_sight;
+use crate::sight::{in_sight, scrolls_alone};
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::FRAC_PI_2;
@@ -1600,14 +1600,19 @@ impl Sidebar {
             .id(sessions_scroll_id())
             .overflow_y_scroll()
             .track_scroll(&self.own_scroll)
+            .min_h_0()
             .opacity(shown)
-            .child(self.own.clone());
+            .child(self.own.clone())
+            .test_support();
+        let frame = scrolls_alone(&self.own_scroll, &self.shell)
+            .flex()
+            .flex_col();
         match shown < 1. {
             // As it folds, nothing else decides of its height.
-            true => block.flex_none().h(full * shown),
-            false => block.flex_shrink_1().min_h(kept),
+            true => frame.flex_none().h(full * shown),
+            false => frame.flex_shrink_1().min_h(kept),
         }
-        .test_support()
+        .child(block)
     }
 }
 
@@ -2277,11 +2282,13 @@ impl Render for MachineNode {
 }
 
 /// The rows of the "Ended" group, which scroll inside themselves past [`ENDED_ROWS`] rows, or
-/// [`ENDED_SHARE`] of the window when that is less, in the block `scroll` names.
+/// [`ENDED_SHARE`] of the window when that is less, in the block `id`.
 pub struct Level {
     rows: Vec<Entity<SessionRow>>,
     list: Listing<Entity<SessionRow>>,
-    scroll: ElementId,
+    id: ElementId,
+    scroll: ScrollHandle,
+    shell: WeakEntity<Shell>,
 }
 
 /// How many rows the "Ended" group shows before it scrolls.
@@ -2291,11 +2298,13 @@ const ENDED_ROWS: f32 = 8.;
 const ENDED_SHARE: f32 = 0.35;
 
 impl Level {
-    fn new(scroll: ElementId) -> Self {
+    fn new(id: ElementId, shell: WeakEntity<Shell>) -> Self {
         Self {
             rows: Vec::new(),
             list: Listing::default(),
-            scroll,
+            id,
+            scroll: ScrollHandle::new(),
+            shell,
         }
     }
 
@@ -2317,12 +2326,15 @@ impl Render for Level {
         }
         let row = design::list::LINE + design::list::BETWEEN;
         let most = (row * ENDED_ROWS).min(window.viewport_size().height * ENDED_SHARE);
-        div()
-            .id(self.scroll.clone())
+        let block = div()
+            .id(self.id.clone())
             .max_h(most)
             .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .child(lines(rows))
-            .test_support()
+            .test_support();
+        scrolls_alone(&self.scroll, &self.shell)
+            .child(block)
             .into_any_element()
     }
 }
@@ -2370,7 +2382,7 @@ impl EndedNode {
             Some(bot) => ElementId::Name(format!("{id}-of-{bot}").into()),
             None => id,
         };
-        let sessions = cx.new(|_| Level::new(named(ended_scroll_id())));
+        let sessions = cx.new(|_| Level::new(named(ended_scroll_id()), shell.clone()));
         let fold = cx.new(|_| Fold::new(named("fold-ended".into()), sessions.clone(), open));
         Self {
             bot,

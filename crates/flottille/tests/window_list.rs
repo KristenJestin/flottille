@@ -385,6 +385,29 @@ fn two_hundred_sessions_and_forty_projects_scroll_with_no_row_built_out_of_sight
     let before = renders(cx);
     settle(&shell, cx);
     assert_eq!(renders(cx), before);
+
+    // Scrolled to its end, a turn of the wheel draws those near what is seen, a few frames of
+    // them, never the whole list; and the block moves alone.
+    let block = bounds(cx, sessions_scroll_id());
+    let (mut most, mut spent) = (0, Duration::ZERO);
+    for _ in 0..77 {
+        let (before, began) = (renders(cx), Instant::now());
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: block.center(),
+            delta: gpui_kit::ScrollDelta::Pixels(point(px(0.), px(-90.))),
+            ..Default::default()
+        });
+        step(&shell, cx);
+        spent += began.elapsed();
+        most = most.max(renders(cx) - before);
+    }
+    println!(
+        "{built} of 200 rows built, {most} at most by a turn, {:?} a turn",
+        spent / 77
+    );
+    assert!(present(cx, session_id("s199")), "its end is reached");
+    assert_eq!(bounds(cx, sessions_scroll_id()), block, "it scrolls alone");
+    assert!(most < 150, "{most} rows drawn by a turn of the wheel");
 }
 
 #[gpui_kit::test]
