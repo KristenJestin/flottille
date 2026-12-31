@@ -1,6 +1,5 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -35,7 +34,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -66,7 +64,6 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.launch
-import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Choice
 import org.flottille.app.ui.Confirm
@@ -80,6 +77,7 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.LocalToasts
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.OnBack
 import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Sheet
@@ -135,8 +133,7 @@ private enum class Shown { Settings, Notebook, Memory }
  * A bot's ⋯ and what it opens (`docs/bots.md`, "Its settings"): its settings, its notebook (read
  * only), its own memory, Show its work, Mark as default and Remove bot…, each
  * through the window's method on the bot's machine. [open] says the menu is out; [onRemoved] once
- * the bot is gone; [onPage] whether a page of its settings is over the whole screen. What is open, and
- * what was changed in it, is kept through a rotation and the end of the process.
+ * the bot is gone. What is open, and what was changed in it, is kept through a rotation and the end of the process.
  */
 @Composable
 internal fun BotMenus(
@@ -148,7 +145,6 @@ internal fun BotMenus(
     onToast: (String) -> Unit,
     onDone: (String) -> Unit,
     onRemoved: () -> Unit,
-    onPage: (Boolean) -> Unit = {},
 ) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
@@ -194,7 +190,7 @@ internal fun BotMenus(
             set(BotChanges(showWork = it), "Its work could not be shown", null)
         },
     )
-    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, opening, onClose = { if (it == opening) shown = null }, onToast = onToast, onDone = onDone, onPage = onPage)
+    BotSettingsSheet(phone, view, bot, visible = shown == Shown.Settings, opening, onClose = { if (it == opening) shown = null }, onToast = onToast, onDone = onDone)
     NotebookSheet(phone, bot, visible = shown == Shown.Notebook, onClose = { shown = null }, onToast = onToast)
     MemorySheet(phone, bot, visible = shown == Shown.Memory, onClose = { shown = null }, onToast = onToast)
     Confirm(
@@ -229,7 +225,7 @@ internal fun BotMenus(
 private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntry: (String) -> Unit, onWork: (Boolean) -> Unit) {
     val palette = LocalPalette.current
     val toasts = LocalToasts.current
-    if (visible) BackHandler(onBack = onClose)
+    if (visible) OnBack(onBack = onClose)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
         Box(Modifier.fillMaxSize()) {
             Box(
@@ -444,7 +440,6 @@ private fun BotSettingsSheet(
     onClose: (opening: Int) -> Unit,
     onToast: (String) -> Unit,
     onDone: (String) -> Unit,
-    onPage: (Boolean) -> Unit,
 ) {
     val palette = LocalPalette.current
     val scope = rememberCoroutineScope()
@@ -454,7 +449,7 @@ private fun BotSettingsSheet(
     var form by rememberSaveable(bot.bot, opening, stateSaver = BotForm.Saver) { mutableStateOf<BotForm?>(null) }
     var error by rememberSaveable(bot.bot, opening) { mutableStateOf<String?>(null) }
     var saving by remember(bot.bot, opening) { mutableStateOf(false) }
-    // The family whose page is open over the sheet.
+    // The family whose sheet is open in place of this one.
     var family by rememberSaveable(bot.bot, opening) { mutableStateOf<String?>(null) }
     val close = {
         family = null
@@ -504,7 +499,6 @@ private fun BotSettingsSheet(
     }
 
     Holding(Until.Written) { open && form?.unkept == true }
-    LaunchedEffect(visible && family != null) { onPage(visible && family != null) }
     // Refused again after another Save, it is said again.
     Said(error.takeIf { visible && !saving })
     val draws = "bot-face-draft-${bot.machine}-${bot.bot}"
@@ -530,10 +524,7 @@ private fun BotSettingsSheet(
                     } else {
                         // Unlike the user's other bots, whichever machine they are on.
                         val others = view.bots.filterNot { it.machine == bot.machine && it.bot == bot.bot }.mapNotNull { it.face }
-                        // Under the page of a family, it is out of sight.
-                        CompositionLocalProvider(LocalInSight provides (LocalInSight.current && !covered(family != null))) {
-                            FaceForm(draft, draws, enabled, onSurprise = { draft.surprise(others, asked.role) }, onOpen = { family = it })
-                        }
+                        FaceForm(draft, draws, enabled, onSurprise = { draft.surprise(others, asked.role) }, onOpen = { family = it })
                     }
                 }
                 Section("Role", "In your own words.") {
@@ -590,7 +581,7 @@ private fun BotSettingsSheet(
             }
         }
     }
-    form?.let { asked -> asked.face?.let { FacePage(it, draws, family.takeIf { visible }, asked.role, onBack = { family = null }) } }
+    form?.let { asked -> asked.face?.let { FaceSheet(it, draws, family.takeIf { visible }, asked.role, onClose = { family = null }) } }
 }
 
 /** The bot's notebook (`bot.notebook`), read only: what it keeps for itself. */

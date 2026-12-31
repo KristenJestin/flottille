@@ -1852,6 +1852,21 @@ As built (#818):
   button 46 high, a line 48, nothing that is tapped under 44, but a link within a line of words. By
   day the orange is a fill, never a word. No screen writes a colour, a corner or a text size by hand
   (`TokensTest`); `LookTest` draws each screen, light and dark, to `app/build/captures`.
+- **How one moves** (#2713) is in two files, `ui/Pages.kt` and `ui/Sheet.kt`; no screen has a way of its
+  own, and no library of navigation is needed. **A page** is a value that draws itself (`data class … :
+  Page`), opened in one line from anywhere: `LocalPages.current.open(SettingsPage)`. It comes from the
+  right over the one it was opened from, which steps aside, or from the bottom when it is a form
+  (`rises`); it finds the core and what the phone gives in `LocalApp`, and is given `back`, which leaves
+  it. `openInstead` puts it in the place of the form that made it, `openFromHome` straight over the first
+  page (a notification). **A sheet** is `Sheet(visible = …)` at the end of the page it is of: a second one
+  takes the place of the first and gives it back when it closes. None knows the others. **The way back is
+  Android's own** (`PredictiveBackHandler`, `enableOnBackInvokedCallback`): a page and a sheet follow the
+  finger from Android 14 on, come back when it gives up, and leave by the same motion as with the button; a
+  sheet is dragged down by its head too. What a page has open takes Back first, by `OnBack`, never
+  `BackHandler`. With the system's animations off nothing moves. **What was typed stays**: a page under
+  another stays as it was left, only undrawn; through a rotation or the end of the process, what is in
+  `rememberSaveable` or in the drafts does, the pages open included. The pictures attached to a message,
+  and a pair code, are not kept past that.
 - **A Rust core, `flottille-mobile`**, exposed through UniFFI: the protocol client (the typed
   protocol of the preparation), the device key, joining through the hub, the member list and its
   checks, the link, the resumption after the last event seen, and a view state computed in Rust.
@@ -1972,7 +1987,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   **Remove this phone** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
 - **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
-  starts nothing) opens a sheet. First the project: every project of every machine the phone sees
+  starts nothing) opens a form. First the project: every project of every machine the phone sees
   (the view's `listed`: each runner's `project.list`, read as its link loads and kept by
   `project.added` and `project.removed`, kept while it is offline), the most recent first (its
   latest session's last exchange), those with no session yet after, by name; each row carries its
@@ -1997,7 +2012,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   one": no rule of the phone's); the session is under its project at once and its page opens. A
   machine that is off is said in the window's words (`server is offline since 22:14: pick another
   machine, or wait for it.`) and nothing is asked of it; a refusal (an agent not signed in) is the
-  machine's sentence, in the sheet, the message kept; choices that could not be read stay said,
+  machine's sentence, in the form, the message kept; choices that could not be read stay said,
   with **Try again**. Each project's form is its own: an answer for one never reaches another's. A
   machine that cannot list its projects keeps the list it gave last.
 - **The core's view state** gives each session its `created` (what orders the list), its `pilot`
@@ -2020,8 +2035,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   (`Motion`); every press fades and sinks (`FButton`), a choice's fill and ring move over `PANEL`, a
   row inserted, removed or moved animates (`animateItem`), a state that changes fades (machine
   state, hub state, a greyed row, the selected tab), a page and its sections come in staggered
-  (`Entrance`), a message unfolds and fades in (`Message`), the confirmation and Settings come and go
-  with `MODAL` and `PANEL`. In Sessions (#1441) a fold's rows come and go with `animateItem` and the
+  (`Entrance`), a message unfolds and fades in (`Message`), the confirmation comes and goes with `MODAL`,
+  a page, a form and a sheet slide over `PANEL`. In Sessions (#1441) a fold's rows come and go with `animateItem` and the
   chevron turns over `PANEL`, a row's mark cross-fades over `HOVER` (a folded pilot's or project's
   included), a running mark turns and one that needs the user pulses.
 - **Tested** against a fake core by Compose UI tests under Robolectric (`app/src/test`), one per
@@ -2113,7 +2128,7 @@ library, and nothing of the core.
   replaces itself by one of a higher version code with no page, says so and is connected again (`ci.sh`).
 
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is
-a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
+its page, a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
 `org.flottille.app.MACHINE` and `AGENT`), so that a notification opens a session by those two ids.
 **Only the app's own intents do**: the main activity is exported (the launcher, the share sheet),
 so any app could name a session in it; the extras are honoured only on an intent that came through

@@ -81,6 +81,19 @@ fun PageHead(onBack: () -> Unit, tag: String, title: @Composable () -> Unit) {
     }
 }
 
+/** The head of a form: its way out, and its title. */
+@Composable
+fun FormHead(title: String, onClose: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = Space.Sm, top = Space.Sm, end = Space.Lg, bottom = Space.Xs),
+        horizontalArrangement = Arrangement.spacedBy(Space.Xs),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        IconButton(Icons.Close, "Close", onClose)
+        Label(title, Modifier.weight(1f), Type.Title)
+    }
+}
+
 /** Rows that belong together, on one quiet card, their [label] over it. */
 @Composable
 fun Group(modifier: Modifier = Modifier, label: String? = null, content: @Composable ColumnScope.() -> Unit) {
