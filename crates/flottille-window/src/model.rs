@@ -10,6 +10,9 @@ use flottille_protocol::titles::{self, title_of};
 use flottille_protocol::usage_limits::{self, AccountLine, Clock, Room, Wait, Waiter};
 use serde_json::{Value, json};
 
+/// What a session needs of the user when it is an answer ([`Session::needs`]).
+const A_QUESTION: &str = "a question";
+
 /// Everything the shell draws, as one fresh read of the daemon gives it.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Snapshot {
@@ -1872,7 +1875,7 @@ impl Snapshot {
             asks.push((session, "a vault entry"));
         }
         for root in agents.iter().filter(|agent| asks_the_user(agent)) {
-            asks.push((text(root, "id"), "a question"));
+            asks.push((text(root, "id"), A_QUESTION));
         }
 
         let ended = |agent: &Value| matches!(agent["state"].as_str(), Some("ended" | "failed"));
@@ -2259,7 +2262,7 @@ impl Snapshot {
     pub fn kept_by_routine(&self, session: &Session) -> bool {
         session.routine
             && (session.mark != Some(AgentState::NeedsYou)
-                || session.needs != Some("a question") && self.carried_by(session).is_some())
+                || session.needs != Some(A_QUESTION) && self.carried_by(session).is_some())
     }
 
     /// The bot whose page shows what `session`, a run of its routine, asks leave for (#2767): none
@@ -4941,7 +4944,7 @@ mod tests {
 
         snapshot.bots = vec![bot("working", None)];
         for session in &mut snapshot.sessions {
-            session.needs = (session.id == "r4").then_some("a question");
+            session.needs = (session.id == "r4").then_some(A_QUESTION);
         }
         assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4"]);
     }

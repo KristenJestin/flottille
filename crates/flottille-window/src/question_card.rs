@@ -1002,7 +1002,7 @@ impl QuestionCard {
                     .id(id("question-routine"))
                     .reads(SharedString::from(said.clone()))
                     .pt(space::XS)
-                    .text_size(px(12.))
+                    .text_small()
                     .font_weight(FontWeight::NORMAL)
                     .text_color(p.mute)
                     .child(SharedString::from(said))

@@ -887,7 +887,7 @@ impl Waiting {
                         div()
                             .id(id("approval-routine"))
                             .reads(SharedString::from(said.clone()))
-                            .text_size(px(12.))
+                            .text_small()
                             .text_color(p.mute)
                             .child(SharedString::from(said))
                             .test_support()
