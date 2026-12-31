@@ -69,7 +69,7 @@ runs:
 tree:
   kept_open: "Kept open"
 
-workspace:
+place_menu:
   leave_ticket: "Leave the ticket"
 
 models:

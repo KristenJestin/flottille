@@ -269,7 +269,7 @@ pub fn workspace_menu(id: &str, actions: WorkspaceActions, cx: &mut Context<Menu
     if let Some(unlink) = unlink_ticket.filter(|_| ticket_linked) {
         menu = menu.entry(
             "workspace-unlink-ticket",
-            say!("workspace.leave_ticket"),
+            say!("place_menu.leave_ticket"),
             None,
             move |_, cx| unlink(cx),
         );
