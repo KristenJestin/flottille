@@ -381,32 +381,21 @@ async fn not_reopened(
     Err(format!("the agent could not {verb} its session: {error}"))
 }
 
-/// The most pages of sessions read to look for one.
-const PAGES: usize = 200;
+/// As many sessions as OpenCode 1.x lists at most: it does not say when it has others.
+const LISTED: usize = 100;
 
-/// Whether the agent lists the sessions it has in `folder`, all of them, and not `session`.
+/// Whether the agent lists the sessions it has in `folder`, surely all of them, and not `session`.
 async fn no_longer_listed(cx: &ConnectionTo<AcpAgent>, session: &str, folder: &Path) -> bool {
-    let mut cursor = None;
-    for _ in 0..PAGES {
-        let mut request = ListSessionsRequest::new();
-        request.cwd = Some(folder.to_owned());
-        request.cursor = cursor;
-        let Ok(page) = cx.send_request(request).block_task().await else {
-            return false;
-        };
-        let page = serde_json::to_value(&page).unwrap_or_default();
-        let Some(sessions) = page["sessions"].as_array() else {
-            return false;
-        };
-        if sessions.iter().any(|one| one["sessionId"] == session) {
-            return false;
-        }
-        cursor = page["nextCursor"].as_str().map(str::to_owned);
-        if cursor.is_none() || sessions.is_empty() {
-            return true;
-        }
-    }
-    false
+    let mut request = ListSessionsRequest::new();
+    request.cwd = Some(folder.to_owned());
+    let Ok(page) = cx.send_request(request).block_task().await else {
+        return false;
+    };
+    let page = serde_json::to_value(&page).unwrap_or_default();
+    page["nextCursor"].is_null()
+        && page["sessions"].as_array().is_some_and(|sessions| {
+            sessions.len() < LISTED && sessions.iter().all(|one| one["sessionId"] != session)
+        })
 }
 
 type Turn<'a> =

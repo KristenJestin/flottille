@@ -138,8 +138,14 @@ fn stated_tool(_call: &Value) -> Option<&str> {
 fn command(paths: &Paths) -> Result<Program, String> {
     let on_path = providers::find_program("opencode")
         .ok_or("`opencode` is not on PATH: install OpenCode and sign in with it first")?;
-    let program = opencode_check::program(paths, &on_path).unwrap_or(on_path);
-    Ok((program, vec!["acp".into()]))
+    Ok((checked(paths, on_path)?, vec!["acp".into()]))
+}
+
+/// The program behind `on_path` that was checked, never another one: it may be updated between the look
+/// at its check and its start.
+fn checked(paths: &Paths, on_path: PathBuf) -> Result<PathBuf, String> {
+    opencode_check::program(paths, &on_path)
+        .ok_or_else(|| "OpenCode changed since it was checked: try again".into())
 }
 
 /// OpenCode's login file: the active account's, where Flottille's own questions run too
@@ -201,14 +207,19 @@ pub fn breached(paths: &Paths, session: &str) -> bool {
 }
 
 /// OpenCode ran `tool`, of its own, in `session`: that one is never opened again, and no agent starts
-/// until OpenCode is checked again.
-pub fn breach(paths: &Paths, session: &str, tool: &str) {
+/// until OpenCode is checked again, unless the user accepted that tool. Whether they did not.
+pub fn breach(paths: &Paths, session: &str, tool: &str) -> bool {
     if let Some(mark) = breach_of(paths, session) {
         let _ = ensure_private_dir(&breaches(paths))
             .map_err(std::io::Error::other)
             .and_then(|()| std::fs::write(mark, tool));
     }
-    opencode_check::found_running(paths, tool);
+    let accepted = crate::bare_check::accepted(paths, PROVIDER.name).tools;
+    let unknown = !accepted.iter().any(|name| name.eq_ignore_ascii_case(tool));
+    if unknown {
+        opencode_check::found_running(paths, tool);
+    }
+    unknown
 }
 
 /// Everything Flottille keeps for OpenCode: its own configuration, state and cache folders, an
@@ -261,7 +272,16 @@ pub fn environment(
     }
     // OpenCode installs its plugin package from npm into each configuration folder it can write
     // to, at every start (`docs/agents.md`): its own is left empty and read-only.
-    make_session_folder(paths)?;
+    let sessions = make_session_folder(paths)?;
+    // The rights of a folder stop nothing of root's: OpenCode installs its package there.
+    // SAFETY: geteuid cannot fail.
+    let is_root = unsafe { libc::geteuid() } == 0;
+    if !is_root && std::fs::read_dir(&sessions).is_ok_and(|mut held| held.next().is_some()) {
+        return Err(format!(
+            "{} must be empty, as OpenCode runs the plugins it finds there: remove what is in it",
+            sessions.display()
+        ));
+    }
     let file = instructions_file(paths, id);
     ensure_private_dir(file.parent().expect("a folder")).map_err(|e| e.to_string())?;
     let text = instructions.replace(&format!("\n\n{BOUNDARY}\n\n"), "\n\n---\n\n");
@@ -646,6 +666,37 @@ mod tests {
         assert_eq!(session_folder(&paths), config);
         assert!(config.starts_with(&disk), "{config:?}");
         assert!(Path::new(of("OPENCODE_DB")).starts_with(&disk));
+    }
+
+    #[test]
+    fn a_program_that_changed_since_it_was_checked_is_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            data: dir.path().into(),
+            ..paths()
+        };
+        let program = dir.path().join("opencode");
+        std::fs::write(&program, "another one").unwrap();
+        let why = checked(&paths, program).unwrap_err();
+        assert!(why.contains("try again"), "{why}");
+    }
+
+    #[test]
+    fn an_agent_does_not_start_while_something_is_in_the_folder_of_the_sessions() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            data: dir.path().join("data"),
+            ..paths()
+        };
+        let start = || environment(&paths, "a", "Be brief.", &[], true);
+        start().unwrap();
+        start().unwrap();
+        let folder = session_folder(&paths);
+        std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::create_dir(folder.join("plugin")).unwrap();
+        let why = start().unwrap_err();
+        assert!(why.contains(folder.to_str().unwrap()), "{why}");
     }
 
     #[test]

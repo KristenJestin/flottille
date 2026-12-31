@@ -620,6 +620,9 @@ impl Planted {
     /// Makes the home a Git repository, the project in it: OpenCode keeps copies (`snapshot`) of the
     /// files of one alone, and the folder of its sessions is in that one.
     fn kept_by_git(&self) -> Result<(), String> {
+        if providers::find_program("git").is_none() {
+            return Err("the check needs `git`, which is not on PATH: install it".into());
+        }
         for args in [
             &["init", "--quiet"][..],
             &["add", "--all"],

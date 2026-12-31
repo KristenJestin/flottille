@@ -668,7 +668,8 @@ whatever the one it is opened again in: the database has another name than that 
 (`own-sessions.db`, not `opencode.db`), so that a session of theirs is not found, and goes on in a new
 one with its handoff ("Replacement", below). OpenCode has no code of ACP's for a session it does not have:
 2.x names the session; 1.x fails its `session` service, as for any failure of it, and the session is then
-taken for lost only when `session/list` no longer has it (`turn_failures::not_reopened`).
+taken for lost only when `session/list` no longer has it (`turn_failures::not_reopened`). 1.x lists 100
+sessions at most, without saying that there are others: a list that long tells nothing, and the session is kept.
 
 | Variable | Value | What it shuts |
 |---|---|---|
@@ -788,7 +789,8 @@ by nothing. The provider is said not ready, with that sentence.
   cannot write to (`core/src/npm.ts:147-152`), and the `.gitignore` it would write there too
   (`opencode/src/config/config.ts:309-326`): its configuration folder,
   `<data>/agents/opencode/config/opencode`, is left empty and made read-only (mode `0500`) before
-  each start. Its home's `.opencode`, which would be another, is never made.
+  each start. An agent does not start while something is in it, unless Flottille runs as root, whom
+  that mode does not stop. Its home's `.opencode`, which would be another, is never made.
 - **What it keeps**: its configuration, state and cache folders, home, managed folder and
   database are in `<data>/agents/opencode`. Its data folder (`$XDG_DATA_HOME/opencode`) stays the
   user's, since the login is there, read and written back when it is refreshed
@@ -883,17 +885,23 @@ check.
 (`<data>/agents/opencode/check.json`), a day at most, as long as what `opencode --version` says (asked
 anew, but for the 5 seconds after), the program on `PATH`, those that ran behind it, all that Flottille
 gives OpenCode and what the user accepts are the same. One that could not be made to its end refuses
-OpenCode, and is made again after 10 minutes. It also finds whether the agent takes a port for its own
-server ("Limits and errors", above): it does unless it fails when it is given one and names it. **Check again** in Settings and `flottille doctor` make it
-again.
+OpenCode, and is made again after 10 minutes: without `git` on `PATH`, which it needs, the sentence says to
+install it. It also finds whether the agent takes a port for its own server ("Limits and errors", above): it
+does unless it fails when it is given one and names it. **Check again** in Settings and `flottille doctor`
+make it again. An OpenCode that changes between the look at its check and its start is not started.
 
 **The watch of OpenCode** (`opencode_events::Watch`): the check does not see a tool that comes later, or with
-a sign-in, so every turn is watched, as Codex's are. OpenCode reports each call of its model, one of a name
-it does not have too, which it then fails in the words the check saw it use. A call of a tool that is not
-Flottille's and that ends in any other way, or runs for 5 seconds, is a tool that ran: the process and the
-turn end with it, the agent fails naming the tool, its session is never opened again, and OpenCode is not
-ready until it is checked again (**Check again**, `flottille doctor`, a program that changed, or a day). It
-is seen once it ran, not before: OpenCode says nothing by which to stop it sooner.
+a sign-in, so every turn of an agent is watched. Those of the judge, the compactor and the memory writer,
+one question each, are not. OpenCode reports each call of its model, one of a name it does not have too,
+which it then fails in the words the check saw it use, or before it begins. A call of a tool that is not
+Flottille's (whatever the case of its name) and that ends in any other way, or runs for 5 seconds, is a tool
+that ran: the process and the turn end with it, the agent fails naming the tool, its session is never opened
+again, and OpenCode is not ready until it is checked again (**Check again**, `flottille doctor`, a program
+that changed, or a day). It is seen once it ran, not before: OpenCode says nothing by which to stop it sooner.
+
+**A tool the user accepts** (`accept_tools` under `[opencode]`) is let through by the check, and not by the
+watch, as Codex's: **it ends the session the first time it runs**. OpenCode stays ready, so the other agents
+go on. OpenCode reports every call, so this holds for any tool, not for a shell alone.
 
 **The check is not confined.** What it starts has the user's rights: an OpenCode that would open the real home
 by its full path, rather than by its environment, could. The confinement of the runs (`confine.rs`) keeps

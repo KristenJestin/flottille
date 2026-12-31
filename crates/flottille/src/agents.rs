@@ -3087,15 +3087,22 @@ async fn process(
         }
         Ok(Exit::Breached { session, tool }) => {
             stop(&mut child, pid).await;
-            crate::opencode::breach(&daemon.paths, &session, &tool);
-            // Its row, and where a model is chosen, are read again.
-            let said = json!({"name": provider.name, "checking": false});
-            let _ = daemon.emit("provider.checking", said);
-            Err(format!(
-                "{} ran {tool}, a tool of its own, which its bare mode shuts off: the turn was \
-                 ended, and no agent runs on it until it is checked again",
-                provider.title
-            ))
+            if crate::opencode::breach(&daemon.paths, &session, &tool) {
+                // Its row, and where a model is chosen, are read again.
+                let said = json!({"name": provider.name, "checking": false});
+                let _ = daemon.emit("provider.checking", said);
+                Err(format!(
+                    "{} ran {tool}, a tool of its own, which its bare mode shuts off: the turn was \
+                     ended, and no agent runs on it until it is checked again",
+                    provider.title
+                ))
+            } else {
+                Err(format!(
+                    "{} ran {tool}, a tool of its own that you accepted: Flottille does not control \
+                     it, so the turn was ended, and its session cannot go on",
+                    provider.title
+                ))
+            }
         }
         Err(reason) => {
             stop(&mut child, pid).await;

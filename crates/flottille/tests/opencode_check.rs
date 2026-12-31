@@ -475,6 +475,20 @@ fn an_opencode_that_cannot_be_checked_is_refused() {
     );
 }
 
+#[test]
+fn without_git_the_check_says_to_install_it() {
+    let user = User::with_fake_opencode(UNSEEN);
+    let path = user.path("bin").to_str().unwrap().to_owned();
+    let user = user.with_env("PATH", &path);
+
+    let said = why(&doctor(&user).0);
+
+    assert!(
+        said.contains("the check needs `git`, which is not on PATH: install it"),
+        "{said}"
+    );
+}
+
 /// A version manager's shim finds the program by the user's own folders and by the one it is started
 /// in: neither the check nor a session has them.
 #[test]
@@ -645,6 +659,39 @@ fn a_turn_in_which_a_tool_of_opencode_s_own_runs_is_ended_and_opencode_is_not_re
     }
 }
 
+/// As Codex's: what it does is past Flottille's gate, but no one else's agents stop for it.
+#[test]
+fn a_tool_the_user_accepted_ends_its_session_alone_when_it_runs() {
+    for name in ["clock", "Clock"] {
+        let user = User::with_fake_opencode(UNSEEN);
+        user.write_providers(
+            "[claude]\nenabled = false\n[opencode]\nenabled = true\naccept_tools = [\"clock\"]\n",
+        );
+        project(&user);
+        wrong(&user, json!({"tools": ["clock"]}));
+        assert_eq!(listed(&user)["ready"], true);
+
+        let agent = played(
+            &user,
+            call(name, "completed", "12:00"),
+            json!({"hang": true}),
+        );
+
+        assert_eq!(agent["state"], "failed", "{agent}");
+        let reason = agent["state_reason"].as_str().unwrap();
+        assert!(reason.contains(&format!("ran {name}")), "{reason}");
+        assert!(!reason.contains("no agent runs"), "{reason}");
+        let resumed = user.call("agent.resume", json!({"agent": agent["id"]}));
+        let (_, refusal) = resumed.unwrap_err();
+        assert!(refusal.contains("its bare mode shuts off"), "{refusal}");
+
+        let opencode = listed(&user);
+        assert_eq!(opencode["ready"], true, "{opencode}");
+        user.provider_script("opencode", json!({}));
+        session(&user);
+    }
+}
+
 #[test]
 fn a_turn_whose_model_calls_a_name_opencode_does_not_have_goes_on() {
     let user = User::with_fake_opencode(UNSEEN);
@@ -662,37 +709,45 @@ fn a_turn_whose_model_calls_a_name_opencode_does_not_have_goes_on() {
 }
 
 #[test]
-fn a_session_whose_service_fails_is_kept_while_opencode_still_lists_it() {
-    let user = User::with_fake_opencode(UNSEEN);
-    project(&user);
-    session(&user);
-    let received = user.provider_received("opencode");
-    let prompt = received
-        .iter()
-        .rfind(|entry| entry["received"]["method"] == "session/prompt");
-    let id = prompt.unwrap()["received"]["params"]["sessionId"].clone();
-    let listed = user.call("agent.list", json!({})).unwrap();
-    let agent = listed["agents"][0]["id"].clone();
-    assert!(user.run(&["daemon", "stop"]).status.success());
-    user.provider_script(
-        "opencode",
-        json!({"load_error": "OpenCode service failure", "load_error_code": -32603,
-            "load_error_data": {"service": "session"}, "lists": [id]}),
-    );
+fn a_session_whose_service_fails_is_kept_unless_opencode_surely_lists_it_no_more() {
+    // 1.x lists 100 sessions at most, and does not say that there are others.
+    let full: Vec<String> = (0..100).map(|n| format!("ses_{n}")).collect();
+    for others in [None, Some(full)] {
+        let user = User::with_fake_opencode(UNSEEN);
+        project(&user);
+        session(&user);
+        let received = user.provider_received("opencode");
+        let prompt = received
+            .iter()
+            .rfind(|entry| entry["received"]["method"] == "session/prompt");
+        let id = prompt.unwrap()["received"]["params"]["sessionId"].clone();
+        let lists = others.map_or_else(|| json!([id]), |others| json!(others));
+        let listed = user.call("agent.list", json!({})).unwrap();
+        let agent = listed["agents"][0]["id"].clone();
+        assert!(user.run(&["daemon", "stop"]).status.success());
+        user.provider_script(
+            "opencode",
+            json!({"load_error": "OpenCode service failure", "load_error_code": -32603,
+                "load_error_data": {"service": "session"}, "lists": lists}),
+        );
 
-    user.call("agent.send", json!({"agent": agent, "message": "go on"}))
-        .unwrap();
+        user.call("agent.send", json!({"agent": agent, "message": "go on"}))
+            .unwrap();
 
-    let deadline = Instant::now() + Duration::from_secs(30);
-    loop {
-        let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
-        let events = shown["events"].as_array().unwrap();
-        assert!(events.iter().all(|e| e["name"] != "agent.replaced"));
-        if shown["agent"]["state"] == "failed" {
-            break;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        loop {
+            let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
+            let events = shown["events"].as_array().unwrap();
+            assert!(
+                events.iter().all(|e| e["name"] != "agent.replaced"),
+                "{shown}"
+            );
+            if shown["agent"]["state"] == "failed" {
+                break;
+            }
+            assert!(Instant::now() < deadline, "{shown}");
+            std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(Instant::now() < deadline, "{shown}");
-        std::thread::sleep(Duration::from_millis(50));
     }
 }
 

@@ -70,7 +70,8 @@ const REFUSED_WITHIN: Duration = Duration::from_secs(5);
 /// The tools a session's agent runs, watched for one that is not Flottille's (`docs/agents.md`, "The
 /// watch of OpenCode"): the start check does not see one that comes later, or with a sign-in. A model
 /// may well call a name it was not offered: OpenCode reports that call too, then fails it in the
-/// words the check saw (`refusals`). Any other end of it, or none, is a tool that ran.
+/// words the check saw (`refusals`), or before it begins. Any other end of it, or none, is a tool that
+/// ran.
 pub struct Watch {
     tools: Vec<String>,
     refusals: Vec<String>,
@@ -98,18 +99,26 @@ impl Watch {
             return None;
         }
         let id = update["toolCallId"].as_str().unwrap_or("?");
-        if self.ours.contains(id) {
-            return None;
-        }
-        // Its title is the tool's name when it begins, and what it does later.
-        if kind == "tool_call" && !self.others.contains_key(id) {
+        // Its title is the tool's name when it begins, and what it does later. The name is judged before
+        // the id, which a model provider may give again.
+        if kind == "tool_call" {
             let name = update["name"].as_str().or(update["title"].as_str());
             let name = name.unwrap_or("?");
-            if self.tools.iter().any(|tool| tool == name) {
+            // As the model wrote it: 1.x runs `flottille_run` for `Flottille_run`.
+            if self
+                .tools
+                .iter()
+                .any(|tool| tool.eq_ignore_ascii_case(name))
+            {
+                self.others.remove(id);
                 self.ours.insert(id.to_owned());
                 return None;
             }
+            self.ours.remove(id);
             self.others.insert(id.to_owned(), (name.to_owned(), None));
+        }
+        if self.ours.contains(id) {
+            return None;
         }
         let title = update["title"].as_str().unwrap_or(id);
         let (tool, since) = self
@@ -125,8 +134,12 @@ impl Watch {
             }
             _ => return None,
         };
-        let tool = tool.clone();
+        let (tool, ran) = (tool.clone(), since.is_some());
         self.others.remove(id);
+        // It never began: 2.x fails so a call whose input it could not read.
+        if failed && !ran {
+            return None;
+        }
         let refused = || {
             let said = said_of_call(update);
             self.refusals.iter().any(|begins| said.starts_with(begins))
@@ -153,6 +166,7 @@ impl Watch {
 
     /// The turn is over: what it did not end of its calls runs no more.
     pub fn turn_ended(&mut self) {
+        self.ours.clear();
         self.others.clear();
     }
 }
@@ -421,37 +435,43 @@ mod tests {
             "content": [{"type": "content", "content": {"type": "text", "text": said}}]})
     }
 
+    fn watch() -> Watch {
+        let refusals = vec!["No tool named ".to_owned()];
+        Watch::of(&["flottille_run".to_owned()], refusals)
+    }
+
+    fn play(updates: &[Value]) -> Option<Foreign> {
+        let mut watch = watch();
+        updates.iter().find_map(|update| watch.heard(update))
+    }
+
+    fn begun(title: &str) -> Vec<Value> {
+        let running = call("1", "ls", "in_progress", "");
+        vec![call("1", title, "pending", ""), running]
+    }
+
+    fn ended(title: &str, status: &str, said: &str) -> Vec<Value> {
+        let mut updates = begun(title);
+        updates.push(call("1", "ls", status, said));
+        updates
+    }
+
+    fn ran(failed: bool) -> Option<Foreign> {
+        Some(Foreign {
+            tool: "bash".into(),
+            failed,
+        })
+    }
+
     #[test]
     fn a_tool_that_is_not_flottille_s_is_a_breach_once_it_ran_and_a_name_refused_is_not() {
-        let watch = || {
-            let refusals = vec!["No tool named ".to_owned()];
-            Watch::of(&["flottille_run".to_owned()], refusals)
-        };
-        let play = |updates: &[Value]| {
-            let mut watch = watch();
-            updates.iter().find_map(|update| watch.heard(update))
-        };
-        let begun = |title: &str| {
-            let running = call("1", "ls", "in_progress", "");
-            vec![call("1", title, "pending", ""), running]
-        };
-        let ended = |title: &str, status: &str, said: &str| {
-            let mut updates = begun(title);
-            updates.push(call("1", "ls", status, said));
-            play(&updates)
-        };
         for status in ["completed", "failed"] {
-            assert_eq!(ended("flottille_run", status, "x"), None);
+            assert_eq!(play(&ended("flottille_run", status, "x")), None);
         }
-        assert_eq!(ended("bash", "failed", "No tool named \"bash\" is"), None);
-        let ran = |failed| {
-            Some(Foreign {
-                tool: "bash".into(),
-                failed,
-            })
-        };
-        assert_eq!(ended("bash", "completed", "a.txt"), ran(false));
-        assert_eq!(ended("bash", "failed", "exit code 1"), ran(true));
+        let refused = ended("bash", "failed", "No tool named \"bash\" is");
+        assert_eq!(play(&refused), None);
+        assert_eq!(play(&ended("bash", "completed", "a.txt")), ran(false));
+        assert_eq!(play(&ended("bash", "failed", "exit code 1")), ran(true));
         // One whose beginning was not heard is not taken for Flottille's.
         let alone = play(&[call("2", "flottille_run", "completed", "")]);
         assert!(alone.is_some());
@@ -464,6 +484,28 @@ mod tests {
         assert_eq!(watch.overdue(), None, "it has just begun");
         watch.turn_ended();
         assert_eq!(watch.due(), None);
+    }
+
+    /// 1.x puts a name in lower case once the call is whole, after it said it.
+    #[test]
+    fn a_tool_of_flottille_s_whose_name_the_model_wrote_with_a_capital_is_flottille_s() {
+        for status in ["completed", "failed"] {
+            assert_eq!(play(&ended("Flottille_run", status, "x")), None);
+        }
+    }
+
+    #[test]
+    fn a_tool_whose_call_has_the_id_of_one_of_flottille_s_is_a_breach() {
+        let mut again = ended("flottille_run", "completed", "x");
+        again.extend(ended("bash", "completed", "a.txt"));
+        assert_eq!(play(&again), ran(false));
+    }
+
+    /// As 2.x says one whose input it could not read.
+    #[test]
+    fn a_call_that_failed_before_it_began_is_no_breach() {
+        let unread = call("1", "bash", "failed", "The tool input could not be parsed");
+        assert_eq!(play(&[call("1", "bash", "pending", ""), unread]), None);
     }
 
     #[test]
