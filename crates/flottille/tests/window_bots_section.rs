@@ -1,7 +1,7 @@
-//! The Bots section and a bot's page header as the validated prototype draws them (#2042): the
-//! heading is the Projects heading with a "+" (New bot), the section never folds, says "No bot
-//! yet." while it is empty, and each row holds the bot's avatar in a seat of 42 px over two lines, the mark
-//! of its state and how many sessions it launched are open, and its menu on a right click; the
+//! The bots of the list and a bot's page header as the validated prototype draws them (#2042,
+//! #2679): the bots have no heading and never fold, New bot is beside the window's name, a line
+//! says "No bot yet." while there is none, and each row holds the bot's avatar at 42 px beside two
+//! lines, the mark of its state, and its menu on a right click; the
 //! page's header holds a 40 px avatar, a Settings button and the "⋯", whose
 //! Remove bot… is a danger entry; the results name the bot, and a removal opens the next bot. On
 //! GPUI's test platform in front of a real daemon with its own temporary HOME and XDG folders, the
@@ -227,9 +227,9 @@ fn an_empty_bots_section_says_no_bot_yet_and_the_line_folds_away_with_the_first_
     });
     settle(&shell, cx);
     assert_eq!(label(cx, "bots-none").as_deref(), Some("No bot yet."));
-    let heading = bounds(cx, "bots-heading").expect("the heading");
+    let search = bounds(cx, "top-search").expect("the search");
     let line = bounds(cx, "bots-none").unwrap();
-    assert!(line.1 >= heading.1 + heading.3, "under the heading");
+    assert!(line.1 >= search.1 + search.3, "where the bots will be");
     let full = height(cx, "bots-none-block");
     assert!(full > 0.);
 
@@ -251,52 +251,31 @@ fn an_empty_bots_section_says_no_bot_yet_and_the_line_folds_away_with_the_first_
 }
 
 #[gpui_kit::test]
-fn the_bots_heading_is_the_projects_heading_with_a_new_bot_button(cx: &mut TestAppContext) {
+fn new_bot_is_beside_the_window_s_name_over_the_bots_which_have_no_heading(
+    cx: &mut TestAppContext,
+) {
     let user = user();
-    made(&user, "Ada", false);
+    let id = made(&user, "Ada", false);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the heading", |cx| present(cx, "bots-heading"));
+    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
     settle(&shell, cx);
 
-    assert_eq!(label(cx, "bots-heading").as_deref(), Some("BOTS"));
-    assert_eq!(label(cx, "projects-heading").as_deref(), Some("PROJECTS"));
-    let (bots, projects) = (
-        bounds(cx, "bots-heading").unwrap(),
-        bounds(cx, "projects-heading").unwrap(),
-    );
-    assert_eq!(
-        (bots.0, bots.2, bots.3),
-        (projects.0, projects.2, projects.3)
-    );
-    // Its "+" is an icon button at the heading's right, as Add a project is; no row says New bot.
+    assert!(!present(cx, "bots-heading"));
     let plus = bounds(cx, new_bot_id()).expect("New bot");
+    let (search, row) = (
+        bounds(cx, "top-search").unwrap(),
+        bounds(cx, bot_row_id(&id)).unwrap(),
+    );
+    assert!(plus.1 + plus.3 <= search.1 && search.1 + search.3 <= row.1);
     let add = bounds(cx, "add-project").unwrap();
     assert_eq!((plus.2, plus.3), (add.2, add.3), "the same icon button");
-    assert_eq!(plus.0 + plus.2, add.0 + add.2, "at the same right edge");
     assert_eq!(label(cx, new_bot_id()).as_deref(), Some("New bot"));
     click(&shell, cx, new_bot_id());
     assert!(shell.read_with(cx, |shell, cx| shell.new_bot_dialog().read(cx).is_open()));
 }
 
 #[gpui_kit::test]
-fn the_bots_section_does_not_fold(cx: &mut TestAppContext) {
-    let user = user();
-    let id = made(&user, "Ada", false);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));
-    settle(&shell, cx);
-    let row = height(cx, bot_row_id(&id));
-
-    click(&shell, cx, "bots-heading");
-
-    assert_eq!(height(cx, bot_row_id(&id)), row, "the row stays");
-    assert!(!present(cx, "bots-header"), "no foldable heading row");
-}
-
-#[gpui_kit::test]
-fn a_bots_avatar_has_a_seat_of_42_px_on_its_row_and_40_px_in_its_page_header(
-    cx: &mut TestAppContext,
-) {
+fn a_bots_avatar_is_42_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);

@@ -24,6 +24,7 @@ use super::follow::Opened;
 use super::removal::{Removed, removal_toast};
 use super::waiting::RequestKey;
 use crate::actions::Command;
+use crate::bots::BotSessions;
 use crate::browsers::BrowserList;
 use crate::coming::ComingList;
 use crate::exceptions::ExceptionList;
@@ -350,9 +351,12 @@ pub struct SessionRail {
     /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     listens: Option<Entity<ListenList>>,
+    /// The sessions the bot launched, and what redraws the rail as they change.
+    bot_sessions: Option<(Entity<BotSessions>, Subscription)>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
-    /// The same of what it listens to, and of what is coming.
+    /// The same of its sessions, of what it listens to, and of what is coming.
+    sessions_scroll: ScrollHandle,
     listens_scroll: ScrollHandle,
     coming_scroll: ScrollHandle,
     /// What is coming for the page's agent: a section of a bot's rail and of a session's.
@@ -479,7 +483,9 @@ impl SessionRail {
             agents_open: true,
             bot: None,
             listens: None,
+            bot_sessions: None,
             tasks_scroll: ScrollHandle::new(),
+            sessions_scroll: ScrollHandle::new(),
             listens_scroll: ScrollHandle::new(),
             coming_scroll: ScrollHandle::new(),
             dates,
@@ -862,6 +868,21 @@ impl SessionRail {
         self.bot = Some(tasks);
         self.listens = Some(listens);
         cx.notify();
+    }
+
+    /// The sessions the bot launched: a section of its rail while there is one.
+    pub(super) fn set_bot_sessions(
+        &mut self,
+        sessions: Option<Entity<BotSessions>>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.bot_sessions.as_ref().map(|(held, _)| held) != sessions.as_ref() {
+            self.bot_sessions = sessions.map(|sessions| {
+                let follows = cx.observe(&sessions, |_, _, cx| cx.notify());
+                (sessions, follows)
+            });
+            cx.notify();
+        }
     }
 
     /// Whether it is a bot's rail.

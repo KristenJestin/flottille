@@ -187,7 +187,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
-    assert_eq!(side(cx, row_face_id(&id)), 50.0, "50 px in its row");
+    assert_eq!(side(cx, row_face_id(&id)), 50.0, "larger than its seat");
     assert_eq!(
         side(cx, page_face_id(&id)),
         40.0,
@@ -278,9 +278,7 @@ fn png() -> String {
 }
 
 #[gpui_kit::test]
-fn a_face_an_icon_and_a_picture_have_one_seat_in_a_row_that_keeps_its_height(
-    cx: &mut TestAppContext,
-) {
+fn a_face_an_icon_and_a_picture_have_the_same_seat_in_a_row_of_60_px(cx: &mut TestAppContext) {
     let user = user();
     // The first is the default bot, whose row is the chosen one.
     let mut ids = vec![made(&user, "Ada", "tall-pill", "teal", true)];
@@ -309,17 +307,16 @@ fn a_face_an_icon_and_a_picture_have_one_seat_in_a_row_that_keeps_its_height(
     for id in &ids {
         let row = place(cx, flottille_window::bots::bot_row_id(id));
         let avatar = place(cx, flottille_window::bots::bot_row_avatar_id(id));
-        assert_eq!(row.3, 43., "the row keeps its height");
+        assert_eq!(row.3, 60.);
         assert_eq!((avatar.2, avatar.3), (42., 42.));
         let inset = [
             avatar.0 - row.0,
             avatar.1 - row.1,
             row.1 + row.3 - avatar.1 - avatar.3,
         ];
-        assert_eq!(inset, [0., 0.5, 0.5], "in the middle of the row");
-        // The title keeps the row's gap after it.
+        assert_eq!(inset, [8., 9., 9.], "in the middle of the row");
         let title = place(cx, format!("bot-row-{id}-title"));
-        assert_eq!(title.0 - avatar.0 - avatar.2, 7., "the title's gap");
+        assert_eq!(title.0 - avatar.0 - avatar.2, 12., "the title's gap");
     }
 }
 
@@ -827,10 +824,10 @@ fn moment(id: ElementId, gain: f32) -> [f32; 4] {
     ]
 }
 
-/// The bot's face in its row (50 px) and on its page (40 px).
+/// The bot's face in its row and on its page.
 fn both_moments(id: &str) -> [[f32; 4]; 2] {
-    // How much each size turns the head (`gain` of `flottille-face`'s `model.rs`).
-    [moment(row_face_id(id), 1.0), moment(page_face_id(id), 1.04)]
+    // How much their size turns the head (`gain` of `flottille-face`'s `model.rs`).
+    [row_face_id(id), page_face_id(id)].map(|face| moment(face, 1.04))
 }
 
 /// Whether two moments are one, but for the rounding of a size.

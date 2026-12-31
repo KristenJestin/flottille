@@ -1650,9 +1650,11 @@ pictures decoded and written off the runtime's threads.
 - `draft.list` answers `{"drafts": ["session:<agent>", "project:<name>",
   "machine:<machine>:session:<agent>"]}`: which composers hold one, never what.
 - `window.get` answers `{"state": {<key>: <json>}}`: the window's own state, a key-value of the
-  window's. The sidebar's folds are under `sidebar`: `{"projects": {<name>: <unfolded>},
+  window's. The sidebar's folds are under `sidebar`: `sessions_open` and `projects_open`, whether its two
+  sections are unfolded, each left out while it is as at first (unfolded); `{"projects": {<name>: <unfolded>},
   "ended": <unfolded>}`, each node as the user left it; one that is not in it keeps its default
-  (a project unfolded, the "Ended" group folded). Apart from them, a key per bot,
+  (a project unfolded, the "Ended" group folded). `projects` is what a window of before 0.8 folds,
+  whose projects held their sessions: one of now keeps it as it is. Apart from them, a key per bot,
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail
@@ -4290,6 +4292,10 @@ result:
   works says `busy` and the time of a message told in its turn, at once); `null` only when nothing
   is unread. Its `unread` face is tired ten minutes after. A face is `unread` because its
   expression says so, never because this is given.
+- `last`: `{"text", "at"}`, the last thing the bot said to the user, a message (`tell`) or a question
+  of its: its first words, plain, on one line, 120 characters at most, and when; `null` while it said
+  nothing. Its line in a list says it. One of another machine has what that machine says, on or
+  off; `null` for one of a machine of before 0.8, which says none.
 - `machine`: null for a bot of this machine; the name of its machine for one another machine
   lists, which its methods go to, signed and carried as any request (`--machine`).
 - `bot` in the parameters is a bot's id or its name.

@@ -241,6 +241,64 @@ fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
     );
 }
 
+/// #2679: 200 sessions and 40 projects, scrolled, then at rest.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_a_list_of_200_sessions_scrolled(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    let id = idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "its row", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    let read = shell.read_with(cx, |s, _| {
+        let mut read = s.snapshot().clone();
+        let (session, project) = (read.sessions[0].clone(), read.projects[0].clone());
+        read.projects.extend((0..40).map(|at| {
+            let name = format!("project-{at}");
+            flottille_window::model::Project {
+                name,
+                ..project.clone()
+            }
+        }));
+        read.sessions.extend((0..200).map(|at| {
+            let id = format!("s{at}");
+            flottille_window::model::Session {
+                id,
+                project: format!("project-{}", at % 40),
+                ..session.clone()
+            }
+        }));
+        read
+    });
+    shell.read_with(cx, |s, _| {
+        s.send_update(flottille_window::link::Update::Snapshot(read, 0))
+    });
+    until(&shell, cx, "the 200 rows", |cx| {
+        shell.read_with(cx, |s, cx| s.sidebar().read(cx).own().read(cx).count()) == 201
+    });
+    settle(&shell, cx);
+    let at = cx.update(|window, _| {
+        let rows = flottille_window::tree::sessions_scroll_id();
+        window.find(rows).bounds().center()
+    });
+    for _ in 0..10 {
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: at,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-300.))),
+            ..Default::default()
+        });
+        step(&shell, Duration::from_millis(16), cx);
+    }
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_session(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
@@ -291,6 +349,13 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_session(cx: &mut TestAppContext) 
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
     let (shell, cx) = window(&user, cx);
+    // Its row is in its bot's page.
+    let line = flottille_window::bots::bot_row_id(&bot);
+    until(&shell, cx, "the bot's line", |cx| {
+        cx.update(|window, _| window.try_find(line.clone()).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(line, cx));
     until(&shell, cx, "its row", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
@@ -4317,9 +4382,17 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
         .unwrap()
         .to_owned();
     let (shell, cx) = window(&user, cx);
+    // Its row is in the page of its bot.
+    let row = flottille_window::bots::bot_row_id(&bot);
+    until(&shell, cx, "its bot's line", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    the_page_comes(&shell, false, cx);
+    cx.update(|window, cx| window.click(row, cx));
     until(&shell, cx, "its session's row", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
+    the_page_comes(&shell, false, cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
     // Its turn ends: the bot rests, and the face on the row is awake.

@@ -1316,7 +1316,7 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
 ) {
     let user = User::new();
     let (shell, cx) = bar_window(&user, cx);
-    let search = left(cx, "top-search");
+    let new = left(cx, "new-bot");
 
     say(&shell, build_says(json!({"latest": LATEST})), cx);
     advance(cx, PANEL / 3);
@@ -1325,14 +1325,10 @@ fn the_button_unfolds_when_something_comes_and_folds_away_when_nothing_is_left(
     advance(cx, PANEL * 2);
     assert_eq!(width(cx, "update-slot"), Some(32.));
     assert!(
-        left(cx, "update-slot") + 32. <= left(cx, "top-search"),
-        "the button is left of Search"
+        left(cx, "update-slot") + 32. <= new,
+        "the button is beside the name, left of New bot"
     );
-    assert_eq!(
-        left(cx, "top-search"),
-        search,
-        "the controls at its right stay"
-    );
+    assert_eq!(left(cx, "new-bot"), new, "what is at its right stays");
 
     say(&shell, build_says(json!({})), cx);
     advance(cx, PANEL / 3);
@@ -1625,8 +1621,8 @@ fn version_settings_opens_settings_at_the_version(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
-    // A session ended: the foot has its Ended group.
+fn the_list_says_an_update_in_its_head_alone(cx: &mut TestAppContext) {
+    // A session ended: it has its Ended group.
     let user = with_a_long_turn();
     add_project(&user);
     let agent = start(&user, "hello");
@@ -1637,10 +1633,10 @@ fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
     }
     user.call("agent.stop", json!({"agent": agent})).unwrap();
     let (shell, cx) = bar_window(&user, cx);
-    until(&shell, cx, "the foot holds Ended", |cx| {
+    until(&shell, cx, "the Ended group", |cx| {
         visible(cx, "ended-footer")
     });
-    // An update and what is new waiting: they are in the top bar, whatever they say.
+    // An update and what is new waiting: they are beside the name, whatever they say.
     say(&shell, build_says(json!({"latest": LATEST})), cx);
     new_since(&shell, Some("0.4.5-beta.3"), false, cx);
     advance(cx, PANEL * 2);
@@ -1653,15 +1649,11 @@ fn the_sidebar_s_foot_holds_ended_alone(cx: &mut TestAppContext) {
     ] {
         assert!(!visible(cx, id), "{id}");
     }
-    // Nothing is under Ended: its footer is the sidebar's last row.
-    let bottom = |cx: &mut VisualTestContext, id: &str| {
-        cx.update(|window, _| f32::from(window.find(id.to_owned()).bounds().bottom()))
-    };
-    let (ended, sidebar) = (bottom(cx, "ended-footer"), bottom(cx, "sidebar"));
-    assert!(
-        (ended - sidebar).abs() < 0.5,
-        "the foot ends with Ended: {ended} against {sidebar}"
-    );
+    let (head, update) = cx.update(|window, _| {
+        let bounds = |id: &str| window.find(id.to_owned()).bounds();
+        (bounds("list-head"), bounds("update"))
+    });
+    assert!(head.contains(&update.center()), "{update:?} in {head:?}");
 }
 
 #[gpui_kit::test]

@@ -44,6 +44,8 @@ pub mod radius {
     pub const SMALL: Pixels = px(6.);
     /// A control, a line of a list.
     pub const CONTROL: Pixels = px(9.);
+    /// A bot's line of the list.
+    pub const BOT: Pixels = px(12.);
     /// A card, a menu, a toast, a field of several lines.
     pub const CARD: Pixels = px(14.);
     /// A dialog, the composer.
@@ -72,6 +74,34 @@ pub mod step {
 pub const FIELD: Pixels = px(36.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
+
+/// The list at the left: its bots, the user's sessions, the projects.
+pub mod list {
+    use gpui_kit::{Pixels, px};
+
+    /// How wide it is, and how wide under [`WIDE`](crate::shell::WIDE).
+    pub const WIDTH: Pixels = px(272.);
+    pub const WIDTH_MEDIUM: Pixels = px(236.);
+    /// Between two lines one can touch, whatever the list: the light of one never meets the next.
+    pub const BETWEEN: Pixels = super::step::HAIR;
+    /// A line of one line of text: a session, a project.
+    pub const LINE: Pixels = px(34.);
+    /// The same with a second line under it, as the kit draws it.
+    pub const TWO_LINES: Pixels = px(43.);
+    /// A bot's line, the seat its picture has there, and its face, which is larger than its seat.
+    pub const BOT: Pixels = px(60.);
+    pub const SEAT: f32 = 42.;
+    pub const FACE: f32 = 50.;
+    /// A project's picture.
+    pub const PICTURE: Pixels = px(18.);
+    /// The heading of a section, and what a click folds in it.
+    pub const HEADING: Pixels = px(32.);
+    pub const FOLD: Pixels = px(28.);
+    /// The dot of a line that waits for the user.
+    pub const DOT: Pixels = px(9.);
+    /// The logo beside the name.
+    pub const LOGO: Pixels = px(24.);
+}
 
 /// The space on each side of what a dialog holds.
 const DIALOG_SIDE: Pixels = px(28.);
@@ -174,6 +204,9 @@ pub trait Scale: Styled + Sized {
 }
 
 impl<T: Styled> Scale for T {}
+
+/// The weight of the words of a button, of a label and of a bot's name.
+pub const LABEL: FontWeight = FontWeight(550.);
 
 /// The colours, in both shades. What the drawing does not name is mixed from what it does.
 pub fn palette(shade: Shade) -> Palette {
@@ -282,7 +315,7 @@ fn tokens() -> Tokens {
     STEPS
         .into_iter()
         .fold(Tokens::new(), |tokens, step| tokens.text(step, style(step)))
-        .label_weight(550.)
+        .label_weight(LABEL.0)
         .radii(Radii {
             small: radius::SMALL,
             control: radius::CONTROL,

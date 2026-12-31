@@ -151,7 +151,7 @@ The kit has one helper for each thing that moves; a screen uses them and invents
 | how far a download or a transfer has come | `Progress::new(id, share)` (`indeterminate(id)` when the size is not known): the fill eases to each reading over `PANEL`, never back; shown and hidden in a `presence`, the bar filling before it folds away |
 | a level that folds | `Fold` (a view) or `fold_frame` |
 | a part that waits for a slow read, then shows it | `awaiting(id, pending, Skeleton, content)`: the skeleton fades out and the content in at the same place, the height easing from one to the other (to nothing when nothing came); build it on every frame |
-| the sidebar's rows and the page, until the daemon first answered | `loading::sidebar()` in a `presence` (shown only while the sidebar has no row at all, from any machine; it folds away when the projects arrive, which rise in) and `loading::veil(..)` over the page (`fade`: the page under it is drawn at once, the skeleton fades out over `PANEL`); both stop when the link cannot reach the daemon, the top bar then says it reconnects |
+| the sidebar's rows and the page, until the daemon first answered | `loading::sidebar()` in a `presence` (shown only while the sidebar has no row at all, from any machine; it folds away when the projects arrive, which rise in) and `loading::veil(..)` over the page (`fade`: the page under it is drawn at once, the skeleton fades out over `PANEL`); both stop when the link cannot reach the daemon, the head of the list then says it reconnects |
 | a panel over the page (a menu, a drawer, a modal) | rises a little and fades in, fades out, and stays drawn until it has |
 
 Never in a screen: `.hover(..)` or `.group_hover(..)` (they switch at once; `tests/the_rule.rs`
@@ -471,6 +471,8 @@ them; what the window draws itself takes the same ones by their name:
 | a radius | `design::radius::{SMALL, CONTROL, CARD, DIALOG}`, `BUBBLE` and `TAIL` for a message; what is round is `.rounded_full()` |
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
+| the list at the left | `design::list`: its widths, the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
+| a project's picture | `project_picture::drawn(name, side, cx)`: its shapes are assets made from the paths of `flottille_protocol::project_pictures` |
 | a colour | a role of `palette(cx)`. A word in the primary is `p.acc_ink()`, a word of what waits for the user `p.wait_ink()`: by day the orange is a fill, never a word. The faintest ink over `card2` or `sel` is `p.faint_over(1.)` |
 
 Figtree is cut at 400, 500, 550 (the words of a button and of a label) and 600, one file each:

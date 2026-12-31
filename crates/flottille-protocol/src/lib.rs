@@ -16,6 +16,7 @@ pub mod models;
 pub mod offers;
 pub mod pages;
 pub mod pictures;
+pub mod project_pictures;
 pub mod prompt;
 pub mod quote;
 pub mod refs;

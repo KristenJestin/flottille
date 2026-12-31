@@ -315,15 +315,7 @@ impl Shell {
     /// The row of the sidebar that shows the page open: the session's own, or the launcher's of a
     /// launch, which has no row of its own (#1635).
     pub(super) fn highlighted(&self) -> Option<String> {
-        // Under a modal, the row of the page under it keeps its state.
-        let selected = match &self.selected {
-            Some(selection) if is_modal(selection) => self
-                .behind
-                .as_ref()
-                .and_then(|(_, selection)| selection.as_ref()),
-            selected => selected.as_ref(),
-        };
-        let Some(Selection::Session(id)) = selected else {
+        let Some(Selection::Session(id)) = self.selected_under() else {
             return None;
         };
         let launcher = self
@@ -335,6 +327,17 @@ impl Shell {
         Some(launcher.unwrap_or_else(|| id.clone()))
     }
 
+    /// The page open, the one under it while a modal is over it: its row keeps its state.
+    fn selected_under(&self) -> Option<&Selection> {
+        match &self.selected {
+            Some(selection) if is_modal(selection) => self
+                .behind
+                .as_ref()
+                .and_then(|(_, selection)| selection.as_ref()),
+            selected => selected.as_ref(),
+        }
+    }
+
     /// Gives the selected state to the row that shows the page open, and takes it from the others.
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
         let on = self.highlighted();
@@ -344,11 +347,19 @@ impl Shell {
                 row.update(cx, |row, cx| row.set_selected(selected, cx));
             }
         }
-        // A bot's row as soon as its page opens, not at the next read of the bots.
-        let bot = match &self.selected {
-            Some(Selection::Bot(id)) => Some(id.clone()),
+        let project = match self.selected_under() {
+            Some(Selection::Project(name)) => Some(name.clone()),
             _ => None,
         };
+        let nodes = self.projects.values().chain(self.machine_projects.values());
+        for node in nodes.cloned().collect::<Vec<_>>() {
+            let selected = project.as_deref() == Some(node.read(cx).name());
+            if node.read(cx).is_selected() != selected {
+                node.update(cx, |node, cx| node.set_selected(selected, cx));
+            }
+        }
+        // A bot's row as soon as its page opens, not at the next read of the bots.
+        let bot = self.selected_bot();
         self.bots_section
             .update(cx, |section, cx| section.set_selected(bot, cx));
     }

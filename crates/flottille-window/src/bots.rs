@@ -11,6 +11,7 @@ mod list;
 mod look;
 mod new;
 mod notebook;
+pub mod sessions;
 mod settings;
 
 pub use avatar::{
@@ -20,11 +21,13 @@ pub use avatar::{
 pub(crate) use avatar::{say_listening, say_reaction};
 pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
 pub use header::{header, menu, picture_of};
+pub(crate) use list::machine_heading;
 pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
 pub(crate) use look::{say_left_out, say_provider_left_out};
 pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
+pub use sessions::BotSessions;
 pub use settings::{BotSettings, NO_ROUTINES};
 
 use gpui_design_system::Icon;
@@ -56,12 +59,7 @@ pub const SHOW_HERE: &str = "Show on this machine";
 pub const NO_BOT_YET: &str = "No bot yet.";
 /// What the Bots section says when this machine hides every bot.
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
-/// The side of a bot's avatar on its row, and in its page's header (#2042).
-pub const ROW_AVATAR: f32 = 36.;
-/// The seat of an avatar on its row, and the side of a face, which goes past its seat: what it wears
-/// is over the room around its head.
-pub const ROW_SEAT: f32 = 42.;
-pub const ROW_FACE: f32 = 50.;
+/// The side of a bot's avatar in its page's header (#2042).
 pub const PAGE_AVATAR: f32 = 40.;
 
 /// The ⋯ menu's entry of a bot's routines: how many it owns.
@@ -84,14 +82,10 @@ pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
 pub fn section_id() -> ElementId {
     "bots-section".into()
 }
-/// The section's heading, the Projects heading's twin.
-pub fn bots_heading_id() -> ElementId {
-    "bots-heading".into()
-}
 pub fn bot_row_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-{id}").into())
 }
-/// The "+" of the section's heading.
+/// The "+" beside the window's name.
 pub fn new_bot_id() -> ElementId {
     "new-bot".into()
 }
@@ -103,9 +97,14 @@ pub fn no_bot_id() -> ElementId {
 pub fn all_hidden_id() -> ElementId {
     "bots-all-hidden".into()
 }
-/// A bot's row's second line: its state and how many sessions it launched are open.
+/// A bot's row's second line: the last thing it said, until when it waits, or how many sessions it
+/// launched are open.
 pub fn bot_row_line_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-line-{id}").into())
+}
+/// When it said it.
+pub fn bot_row_when_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-row-when-{id}").into())
 }
 /// A bot's avatar on its row, and in its page's header.
 pub fn bot_row_avatar_id(id: &str) -> ElementId {

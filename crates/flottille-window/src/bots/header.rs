@@ -197,7 +197,15 @@ pub fn header(
             ))
             .test_support()
     });
-    let face = face(bot, page_face_id(&bot.id), PAGE_AVATAR, waiting, window, cx);
+    let face = face(
+        bot,
+        page_face_id(&bot.id),
+        FaceSize::Medium,
+        PAGE_AVATAR,
+        waiting,
+        window,
+        cx,
+    );
     // A face's head is drawn inside its square with room around it for its moves: its frame
     // comes a step closer to the name, so that the head stands 12 px from it, as the prototype's
     // avatar does.

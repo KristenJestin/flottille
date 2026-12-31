@@ -1,16 +1,15 @@
 //! The rows of the list at the left: a project's sessions, their pull requests, the folders with
 //! no project.
 
-use crate::state::AgentState;
 use std::collections::HashMap;
 
-use gpui_kit::{AppContext as _, Context, Entity};
+use gpui_kit::{App, AppContext as _, Context, Entity};
 
 use super::Shell;
 use super::hidden::GoneKey;
 use super::top_bar::described;
 use crate::actions::Details;
-use crate::kept::machine_key;
+use crate::bots::BotSessions;
 use crate::model::{Place, Snapshot};
 use crate::session_link::PullRequest;
 use crate::tree::{ProjectNode, SessionRow};
@@ -69,14 +68,13 @@ impl Shell {
             .get(&(machine, session.project.clone(), workspace.clone()))
     }
 
-    /// The rows of `listed`, each the one the tree had or a new one, brought up to date; their
-    /// marks are added to `marks`, and each row to `rows`.
+    /// The rows of `listed`, each the one the tree had or a new one, brought up to date and added to
+    /// `rows`.
     pub(super) fn session_rows<'a>(
         &mut self,
         listed: impl Iterator<Item = &'a crate::model::Session>,
         homes: &[crate::model::Home],
         rows: &mut HashMap<String, Entity<SessionRow>>,
-        marks: &mut Vec<AgentState>,
         now: u64,
         cx: &mut Context<Self>,
     ) -> Vec<Entity<SessionRow>> {
@@ -142,6 +140,7 @@ impl Shell {
             let pull = self.pull_of(session, &session.place).cloned();
             row.update(cx, |row, cx| {
                 row.set_scope(scope.as_deref(), cx);
+                row.set_project(&session.project, cx);
                 row.set_place(&session.place, cx);
                 row.set_pull(pull.as_ref(), cx);
                 // A session of another machine, of its list or one an agent of this machine
@@ -167,65 +166,71 @@ impl Shell {
                 );
                 row.set_pinned(session.pinned, cx);
             });
-            marks.extend(session.mark);
             shown.push(row.clone());
             rows.insert(session.id.clone(), row);
         }
         shown
     }
 
+    /// The rows of the sessions each bot launched, and their "Ended" group: lines of the bot's page,
+    /// none of the list.
+    pub(super) fn bots_sessions(
+        &mut self,
+        snapshot: &Snapshot,
+        summaries: &HashMap<String, Vec<flottille_core::leads::Part>>,
+        sessions: &mut HashMap<String, Entity<SessionRow>>,
+        now: u64,
+        cx: &mut Context<Self>,
+    ) {
+        self.bot_sessions
+            .retain(|id, _| snapshot.bots.iter().any(|bot| &bot.id == id));
+        let shell = cx.entity().downgrade();
+        for bot in &snapshot.bots {
+            let (live, ended) = snapshot.sessions_of_bot(&bot.id);
+            let rows = self.session_rows(live.iter().copied(), &snapshot.homes, sessions, now, cx);
+            described(&live, &rows, summaries, cx);
+            let over = self.session_rows(ended.into_iter(), &snapshot.homes, sessions, now, cx);
+            let list = self.bot_sessions.entry(bot.id.clone()).or_insert_with(|| {
+                let (shell, id) = (shell.clone(), bot.id.clone());
+                cx.new(|cx| BotSessions::new(shell, &id, cx))
+            });
+            if !list.read(cx).holds(&rows, &over, cx) {
+                list.update(cx, |list, cx| list.set(rows, over, cx));
+            }
+        }
+    }
+
+    /// The rows of the user's own sessions of `project` in the list, in the order drawn.
+    pub fn sessions_in(&self, project: &str, cx: &App) -> Vec<Entity<SessionRow>> {
+        let own = self.sidebar.read(cx).own().read(cx);
+        own.sessions()
+            .filter(|row| row.read(cx).project() == project)
+            .cloned()
+            .collect()
+    }
+
+    /// The sessions the bot `id` launched, as its page lists them.
+    pub fn sessions_of_bot(&self, id: &str) -> Option<&Entity<BotSessions>> {
+        self.bot_sessions.get(id)
+    }
+
     /// The rows of the projects whose settings file is gone, in the section of `machine` when the
-    /// projects are shown by machine: this machine's alone, each with the sessions it holds, and
-    /// never the row of another machine's project of the same name: that one is in `projects`.
+    /// projects are shown by machine: this machine's alone, and never the row of another machine's
+    /// project of the same name: that one is in `projects`.
     pub(super) fn unconfigured_nodes(
         &mut self,
         snapshot: &Snapshot,
         machine: Option<&str>,
-        sessions: &mut HashMap<String, Entity<SessionRow>>,
-        now: u64,
         cx: &mut Context<Self>,
     ) -> Vec<(GoneKey, Entity<ProjectNode>)> {
         let this = cx.entity().downgrade();
         let mut nodes = Vec::new();
         for gone in &snapshot.unconfigured {
-            let mut marks = Vec::new();
-            let live: Vec<&crate::model::Session> = snapshot
-                .level_sessions(&gone.name, true)
-                .into_iter()
-                .filter(|session| {
-                    machine.is_none_or(|machine| snapshot.machine_of(session) == machine)
-                })
-                .collect();
-            let rows = self.session_rows(
-                live.iter().copied(),
-                &snapshot.homes,
-                sessions,
-                &mut marks,
-                now,
-                cx,
-            );
-            let rows = described(&live, &rows, &crate::leads::summaries_of(snapshot), cx);
             let key = (gone.name.clone(), machine.map(str::to_owned));
             let node = self.gone.remove(&key).unwrap_or_else(|| {
-                let this = this.clone();
-                let name = gone.name.clone();
-                let kept = format!("{}{name}", crate::tree::GONE);
-                let open = match machine {
-                    None => self.kept.projects.get(&kept).copied(),
-                    Some(machine) => self
-                        .kept
-                        .on_machines
-                        .get(&machine_key(machine, &kept))
-                        .copied(),
-                }
-                .unwrap_or(true);
-                let machine = machine.map(str::to_owned);
-                cx.new(|cx| ProjectNode::gone(name, machine, this, open, cx))
+                let (this, (name, machine)) = (this.clone(), key.clone());
+                cx.new(|cx| ProjectNode::gone(name, machine, this, cx))
             });
-            let mark = AgentState::strongest_held(marks);
-            if !node.read(cx).holds(&rows, mark, cx) {
-                node.update(cx, |node, cx| node.set(rows, mark, cx));
-            }
             // Beside the group of another machine's project of its name, the row says whose it is
             // (by machine, the sections do).
             let apart = (machine.is_none()

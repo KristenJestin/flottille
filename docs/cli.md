@@ -2387,7 +2387,7 @@ Opens the window, one more client of the daemon (`docs/design.md` §10): your pr
 work happens (`main`, the project folder, and its workspaces), the sessions in each place, and
 which of them wait for you. It starts the daemon like any command when nobody listens, and
 when the daemon goes away it connects again and catches up with the events it missed. While the
-daemon migrates its store, its top bar says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
+daemon migrates its store, the head of its list says "Updating the store…" instead of "reconnecting… what is shown may be behind", and
 while it finishes before it goes (its bots compacting), or is slow to start (3 seconds and more, 5
 minutes at most), "Restarting in a moment…".
 
@@ -2425,7 +2425,7 @@ daemon says its root needs you, as `flottille status` does: the window decides n
 shows the daemon's state. A session is marked running while an agent of its tree starts or works;
 otherwise it shows how long ago its tree was last active.
 
-The settings button of the top bar opens the settings page: every provider, enabled or not with
+The settings button at the foot of the list opens the settings page: every provider, enabled or not with
 a switch (`flottille provider enable` and `disable` do the same), how it signs in (its program's
 login file found, or the name of the API key set, never its value), and whether its agents can
 run here, as `flottille doctor` says it. The composer that starts a session offers the providers
@@ -2447,7 +2447,7 @@ provider and model. Making a workspace happens in a dialog over the page, which 
 click outside closes.
 
 Below 1240 pixels wide, the session page's rail of agents becomes a drawer from the right; below
-860, the tree of projects becomes a drawer from the left, opened by the menu button of the top bar.
+860, the list becomes a drawer from the left, opened by the menu button of a bar over the page.
 
 ### `flottille open <id>`
 
