@@ -73,31 +73,6 @@ pub const SECTIONS: [(&str, &str); 9] = [
     ("general", "General"),
 ];
 
-/// The blocks of the Agents tab, top to bottom: each one is a section of the page, entering on its
-/// own.
-const AGENTS_BLOCKS: [&str; 7] = [
-    "providers",
-    "forges",
-    "new-sessions",
-    "title-rule",
-    "rules",
-    "tool-results",
-    "sessions",
-];
-
-/// The blocks of the General tab, top to bottom: About you first, Developer mode last, under the
-/// version and the update (#1145).
-const GENERAL_BLOCKS: [&str; 8] = [
-    "about",
-    "appearance",
-    "workspaces",
-    "hidden",
-    "travelled",
-    "check",
-    "version",
-    "developer",
-];
-
 /// What comes before the blocks among the children of what scrolls: the line of another
 /// machine's page (`SettingsPage::own_line`).
 const LEADING_CHILDREN: usize = 1;
@@ -117,9 +92,6 @@ const MACHINE_ONLY: [&str; 7] = [
 /// What the mark of a block of the machine alone says, beside its heading, while the machine has a
 /// hub.
 pub const MACHINE_ONLY_LINE: &str = "This machine only";
-
-/// The blocks of the Approvals tab: the Auto judge, then what it is told.
-const APPROVALS_BLOCKS: [&str; 2] = ["judge", "guidance"];
 
 /// Where Settings was opened at, from a warning or a notice that leads to a setting: the tab that
 /// holds it, with the setting in view.
@@ -146,6 +118,53 @@ pub enum Reveal {
     Version,
     /// The user's machines: their tab.
     Machines,
+    /// A line of a subject (`settings/subjects/`), by the subject's key and the line's place; the
+    /// subject itself with no place.
+    Line(&'static str, &'static str),
+}
+
+/// What of a tab of the dialog comes into view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum View {
+    /// Its first block, as the tab opens.
+    Top,
+    /// That block, by its key.
+    Block(&'static str),
+    /// The page of that row of Features.
+    Feature(&'static str),
+}
+
+/// Where the dialog has the setting that is at `place` of `subject` on the page: its tab, by its
+/// key, and what of it comes into view. A subject alone is where its first setting is.
+fn in_dialog(subject: &'static str, place: &'static str) -> (&'static str, View) {
+    let place = match place {
+        "" => subjects::SUBJECTS
+            .iter()
+            .find(|known| known.key == subject)
+            .and_then(|known| known.lines.first())
+            .map_or("", |line| line.place),
+        place => place,
+    };
+    match place {
+        "compaction" => ("features", View::Feature(COMPACTION)),
+        "review" => ("features", View::Feature("review")),
+        "connections" => ("features", View::Feature(connections::NAME)),
+        "web" => ("features", View::Feature(WEB)),
+        "judge-guidance" => ("approvals", View::Block("guidance")),
+        // The phone is told from the machines' tab.
+        "notifications-phone" => ("machines", View::Top),
+        "providers" | "accounts" | "forges" | "new-sessions" | "title-rule" | "rules"
+        | "tool-results" | "sessions" => ("agents", View::Block(place)),
+        "about" | "appearance" | "workspaces" | "hidden" | "travelled" | "check" | "version"
+        | "developer" => ("general", View::Block(place)),
+        "notifications-dnd"
+        | "notifications-kinds"
+        | "notifications-sound"
+        | "notifications-quiet" => ("notifications", View::Block(place)),
+        // The others have a tab of their subject's name; what the dialog has not, its first.
+        _ if SECTIONS.iter().any(|(tab, _)| *tab == subject) => (subject, View::Top),
+        _ => (SECTIONS[0].0, View::Top),
+    }
 }
 
 impl Reveal {
@@ -174,6 +193,7 @@ impl Reveal {
             Reveal::Feature(_) => ("connections", "connections"),
             Reveal::Version => ("version", "version"),
             Reveal::Machines => ("machines", "devices"),
+            &Reveal::Line(subject, place) => (subject, place),
         }
     }
 
@@ -186,6 +206,7 @@ impl Reveal {
             Reveal::Vault => "vault",
             Reveal::Version => "general",
             Reveal::Machines => "machines",
+            &Reveal::Line(subject, place) => in_dialog(subject, place).0,
         };
         SECTIONS
             .iter()
@@ -330,6 +351,9 @@ pub struct SettingsPage {
     web_refused: Option<String>,
     /// The scroll of the section shown, to bring a block in view from a link.
     scroll: ScrollHandle,
+    /// The block a link leads to, brought into view as its tab is drawn: which blocks a tab has
+    /// depends on what the daemon said.
+    seek: Option<&'static str>,
     /// The subject drawn, while the settings are a page (`frame.rs`).
     subject: Option<&'static str>,
 }
@@ -459,6 +483,7 @@ impl SettingsPage {
             web_saving: false,
             web_refused: None,
             scroll: ScrollHandle::new(),
+            seek: None,
             subject: None,
         }
     }
@@ -504,9 +529,9 @@ impl SettingsPage {
         self.choose(at.tab(), cx);
         // The tab may already be shown, scrolled: the link says where the page starts.
         match &at {
-            Reveal::Guidance => self.scroll_to(&APPROVALS_BLOCKS, "guidance"),
-            Reveal::Rules => self.scroll_to(&AGENTS_BLOCKS, "rules"),
-            Reveal::Sessions => self.scroll_to(&AGENTS_BLOCKS, "sessions"),
+            Reveal::Guidance => self.seek = Some("guidance"),
+            Reveal::Rules => self.seek = Some("rules"),
+            Reveal::Sessions => self.seek = Some("sessions"),
             Reveal::Compaction => {
                 self.feature = Some(COMPACTION.to_owned());
                 self.scroll.set_offset(Point::default());
@@ -517,19 +542,17 @@ impl SettingsPage {
             }
             Reveal::Judge | Reveal::Providers => self.scroll.set_offset(Point::default()),
             Reveal::Vault | Reveal::Machines => {}
-            Reveal::Version => self.scroll_to(&GENERAL_BLOCKS, "version"),
+            Reveal::Version => self.seek = Some("version"),
+            &Reveal::Line(subject, place) => match in_dialog(subject, place).1 {
+                View::Top => self.scroll.set_offset(Point::default()),
+                View::Block(block) => self.seek = Some(block),
+                View::Feature(name) => {
+                    self.feature = Some(name.to_owned());
+                    self.scroll.set_offset(Point::default());
+                }
+            },
         }
         cx.notify();
-    }
-
-    fn scroll_to(&self, blocks: &[&str], block: &str) {
-        let at = blocks
-            .iter()
-            .position(|key| *key == block)
-            .expect("a block of the tab");
-        // The sentence of another machine's page is the first child of what scrolls (#1366): the
-        // blocks come after it, drawn or not.
-        self.scroll.scroll_to_top_of_item(at + LEADING_CHILDREN);
     }
 
     pub fn rules(&self) -> &Entity<RulesEditor> {
@@ -946,6 +969,13 @@ impl Render for SettingsPage {
             .into_iter()
             .filter(|(part, _)| *part != "hidden" || self.of.is_none())
             .collect();
+        if let Some(block) = self.seek.take()
+            && let Some(at) = blocks.iter().position(|(part, _)| *part == block)
+        {
+            // The sentence of another machine's page is the first child of what scrolls (#1366):
+            // the blocks come after it, drawn or not.
+            self.scroll.scroll_to_top_of_item(at + LEADING_CHILDREN);
+        }
         let vault = self.vault.read(cx).entries().map(<[_]>::len);
         let this = cx.entity().downgrade();
         // All machines has the tabs that hold a section every machine may share: General.
