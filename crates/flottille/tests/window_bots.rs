@@ -44,7 +44,7 @@ fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.simulate_resize(size(px(1400.), px(1600.)));
     (shell, cx)
 }
 
@@ -693,7 +693,7 @@ pub fn window_signing<'a>(
     ));
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.simulate_resize(size(px(1400.), px(1600.)));
     shell.update(cx, |shell, _| shell.sign_with(signer(machine)));
     (shell, cx)
 }

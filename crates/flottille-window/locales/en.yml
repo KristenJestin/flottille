@@ -190,6 +190,19 @@ no_bot:
 
 bot_page:
   sessions: "Sessions"
+  work: "Its work"
+  waits: "Waiting for you"
+  where:
+    label: "Where it works"
+    title: "Where %{name} works"
+    change: "Change"
+    none: "No project"
+    two: "%{one}, %{two}"
+    more: "%{first} and %{others} more"
+  off:
+    title: "%{machine} is off, and %{bot} lives there"
+    meanwhile: "You can read everything. What you write goes when it is on again."
+    machines: "See Machines"
 
 coming:
   title: "Coming up"

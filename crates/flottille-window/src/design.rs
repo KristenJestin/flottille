@@ -75,6 +75,16 @@ pub const FIELD: Pixels = px(36.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
+/// The height of the header of a page.
+pub const HEADER: Pixels = px(64.);
+/// The widest a talk and its field get.
+pub const TALK: Pixels = px(720.);
+/// A bot's work beside its talk, and in its bubble.
+pub const WORK: Pixels = px(340.);
+/// The sheet, the page's own room, from which a bot's work stands at the right of its talk: this
+/// wide; else over it: this high.
+pub const WORK_BESIDE: Pixels = px(1080.);
+pub const WORK_OVER: Pixels = px(1180.);
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};
@@ -438,6 +448,11 @@ pub fn shadow(afloat: Afloat, p: &Palette) -> Vec<BoxShadow> {
     tokens().soft_shadow(afloat, p).into_iter().collect()
 }
 
+/// The ground of a bot's work on its page: between the page's own and the one behind it.
+pub fn work(p: &Palette) -> Hsla {
+    mix(p.bg, p.body, 0.62)
+}
+
 /// Starts the kit in Flottille's look.
 pub(crate) fn init(identity: Identity, cx: &mut App) {
     add_fonts(FONTS.map(Cow::Borrowed), cx);
@@ -468,6 +483,7 @@ mod tests {
                 ("a field", veil(p.bg)),
                 ("a field on a card", veil(p.card)),
                 ("a request", p.wait_bg),
+                ("a bot's work", work(&p)),
             ];
             let over_them = [("raised2", p.card2), ("chosen", p.sel)];
             let inks = [

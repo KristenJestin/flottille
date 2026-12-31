@@ -424,6 +424,8 @@ pub struct Shell {
     /// The role of each bot of another machine, which its light list leaves out, read there: the
     /// switcher finds the bot by it.
     bot_roles: HashMap<String, String>,
+    /// Where the bots of other machines work, which no list says: `None` for every project.
+    bot_scopes: HashMap<String, Option<Vec<String>>>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
     /// The bot whose page is to bring its first card that waits in sight, once it is there.
@@ -1046,6 +1048,7 @@ impl Shell {
             default_bot_opened: false,
             bots_asked: HashSet::new(),
             bot_roles: HashMap::new(),
+            bot_scopes: HashMap::new(),
             bot_to_open: None,
             seeking: None,
             arrangement: Arrangement::default(),

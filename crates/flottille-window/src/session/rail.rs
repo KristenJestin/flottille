@@ -11,15 +11,16 @@ use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{Menu, Palette, changing, enter, fade, palette, space, toast};
+use gpui_design_system::{Menu, Palette, changing, enter, fade, space, toast};
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Pixels, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Pixels, ScrollHandle, SharedString, Size, Styled, Subscription,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use super::SessionPage;
+use super::column::WorkPlace;
 use super::follow::Opened;
 use super::removal::{Removed, removal_toast};
 use super::waiting::RequestKey;
@@ -351,6 +352,8 @@ pub struct SessionRail {
     /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     listens: Option<Entity<ListenList>>,
+    /// Where a bot's stands on its page, and the room that page has.
+    stands: (WorkPlace, Size<Pixels>),
     /// The sessions the bot launched, and what redraws the rail as they change.
     bot_sessions: Option<(Entity<BotSessions>, Subscription)>,
     /// How far its Tasks are scrolled within their height.
@@ -483,6 +486,7 @@ impl SessionRail {
             agents_open: true,
             bot: None,
             listens: None,
+            stands: (WorkPlace::Beside, Size::default()),
             bot_sessions: None,
             tasks_scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
@@ -872,6 +876,14 @@ impl SessionRail {
         cx.notify();
     }
 
+    /// Where a bot's stands on its page, in the room `sheet`.
+    pub(super) fn stand(&mut self, place: WorkPlace, sheet: Size<Pixels>, cx: &mut Context<Self>) {
+        if self.stands != (place, sheet) {
+            self.stands = (place, sheet);
+            cx.notify();
+        }
+    }
+
     /// The sessions the bot launched: a section of its rail while there is one.
     pub(super) fn set_bot_sessions(
         &mut self,
@@ -1122,13 +1134,13 @@ impl BotSection<'_> {
         open: bool,
         page: &WeakEntity<SessionPage>,
         rail: &WeakEntity<SessionRail>,
+        surface: Hsla,
         window: &mut Window,
         cx: &mut App,
     ) -> crate::rail_layout::Section {
         let (name, area, scroll) = (self.name, self.area, self.scroll.clone());
         let (page, rail) = (page.clone(), rail.clone());
         let unfolded = fade(self.area, open, PANEL, window, cx);
-        let surface = palette(cx).side;
         crate::rail_layout::Section {
             heading: gpui_design_system::Group::new(self.heading, self.title, self.count)
                 .kept()

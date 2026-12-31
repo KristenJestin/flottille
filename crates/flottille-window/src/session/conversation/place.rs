@@ -15,6 +15,7 @@ use super::drawn::FRAME;
 use super::{Anchor, ConversationView, Filling, Group, Load, MARGIN, Reading, Segment, Shown};
 use crate::conversation::{Block, Summary, is_hidden};
 use crate::loading::Opening;
+use crate::session::column::Column;
 use crate::session::quoting::{QUOTE, QUOTE_ID, QUOTE_UNDER, QuoteAt, quote_height};
 use crate::to_end::ToEnd;
 
@@ -24,6 +25,16 @@ impl ConversationView {
         let items = self.list.item_count();
         self.list.remeasure_items(0..items);
         cx.notify();
+    }
+
+    /// Puts its items in `column`, the page's.
+    pub(in crate::session) fn set_column(&mut self, column: Column, cx: &mut Context<Self>) {
+        if self.column != column {
+            self.column = column;
+            self.loading
+                .update(cx, |loading, cx| loading.set_column(column, cx));
+            self.measure_again(cx);
+        }
     }
 
     /// Measures every item again once the fold that begins has ended: an item out of sight keeps

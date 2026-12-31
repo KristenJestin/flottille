@@ -528,6 +528,8 @@ them; what the window draws itself takes the same ones by their name:
 | a text | `.text_title()` 20, `.text_heading()` 14 and heavier, `.text_reading()` 15 (a message, what is written), `.text_interface()` 14, `.text_detail()` 13, `.text_small()` 12; `.mono_code()` 13 and `.mono_small()` 12 in DM Mono (`design::Scale`): the size, its line and its weight together. A step with a weight of its own (heading, small, title) is said before a `.semibold()` that must win |
 | a radius | `design::radius::{SMALL, CONTROL, CARD, DIALOG}`, `BUBBLE` and `TAIL` for a message; what is round is `.rounded_full()` |
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
+| a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
+| where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
 | a project's picture | `project_picture::drawn(name, side, cx)`: its shapes are assets made from the paths of `flottille_protocol::project_pictures` |

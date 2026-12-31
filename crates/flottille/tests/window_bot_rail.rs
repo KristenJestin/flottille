@@ -2,7 +2,7 @@
 //! under its heading and its count, all in sight at once, what the user folds kept for the bot
 //! (#2251); a task unfolds to its sessions and what it watches, a click on a
 //! session opens it, a task done leaves; the rail opens and closes as a column, remembered per bot,
-//! and is the session's drawer in a narrower window. Nothing of its tasks is at the top of its
+//! and is in a bubble on a page with no room for it (`window_bot_page.rs`). Nothing of its tasks is at the top of its
 //! conversation, and its "⋯" has no Tasks. On GPUI's test platform in front of a real daemon whose
 //! agents are the fake ACP agent, with a throwaway user. No window opens on a screen.
 
@@ -156,7 +156,7 @@ fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.simulate_resize(size(px(1400.), px(1600.)));
     (shell, cx)
 }
 
@@ -368,8 +368,8 @@ fn every_heading_is_in_sight_with_twenty_tasks_and_ten_agents(cx: &mut TestAppCo
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     counted(&shell, cx, "20", "10");
-    for tall in [480., 600., 720., 900., 1100.] {
-        cx.simulate_resize(size(px(1280.), px(tall)));
+    for tall in [480., 600., 720., 900., 1200.] {
+        cx.simulate_resize(size(px(1400.), px(tall)));
         settle(&shell, cx);
         let rail = bounds_of(cx, "session-rail");
         let mut last = rail.top();
@@ -384,7 +384,7 @@ fn every_heading_is_in_sight_with_twenty_tasks_and_ten_agents(cx: &mut TestAppCo
         let (tasks, agents) = (height(cx, TASKS_AREA), height(cx, AGENTS_AREA));
         let own = height(cx, flottille_window::session::AGENTS_LIST);
         let cut = agents < own;
-        assert_eq!(cut, tall < 1100., "{tall}: {agents} of {own}");
+        assert_eq!(cut, tall < 1200., "{tall}: {agents} of {own}");
         match cut {
             true => assert!((tasks - agents).abs() <= 1., "{tall}: {tasks} {agents}"),
             false => assert!(tasks > agents, "{tall}: {tasks} {agents}"),
@@ -422,7 +422,7 @@ fn a_short_section_leaves_its_room(cx: &mut TestAppContext) {
     }
     agents(&mcp, 1);
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(700.)));
+    cx.simulate_resize(size(px(1400.), px(700.)));
     its_page(&shell, cx);
     counted(&shell, cx, "20", "1");
 
@@ -541,7 +541,7 @@ fn two_windows_that_fold_a_section_each_keep_both(
 }
 
 #[gpui_kit::test]
-fn a_drawer_opened_at_once_never_shows_a_folded_section_unfolded(cx: &mut TestAppContext) {
+fn a_bubble_opened_at_once_never_shows_a_folded_section_unfolded(cx: &mut TestAppContext) {
     let user = user();
     let (id, mcp) = bot(&user);
     add(&mcp, "Fix the login");
@@ -557,7 +557,7 @@ fn a_drawer_opened_at_once_never_shows_a_folded_section_unfolded(cx: &mut TestAp
     while label(cx, format!("{TASKS_HEADING}-count")).as_deref() != Some("1") {
         assert!(Instant::now() < deadline, "its tasks never came");
         step(&shell, cx);
-        // The drawer opens with the first frame that has its toggle.
+        // The bubble opens with the first frame that has its toggle.
         if !clicked && present(cx, rail_toggle_id()) {
             cx.update(|window, cx| window.click(rail_toggle_id(), cx));
             clicked = true;
@@ -578,7 +578,7 @@ fn a_task_shown_from_its_card_stops_clear_of_the_fades(cx: &mut TestAppContext) 
         .map(|n| add(&mcp, &format!("Task number {n}")))
         .collect();
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(600.)));
+    cx.simulate_resize(size(px(1400.), px(600.)));
     let page = its_page(&shell, cx);
     counted(&shell, cx, "20", "");
     // From the top down, then back up: one in the middle each time, whichever edge it comes from.
@@ -1050,18 +1050,13 @@ fn the_rail_closes_and_opens_and_is_remembered_for_the_bot(cx: &mut TestAppConte
     });
     let open = width(cx, "session-rail");
     assert!(open > 200., "{open}");
-    assert_eq!(
-        label(cx, rail_toggle_id()).as_deref(),
-        Some("Hide the rail")
-    );
+    assert_eq!(label(cx, rail_toggle_id()).as_deref(), Some("Its work"));
     assert_eq!(expanded(cx, rail_toggle_id()), Some(true));
-    assert_eq!(
-        width(cx, rail_toggle_counts_id()),
-        0.,
-        "no count while it is open"
-    );
+    // What it holds is said there, open or closed (#2681).
+    let counts = |cx: &mut VisualTestContext| label(cx, rail_toggle_counts_id());
+    assert_eq!(counts(cx).as_deref(), Some("2 tasks"));
 
-    // It closes over frames, its column narrowing to nothing, and the toggle says what it holds.
+    // It closes over frames, its column narrowing to nothing.
     cx.update(|window, cx| window.click(rail_toggle_id(), cx));
     let mut widths = Vec::new();
     for _ in 0..30 {
@@ -1075,16 +1070,8 @@ fn the_rail_closes_and_opens_and_is_remembered_for_the_bot(cx: &mut TestAppConte
     assert_eq!(widths.last(), Some(&0.), "{widths:?}");
     // Closed, nothing of it is drawn: no frame is asked for what no one sees.
     assert!(!present(cx, TASKS_HEADING));
-    assert_eq!(
-        label(cx, rail_toggle_id()).as_deref(),
-        Some("Show the rail")
-    );
     assert_eq!(expanded(cx, rail_toggle_id()), Some(false));
-    assert_eq!(
-        label(cx, rail_toggle_counts_id()).as_deref(),
-        Some("2 tasks")
-    );
-    assert!(width(cx, rail_toggle_counts_id()) > 0.);
+    assert_eq!(counts(cx).as_deref(), Some("2 tasks"));
     // Kept for this bot by the daemon, beside the sidebar's folds.
     eventually("the rail kept closed", || {
         user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == false
@@ -1108,30 +1095,29 @@ fn the_rail_closes_and_opens_and_is_remembered_for_the_bot(cx: &mut TestAppConte
     cx.update(|window, cx| window.click(rail_toggle_id(), cx));
     settle(&shell, cx);
     assert_eq!(width(cx, "session-rail"), open);
-    assert_eq!(width(cx, rail_toggle_counts_id()), 0.);
     eventually("the rail kept open", || {
         user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == true
     });
 }
 
 #[gpui_kit::test]
-fn a_narrower_window_has_the_rail_as_the_session_s_drawer(cx: &mut TestAppContext) {
+fn a_narrower_page_has_the_rail_in_a_bubble(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1000.), px(1200.)));
-    let page = its_page(&shell, cx);
+    cx.simulate_resize(size(px(1000.), px(1000.)));
+    its_page(&shell, cx);
     assert!(!present(cx, "session-rail"), "no column");
-    assert!(!page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
+    assert!(!present(cx, "bot-work-menu"));
 
     click(&shell, cx, rail_toggle_id());
-    assert!(page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
-    until(&shell, cx, "the tasks in the drawer", |cx| {
+    assert!(present(cx, "bot-work-menu"));
+    until(&shell, cx, "the tasks in the bubble", |cx| {
         label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("1")
     });
     settle(&shell, cx);
-    // The same rule there: both unfolded, inside the drawer.
+    // The same rule there: both unfolded, inside the bubble.
     assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
     assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
     assert!(height(cx, TASKS_AREA) > 0.);
@@ -1242,10 +1228,7 @@ fn a_rail_kept_closed_is_never_drawn_open_at_the_start(cx: &mut TestAppContext) 
         widths.push(width(cx, "session-rail"));
     }
     assert!(widths.iter().all(|w| *w == 0.), "{widths:?}");
-    assert_eq!(
-        label(cx, rail_toggle_id()).as_deref(),
-        Some("Show the rail")
-    );
+    assert_eq!(expanded(cx, rail_toggle_id()), Some(false));
 }
 
 #[gpui_kit::test]
@@ -1623,7 +1606,7 @@ fn the_counts_stand_beside_the_toggle_of_a_narrower_window(cx: &mut TestAppConte
     let (_, mcp) = bot(&user);
     add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1000.), px(1200.)));
+    cx.simulate_resize(size(px(1000.), px(1000.)));
     its_page(&shell, cx);
     until(&shell, cx, "the counts", |cx| {
         label(cx, rail_toggle_counts_id()).as_deref() == Some("1 task")
@@ -1674,7 +1657,7 @@ fn a_task_shown_from_its_card_is_scrolled_into_sight_once_its_fold_ended(cx: &mu
     let last = *ids.last().unwrap();
     launched(&user, &mcp, last);
     let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(500.)));
+    cx.simulate_resize(size(px(1400.), px(500.)));
     its_page(&shell, cx);
     let card = flottille_window::bot_tasks::card_rail_id(last);
     until(&shell, cx, "its card", |cx| present(cx, card.clone()));
@@ -1806,7 +1789,7 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     assert!(top(cx, "rail-waiting") > top(cx, AGENTS_HEADING));
     let rail = bounds_of(cx, "session-rail");
     let under = f32::from(rail.bottom() - bounds_of(cx, "rail-waiting").bottom());
-    assert!((0. ..=16.).contains(&under), "{under} under it");
+    assert!((0. ..=24.).contains(&under), "{under} under it");
     // None above the composer.
     assert!(!present(cx, "bot-waiting"));
     assert!(bounds_of(cx, "session-column").right() <= bounds_of(cx, "rail-waiting").left());
@@ -1817,7 +1800,7 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     until(&shell, cx, "the second card", |cx| present(cx, "allow-2"));
     settle(&shell, cx);
     for tall in [480., 720.] {
-        cx.simulate_resize(size(px(1280.), px(tall)));
+        cx.simulate_resize(size(px(1400.), px(tall)));
         settle(&shell, cx);
         for part in [
             TASKS_HEADING,
@@ -1832,7 +1815,7 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
             "{tall}"
         );
     }
-    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.simulate_resize(size(px(1400.), px(1600.)));
     settle(&shell, cx);
 
     // Answered there, each folds away, and the section with the last.
@@ -1948,24 +1931,22 @@ fn a_closed_rail_says_that_something_waits(cx: &mut TestAppContext) {
     assert!(!present(cx, mark()));
     in_the_rail(cx, "allow-1");
 
-    // As a drawer in a narrower window: the same.
-    cx.simulate_resize(size(px(1000.), px(1200.)));
+    // In the bubble of a narrower page: the same.
+    cx.simulate_resize(size(px(1000.), px(1000.)));
     settle(&shell, cx);
     assert!(present(cx, mark()));
     assert!(!present(cx, "allow-1"));
     click(&shell, cx, rail_toggle_id());
-    assert!(page.read_with(cx, |page, cx| page.drawer().read(cx).is_open()));
+    assert!(present(cx, "bot-work-menu"));
     assert!(!present(cx, mark()));
     assert!(present(cx, "allow-1"));
     click(&shell, cx, "deny-1");
     until(&shell, cx, "nothing waits", |cx| {
         !present(cx, "rail-waiting")
     });
-    page.update(cx, |page, cx| {
-        page.drawer().clone().update(cx, |d, cx| d.close(cx))
-    });
+    cx.simulate_keystrokes("escape");
     settle(&shell, cx);
-    assert!(!present(cx, mark()));
+    assert!(!present(cx, "bot-work-menu") && !present(cx, mark()));
 }
 
 #[gpui_kit::test]
@@ -1999,12 +1980,12 @@ fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext)
         user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == true
     });
 
-    // In a narrower window, its drawer opens.
-    cx.simulate_resize(size(px(1000.), px(1200.)));
+    // On a narrower page, its bubble opens.
+    cx.simulate_resize(size(px(1000.), px(1000.)));
     settle(&shell, cx);
     assert!(!present(cx, "allow-1"));
     cx.update(|window, cx| window.click(row.clone(), cx));
-    until(&shell, cx, "the drawer", |cx| present(cx, "allow-1"));
+    until(&shell, cx, "the bubble", |cx| present(cx, "allow-1"));
 }
 
 #[gpui_kit::test]

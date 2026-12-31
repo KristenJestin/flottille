@@ -1453,7 +1453,10 @@ impl Render for Waiting {
             .upgrade()
             .is_some_and(|page| page.read(cx).is_bot());
         let most = match bot {
-            true => px(WAITING_HEIGHT).min(window.viewport_size().height / 2.),
+            true => {
+                let under = window.viewport_size().height - crate::design::HEADER;
+                px(WAITING_HEIGHT).min(under / 2.)
+            }
             false => px(WAITING_HEIGHT),
         };
         let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {

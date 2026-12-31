@@ -76,7 +76,7 @@ impl SessionPage {
         }
         self.launches
             .insert(launch.key.clone(), (machine.clone(), launch.clone()));
-        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.leave_panels(cx);
         self.unchecked = false;
         self.shown = launch.key.clone();
         self.pages = 1;
@@ -90,6 +90,7 @@ impl SessionPage {
         );
         self.conversation =
             cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
+        self.place_talk(cx);
         self.rail
             .update(cx, |rail, cx| rail.set_selected(shown.clone(), cx));
         // Its runs name it by its id on its machine, not by its row's key: they stay listed while

@@ -11,7 +11,7 @@ use super::{Selection, Shell, now_ms};
 use crate::actions::Command;
 use crate::chosen::{Chosen, LISTED_WITHIN};
 use crate::kept::Written;
-use crate::session::{Opened, SessionPage};
+use crate::session::{Opened, SessionPage, Works, WorksIn};
 
 /// A bot's status as its row's mark shows it: the state it follows, and its icon.
 pub(super) struct BotMarks {
@@ -234,6 +234,7 @@ impl Shell {
         let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
         let home = self.bots_section.read(cx).home_of(bot);
         crate::session::BotHead {
+            works: self.bot_works(bot),
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
@@ -242,6 +243,31 @@ impl Shell {
             home,
             sessions: self.bot_sessions.get(&bot.id).cloned(),
         }
+    }
+
+    /// Where `bot` works, as its page's header says it; `None` until its machine, another one,
+    /// said it.
+    fn bot_works(&self, bot: &crate::model::Bot) -> Option<Works> {
+        let machine = bot.machine.as_deref();
+        let scope = match machine {
+            None => &bot.scope,
+            Some(_) => self.bot_scopes.get(&bot.id)?,
+        };
+        let Some(scope) = scope else {
+            return Some(Works::Everywhere);
+        };
+        let projects = scope.iter().map(|name| {
+            let row = self.row_of(machine, name);
+            let here = self.snapshot.projects.iter().find(|p| p.name == row);
+            WorksIn {
+                name: name.clone(),
+                folder: here
+                    .filter(|_| machine.is_none())
+                    .map(|project| crate::project::home_relative(&project.folder)),
+                row,
+            }
+        });
+        Some(Works::In(projects.collect()))
     }
 
     /// The menu of the bot `id`, its page's ⋯ or its row's, built again when the count of its
@@ -1086,6 +1112,7 @@ impl Shell {
                     self.bot_row_menus.remove(&id);
                     self.bot_routines.remove(&id);
                     self.bot_roles.remove(&id);
+                    self.bot_scopes.remove(&id);
                     // A removed bot leaves the list of what this machine hides, whichever
                     // machine it ran on: this machine's daemon forgets it too.
                     if self.is_bot_hidden(&id) {
@@ -1222,9 +1249,17 @@ impl Shell {
                     self.bot_roles.insert(id.clone(), role.to_owned());
                     self.offer_bots(cx);
                 }
-                if let Some(picture) = crate::bots::picture_of(&shown) {
+                let scope = crate::model::scope_of(&shown["bot"]["scope"]);
+                let moved = self.bot_scopes.insert(id.clone(), scope.clone()) != Some(scope);
+                let picture = crate::bots::picture_of(&shown);
+                let pictured = picture.is_some();
+                if let Some(picture) = picture {
                     self.bot_pictures.insert(id, picture);
+                }
+                if moved || pictured {
                     self.sync_bots(window, cx);
+                }
+                if pictured {
                     self.ring(cx);
                 }
             }

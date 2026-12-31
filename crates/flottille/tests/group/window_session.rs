@@ -37,6 +37,8 @@ mod window_bot_create;
 mod window_bot_listens;
 #[path = "../window_bot_no_queue.rs"]
 mod window_bot_no_queue;
+#[path = "../window_bot_page.rs"]
+mod window_bot_page;
 #[path = "../window_bot_questions.rs"]
 mod window_bot_questions;
 #[path = "../window_bot_rail.rs"]
