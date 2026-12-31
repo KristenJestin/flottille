@@ -981,10 +981,10 @@ fn bot_face_draws_at_22_and_at_128_each_with_its_own_detail() {
 
     assert!(small.contains("width=\"22\""), "{small}");
     assert!(large.contains("width=\"128\""), "{large}");
-    // One glint an eye at 22 px, a second from 40 px: the window's tuning of each size.
+    // One glint an eye, whatever the size.
     let glints = |svg: &str| svg.matches("id=\"glint-").count();
     assert_eq!(glints(&small), 2, "{small}");
-    assert_eq!(glints(&large), 4, "{large}");
+    assert_eq!(glints(&large), 2, "{large}");
 }
 
 #[test]

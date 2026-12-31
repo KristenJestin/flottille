@@ -816,6 +816,27 @@ A repository with no forge declared ends with `, no forge set`, and a key of the
 longer read (the old `[forges]`) is listed on a `Not read:` line (`docs/forges.md`). The forges
 and the tracker are set in the project's Settings in the window, or in its file.
 
+### `flottille project work <name>`
+
+The project's work (`docs/projects.md`, "Its work"): each ticket with its sessions and its pull
+requests as one piece, under the state it is in, what waits for you first and what was done in the
+last seven days at the end; each with its tickets and its pull requests, and what it is doing when
+Flottille knows it for sure. `No work in shop.` when there is none. `--json` prints `project.work`'s
+answer.
+
+```
+$ flottille project work shop
+Waiting for you
+  Make the export test reliable (#244)
+In progress
+  Fix the login redirect (#231, api #412): Waits for the checks, 3 of 4
+  Why does the nightly run twice?: A session works on it
+To do
+  Speed up the first page (#250)
+Done
+  Keep the map centred after a resize (api #405)
+```
+
 ### `flottille project check <name>`
 
 Detects the repositories again and says how they differ from the configuration, changing nothing.
@@ -1705,16 +1726,15 @@ its role (`(empty)` until written).
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
-the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
-`cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
+the nine heads (`circle`, `squircle`, `tv`, `eared`, `pill`, `tall-pill`, `dome`, `egg`,
+`hexagon`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
 refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
-`--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
-`flottille bot looks`, refused with the list for another; `none` for no top or no mark. The pieces of
-the faces to come are taken and kept too (`--hair`, `--hair-colour`, `--beard`, `--glasses`,
-`--brows`, `--lashes`, `--spacing`, `--outfit`), but nothing draws them yet: the help and `bot looks`
-leave them out.
+`--mark`, `--temper`, `--hair`, `--hair-colour`, `--beard`, `--glasses`, `--brows`, `--lashes`,
+`--spacing` (how far apart its eyes are) and `--outfit` say what else a face has (`docs/bots.md`, "Its
+look"), each by a name of `flottille bot looks`, refused with the list for another; `none` takes one off.
+A name of before is still taken, and drawn as the piece nearest to it.
 `--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
 come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--provider` is the provider it runs

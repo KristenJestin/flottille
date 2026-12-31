@@ -12,17 +12,20 @@ use super::{Head, PALETTE};
 
 /// A family: its values, each with its name and what the user reads for it. Those of `own` belong
 /// to a whole look ([`Sailor`]): the family does not list them, and their names are none of its own,
-/// so that no bot's look has one.
+/// so that no bot's look has one. Those of `new` are the new faces' alone ([`super::NEW_PIECES`]):
+/// the phone, which draws today's until #2717, lists none of them and knows none by its name.
 macro_rules! family {
     ($(#[$doc:meta])* $family:ident {
         $($(#[$about:meta])* $value:ident $name:literal $label:literal,)*
     }
+        $(new { $($new:ident $called:literal,)* })?
         $(own { $($mine:ident $said:literal,)* })?) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
         pub enum $family {
             #[default]
             $($(#[$about])* $value,)*
+            $($($new,)*)?
             $($($mine,)*)?
         }
 
@@ -33,15 +36,17 @@ macro_rules! family {
             pub fn name(self) -> &'static str {
                 match self {
                     $(Self::$value => $name,)*
+                    $($(Self::$new => $called,)*)?
                     $($(Self::$mine => $said,)*)?
                 }
             }
 
-            /// What the user reads for it.
+            /// What the user reads for it on the phone: the window's words are in its own file.
             pub fn label(self) -> &'static str {
                 match self {
                     $(Self::$value => $label,)*
-                    // None of these is offered: none is read.
+                    // None of these is offered there: none is read.
+                    $($(Self::$new => $called,)*)?
                     $($(Self::$mine => $said,)*)?
                 }
             }
@@ -49,6 +54,38 @@ macro_rules! family {
             /// The one of this name.
             pub fn named(name: &str) -> Option<Self> {
                 Self::ALL.iter().copied().find(|value| value.name() == name)
+            }
+
+            /// The one of this name, a new face's too.
+            pub(crate) fn piece(name: &str) -> Option<Self> {
+                let new = [$($(Self::$new,)*)?].into_iter().find(|value: &Self| value.name() == name);
+                new.or_else(|| Self::named(name))
+            }
+        }
+    };
+}
+
+/// A family the new faces alone have, by its pieces' names.
+macro_rules! pieces {
+    ($(#[$doc:meta])* $family:ident { $($value:ident $name:literal,)* }) => {
+        $(#[$doc])*
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+        pub enum $family {
+            #[default]
+            $($value,)*
+        }
+
+        impl $family {
+            /// Its name, in lower case, as a bot's look keeps it.
+            pub fn name(self) -> &'static str {
+                match self {
+                    $(Self::$value => $name,)*
+                }
+            }
+
+            /// The one of this name.
+            pub(crate) fn piece(name: &str) -> Option<Self> {
+                [$(Self::$value,)*].into_iter().find(|value| value.name() == name)
             }
         }
     };
@@ -83,6 +120,7 @@ family! {
         /// Narrowed, as one who looks at the horizon: they open to ask.
         FarSighted "far-sighted" "Far-sighted",
     }
+    new { Calm "calm", Half "half", }
 }
 
 family! {
@@ -133,6 +171,7 @@ family! {
         /// The yellow hat of one who fishes.
         Oilskin "oilskin" "Oilskin hat",
     }
+    new { OilskinHood "oilskin-hood", Cap "cap", }
     own { Deckhand "deckhand", SeaDog "sea-dog", Dandy "dandy", }
 }
 
@@ -183,7 +222,43 @@ family! {
         Proud "proud" "Proud",
         Grumpy "grumpy" "Grumpy",
     }
+    new { Gloomy "gloomy", }
     own { Deckhand "deckhand", SeaDog "sea-dog", Dandy "dandy", }
+}
+
+pieces! {
+    /// How far apart the eyes are.
+    Spacing { Normal "normal", Close "close", Wide "wide", }
+}
+
+pieces! {
+    /// Under a hat, only what comes out of it is left.
+    Hair {
+        None "none", Shaved "shaved", Short "short", Fringe "fringe", TiedBack "tied-back",
+        Curls "curls",
+    }
+}
+
+pieces! {
+    /// Of the hair, the beard and the brows.
+    HairColour { Brown "brown", Black "black", Red "red", Blond "blond", Grey "grey", }
+}
+
+pieces! {
+    Glasses { None "none", Round "round", Square "square", }
+}
+
+pieces! {
+    Beard { None "none", Stubble "stubble", Short "short", }
+}
+
+pieces! {
+    /// What it wears at the foot of its head.
+    Outfit {
+        None "none", Jersey "jersey", ShirtAndTie "shirt-and-tie", RollNeck "roll-neck",
+        Neckerchief "neckerchief", WatchJacket "watch-jacket", Apron "apron",
+        SailorJumper "sailor-jumper",
+    }
 }
 
 /// What a face has beside its head, its colour and its mouth. The default has none of it: round
@@ -193,6 +268,15 @@ pub struct Style {
     pub eyes: Eyes,
     pub top: Top,
     pub mark: Mark,
+    // The new faces' alone: today's drawing shows none of them.
+    pub spacing: Spacing,
+    pub lashes: bool,
+    pub brows: bool,
+    pub hair: Hair,
+    pub hair_colour: HairColour,
+    pub glasses: Glasses,
+    pub beard: Beard,
+    pub outfit: Outfit,
     /// Every look that is chosen has one, [`Temper::Calm`] when nothing else is. `None` is a face
     /// nobody gave one, as all are today: it lives as it always did.
     pub temper: Option<Temper>,
@@ -212,7 +296,60 @@ impl Style {
             top: top.and_then(Top::named).unwrap_or_default(),
             mark: mark.and_then(Mark::named).unwrap_or_default(),
             temper: temper.and_then(Temper::named),
+            ..Self::default()
         }
+    }
+
+    /// The one a new face has of what a bot's look says of each family (`said`): a piece of before is
+    /// the new one nearest to it ([`super::MOVED`]), a name of a later version draws nothing in its
+    /// place.
+    pub fn redrawn<'a>(said: impl Fn(&str) -> Option<&'a str>) -> Self {
+        let mut style = Self::default();
+        for (family, piece) in super::pieces::redrawn(said) {
+            style.wear(family, piece);
+        }
+        style
+    }
+
+    /// Takes `piece` of `family`, a key of [`super::NEW_PIECES`]; its head and its colour are none of
+    /// it.
+    pub fn wear(&mut self, family: &str, piece: &str) {
+        match family {
+            "eyes" => self.eyes = Eyes::piece(piece).unwrap_or_default(),
+            "spacing" => self.spacing = Spacing::piece(piece).unwrap_or_default(),
+            "lashes" => self.lashes = piece == "lashes",
+            "brows" => self.brows = piece == "brows",
+            "hair" => self.hair = Hair::piece(piece).unwrap_or_default(),
+            "hair_colour" => self.hair_colour = HairColour::piece(piece).unwrap_or_default(),
+            "top" => self.top = Top::piece(piece).unwrap_or_default(),
+            "mark" => self.mark = Mark::piece(piece).unwrap_or_default(),
+            "glasses" => self.glasses = Glasses::piece(piece).unwrap_or_default(),
+            "beard" => self.beard = Beard::piece(piece).unwrap_or_default(),
+            "outfit" => self.outfit = Outfit::piece(piece).unwrap_or_default(),
+            "temper" => self.temper = Temper::piece(piece),
+            _ => {}
+        }
+    }
+
+    /// The name of what it has of `family`; none for a temper it has not, and for a family it does
+    /// not hold.
+    pub fn worn(&self, family: &str) -> Option<&'static str> {
+        let on = |on: bool, name: &'static str| if on { name } else { "none" };
+        Some(match family {
+            "eyes" => self.eyes.name(),
+            "spacing" => self.spacing.name(),
+            "lashes" => on(self.lashes, "lashes"),
+            "brows" => on(self.brows, "brows"),
+            "hair" => self.hair.name(),
+            "hair_colour" => self.hair_colour.name(),
+            "top" => self.top.name(),
+            "mark" => self.mark.name(),
+            "glasses" => self.glasses.name(),
+            "beard" => self.beard.name(),
+            "outfit" => self.outfit.name(),
+            "temper" => return self.temper.map(Temper::name),
+            _ => return None,
+        })
     }
 }
 
@@ -283,6 +420,7 @@ impl Sailor {
                 top,
                 mark,
                 temper: Some(temper),
+                ..Style::default()
             },
         }
     }
@@ -305,6 +443,18 @@ impl Top {
     /// Whether it is a hat, which a role may suggest.
     pub fn is_hat(self) -> bool {
         !words(self).is_empty()
+    }
+
+    /// Whether it is a hat of the new faces, whose beanie is one.
+    pub fn is_new_hat(self) -> bool {
+        let own = [
+            Self::None,
+            Self::Cat,
+            Self::Bear,
+            Self::Antenna,
+            Self::Sprout,
+        ];
+        !own.contains(&self)
     }
 
     /// Two things of one family look alike from afar.
@@ -825,7 +975,7 @@ fn repeats(a: &Look, b: &Look) -> f64 {
         + cost(a.temper == b.temper, 0.5)
 }
 
-fn any<T: Copy>(r: &mut Rng, all: &[T]) -> T {
+pub(crate) fn any<T: Copy>(r: &mut Rng, all: &[T]) -> T {
     all[(r.next() * all.len() as f64) as usize]
 }
 
@@ -994,7 +1144,7 @@ impl Surprise {
     }
 }
 
-fn without_mouth(look: &Look) -> Look {
+pub(crate) fn without_mouth(look: &Look) -> Look {
     Look {
         mouth: false,
         ..*look
@@ -1014,6 +1164,14 @@ mod tests {
             top: Top::None,
             mark: Mark::None,
             temper: Some(Temper::Calm),
+            spacing: Spacing::Normal,
+            lashes: false,
+            brows: false,
+            hair: Hair::None,
+            hair_colour: HairColour::Brown,
+            glasses: Glasses::None,
+            beard: Beard::None,
+            outfit: Outfit::None,
         },
     };
 
@@ -1028,6 +1186,7 @@ mod tests {
                 top,
                 mark,
                 temper: Some(temper),
+                ..Style::default()
             },
         };
         vec![
@@ -1106,6 +1265,7 @@ mod tests {
                 top: Top::None,
                 mark: Mark::Freckles,
                 temper: None,
+                ..Style::default()
             }
         );
         assert_eq!(Style::named(None, None, None, None), Style::default());
@@ -1136,6 +1296,7 @@ mod tests {
                     top,
                     mark,
                     temper,
+                    ..
                 } = look.style;
                 assert!(Head::ALL.contains(&look.head), "{look:?}");
                 assert!(Top::ALL.contains(&top), "{look:?}");

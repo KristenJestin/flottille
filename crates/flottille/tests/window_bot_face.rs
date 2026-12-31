@@ -2,7 +2,7 @@
 //! Flottille's palette or any colour picked in the custom swatch (#2064), drawn by the window's own face, whose expression follows the bot's state:
 //! awake at rest, busy in a turn, unread while a message of it was not seen, asking while a question
 //! waits, offline. Still in the
-//! sidebar's rows, at 36 px, at 40 px on its page's header; chosen in New bot and in its settings;
+//! sidebar's rows, at 50 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
 //! real daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway
 //! repository. No window opens on a screen.
@@ -149,7 +149,7 @@ fn head_drawn(id: ElementId) -> Option<&'static str> {
         unreachable!()
     };
     let at = seen(format!("{name}-shape"))?;
-    Some(flottille_core::bot::FACE_HEADS[at as usize])
+    Some(flottille_window::face::Head::REDRAWN[at as usize].name())
 }
 
 fn head_colour(id: ElementId) -> Option<gpui_kit::Hsla> {
@@ -171,7 +171,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let id = made(&user, "Ada", "cloud", "teal", true);
+    let id = made(&user, "Ada", "tall-pill", "teal", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its face in its row", |cx| {
         present(cx, row_face_id(&id))
@@ -183,7 +183,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
 
     let teal = flottille_window::machines::shade("teal");
     for face in [row_face_id(&id), page_face_id(&id)] {
-        assert_eq!(head_drawn(face.clone()), Some("cloud"), "{face:?}");
+        assert_eq!(head_drawn(face.clone()), Some("tall-pill"), "{face:?}");
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
@@ -232,7 +232,7 @@ fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppCon
     settle(&shell, cx);
     let plain = [row_face_id(&id), page_face_id(&id)].map(outlines);
 
-    let set = user.run(&["bot", "set", "Ada", "--top", "wizard", "--mark", "freckles"]);
+    let set = user.run(&["bot", "set", "Ada", "--top", "cook", "--mark", "whiskers"]);
     assert!(
         set.status.success(),
         "{}",
@@ -248,8 +248,8 @@ fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppCon
     let flottille_window::model::BotLook::Face { style, .. } = look else {
         panic!("a face: {look:?}")
     };
-    assert_eq!(style.top.name(), "wizard");
-    assert_eq!(style.mark.name(), "freckles");
+    assert_eq!(style.top.name(), "cook");
+    assert_eq!(style.mark.name(), "whiskers");
 }
 
 /// The left, the top, the width and the height of `id`.
@@ -281,7 +281,7 @@ fn png() -> String {
 fn a_face_an_icon_and_a_picture_have_the_same_seat_in_a_row_of_60_px(cx: &mut TestAppContext) {
     let user = user();
     // The first is the default bot, whose row is the chosen one.
-    let mut ids = vec![made(&user, "Ada", "cloud", "teal", true)];
+    let mut ids = vec![made(&user, "Ada", "tall-pill", "teal", true)];
     for (name, look, picture) in [
         (
             "Grace",
@@ -349,7 +349,7 @@ fn a_narrow_sidebar_cuts_the_title_before_the_face(cx: &mut TestAppContext) {
 fn its_expression_follows_its_state(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", "dome", "blue", false);
-    let other = made(&user, "Grace", "bean", "green", false);
+    let other = made(&user, "Grace", "egg", "green", false);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its face", |cx| present(cx, row_face_id(&id)));
     let says = |cx: &mut VisualTestContext, id: &str| label(cx, row_face_id(id));
@@ -445,7 +445,7 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
-        made(&user, "Grace", "cloud", "teal", false),
+        made(&user, "Grace", "tall-pill", "teal", false),
     ];
     let (shell, cx) = window(&user, cx);
     for id in &ids {
@@ -676,11 +676,13 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_faces_the_daemon_keeps_are_the_windows(_: &mut TestAppContext) {
-    assert_eq!(
-        flottille_window::face::Head::ALL.map(flottille_window::face::Head::name),
-        flottille_core::bot::FACE_HEADS,
-        "the heads, in the same order"
-    );
+    use flottille_window::face::Part;
+    let families = flottille_core::bot::face_families();
+    assert_eq!(families.len(), Part::ALL.len());
+    for (family, names) in families {
+        let part = Part::of(family).unwrap_or_else(|| panic!("no part {family}"));
+        assert_eq!(part.pieces(), names, "{family}, in the same order");
+    }
     assert_eq!(
         flottille_window::machines::COLOURS.map(|(key, _, _)| key),
         flottille_core::bot::FACE_COLOURS,
@@ -879,7 +881,7 @@ fn the_faces_of_one_bot_do_the_same_at_the_same_moment(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_face_that_comes_into_sight_joins_the_others_of_its_bot(cx: &mut TestAppContext) {
     let user = user();
-    made(&user, "Grace", "cloud", "teal", true);
+    made(&user, "Grace", "tall-pill", "teal", true);
     let id = made(&user, "Ada", "dome", "blue", false);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
@@ -939,7 +941,7 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
-        made(&user, "Grace", "cloud", "teal", false),
+        made(&user, "Grace", "tall-pill", "teal", false),
         made(&user, "Linus", "tv", "orange", false),
     ];
     // Each in a turn that holds.

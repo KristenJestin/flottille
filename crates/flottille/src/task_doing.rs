@@ -7,7 +7,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use flottille_core::agent::{Agent, AgentState};
-use flottille_core::bot::{BotTask, TaskState};
+use flottille_core::bot::{BotTask, TaskState, TaskWait};
+use flottille_core::item::Item;
 use flottille_core::store::Store;
 use flottille_core::subscription::Subscription;
 use flottille_protocol::words;
@@ -55,7 +56,7 @@ pub struct Blocked {
 }
 
 /// What a session of a task does, wherever it runs.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Session {
     pub id: String,
     pub needs_you: bool,
@@ -138,10 +139,15 @@ fn running(
     let pull = daemon
         .read(|store| store.item_by_key(project, "pull", repository, number))
         .ok()??;
+    running_of(&pull)
+}
+
+/// [`running`], of a pull request already read.
+pub fn running_of(pull: &Item) -> Option<Checks> {
     let of = pull.checks.len() as u64;
     let ended = pull.checks.iter().filter(|c| c.state != "pending").count() as u64;
     (matches!(pull.state.as_str(), "open" | "draft") && ended < of).then(|| Checks {
-        pull: format!("#{number}"),
+        pull: format!("#{}", pull.key),
         ended,
         of,
     })
@@ -154,10 +160,22 @@ pub fn of(task: &BotTask, sessions: &[Session], watches: &[Waits]) -> Value {
     if !task.state.is_open() {
         return Value::Null;
     }
-    if task.state == TaskState::WaitingForYou || sessions.iter().any(|one| one.needs_you) {
+    let waits_for_you = task.state == TaskState::WaitingForYou;
+    sure(waits_for_you, task.waits_for.as_ref(), sessions, watches)
+}
+
+/// What work is doing, a task or a piece of a project's (`project_work`): `waits_for_you` when its
+/// bot says so, `waits_for` whom its bot says it waits for.
+pub fn sure(
+    waits_for_you: bool,
+    waits_for: Option<&TaskWait>,
+    sessions: &[Session],
+    watches: &[Waits],
+) -> Value {
+    if waits_for_you || sessions.iter().any(|one| one.needs_you) {
         return json!({"code": "you", "says": "Waits for you"});
     }
-    if let Some(wait) = &task.waits_for {
+    if let Some(wait) = waits_for {
         return someone(&wait.by, &wait.why, wait.since);
     }
     if let Some(one) = sessions.iter().find(|one| one.works) {
@@ -200,12 +218,12 @@ fn waits_said(by: &[String], why: &str, since: u64) -> String {
 }
 
 /// Whether an event may change what a task is doing, beside a change of the task itself.
-fn moves(name: &str) -> bool {
+pub fn moves(name: &str) -> bool {
     crate::blocked::moves(name) || name.starts_with("remote.") || name == "agent.updated"
 }
 
 /// How long a burst of events is gathered before the tasks are read again, once for all of it.
-const BURST: std::time::Duration = std::time::Duration::from_millis(50);
+pub const BURST: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// Says each change of what a task is doing, until the daemon stops. What it is at the start is
 /// no change: `bot.tasks` says it.
@@ -302,7 +320,6 @@ pub fn tell_there(daemon: &Daemon, watch: &Subscription, task: u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use flottille_core::bot::TaskWait;
 
     /// 29 December 2026, at noon in UTC.
     const SINCE: u64 = 1_798_545_600_000;

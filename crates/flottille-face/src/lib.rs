@@ -8,14 +8,18 @@
 //! outlines of a [`Drawing`]. No clock, no colour of a theme and no toolkit is known here.
 
 mod acts;
+mod composed;
 mod family;
 mod geometry;
 mod life;
 mod look;
 mod model;
+mod part;
 #[cfg(test)]
 mod phone;
 mod pieces;
+#[cfg(test)]
+mod redrawn_tests;
 mod temper;
 mod told;
 mod worn;
@@ -26,9 +30,13 @@ use std::time::Duration;
 
 pub use family::{COLOUR_LABELS, Family, NOTHING_LEFT, kept_said};
 pub use life::{Drawing, Layer, Life, Rgb, Sketch, seed_of};
-pub use look::{Eyes, Locked, Look, Mark, Sailor, Style, Surprise, Temper, Top, hat_of};
+pub use look::{
+    Beard, Eyes, Glasses, Hair, HairColour, Locked, Look, Mark, Outfit, Sailor, Spacing, Style,
+    Surprise, Temper, Top, hat_of,
+};
 pub use model::{EYE_INK, P, VIEW, free_shade};
-pub use pieces::{MOVED, Moved, NEW_PIECES, NEW_PIECES_OFFERED};
+pub use part::{Kept, Part, Shuffle, hat_for};
+pub use pieces::{MOVED, Moved, NEW_PIECES, redrawn};
 pub use told::{Scene, TEMPO, Told, stays, told};
 pub use worn::Fill;
 
@@ -72,6 +80,8 @@ pub enum Head {
     /// A capsule with ears.
     Eared,
     Cloud,
+    /// A tall one, of the new faces alone.
+    TallPill,
     // The three sailors' own ([`Sailor`]): no bot is offered them.
     Deckhand,
     SeaDog,
@@ -79,7 +89,20 @@ pub enum Head {
 }
 
 impl Head {
-    /// Those a bot's look may have.
+    /// The new faces', in the order of [`NEW_PIECES`].
+    pub const REDRAWN: [Self; 9] = [
+        Self::Circle,
+        Self::Squircle,
+        Self::Tv,
+        Self::Eared,
+        Self::Pill,
+        Self::TallPill,
+        Self::Dome,
+        Self::Egg,
+        Self::Hexagon,
+    ];
+
+    /// Those of today's drawing, the phone's until #2717.
     pub const ALL: [Self; 10] = [
         Self::Squircle,
         Self::Dome,
@@ -106,13 +129,27 @@ impl Head {
             Self::Egg => "egg",
             Self::Eared => "eared",
             Self::Cloud => "cloud",
+            Self::TallPill => "tall-pill",
             Self::Deckhand => "deckhand",
             Self::SeaDog => "sea-dog",
             Self::Dandy => "dandy",
         }
     }
 
-    /// What the user reads for it.
+    /// The new face's head for one a look names, one of before by the nearest ([`MOVED`]): none for a
+    /// name of a later version.
+    pub fn redrawn(name: &str) -> Option<Self> {
+        let said = |family: &str| (family == "head").then_some(name);
+        let (_, name) = pieces::redrawn(said).into_iter().next()?;
+        Self::REDRAWN.into_iter().find(|head| head.name() == name)
+    }
+
+    /// Whether it is one of the three sailors', drawn as they were ([`Sailor`]).
+    pub(crate) fn is_a_sailors(self) -> bool {
+        matches!(self, Self::Deckhand | Self::SeaDog | Self::Dandy)
+    }
+
+    /// What the user reads for it on the phone: the window's words are in its own file.
     pub fn label(self) -> &'static str {
         match self {
             Self::Squircle => "Squircle",
@@ -125,6 +162,7 @@ impl Head {
             Self::Egg => "Egg",
             Self::Eared => "Capsule with ears",
             Self::Cloud => "Cloud",
+            Self::TallPill => "Tall pill",
             Self::Deckhand => "Deckhand",
             Self::SeaDog => "Sea dog",
             Self::Dandy => "Dandy",

@@ -2379,6 +2379,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE approval_requests ADD COLUMN deed TEXT;
 "#,
     ),
+    (
+        "bot_faces_moved",
+        r#"
+    -- The look a bot's face was moved to when the faces were drawn again (#2695, `docs/bots.md`,
+    -- "Its look"), beside the one it had: it holds while `look` is still `moved_from`, which a build
+    -- of before reads and draws. `moved_from` is NULL for a bot not looked at yet, and empty for one
+    -- made since, or whose look had nothing to move.
+    ALTER TABLE bots ADD COLUMN moved TEXT;
+    ALTER TABLE bots ADD COLUMN moved_from TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its
@@ -7124,6 +7135,23 @@ impl Store {
             .filter(Value::is_object))
     }
 
+    /// What the session `session` of the machine of key `machine` holds of its project's work, as
+    /// its ghost's view says it (`holds`); `None` from a machine of before.
+    pub fn ghost_holds(&self, machine: &str, session: &str) -> Result<Option<Value>> {
+        let holds: Option<Option<String>> = self
+            .connection
+            .query_row(
+                "SELECT json_extract(view, '$.holds') FROM ghosts \
+                 WHERE machine = ?1 AND session = ?2",
+                params![machine, session],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(holds
+            .flatten()
+            .and_then(|text| serde_json::from_str(&text).ok()))
+    }
+
     /// The browsers the children this machine's agents launched on other machines have open
     /// there, as their ghosts' lines say: each one's caller here and its count, those with none
     /// left out. Read from the ghosts held, never from every launch made.
@@ -7373,6 +7401,7 @@ impl Store {
              labels, url, updated_at, seen_at, mine, details FROM items WHERE project = ?1 \
              AND (?2 IS NULL OR kind = ?2) AND (?3 IS NULL OR state = ?3) \
              AND (?4 IS NULL OR repository = ?4) AND (?5 = 0 OR mine = 1) \
+             AND (?6 IS NULL OR state IN ('open', 'draft') OR updated_at >= ?6) \
              ORDER BY updated_at DESC, kind, repository, key",
         )?;
         let rows = statement.query_map(
@@ -7381,7 +7410,8 @@ impl Store {
                 filter.kind,
                 filter.state,
                 filter.repository,
-                filter.mine
+                filter.mine,
+                filter.open_or_since
             ],
             item_row,
         )?;

@@ -253,7 +253,7 @@ mod tests {
             (Top::Astronaut, Mark::Cheeks),
             (Top::Rabbit, Mark::Stripes),
         ] {
-            let mut life = Life::new(1, Expression::Offline, Head::Cloud, teal, FaceSize::Large);
+            let mut life = Life::new(1, Expression::Offline, Head::Circle, teal, FaceSize::Large);
             life.set_mouth(true, 0.0, true);
             let style = Style {
                 top,

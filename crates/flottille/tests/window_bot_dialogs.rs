@@ -406,12 +406,12 @@ fn the_settings_open_on_the_bots_current_kind(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_face_tiles_offer_the_ten_heads_and_the_chosen_one_is_shown_big(cx: &mut TestAppContext) {
+fn the_face_tiles_offer_the_nine_heads_and_the_chosen_one_is_shown_big(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_new_bot(&shell, cx);
     click(&shell, cx, "new-bot-look-kind-face");
-    for head in flottille_core::bot::FACE_HEADS {
+    for head in flottille_window::face::Part::Head.pieces() {
         let tile = format!("new-bot-face-head-{head}");
         let b = bounds(cx, &tile).unwrap_or_else(|| panic!("{tile} drawn"));
         assert!(
@@ -423,9 +423,9 @@ fn the_face_tiles_offer_the_ten_heads_and_the_chosen_one_is_shown_big(cx: &mut T
             "{tile} draws its head"
         );
     }
-    click(&shell, cx, "new-bot-face-head-cloud");
+    click(&shell, cx, "new-bot-face-head-tall-pill");
     assert_eq!(
-        selected(cx, "new-bot-face-head-cloud"),
+        selected(cx, "new-bot-face-head-tall-pill"),
         Some(true),
         "ringed"
     );
@@ -433,7 +433,10 @@ fn the_face_tiles_offer_the_ten_heads_and_the_chosen_one_is_shown_big(cx: &mut T
     let hero = bounds(cx, "new-bot-face-preview").expect("the chosen face, shown");
     assert!(f32::from(hero.size.width) >= 64., "big: {hero:?}");
     let at = seen("new-bot-face-preview-shape").expect("a head drawn");
-    assert_eq!(flottille_core::bot::FACE_HEADS[at as usize], "cloud");
+    assert_eq!(
+        flottille_window::face::Part::Head.pieces()[at as usize],
+        "tall-pill"
+    );
 }
 
 #[gpui_kit::test]

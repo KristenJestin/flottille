@@ -17,6 +17,7 @@ Unknown keys are refused too, so a typo is never silently ignored.
 | `flottille project add <folder> [--name <name>] [--yes]` | Detects the repositories, shows them, asks for a yes on the standard input (`--yes` skips the question; no answer at all is a refusal) and registers the folder. |
 | `flottille project list` | The projects. Fails, naming the file and the key, when a file cannot be used. |
 | `flottille project show <name>` | One project's configuration, every default filled in. |
+| `flottille project work <name>` | Its work, each ticket with its sessions and its pull requests as one piece ("Its work"). |
 | `flottille project remove <name> [--discard [--yes]]` | Stops the project's agents and command runs, removes its workspaces and forgets it, never its folder ("Removing a project"). A workspace holding unsaved work is kept unless `--discard`, which shows what would be lost and asks first. |
 | `flottille project check <name>` | Detects the repositories again; fails when they differ from the configuration. |
 
@@ -1098,6 +1099,70 @@ write judged, a step's line as a run of it (`docs/tools.md`).
 dependencies, base rules, variables and tasks) with this file alone;
 `multi-repo-case-former-keys.toml` is the same file under the former keys, which the migration
 is tested on.
+
+## Its work
+
+A ticket, the sessions that work on it and its pull request are **one piece of work**
+(`project.work`, `flottille project work`, #2710): one line, wherever it stands. The daemon joins them
+from what it holds already (the items, `docs/items.md`; the workspaces; the sessions of every
+machine; the bots' tasks), stores nothing of it, and asks nothing of a forge or a tracker for it.
+
+**A link is made only when it is sure.** These are, in this order:
+
+1. **a workspace linked to a ticket**: the ticket, and the pull requests of the workspace's branch in
+   its repositories, however many (one a repository, in a project of several);
+2. **a pull request that names a ticket**: on GitHub, by closing it in its description (`Closes #5`
+   for an issue of its own repository, `Closes acme/api#5` or its address from another one); on Jira,
+   by its key in the title or the branch, as a word of its own;
+3. **a bot's task**: its tickets, its pull requests and its sessions, by its bot's own word;
+4. **a session**: the ticket its workspace is linked to, else the one it took in hand (it changed it,
+   or subscribed to it), with the pull request it opened since; with no ticket, the pull requests of
+   its workspace's branch.
+
+What two links join is one piece, so that one holds several sessions, several pull requests, or
+several tickets (a bot's task of three). **These are only likely, and are not made:**
+
+- a ticket a session only read, or that a text mentions (`See #5`, a key in a description): reading
+  is not working on it;
+- two titles or two branch names that look alike, and one branch in a repository its workspace does not
+  take;
+- a pull request that ended before the workspace of its branch was made, or that comes from a fork: the
+  name of the branch alone is the same;
+- the pull request of a session's branch and a ticket it took in hand otherwise, when the session did
+  not open it since: which of the two it works on is not known;
+- a session that serves two open tasks, and either of them: its ticket or its branch says where it is.
+
+**Its name** is the task's title when a bot has one for it (without its ticket's key), else the
+ticket's, else the pull request's, else the session's; the first of several, by their numbers.
+
+**Where it stands** is said in a sentence, with the words and the code of a bot's task
+(`docs/bots.md`, "What it is doing"), the first of these that holds:
+
+1. *waiting for you*: a bot's task waits for the user, or a session of it asks them something or has a
+   request held for them;
+2. *done*: every ticket is closed, every pull request ended and every task done, and no session is in
+   a turn. A pull request alone is done once merged; closed unmerged, it is no piece. A tracker
+   gives no date of a closing: the last change of the ticket stands for it. What was done is told for
+   seven days;
+3. *in progress*: a session, a workspace, a pull request open or merged or a task under way is on it,
+   or its tracker's status says so. What it is doing is said when that is sure: someone it waits for, a
+   session at work, the checks of its pull request, a review;
+4. *to do*: an open ticket, or a bot's task, that nothing is on.
+
+A review asked of the user, or a ticket given to them, is not told to wait for them: what waits for
+them beyond their own work is a rule of theirs, to come.
+
+A **piece with no ticket** is a pull request, a bot's task, or a session of the user's, on its own. A
+session another session leads, or a routine's run, is in the piece it is tied to, and makes none by
+itself.
+
+**Machines are one**: a session of another machine is tied by the same code, from what its own machine
+says it holds (`holds`, `docs/protocol.md`, `remote.ghost`), in the project of the same repositories
+whatever its name there; one of a machine that does not say it yet is a piece of its own. A bot's
+tasks are read on the bot's machine.
+
+It is read again only when something that may change it happened, and a client that reads it is told
+once when a piece did (`project.work_changed`).
 
 ## Changes
 

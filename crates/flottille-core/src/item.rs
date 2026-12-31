@@ -112,4 +112,6 @@ pub struct Filter {
     pub state: Option<String>,
     pub repository: Option<String>,
     pub mine: bool,
+    /// Those open, and those of the others that changed since this time, as `updated_at` writes it.
+    pub open_or_since: Option<String>,
 }

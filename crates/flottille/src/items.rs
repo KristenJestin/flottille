@@ -1869,6 +1869,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Result<Va
                 state: asked.state,
                 repository: asked.repository,
                 mine: asked.mine,
+                open_or_since: None,
             };
             let mut items = daemon.read(|store| store.items(&asked.project, &filter))?;
             if let Some(author) = &asked.author {

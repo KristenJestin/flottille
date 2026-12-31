@@ -143,12 +143,12 @@ fn a_bots_message_is_titled_by_the_bot_and_says_the_plain_start_of_its_text() {
 
 #[test]
 fn a_notification_s_picture_wears_what_the_bot_wears() {
-    use flottille_window::face::{Eyes, Mark, Still, Style, Temper, Top};
+    use flottille_window::face::{Eyes, Hair, Mark, Still, Style, Temper, Top};
     let Some(desk) = desk(&["actions", "body"]) else {
         return;
     };
-    let look = json!({"face": {"head": "dome", "colour": "teal", "eyes": "iris", "top": "wizard",
-        "mark": "freckles", "temper": "shy"}});
+    let look = json!({"face": {"head": "dome", "colour": "teal", "eyes": "half", "top": "cook",
+        "mark": "whiskers", "temper": "shy", "hair": "curls"}});
     desk.user
         .call("bot.set", json!({"bot": desk.bot, "look": look}))
         .unwrap();
@@ -159,10 +159,12 @@ fn a_notification_s_picture_wears_what_the_bot_wears() {
     let image = told[0].hints["image-path"].clone().expect("a picture");
     let png = std::fs::read(image.strip_prefix("file://").unwrap()).unwrap();
     let style = Style {
-        eyes: Eyes::Iris,
-        top: Top::Wizard,
-        mark: Mark::Freckles,
+        eyes: Eyes::Half,
+        top: Top::Cook,
+        mark: Mark::Whiskers,
+        hair: Hair::Curls,
         temper: Some(Temper::Shy),
+        ..Style::default()
     };
     // In whichever expression it was told.
     let wears = |style: Style| {

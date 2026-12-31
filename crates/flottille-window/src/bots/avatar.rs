@@ -99,10 +99,7 @@ fn reaction_of(bot: &Bot, cx: &App) -> Option<Reaction> {
 
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
-    Head::ALL
-        .into_iter()
-        .find(|head| head.name() == name)
-        .unwrap_or(Head::Squircle)
+    Head::redrawn(name).unwrap_or(Head::Squircle)
 }
 
 /// The shade of a face's or an icon's colour as its look says it: a name of the palette in its own

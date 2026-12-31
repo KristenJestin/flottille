@@ -3,7 +3,7 @@
 
 use flottille_core::bot::{Bot, FaceStyle, Look as Kept, face_families};
 use flottille_face::{
-    Head, Locked, Look, NEW_PIECES_OFFERED, PALETTE, Style, Surprise, Temper, Top, hat_of, seed_of,
+    Head, Kept as Keeps, Look, PALETTE, Part, Shuffle, Temper, Top, hat_for, seed_of,
 };
 use flottille_window::face::{look_of, style_of};
 use serde_json::{Map, Value, json};
@@ -25,36 +25,35 @@ pub struct Worn {
     #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub temper: Option<String>,
     /// Its hair, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub hair: Option<String>,
     /// The colour of its hair, its beard and its brows
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub hair_colour: Option<String>,
     /// Its beard, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub beard: Option<String>,
     /// Its glasses, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub glasses: Option<String>,
     /// Its eyebrows, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub brows: Option<String>,
     /// Its lashes, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub lashes: Option<String>,
     /// How far apart its eyes are
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub spacing: Option<String>,
     /// What it wears under its head, or `none`
-    #[arg(long, hide = !NEW_PIECES_OFFERED, conflicts_with_all = ["colour", "icon", "picture"])]
+    #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub outfit: Option<String>,
     /// Another face, unlike your other bots': what the other flags give is kept
     #[arg(long, conflicts_with_all = ["colour", "icon", "picture"])]
     pub surprise: bool,
-    /// What a surprise keeps of the face it has, comma-separated: head, colour, eyes, top, mark,
-    /// temper
-    #[arg(long, requires = "surprise", value_delimiter = ',',
-        value_parser = ["head", "colour", "eyes", "top", "mark", "temper"])]
+    /// What a surprise keeps of the face it has, comma-separated: the families of `flottille bot
+    /// looks`
+    #[arg(long, requires = "surprise", value_delimiter = ',', value_parser = Part::ALL.map(Part::key))]
     pub keep: Vec<String>,
 }
 
@@ -150,15 +149,14 @@ impl Worn {
         role: &str,
         seed: u32,
     ) -> Result<(), String> {
-        let kept = |family: &str| self.keep.iter().any(|kept| kept == family);
-        let locked = Locked {
-            head: given || kept("head"),
-            colour: given || kept("colour"),
-            eyes: self.eyes.is_some() || kept("eyes"),
-            top: self.top.is_some() || kept("top"),
-            mark: self.mark.is_some() || kept("mark"),
-            temper: self.temper.is_some() || kept("temper"),
-        };
+        let said = self.said().into_iter();
+        let said = said.filter(|(_, said)| said.is_some());
+        let named = said.map(|(family, _)| family);
+        let whole = ["head", "colour"].into_iter().filter(|_| given);
+        let kept = named
+            .chain(whole)
+            .chain(self.keep.iter().map(String::as_str));
+        let locked = Keeps::these(kept.filter_map(Part::of));
         let base = Value::Object(face.clone());
         let base = drawn(&base).unwrap_or(Look {
             head: Head::Squircle,
@@ -170,24 +168,12 @@ impl Worn {
             .iter()
             .filter_map(|look| drawn(&look["face"]))
             .collect();
-        let next = Surprise::new(seed)
+        let next = Shuffle::new(seed)
             .next(&base, locked, &others, role)
             .ok_or("nothing new is left with what is kept: keep less")?;
-        let colour = PALETTE.iter().find(|(_, shade)| *shade == next.colour);
-        for (family, locked, name) in [
-            ("head", locked.head, Some(next.head.name())),
-            ("colour", locked.colour, colour.map(|(name, _)| *name)),
-            ("eyes", locked.eyes, Some(next.style.eyes.name())),
-            ("top", locked.top, Some(next.style.top.name())),
-            ("mark", locked.mark, Some(next.style.mark.name())),
-            (
-                "temper",
-                locked.temper,
-                next.style.temper.map(|temper| temper.name()),
-            ),
-        ] {
-            if let (false, Some(name)) = (locked, name) {
-                face.insert(family.to_owned(), name.into());
+        for part in Part::ALL.into_iter().filter(|part| !locked.has(*part)) {
+            if let Some(at) = part.chosen(&next) {
+                face.insert(part.key().to_owned(), part.pieces()[at].into());
             }
         }
         Ok(())
@@ -231,25 +217,17 @@ pub fn of_its_own(bot: &Bot) -> Option<Kept> {
     }
     let look = serde_json::to_value(&bot.look).ok()?;
     let mut base = drawn(&look["face"])?;
-    base.style.top = hat_of(&bot.role).unwrap_or(Top::None);
-    let locked = Locked {
-        head: true,
-        colour: true,
-        eyes: false,
-        top: true,
-        mark: true,
-        temper: false,
-    };
-    let Style {
-        eyes, top, temper, ..
-    } = Surprise::new(seed_of(&bot.id))
-        .next(&base, locked, &[], "")?
+    base.style.top = hat_for(&bot.role).unwrap_or(Top::None);
+    let free = [Part::Eyes, Part::Temper];
+    let kept = Part::ALL.into_iter().filter(|part| !free.contains(part));
+    let own = Shuffle::new(seed_of(&bot.id))
+        .next(&base, Keeps::these(kept), &[], "")?
         .style;
     let own = FaceStyle {
-        eyes: Some(eyes.name().to_owned()),
-        top: Some(top.name().to_owned()),
+        eyes: Some(own.eyes.name().to_owned()),
+        top: Some(own.top.name().to_owned()),
         mark: None,
-        temper: temper.map(|temper| temper.name().to_owned()),
+        temper: own.temper.map(|temper| temper.name().to_owned()),
         ..FaceStyle::default()
     };
     Some(bot.look.clone().with_style(style.over(&own)))
@@ -288,7 +266,7 @@ mod tests {
         ];
         for seed in 0..40 {
             let asked = Worn {
-                mark: Some("Freckles".into()),
+                mark: Some("Whiskers".into()),
                 keep: ["colour", "eyes", "top"].map(str::to_owned).to_vec(),
                 ..worn()
             };
@@ -300,7 +278,7 @@ mod tests {
             for family in ["colour", "eyes", "top", "mouth"] {
                 assert!(face[family].is_null(), "{family}: {look}");
             }
-            assert_eq!(face["mark"], "freckles");
+            assert_eq!(face["mark"], "whiskers");
             let changed = asked
                 .look(None, &had, &Value::Null, &others, "", seed)
                 .unwrap();
