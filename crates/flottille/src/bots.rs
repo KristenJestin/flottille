@@ -805,7 +805,8 @@ pub(crate) fn settle_model(daemon: &Daemon, id: &str) {
 fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
     let said = |key: &str| asked.get(key).is_some();
     let (sessions, helpers) = (said("sessions_provider"), said("helpers_provider"));
-    let lists = (said("sessions_models"), said("helpers_models"));
+    let given = (said("sessions_models"), said("helpers_models"));
+    let usual = (said("sessions"), said("helpers"));
     let follows = said("helpers_as_sessions");
     let helpers_said = said("helpers") || said("helpers_effort");
     let mut models: Models = serde_json::from_value(asked)?;
@@ -818,12 +819,28 @@ fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
     if !helpers {
         models.helpers_provider.clone_from(&had.helpers_provider);
     }
-    // Its helpers stop following its sessions when they are given another model, or a list.
-    if !follows {
-        let former = |of: &Models| {
-            let of = of.clone();
-            (of.helpers_provider, of.helpers, of.helpers_effort)
+    // A client of before that says all it read back says the lists as they were beside the model it
+    // changes: that model is what it says.
+    let named = |lines: &[ModelLine]| -> Vec<_> {
+        let named = |line: &ModelLine| {
+            let line = line.clone();
+            (line.provider, line.model, line.effort)
         };
+        lines.iter().map(named).collect()
+    };
+    let lists = (
+        given.0 && (!usual.0 || named(&models.sessions_models) != named(&had.sessions_models)),
+        given.1 && (!usual.1 || named(&models.helpers_models) != named(&had.helpers_models)),
+    );
+    // Its helpers stop following its sessions when they are given another model, or a list.
+    let former = |of: &Models| {
+        let of = of.clone();
+        (of.helpers_provider, of.helpers, of.helpers_effort)
+    };
+    if follows {
+        models.helpers_as_sessions &=
+            !had.helpers_as_sessions || models.helpers.is_none() || former(&models) == former(had);
+    } else {
         models.helpers_as_sessions = had.helpers_as_sessions
             && !lists.1
             && (!(helpers || helpers_said) || former(&models) == former(had));
@@ -843,10 +860,10 @@ fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
             models.helpers_provider.clone_from(&had.bot_provider);
         }
     }
-    if !lists.0 {
+    if !given.0 {
         models.sessions_models.clone_from(&had.sessions_models);
     }
-    if !lists.1 {
+    if !given.1 {
         models.helpers_models.clone_from(&had.helpers_models);
     }
     if models.bot_provider != had.bot_provider {

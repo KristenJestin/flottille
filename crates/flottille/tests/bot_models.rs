@@ -308,7 +308,7 @@ fn a_routine_with_a_model_named_follows_the_same_rule() {
     done(&routine("morning", json!({"model": "sonnet"})));
     assert!(requests(&user).is_empty());
     let listed = user.call("routine.list", json!({})).unwrap();
-    let kept = &listed["routines"][0];
+    let kept = &listed["routines"][0]["agent"];
     assert_eq!(
         (&kept["provider"], &kept["model"]),
         (&json!("claude"), &json!("sonnet"))
@@ -329,6 +329,7 @@ fn on_another_machine_it_is_asked_before_it_leaves_and_once() {
         .unwrap();
     // Its project is there, or the launch names the machine.
     let machine = json!({"machine": "server", "base": "as it is"});
+    let before = server.agents().len();
     for (at, place) in [json!({"project": "site"}), machine]
         .into_iter()
         .enumerate()
@@ -341,11 +342,17 @@ fn on_another_machine_it_is_asked_before_it_leaves_and_once() {
         let answer = mcp.call("agent_launch", args);
         let (number, says) = asked(&pc.user, &answer);
         assert!(says.contains("\"Login\" on server"), "{says}");
-        assert_eq!(server.agents().len(), 2 * at + 1, "it did not leave");
+        assert_eq!(
+            server.agents().len(),
+            before + 2 * at + 1,
+            "it did not leave"
+        );
         pc.user
             .call("approval.approve", json!({"number": number}))
             .unwrap();
-        eventually("the session there", || server.agents().len() == 2 * at + 2);
+        eventually("the session there", || {
+            server.agents().len() == before + 2 * at + 2
+        });
         assert!(server.requests().is_empty(), "asked once");
         assert!(pc.requests().is_empty());
     }
@@ -418,4 +425,19 @@ fn a_client_that_changes_another_setting_leaves_the_list_whole() {
     }
     set(&user, json!({"models": known})).unwrap();
     assert_eq!(bot(&user)["models"], before);
+    // A command line of before says all it read back, with the model it changes.
+    let mut models = before.clone();
+    models["sessions"] = "sonnet".into();
+    set(&user, json!({"models": models})).unwrap();
+    let kept = bot(&user)["models"].clone();
+    let lines = kept["sessions_models"].as_array().unwrap();
+    let names: Vec<&Value> = lines.iter().map(|line| &line["model"]).collect();
+    assert_eq!(names, ["sonnet", "opus"], "{kept:#}");
+    assert_eq!(kept["helpers_as_sessions"], true, "{kept:#}");
+    let mut models = kept;
+    models["helpers"] = "opus".into();
+    set(&user, json!({"models": models})).unwrap();
+    let kept = bot(&user)["models"].clone();
+    assert_eq!(kept["helpers_as_sessions"], false, "{kept:#}");
+    assert_eq!(kept["helpers_models"][0]["model"], "opus", "{kept:#}");
 }
