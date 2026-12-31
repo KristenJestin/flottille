@@ -509,6 +509,11 @@ fn with_nothing_typed_each_group_lists_what_is_there(cx: &mut TestAppContext) {
         ]
     );
     assert_eq!(marked(&shell, cx), Some(bot_key(&ada)), "the first of all");
+    assert_eq!(
+        row_line(cx, &setting_key("reviews", "")).as_deref(),
+        Some("Sessions"),
+        "the subject it is in"
+    );
 }
 
 #[gpui_kit::test]

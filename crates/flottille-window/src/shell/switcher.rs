@@ -1352,14 +1352,17 @@ fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
                 .iter()
                 .find(|line| named(subject, (line.name)()));
             let also = its.map_or("", |line| (line.also)());
-            let outer = subject.within.map(|_| path_of(subject, &subjects));
+            // It is said with the subject it is in: its own name is its title.
+            let outer = subject
+                .within
+                .and_then(|outer| subjects.iter().find(|known| known.key == outer));
             let found = matched(query, name, &format!("{also} {words}"))?;
             Some(Found {
                 key: setting_key(subject.key, ""),
                 score: found.score,
                 title: name.to_owned(),
                 pieces: found.pieces(name),
-                line: outer.map(|outer| outer.to_string()).unwrap_or_default(),
+                line: outer.map_or(String::new(), |outer| (outer.name)().to_owned()),
                 lead: Lead::Icon(subject.icon),
                 session: None,
                 then: Then::Do(Do::Setting(subject.key, "")),
