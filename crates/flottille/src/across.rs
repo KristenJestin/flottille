@@ -1673,7 +1673,10 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                             if !taken {
                                 tell_unsent(daemon, &name, &outgoing, &bots_older(&name)).await;
                             }
-                            crate::bot_talk::settled(daemon, said, taken);
+                            match taken && said.follows && answer["follows"] == true {
+                                true => crate::bot_talk::taken_unread(daemon, said),
+                                false => crate::bot_talk::settled(daemon, said, taken),
+                            }
                         }
                         None => answered_there(daemon, machine, &name, &outgoing, answer).await,
                     }
@@ -1690,7 +1693,10 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     ANSWERS.lock().unwrap().remove(&outgoing.id);
                     stop_taken(daemon, machine, &outgoing);
                     forget(daemon, &outgoing.id);
-                    if told_stand_ins(&outgoing) || outgoing.id.starts_with(ANNOUNCED_ID) {
+                    if told_stand_ins(&outgoing)
+                        || outgoing.id.starts_with(ANNOUNCED_ID)
+                        || outgoing.id.starts_with(BECAME_ID)
+                    {
                         continue;
                     }
                     // Who followed an address read here is gone there.
@@ -1992,11 +1998,12 @@ pub(crate) fn drop_old(daemon: &Arc<Daemon>) {
         .write(|store| store.drop_outgoing_before(before).map(|old| (old, None)))
         .unwrap_or_default();
     // A mode is sent again whenever its machine links, and the user was told it waits.
-    // What a program announced is no message of the user's.
+    // What a program announced is no message of the user's, nor what became of a bot's.
     let said = |outgoing: &&Outgoing| {
         !told_stand_ins(outgoing)
             && !outgoing.id.starts_with(MODE_ID)
             && !outgoing.id.starts_with(ANNOUNCED_ID)
+            && !outgoing.id.starts_with(BECAME_ID)
     };
     for outgoing in old.iter().filter(said) {
         eprintln!(
@@ -2437,6 +2444,7 @@ pub(crate) async fn serve_call(
         Ok(daemon) if call.tool == crate::bot_talk::SEND => {
             written_to_bot(&daemon, &remote, &from, &call).await
         }
+        Ok(daemon) if call.tool == BECAME => became_there(&daemon, &call),
         Ok(daemon) => {
             if cutting("before") {
                 cut(&remote, &from);
@@ -3177,7 +3185,10 @@ pub(crate) fn run_elsewhere(daemon: &Daemon, bot: &str, session: &str) -> Option
 
 /// What became of a bot's message to a bot of another machine.
 pub(crate) enum Written {
-    Taken,
+    /// Whether that machine says later what becomes of it.
+    Taken {
+        follows: bool,
+    },
     /// That machine is off, or cannot take it now: kept, and sent once it is back; how many of
     /// that writer wait for that bot.
     Kept(usize),
@@ -3224,12 +3235,83 @@ pub(crate) async fn write_to_bot(
     };
     match remote.send(&link, &Message::Machine(message.clone())).await {
         Ok(answer) if answer["later"].is_string() => kept(),
-        Ok(answer) if bot_took(&answer) => Written::Taken,
+        Ok(answer) if bot_took(&answer) => Written::Taken {
+            follows: answer["follows"] == true,
+        },
         Ok(_) => Written::Refused(bots_older(name)),
         Err(LinkError::Declined { reason, .. }) => Written::Refused(reason),
         // Cut: that machine may have taken it, and takes it once.
         Err(_) => kept(),
     }
+}
+
+/// What the daemon of a bot's machine calls to say what became of a message another machine's bot
+/// wrote to it. No agent's tool.
+const BECAME: &str = "bot-became";
+
+/// The start of the id such a call is kept under.
+const BECAME_ID: &str = "bot-became-";
+
+/// Tells the machine `(key, name)` what became of the message `message` its bot `writer` wrote to
+/// the bot `reader` of this one: kept until it takes it, the last word of each message alone.
+pub(crate) fn tell_became(
+    daemon: &Arc<Daemon>,
+    (machine, name): (&str, &str),
+    (reader, writer): (&str, &str),
+    message: &str,
+    became: &crate::bot_talk::Became,
+) {
+    let prefix = format!("{BECAME_ID}{message}-");
+    let id = format!(
+        "{prefix}{}",
+        flottille_core::agent::new_id().unwrap_or_default()
+    );
+    let call = MachineMessage::Call(Box::new(Call {
+        id: id.clone(),
+        caller: reader.to_owned(),
+        agent: writer.to_owned(),
+        tool: BECAME.to_owned(),
+        arguments: json!({"message": message, "became": became}).to_string(),
+        ..Call::default()
+    }));
+    let replacing = Replacing {
+        prefix: &prefix,
+        merged: &|_| String::new(),
+    };
+    let kept = keep_replacing(
+        daemon,
+        machine,
+        "",
+        name,
+        id,
+        &call,
+        false,
+        true,
+        Some(&replacing),
+    );
+    if let Err(why) = kept {
+        eprintln!("flottille daemon: {name} is not told what became of a bot's message: {why}");
+    }
+}
+
+/// `BECAME` of a bot of another machine: said in the conversation of the bot of this one that wrote
+/// it, when it did write it to that bot.
+fn became_there(daemon: &Arc<Daemon>, call: &Call) -> Result<Value, Refused> {
+    #[derive(serde::Deserialize)]
+    struct Told {
+        message: String,
+        became: crate::bot_talk::Became,
+    }
+    let told: Told = serde_json::from_str(&call.arguments)
+        .map_err(|_| "this says nothing of a message between two bots".to_owned())?;
+    crate::bot_talk::settle(
+        daemon,
+        &call.agent,
+        &call.caller,
+        &told.message,
+        told.became,
+    );
+    Ok(json!({}))
 }
 
 /// Whether `answer` is that of a machine whose bot took the message.
@@ -3338,7 +3420,7 @@ async fn written_to_bot(
         mode: crate::launches::mode_taken(&call.mode, flottille_link::Role::Runner),
     };
     match crate::bot_talk::receive(daemon, &to, &writer, &said) {
-        Ok(()) => Ok(json!({"taken": true})),
+        Ok(()) => Ok(json!({"taken": true, "follows": !crate::bot_talk::playing_no_reads()})),
         Err(NotTaken::Refused(why)) => Err(Refused::Never(why)),
         Err(NotTaken::Failed(why)) => Err(Refused::Now(why)),
     }
@@ -4774,6 +4856,35 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
             users,
         })
         .collect()
+}
+
+/// The sessions other machines list of this machine's project `project`, whatever its name there:
+/// two projects are one when their repositories' remotes are (`docs/remote.md`, "One list of every
+/// machine"). A machine that lists no project is one of before: its are told by their name.
+pub(crate) fn sessions_of_project(daemon: &Daemon, project: &str) -> Vec<Away> {
+    let mut away = sessions_elsewhere(daemon, None);
+    if away.is_empty() {
+        return away;
+    }
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return Vec::new();
+    };
+    let here = remote.remotes_of(daemon, project);
+    let lists = daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default();
+    away.retain(|one| {
+        let list = lists.iter().find(|(machine, ..)| *machine == one.machine);
+        let Some(projects) = list.and_then(|(_, _, list, _)| list["projects"].as_array()) else {
+            return one.session.project == project;
+        };
+        let there = projects
+            .iter()
+            .find(|there| there["name"] == one.session.project.as_str())
+            .and_then(|there| serde_json::from_value::<Vec<String>>(there["remotes"].clone()).ok());
+        !here.is_empty() && there.as_ref() == Some(&here)
+    });
+    away
 }
 
 /// What keeps the machine of `away` from being reached now, in the words of its state

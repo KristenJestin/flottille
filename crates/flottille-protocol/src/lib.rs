@@ -11,6 +11,7 @@ pub mod deeds;
 pub mod hidden;
 pub mod limit_bar;
 pub mod listens;
+pub mod makers;
 pub mod memory_given;
 pub mod message_times;
 pub mod models;
@@ -141,6 +142,16 @@ pub struct ProjectAdd {
     /// holds.
     #[serde(default)]
     pub start: bool,
+    /// The branch the work starts from in each repository, by path, where the user chose another
+    /// than the main one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub base: BTreeMap<String, String>,
+    /// The user accepted the forges `project.detect` read from the addresses.
+    #[serde(default)]
+    pub forges: bool,
+    /// The repository whose GitHub issues are the project's tickets, by path; none for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issues: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub author: Option<Author>,
 }

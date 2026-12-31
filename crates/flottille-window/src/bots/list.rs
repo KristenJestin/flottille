@@ -6,26 +6,28 @@ use std::sync::Arc;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Item, Listing, Menu, changing, fade, palette, presence, selectable, space, tipped_when_cut,
-    with_menu,
+    Item, Listing, Menu, changing, fade, palette, presence, selectable, space, tipped,
+    tipped_when_cut, with_menu,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
-    WeakEntity, Window, div, px,
+    Pixels, Render, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
-use super::avatar::{avatar, face, row_face_id, same_pictures, status_mark};
+use super::avatar::{MARK, avatar, face, row_face_id, same_pictures, status_mark};
 use super::{
     ALL_HIDDEN, NO_BOT_YET, all_hidden_id, bot_machine_mark_id, bot_row_avatar_id, bot_row_id,
-    bot_row_line_id, bot_row_when_id, bots_machine_id, no_bot_id, section_id,
+    bot_row_line_id, bot_row_tip_id, bot_row_when_id, bots_machine_id, no_bot_id, section_id,
 };
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius};
 use crate::face::FaceSize;
 use crate::model::{Bot, BotLook, BotStatus, Launched};
+use crate::sentences::say;
 use crate::shell::Shell;
+use crate::slide::{At, Slide};
 use crate::state::StateIcon;
 
 /// What the unread dot of a bot's row means.
@@ -57,9 +59,12 @@ impl PartialEq for Shown {
 }
 
 /// The bots, at the head of the list: a line each, under no heading and never folded; the "+" that
-/// makes one is beside the window's name.
+/// makes one is beside the window's name. Of the closed list they keep their faces, what waits and
+/// what is new.
 pub struct BotsSection {
     shell: WeakEntity<Shell>,
+    /// How far the list is closed.
+    slide: Entity<Slide>,
     bots: Vec<Bot>,
     list: Listing<Entry>,
     selected: Option<String>,
@@ -84,9 +89,11 @@ pub struct BotsSection {
 }
 
 impl BotsSection {
-    pub fn new(shell: WeakEntity<Shell>) -> Self {
+    pub fn new(shell: WeakEntity<Shell>, slide: Entity<Slide>, cx: &mut Context<Self>) -> Self {
+        cx.observe(&slide, |_, _, cx| cx.notify()).detach();
         Self {
             shell,
+            slide,
             bots: Vec::new(),
             list: Listing::default(),
             selected: None,
@@ -328,6 +335,28 @@ fn machine_mark(
         .into_any_element()
 }
 
+/// The heading of a machine's bots in the closed list, over [`machine_heading`]: its mark alone, which
+/// says its name.
+fn machine_closed(home: &crate::model::Home, shown: f32) -> impl IntoElement + use<> {
+    let id = ElementId::Name(format!("bots-machine-closed-{}", home.machine).into());
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .w(design::list::INSIDE_CLOSED)
+        .h(design::list::LINE)
+        .flex()
+        .items_center()
+        .justify_center()
+        .opacity(shown)
+        .child(crate::tree::machine_mark(
+            id,
+            home,
+            gpui_design_system::MarkSize::Large,
+            None,
+        ))
+}
+
 /// The heading of a machine's bots, or of its sessions (`of`), while the list is grouped by machine:
 /// its mark and its name, as the heading of its projects' section, greyed while it is off. It does
 /// not fold: the section it is in does, or has nothing to fold.
@@ -376,7 +405,31 @@ struct BotLine {
     chosen: bool,
     /// The mark of its machine, when it is another's.
     machine: AnyElement,
+    /// The name of that machine.
+    on: Option<String>,
+    at: At,
     shell: WeakEntity<Shell>,
+}
+
+/// Words of the open list: as wide as there while it closes, so that none goes to the line.
+fn words(at: At, line: impl IntoElement) -> gpui_kit::Div {
+    div().w(at.inside_open()).opacity(at.words).child(line)
+}
+
+/// The room left to the words of a bot's line of the open list.
+fn words_width(at: At) -> Pixels {
+    at.inside_open() - space::SM - px(design::list::SEAT) - space::MD - design::step::SNUG
+}
+
+/// Where the mark of a bot's line is: at the end of its last words, then on the corner of its face as
+/// the list closes.
+fn mark_at(at: At) -> (Pixels, Pixels) {
+    let (open, closed) = (design::list::DOT_OPEN, design::list::DOT_CLOSED);
+    let to_edge = |middle: f32| px(middle - MARK / 2.);
+    (
+        at.between(to_edge(open.0), to_edge(closed.0)),
+        at.between(to_edge(open.1), to_edge(closed.1)),
+    )
 }
 
 impl BotLine {
@@ -401,6 +454,8 @@ impl BotLine {
             shown,
             chosen,
             machine,
+            on,
+            at,
             shell,
         } = self;
         let id = bot_row_id(&bot.id);
@@ -411,6 +466,11 @@ impl BotLine {
         // Its dot says that something waits: the click brings that card in sight (#2217).
         let waits = status == BotStatus::NeedsYou;
         let is_unread = shown.as_ref().is_some_and(|shown| shown.unread);
+        // Its last words leave it the end of their line.
+        let marked = matches!(status, BotStatus::NeedsYou | BotStatus::Off(_))
+            || (status == BotStatus::Working && !matches!(bot.look, BotLook::Face { .. }))
+            || is_unread;
+        let marked = fade(part("marked"), marked, PANEL, window, cx);
         let mark = status_mark(
             &format!("bot-row-{}", bot.id),
             &status,
@@ -505,9 +565,20 @@ impl BotLine {
             })
             .into_any_element()
         });
+        let (right, top) = mark_at(at);
+        let mark = div()
+            .absolute()
+            .right(right)
+            .top(top)
+            .h(px(MARK))
+            .flex()
+            .items_center()
+            .child(mark);
+        // As wide as in the open list, whatever is left of it: they fade where they are.
         let words = div()
-            .flex_1()
-            .min_w_0()
+            .flex_none()
+            .w(words_width(at))
+            .opacity(at.words)
             .flex()
             .flex_col()
             .child(
@@ -532,21 +603,21 @@ impl BotLine {
                     .items_center()
                     .gap(space::SM)
                     .child(div().flex_1().min_w_0().child(line))
-                    .child(mark),
+                    .child(div().flex_none().w(px(MARK * marked))),
             );
         let opened = bot.id.clone();
         let row = div()
             .id(id)
             .w_full()
+            .relative()
             .h(design::list::BOT)
             .pl(space::SM)
-            .pr(design::step::SNUG)
             .rounded(radius::BOT)
             .cursor_pointer()
             .flex()
             .items_center()
             .gap(space::MD)
-            .aria_label(name)
+            .aria_label(name.clone())
             .aria_level(1)
             .aria_selected(chosen)
             .presses(move |_, window, cx| {
@@ -561,15 +632,28 @@ impl BotLine {
             })
             .role(Role::TreeItem)
             .child(seat)
-            .child(words);
+            .when(at.words > 0., |row| row.child(words))
+            .child(mark);
         let (row, lit) = match &shown {
             Some(shown) => with_menu(row, &shown.menu, window, cx),
             None => (row, 0.),
         };
-        selectable(row, chosen, move |row, hover, chosen| {
+        let row = selectable(row, chosen, move |row, hover, chosen| {
             row.bg(mix(p.hover.opacity(hover.max(lit)), p.sel, chosen))
-        })
-        .into_any_element()
+        });
+        // Closed, its name is in its tooltip.
+        let framed = div().id(bot_row_tip_id(&bot.id)).w_full().child(row);
+        if !at.shut {
+            return framed.test_support().into_any_element();
+        }
+        let said = match on {
+            Some(machine) => {
+                SharedString::from(say!("list.bot_there", name = name, machine = machine))
+            }
+            None => name,
+        };
+        let height = f32::from(design::list::BOT);
+        tipped(framed, said, height, window, cx).into_any_element()
     }
 }
 
@@ -581,23 +665,27 @@ impl Render for BotsSection {
         let reduce = cx.reduce_motion();
         let entries = self.entries();
         self.list.sync(entries, now, reduce);
+        let at = Slide::at(&self.slide, window, cx);
         let p = palette(cx);
         let mut rows: Vec<AnyElement> = Vec::new();
         for row in self.list.rows() {
             let bot = match row.value.clone() {
                 Entry::Bot(bot) => *bot,
                 Entry::Machine(home) => {
+                    let id = bots_machine_id(&home.machine);
+                    let heading = (at.words > 0.)
+                        .then(|| words(at, machine_heading(id, "bots", &home, window, cx)));
+                    let closed = (at.marks > 0.).then(|| machine_closed(&home, at.marks));
+                    let heading = div()
+                        .relative()
+                        .h(design::list::LINE)
+                        .children(heading)
+                        .children(closed);
                     rows.push(
                         Item::new(
                             ElementId::Name(format!("bot-item-{}", row.key).into()),
                             row.placement,
-                            machine_heading(
-                                bots_machine_id(&home.machine),
-                                "bots",
-                                &home,
-                                window,
-                                cx,
-                            ),
+                            heading,
                         )
                         .gap(design::list::BETWEEN)
                         .into_any_element(),
@@ -612,6 +700,8 @@ impl Render for BotsSection {
             let line = BotLine {
                 chosen: self.selected.as_deref() == Some(bot.id.as_str()),
                 machine: machine_mark(&bot, home.as_ref(), !self.grouped, window, cx),
+                on: home.map(|home| home.machine),
+                at,
                 shell: self.shell.clone(),
                 bot,
                 picture,
@@ -657,8 +747,16 @@ impl Render for BotsSection {
             .id(section_id())
             .flex()
             .flex_col()
-            .child(presence("bots-none-block", empty, none))
-            .child(presence("bots-all-hidden-block", all_hidden, hidden_line))
+            .child(presence(
+                "bots-none-block",
+                empty && !at.shut,
+                words(at, none),
+            ))
+            .child(presence(
+                "bots-all-hidden-block",
+                all_hidden && !at.shut,
+                words(at, hidden_line),
+            ))
             .child(crate::tree::lines(rows))
             .test_support()
     }

@@ -348,13 +348,16 @@ fn mark_filed_from_the_window_files_the_finding(cx: &mut TestAppContext) {
         })
     });
     click(cx, "finding-filed-save");
-    until(&shell, cx, "the daemon answers", |cx| {
-        toasts(&shell, cx)
-            .iter()
-            .any(|toast| toast == "Finding #2 is marked filed")
+    until(&shell, cx, "the daemon answers", |_| {
+        let reports = user.call("developer.reports", json!({})).unwrap();
+        let findings = reports["findings"].as_array().unwrap();
+        findings.iter().any(|finding| !finding["filed"].is_null())
     });
     // The dialog folds away over its motion.
-    settle(cx);
+    until(&shell, cx, "the dialog folds away", |cx| {
+        settle(cx);
+        !present(cx, "finding-filed-modal")
+    });
     assert!(!present(cx, "finding-filed-modal"), "the dialog closes");
     // The daemon holds what `developer reports filed` writes.
     let reports = user.call("developer.reports", json!({})).unwrap();
@@ -366,12 +369,7 @@ fn mark_filed_from_the_window_files_the_finding(cx: &mut TestAppContext) {
         .unwrap()["filed"]
         .clone();
     assert_eq!(filed, "https://example.com/acme/app/issues/12");
-    // Its toast, and the finding leaves the open ones: the row says where it went.
-    until(&shell, cx, "the toast says it", |cx| {
-        toasts(&shell, cx)
-            .iter()
-            .any(|toast| toast == "Finding #2 is marked filed")
-    });
+    // The finding leaves the open ones: the row says where it went.
     until(&shell, cx, "the finding leaves the open list", |cx| {
         order(&page, cx) == [1, 2]
     });
@@ -616,6 +614,7 @@ fn export_findings_says_where_it_wrote_with_open_folder(cx: &mut TestAppContext)
         .map(|n| format!("toast-{n}-action"))
         .find(|id| label(cx, id).as_deref() == Some("Open folder"))
         .unwrap();
+    settle(cx);
     click(cx, &action);
 
     assert_eq!(*opened.lock().unwrap(), [user.path("state/flottille")]);

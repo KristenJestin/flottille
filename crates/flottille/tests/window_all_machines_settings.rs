@@ -256,7 +256,11 @@ fn the_rules_saved_on_all_machines_reach_every_machine(cx: &mut TestAppContext) 
         !present(cx, "all-rules-save")
     });
     assert_eq!(call(&pc, "settings.shared", json!({}))["own"], json!([]));
-    assert!(toasts(&shell, cx).contains(&"Saved for all machines".to_owned()));
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the page shows it"
+    );
 }
 
 #[gpui_kit::test]

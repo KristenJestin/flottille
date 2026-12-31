@@ -141,6 +141,17 @@ impl Account {
         }
     }
 
+    /// One a machine no longer has, which something still names.
+    pub(crate) fn removed(name: String) -> Account {
+        Account {
+            name,
+            folder: None,
+            signed_in: false,
+            active: false,
+            limits: Vec::new(),
+        }
+    }
+
     /// The first account: the folder the program uses on its own, which stays.
     pub fn first(&self) -> bool {
         self.name == flottille_core::provider::DEFAULT_ACCOUNT
@@ -215,7 +226,6 @@ pub enum Writing {
     /// Of the program by its title.
     Chosen {
         title: String,
-        name: String,
     },
 }
 
@@ -429,7 +439,6 @@ impl AccountsSection {
         };
         let writing = Writing::Chosen {
             title: program.title.clone(),
-            name: name.to_owned(),
         };
         self.write(provider.to_owned(), write, writing, cx);
     }
@@ -449,13 +458,12 @@ impl AccountsSection {
         self.write(provider, write, Writing::Removed(name), cx);
     }
 
-    /// The daemon's answer to an add, a removal or a choice: a toast says it; a refusal of the
+    /// The daemon's answer to an add, a removal or a choice, which the list shows; a refusal of the
     /// dialog it was asked from stays under its fields, and another opened since is left as it is.
-    /// Taken, it says how many bots follow the active account to another one.
     pub fn written(
         &mut self,
         asked: For<Writing>,
-        written: Result<u64, String>,
+        written: Result<(), String>,
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, written.is_ok());
@@ -463,24 +471,8 @@ impl AccountsSection {
             self.changing = false;
         }
         match (written, asked.what) {
-            (Ok(bots), writing) => {
-                let toasted = match writing {
-                    Writing::Added(name) => Toast::success(format!("Account {name} added"))
-                        .detail("Sign it in in a terminal: new sessions can then start on it."),
-                    Writing::Removed(name) => Toast::success(format!("Account {name} removed"))
-                        .detail("Its folder and its sign-in stay where they are."),
-                    Writing::Chosen { title, name } => {
-                        Toast::success(format!("New {title} sessions start on {}", said(&name)))
-                            .detail(match bots {
-                                0 => "Running sessions keep their own account.",
-                                _ => {
-                                    "Running sessions keep theirs, bots on the default one follow."
-                                }
-                            })
-                    }
-                };
-                toast(toasted, cx);
-            }
+            // The list shows it.
+            (Ok(()), _) => {}
             (Err(why), _) if its => self.form_error = Some(why.into()),
             (Err(why), Writing::Added(name)) => toast(
                 Toast::failure(format!("The account {name} was not added")).detail(why),
@@ -490,7 +482,7 @@ impl AccountsSection {
                 Toast::failure(format!("The account {name} was not removed")).detail(why),
                 cx,
             ),
-            (Err(why), Writing::Chosen { title, .. }) => toast(
+            (Err(why), Writing::Chosen { title }) => toast(
                 Toast::failure(format!("The default account of {title} did not change"))
                     .detail(why),
                 cx,

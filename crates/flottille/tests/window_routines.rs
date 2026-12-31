@@ -677,9 +677,8 @@ fn the_form_offers_the_efforts_of_the_model(cx: &mut TestAppContext) {
     click(cx, "routine-model-model");
     click(cx, "routine-model-model-claude-fake-large");
     until(&shell, cx, "its efforts are offered", |cx| {
-        present(cx, "routine-model-effort")
+        present(cx, "routine-model-effort-max")
     });
-    click(cx, "routine-model-effort");
     for effort in ["low", "medium", "max"] {
         assert!(
             present(cx, &format!("routine-model-effort-{effort}")),
@@ -717,12 +716,11 @@ fn a_late_save_does_not_close_a_routine_form_opened_since(cx: &mut TestAppContex
         form.open_new(window, cx);
     });
     cx.update(|window, cx| name.update(cx, |field, cx| field.set_value("Evening", window, cx)));
-    until(&shell, cx, "the save said", |cx| {
-        shell.read_with(cx, |s, cx| {
-            let mut toasts = s.toasts().read(cx).toasts();
-            toasts.any(|toast| toast.title() == "Morning is kept")
-        })
+    until(&shell, cx, "the routine kept", |_| {
+        let listed = user.call("routine.list", json!({})).unwrap();
+        listed.to_string().contains("Morning")
     });
+    settle(cx);
     let held = form.read_with(cx, |form, cx| {
         (form.is_open(), name.read(cx).value().to_string())
     });

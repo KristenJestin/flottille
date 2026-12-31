@@ -898,7 +898,7 @@ fn about_you_is_edited_in_a_dialog(cx: &mut TestAppContext) {
     assert!(!present(cx, "about-dialog-title"), "no dialog at rest");
     assert!(editor.read_with(cx, |e, _| !e.is_set()));
 
-    // Edit opens the dialog with the three fields; typed and saved, it closes and a toast says so.
+    // Edit opens the dialog with the three fields; typed and saved, it closes and the section shows it.
     click(cx, "about-edit");
     assert!(visible(cx, "about-dialog-title"), "the dialog opens");
     assert!(
@@ -922,17 +922,8 @@ fn about_you_is_edited_in_a_dialog(cx: &mut TestAppContext) {
     });
     settle(cx);
     assert!(!present(cx, "about-dialog-title"), "the dialog closed");
-    let said = shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .find(|toast| toast.title() == "About you saved")
-            .map(|toast| toast.second_line().map(str::to_owned))
-    });
-    assert_eq!(
-        said,
-        Some(Some("Agents started from now on read it.".to_owned()))
-    );
+    let said = shell.read_with(cx, |s, cx| s.toasts().read(cx).toasts().count());
+    assert_eq!(said, 0, "the section shows it");
     assert_eq!(label(cx, "about-name-value").as_deref(), Some("Sam"));
     assert_eq!(label(cx, "about-pronouns-value").as_deref(), Some("he/him"));
 

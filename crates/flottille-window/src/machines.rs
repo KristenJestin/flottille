@@ -636,8 +636,8 @@ impl Ask {
             Ask::Pair { asked, .. } => Asked::Pair(asked.clone()),
             Ask::Rename { new_name, .. } => Asked::Rename(new_name.clone()),
             Ask::Remove { name } => Asked::Remove(name.clone()),
-            Ask::Configure { on } => Asked::Configure { on: *on },
-            Ask::Notify { notify } => Asked::Notify(notify.clone()),
+            Ask::Configure { .. } => Asked::Configure,
+            Ask::Notify { .. } => Asked::Notify,
             Ask::Look { name, .. } => Asked::Look(name.clone()),
         }
     }
@@ -649,8 +649,8 @@ pub enum Asked {
     Pair(For),
     Rename(String),
     Remove(String),
-    Configure { on: bool },
-    Notify(String),
+    Configure,
+    Notify,
     Look(String),
 }
 

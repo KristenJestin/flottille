@@ -1,5 +1,5 @@
 //! #1002 in the window: while it is focused, what the daemon would have told the desktop is a
-//! toast of the kit at the corner (the same title and excerpt, Allow and Deny for a request, a
+//! toast of the kit at the top (the same title and excerpt, Allow and Deny for a request, a
 //! click opening the session), unless the session is the one open; the window tells the daemon
 //! its presence. On GPUI's test platform in front of a real daemon, a private bus with a fake
 //! notification server, a fake audio sink. No window opens on a screen.
@@ -185,13 +185,15 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
     let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the toast", |cx| has("toast-1", cx));
 
-    // It rises into place with the title and the excerpt of the notification.
+    // It comes down into place with the title and the excerpt of the notification.
+    cx.update(|window, cx| window.simulate_next_frame(cx));
+    cx.run_until_parked();
     let first = rect("toast-1", cx);
     settle(cx);
     let rested = rect("toast-1", cx);
     assert!(
-        first.origin.y > rested.origin.y,
-        "it rises: {first:?} to {rested:?}"
+        first.origin.y < rested.origin.y,
+        "it comes down: {first:?} to {rested:?}"
     );
     // The call whole, and why the gate held it: what Allow allows is what the toast says.
     let said = label("toast-1", cx).unwrap_or_default();
@@ -204,14 +206,19 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
         let reason = reason.as_str().unwrap();
         assert!(said.contains(reason), "{reason}: {said}");
     }
-    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Allow"));
-    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Deny"));
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Deny"));
+    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Allow"));
     // The desktop is told nothing, and the sound plays, once, in the daemon.
     eventually("the sound", || desktop::played(&played) == ["double-tap"]);
     assert!(server.notified().is_empty(), "{:?}", server.notified());
 
+    // It waits for its answer, however long.
+    cx.executor().advance_clock(Duration::from_secs(60));
+    settle(cx);
+    assert!(has("toast-1", cx), "it stays");
+
     // Allow answers the request, and the toast folds away; nothing is drawn at rest.
-    cx.update(|window, cx| window.click("toast-1-action", cx));
+    cx.update(|window, cx| window.click("toast-1-action-2", cx));
     until(&shell, cx, "the request was decided", |_| {
         pending(&user).is_empty()
     });
@@ -312,6 +319,7 @@ fn a_toast_opens_its_session_on_a_click(cx: &mut TestAppContext) {
 
     held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the toast", |cx| has("toast-1-open", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("toast-1-open", cx));
 
     until(&shell, cx, "the session's page opens", |cx| {
@@ -386,10 +394,10 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
         )),
         "{said}"
     );
-    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Allow"));
-    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Deny"));
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Deny"));
+    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Allow"));
     settle(cx);
-    cx.update(|window, cx| window.click("toast-1-action-2", cx));
+    cx.update(|window, cx| window.click("toast-1-action", cx));
     until(&shell, cx, "the request was denied", |_| {
         state_of(&server.user, &lead, number) == "denied"
     });
@@ -408,6 +416,7 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     // And a click opens the server's session here.
     held_number(other_mcp.call("fs_read", json!({"path": "third/.env"})));
     until(&shell, cx, "the third toast", |cx| has("toast-3-open", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("toast-3-open", cx));
     until(&shell, cx, "the server's session opens", |cx| {
         shell.read_with(cx, |s, cx| {

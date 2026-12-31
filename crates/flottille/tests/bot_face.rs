@@ -981,10 +981,10 @@ fn bot_face_draws_at_22_and_at_128_each_with_its_own_detail() {
 
     assert!(small.contains("width=\"22\""), "{small}");
     assert!(large.contains("width=\"128\""), "{large}");
-    // One glint an eye at 22 px, a second from 40 px: the window's tuning of each size.
+    // One glint an eye, whatever the size.
     let glints = |svg: &str| svg.matches("id=\"glint-").count();
     assert_eq!(glints(&small), 2, "{small}");
-    assert_eq!(glints(&large), 4, "{large}");
+    assert_eq!(glints(&large), 2, "{large}");
 }
 
 #[test]
@@ -1290,4 +1290,169 @@ fn a_bot_at_its_usage_limit_says_until_when_and_takes_the_user_s_choice() {
         let bot = listed(&user, &id);
         bot["quota"].is_null() && bot["state"] == "at_rest"
     });
+}
+
+// A bot's face as a file of its own folder (#2800).
+
+/// The file a bot's folder keeps of its face.
+fn face_file(user: &User, id: &str) -> std::path::PathBuf {
+    user.path(&format!("data/flottille/bots/{id}/face.png"))
+}
+
+/// What `flottille bot face` draws of `name` at rest, 256 px.
+fn drawn_at_rest(user: &User, name: &str) -> Vec<u8> {
+    ran(
+        user,
+        &[
+            "bot",
+            "face",
+            name,
+            "--png",
+            "--size",
+            "256",
+            "--expression",
+            "awake",
+        ],
+    )
+}
+
+#[test]
+fn a_bots_folder_has_its_face_the_bytes_of_the_command_and_it_goes_with_the_bot() {
+    let user = user();
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal:mouth"]);
+
+    let kept = std::fs::read(face_file(&user, &id)).unwrap();
+    assert_eq!(kept, drawn_at_rest(&user, "Ada"));
+    let picture = image::load_from_memory(&kept).unwrap().to_rgba8();
+    assert_eq!((picture.width(), picture.height()), (256, 256));
+    assert_eq!(picture.get_pixel(0, 0)[3], 0, "transparent around the face");
+
+    user.call("bot.remove", json!({"bot": id})).unwrap();
+    assert!(!face_file(&user, &id).exists());
+}
+
+#[test]
+fn its_look_changes_its_face_file_and_its_expression_alone_does_not() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    talked_to(&user, &id);
+    let before = std::fs::read(face_file(&user, &id)).unwrap();
+
+    // Busy: its expression changes, its file does not.
+    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
+        .unwrap();
+    eventually("the bot busy", || expression(&user, &id) == "busy");
+    assert_eq!(std::fs::read(face_file(&user, &id)).unwrap(), before);
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    awake(&user, &id);
+
+    ran(&user, &["bot", "set", "Ada", "--look", "face:egg:purple"]);
+    let after = std::fs::read(face_file(&user, &id)).unwrap();
+    assert_ne!(after, before);
+    assert_eq!(after, drawn_at_rest(&user, "Ada"));
+}
+
+#[test]
+fn a_face_file_missing_or_no_longer_its_looks_is_written_again_when_the_daemon_starts() {
+    let user = user();
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    let kept = std::fs::read(face_file(&user, &id)).unwrap();
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    std::fs::remove_file(face_file(&user, &id)).unwrap();
+    user.status();
+    eventually("the file given back", || face_file(&user, &id).exists());
+    assert_eq!(std::fs::read(face_file(&user, &id)).unwrap(), kept);
+
+    assert!(user.run(&["daemon", "stop"]).status.success());
+    std::fs::write(face_file(&user, &id), b"of a look before").unwrap();
+    user.status();
+    eventually("the file the look's", || {
+        std::fs::read(face_file(&user, &id)).is_ok_and(|bytes| bytes == kept)
+    });
+}
+
+#[test]
+fn a_bot_whose_look_is_a_picture_a_colour_or_an_icon_has_the_picture_or_no_file() {
+    use base64::Engine as _;
+    let user = user();
+    let given = image::RgbImage::from_pixel(300, 200, image::Rgb([200, 40, 90]));
+    let mut bytes = std::io::Cursor::new(Vec::new());
+    given.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Pia", "look": {"picture": true},
+                "picture": base64::engine::general_purpose::STANDARD.encode(bytes.into_inner())}),
+        )
+        .unwrap();
+    let picture = made["bot"]["id"].as_str().unwrap().to_owned();
+    let shown = user.call("bot.show", json!({"bot": picture})).unwrap()["bot"].clone();
+    let kept = base64::engine::general_purpose::STANDARD
+        .decode(shown["picture"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(std::fs::read(face_file(&user, &picture)).unwrap(), kept);
+
+    let colour = bot(&user, "Cy", &["--colour", "#3b82f6"]);
+    let icon = bot(&user, "Di", &["--icon", "terminal"]);
+    assert!(!face_file(&user, &colour).exists());
+    assert!(!face_file(&user, &icon).exists());
+
+    // A face turned into a colour leaves no file of the face it had.
+    let face = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    assert!(face_file(&user, &face).exists());
+    ran(&user, &["bot", "set", "Ada", "--colour", "#3b82f6"]);
+    assert!(!face_file(&user, &face).exists());
+}
+
+#[test]
+fn a_bot_s_own_agent_in_auto_reads_its_face_file_with_a_command_and_with_a_tool() {
+    let user = user();
+    project(&user);
+    let (id, bot) = face_bot_in(&user, "auto");
+    let file = face_file(&user, &id);
+    let size = std::fs::metadata(&file).unwrap().len();
+
+    let opened = user.received_requests("session/new").len();
+    let launched = bot.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Face", "brief": "hold on"}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let helper = Mcp::initialize(&url, &authorization);
+
+    let counted = helper.call("run", json!({"line": format!("wc -c {}", file.display())}));
+    assert!(!counted.error, "{}", counted.text);
+    assert!(counted.text.contains(&size.to_string()), "{}", counted.text);
+    let read = helper.call("fs_read", json!({"path": file}));
+    assert!(!read.error, "{}", read.text);
+    assert!(!read.text.starts_with("Waiting for"), "{}", read.text);
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_session_that_is_not_the_bots_is_held_when_it_reads_the_bots_face_file() {
+    let user = user();
+    project(&user);
+    let (id, _) = face_bot_in(&user, "auto");
+    let file = face_file(&user, &id);
+
+    let opened = user.received_requests("session/new").len();
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": "start", "gate_mode": "auto"}),
+    )
+    .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let other = Mcp::initialize(&url, &authorization);
+
+    let read = other.call("fs_read", json!({"path": file}));
+    assert!(read.text.starts_with("Waiting for"), "{}", read.text);
 }

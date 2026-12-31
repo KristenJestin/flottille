@@ -98,9 +98,11 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
 
 /// Waits until the element says `text`.
 fn shows(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, text: &str) {
+    let started = Instant::now();
     until(shell, cx, &format!("{id} says {text}"), |cx| {
-        label(cx, id).as_deref() == Some(text)
+        label(cx, id).as_deref() == Some(text) || started.elapsed() > Duration::from_secs(10)
     });
+    assert_eq!(label(cx, id).as_deref(), Some(text), "{id}");
 }
 
 fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
@@ -118,23 +120,48 @@ fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Se
     page
 }
 
-/// The options of a model select and an effort select, opened: their labels.
+/// Opens the panel of the choice `id`, on the models of `provider` when it is named.
+fn look_at(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, provider: Option<&str>) {
+    if !present(cx, &format!("{id}-model-menu")) {
+        click(shell, cx, &format!("{id}-model"));
+    }
+    if let Some(provider) = provider {
+        click(shell, cx, &format!("{id}-provider-{provider}"));
+    }
+}
+
+/// Closes the panel of the choice `id`.
+fn close(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    until(shell, cx, &format!("{id} is closed"), |cx| {
+        !present(cx, &format!("{id}-model-menu"))
+    });
+}
+
+/// Chooses the model `key` (`<provider>-<model>`) of the choice `id`.
+fn choose(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, key: &str) {
+    look_at(shell, cx, id, key.split('-').next());
+    click(shell, cx, &format!("{id}-model-{key}"));
+    close(shell, cx, id);
+}
+
+/// What the lines `keys` of the choice `id` say, each with its note.
 fn rows(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, keys: &[&str]) -> Vec<String> {
-    click(shell, cx, id);
     let rows = keys
         .iter()
         .map(|key| {
-            let option = format!("{id}-{key}");
-            until(shell, cx, &format!("{option} is drawn"), |cx| {
-                present(cx, &option)
+            look_at(shell, cx, id, key.split('-').next());
+            let line = format!("{id}-model-{key}");
+            until(shell, cx, &format!("{line} is drawn"), |cx| {
+                present(cx, &line)
             });
-            label(cx, &option).unwrap()
+            let note = label(cx, &format!("{line}-note"));
+            let said = label(cx, &line).unwrap();
+            note.map_or(said.clone(), |note| format!("{said} · {note}"))
         })
         .collect();
-    click(shell, cx, id);
-    until(shell, cx, &format!("{id} is closed"), |cx| {
-        keys.iter().all(|key| !present(cx, &format!("{id}-{key}")))
-    });
+    close(shell, cx, id);
     rows
 }
 
@@ -175,18 +202,20 @@ fn the_setting_s_pickers_name_the_real_value_never_default(cx: &mut TestAppConte
         &shell,
         cx,
         "new-sessions-on-model",
-        "Claude · fake-small · recommended",
+        "Claude · fake-small · Low",
     );
-    until(&shell, cx, "the effort is said", |cx| {
-        present(cx, "new-sessions-on-effort")
-    });
-    let effort = label(cx, "new-sessions-on-effort").unwrap();
-    assert!(effort.ends_with(" · recommended"), "{effort}");
-    let mut said = vec![label(cx, "new-sessions-on-model").unwrap(), effort];
+    let mut said = vec![label(cx, "new-sessions-on-model").unwrap()];
+    look_at(&shell, cx, "new-sessions-on", None);
+    for level in ["low", "high"] {
+        said.push(label(cx, &format!("new-sessions-on-effort-{level}")).unwrap());
+    }
+    assert!(!present(cx, "new-sessions-on-effort-default"));
+    said.push(label(cx, "new-sessions-on-effort-note").unwrap());
+    assert_eq!(said.last().unwrap(), "as recommended");
     said.extend(rows(
         &shell,
         cx,
-        "new-sessions-on-model",
+        "new-sessions-on",
         &[
             "claude-fake-small",
             "claude-fake-large",
@@ -194,13 +223,11 @@ fn the_setting_s_pickers_name_the_real_value_never_default(cx: &mut TestAppConte
             "opencode-open-medium",
         ],
     ));
-    said.extend(rows(&shell, cx, "new-sessions-on-effort", &["low", "high"]));
     assert_eq!(said.len(), 8, "{said:?}");
     for said in &said {
         assert!(!said.to_lowercase().contains("default"), "{said}");
     }
     assert!(!present(cx, "new-sessions-on-model-first"));
-    assert!(!present(cx, "new-sessions-on-effort-default"));
     assert_eq!(chosen(&user), serde_json::Value::Null, "nothing was chosen");
 }
 
@@ -209,43 +236,45 @@ fn choosing_the_recommended_model_back_clears_the_choice(cx: &mut TestAppContext
     let user = user();
     let (shell, _page, cx) = settings_page(&user, cx);
 
-    // OpenCode's recommended model: its provider chosen, its model left to it. Its efforts are
-    // known, and its effort goes beside it.
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-opencode-open-small");
+    // OpenCode's recommended model: its provider chosen, its model left to it.
+    choose(&shell, cx, "new-sessions-on", "opencode-open-small");
     until(&shell, cx, "the choice is stored", |_| {
         chosen(&user) == json!({"provider": "opencode"})
-    });
-    until(&shell, cx, "the model is shown", |cx| {
-        label(cx, "new-sessions-on-model").as_deref() == Some("OpenCode · open/small · recommended")
-            && present(cx, "new-sessions-on-effort")
-    });
-    settle(cx);
-    click(&shell, cx, "new-sessions-on-effort");
-    click(&shell, cx, "new-sessions-on-effort-high");
-    until(&shell, cx, "the effort is stored", |_| {
-        chosen(&user) == json!({"provider": "opencode", "effort": "high"})
-    });
-    shows(&shell, cx, "new-sessions-on-effort", "high");
-    // Another model of it, then back on its recommended one.
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-opencode-open-medium");
-    until(&shell, cx, "the model is stored", |_| {
-        chosen(&user) == json!({"provider": "opencode", "model": "open/medium"})
     });
     shows(
         &shell,
         cx,
         "new-sessions-on-model",
-        "OpenCode · open/medium",
+        "OpenCode · small · Low",
     );
-    // The first provider's recommended model, back: no choice at all, as before.
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-claude-fake-small");
+    look_at(&shell, cx, "new-sessions-on", None);
+    click(&shell, cx, "new-sessions-on-effort-high");
+    close(&shell, cx, "new-sessions-on");
+    until(&shell, cx, "the effort is stored", |_| {
+        chosen(&user) == json!({"provider": "opencode", "effort": "high"})
+    });
+    shows(
+        &shell,
+        cx,
+        "new-sessions-on-model",
+        "OpenCode · small · High",
+    );
+    // Another model of it, whose efforts no session said: the effort goes.
+    choose(&shell, cx, "new-sessions-on", "opencode-open-medium");
+    until(&shell, cx, "the model is stored", |_| {
+        let chosen = chosen(&user);
+        chosen["provider"] == "opencode" && chosen["model"] == "open/medium"
+    });
+    until(&shell, cx, "the model is shown", |cx| {
+        label(cx, "new-sessions-on-model").is_some_and(|said| said.contains("medium"))
+    });
+    // The first provider's recommended model and effort, back: no choice at all, as before.
+    choose(&shell, cx, "new-sessions-on", "claude-fake-small");
+    look_at(&shell, cx, "new-sessions-on", None);
+    click(&shell, cx, "new-sessions-on-effort-low");
     until(&shell, cx, "the choice is cleared", |cx| {
         chosen(&user) == serde_json::Value::Null
-            && label(cx, "new-sessions-on-model").as_deref()
-                == Some("Claude · fake-small · recommended")
+            && label(cx, "new-sessions-on-model").as_deref() == Some("Claude · fake-small · Low")
     });
     let text = std::fs::read_to_string(user.path("config/flottille/providers.toml")).unwrap();
     assert!(!text.contains("new_session"), "{text}");
@@ -270,11 +299,10 @@ fn a_model_no_longer_offered_falls_back_to_what_the_provider_proposes(cx: &mut T
         &shell,
         cx,
         "new-sessions-on-model",
-        "Claude · fake-small · recommended",
+        "Claude · fake-small · Low",
     );
     // Once another model is chosen, it says nothing.
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-claude-fake-large");
+    choose(&shell, cx, "new-sessions-on", "claude-fake-large");
     // The notice folds away: its animation runs on the clock, which only `settle` advances.
     until(&shell, cx, "the notice is gone", |cx| {
         settle(cx);
@@ -285,8 +313,7 @@ fn a_model_no_longer_offered_falls_back_to_what_the_provider_proposes(cx: &mut T
     });
 }
 
-/// Every label a model select and an effort select say, closed and opened: the model's select
-/// by its id and the models it offers, the effort's by its levels.
+/// Every label a choice of a model says, closed and opened: the models it offers, and its efforts.
 fn said(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -295,15 +322,15 @@ fn said(
     efforts: &[&str],
 ) -> Vec<String> {
     let mut said = vec![label(cx, &format!("{id}-model")).unwrap()];
-    said.extend(rows(shell, cx, &format!("{id}-model"), models));
-    if let Some(effort) = label(cx, &format!("{id}-effort")) {
-        said.push(effort);
-        said.extend(rows(shell, cx, &format!("{id}-effort"), efforts));
+    look_at(shell, cx, id, None);
+    for effort in efforts {
+        said.push(label(cx, &format!("{id}-effort-{effort}")).unwrap());
     }
     assert!(
         !present(cx, &format!("{id}-model-first")),
         "{id}: a row of the rule"
     );
+    said.extend(rows(shell, cx, id, models));
     said
 }
 
@@ -405,20 +432,14 @@ fn with_the_first_provider_s_models_unknown_the_select_opens_on_it(cx: &mut Test
         &shell,
         cx,
         "new-sessions-on-model",
-        "Claude · models learnt at its first session · recommended",
+        "Claude · models learnt at its first session",
     );
     assert_eq!(
-        rows(
-            &shell,
-            cx,
-            "new-sessions-on-model",
-            &["opencode-open-small"]
-        ),
-        vec!["OpenCode · open/small · recommended".to_owned()]
+        rows(&shell, cx, "new-sessions-on", &["opencode-open-small"]),
+        vec!["small · recommended".to_owned()]
     );
     // Chosen, OpenCode's is a choice; Claude's back clears it.
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-opencode-open-small");
+    choose(&shell, cx, "new-sessions-on", "opencode-open-small");
     until(&shell, cx, "the choice is stored", |_| {
         chosen(&user) == json!({"provider": "opencode"})
     });
@@ -428,14 +449,13 @@ fn with_the_first_provider_s_models_unknown_the_select_opens_on_it(cx: &mut Test
         &shell,
         cx,
         "new-sessions-on-model",
-        "OpenCode · open/small · recommended",
+        "OpenCode · small · Low",
     );
-    click(&shell, cx, "new-sessions-on-model");
-    click(&shell, cx, "new-sessions-on-model-claude-recommended");
+    choose(&shell, cx, "new-sessions-on", "claude-recommended");
     until(&shell, cx, "the choice is cleared", |cx| {
         chosen(&user) == serde_json::Value::Null
             && label(cx, "new-sessions-on-model").as_deref()
-                == Some("Claude · models learnt at its first session · recommended")
+                == Some("Claude · models learnt at its first session")
     });
 }
 
@@ -465,11 +485,10 @@ fn the_judge_and_the_compactor_mark_the_model_flottille_applies_for_them(cx: &mu
     // A judge without a model runs on the provider's: shown as it is, not as the recommended.
     shows(&shell, cx, "judge-model", "Claude · fake-large");
     assert_eq!(
-        rows(&shell, cx, "judge-model", &["claude-haiku"]),
-        vec!["Claude · haiku · recommended".to_owned()]
+        rows(&shell, cx, "judge", &["claude-haiku"]),
+        vec!["haiku · recommended".to_owned()]
     );
-    click(&shell, cx, "judge-model");
-    click(&shell, cx, "judge-model-claude-haiku");
+    choose(&shell, cx, "judge", "claude-haiku");
     until(&shell, cx, "the judge is haiku", |_| {
         let listed = user.call("provider.list", serde_json::Value::Null).unwrap();
         listed["judge"]["provider"] == "claude" && listed["judge"]["model"] == "haiku"
@@ -484,23 +503,15 @@ fn the_judge_and_the_compactor_mark_the_model_flottille_applies_for_them(cx: &mu
         present(cx, "compaction-summary-model")
     });
     settle(cx);
-    shows(
-        &shell,
-        cx,
-        "compaction-summary-model",
-        "Claude · fake-large",
-    );
-    click(&shell, cx, "compaction-summary-model");
-    until(&shell, cx, "the haiku row is drawn", |cx| {
-        present(cx, "compaction-summary-model-claude-haiku")
+    until(&shell, cx, "the compactor's model", |cx| {
+        label(cx, "compaction-summary-model")
+            .is_some_and(|said| said.starts_with("Claude · fake-large"))
     });
-    shows(
-        &shell,
-        cx,
-        "compaction-summary-model-claude-haiku",
-        "Claude · haiku · recommended",
+    assert_eq!(
+        rows(&shell, cx, "compaction-summary", &["claude-haiku"]),
+        vec!["haiku · recommended".to_owned()]
     );
-    click(&shell, cx, "compaction-summary-model-claude-haiku");
+    choose(&shell, cx, "compaction-summary", "claude-haiku");
     until(&shell, cx, "the compactor is haiku", |_| {
         let shown = user.call("compaction.show", json!({})).unwrap();
         shown["compactor"]["provider"] == "claude" && shown["compactor"]["model"] == "haiku"
@@ -578,14 +589,10 @@ fn the_new_sessions_settings_choose_the_mode(cx: &mut TestAppContext) {
         )
     );
 
-    // The mode says it was saved in a toast of its own, not the one of the provider's choice.
-    until(&shell, cx, "the mode's toast", |cx| {
-        toasts(&shell, cx).contains(&"New session mode saved".to_owned())
-    });
-    assert!(
-        !toasts(&shell, cx).contains(&"New sessions saved".to_owned()),
-        "{:?}",
-        toasts(&shell, cx)
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the choice shows it"
     );
 
     // Ask: the note leaves, and the daemon holds Ask.

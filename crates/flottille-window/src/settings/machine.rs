@@ -29,8 +29,7 @@ impl SettingsPage {
     /// What all machines have to do with the section `part` of this page: none on All machines,
     /// nor for the version section of another machine's page (it is this window's machine's).
     pub(super) fn scope(&self, part: &'static str, cx: &gpui_kit::App) -> Option<Scope> {
-        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
-        if all || (part == "version" && self.of.is_some()) {
+        if self.is_of_all(cx) || (part == "version" && self.of.is_some()) {
             return None;
         }
         if MACHINE_ONLY.contains(&part) {

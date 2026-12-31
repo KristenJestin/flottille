@@ -567,10 +567,11 @@ fn settings_held(
 fn an_answer_to_a_save_does_not_close_another_bot_s_settings(cx: &mut TestAppContext) {
     let user = user();
     let (shell, grace, cx) = grace_s_settings_over_a_save_of_ada(&user, "Lovelace", cx);
-    until(&shell, cx, "the save said", |cx| {
-        let said = toasts(&shell, cx);
-        said.iter()
-            .any(|toast| toast.starts_with("Lovelace saved."))
+    until(&shell, cx, "the save answered", |cx| {
+        shell.read_with(cx, |shell, _| {
+            let mut bots = shell.snapshot().bots.iter();
+            bots.any(|bot| bot.name == "Lovelace")
+        })
     });
     assert_eq!(
         settings_held(&shell, cx),
@@ -643,9 +644,11 @@ fn new_bot_held(
 fn a_late_creation_does_not_close_a_new_bot_opened_since(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = new_bot_over_a_creation(&user, "Ada", cx);
-    until(&shell, cx, "the creation said", |cx| {
-        let said = toasts(&shell, cx);
-        said.iter().any(|toast| toast.starts_with("Ada created."))
+    until(&shell, cx, "the bot made", |cx| {
+        shell.read_with(cx, |shell, _| {
+            let mut bots = shell.snapshot().bots.iter();
+            bots.any(|bot| bot.name == "Ada")
+        })
     });
     settle(&shell, cx);
     assert_eq!(
@@ -804,7 +807,9 @@ fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
         "the dialog offers a machine"
     );
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
-    dialog.update(cx, |dialog, cx| dialog.choose_machine("server", cx));
+    dialog.update_in(cx, |dialog, window, cx| {
+        dialog.choose_machine("server", window, cx)
+    });
     click(&shell, cx, "new-bot-name");
     cx.simulate_input("Ada");
     settle(&shell, cx);

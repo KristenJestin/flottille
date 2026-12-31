@@ -286,6 +286,33 @@ fn a_project_hidden_on_this_machine_leaves_the_sidebar_with_its_sessions(cx: &mu
 }
 
 #[gpui_kit::test]
+fn a_project_hidden_is_put_back_from_its_toast(cx: &mut TestAppContext) {
+    let user = user();
+    add(&user, "alpha", "");
+    add(&user, "bravo", "");
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "both rows", |cx| {
+        present(cx, project_id("alpha")) && present(cx, project_id("bravo"))
+    });
+    settle(&shell, cx);
+    hide_from_its_row("alpha", &shell, cx);
+    until(&shell, cx, "the toast", |cx| {
+        toasts(&shell, cx) == ["alpha is hidden on this machine"]
+    });
+    settle(&shell, cx);
+    assert!(present(cx, "toast-1-left"), "the time left to undo it");
+    cx.update(|window, cx| window.click("toast-1-action", cx));
+    until(&shell, cx, "the row is back", |cx| {
+        present(cx, project_id("alpha"))
+    });
+    until(&shell, cx, "the daemon shows it again", |_| {
+        hidden(&user).is_empty()
+    });
+    settle(&shell, cx);
+    assert_eq!(toasts(&shell, cx), Vec::<String>::new(), "it is seen back");
+}
+
+#[gpui_kit::test]
 fn a_hidden_project_is_not_offered_when_choosing_a_project(cx: &mut TestAppContext) {
     let user = user();
     add(&user, "alpha", "");
@@ -775,13 +802,8 @@ fn an_older_read_of_the_hidden_projects_never_undoes_a_show(cx: &mut TestAppCont
     });
     watch(cx);
     show.open();
-    until(&shell, cx, "the answer to the click is said", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.toasts()
-                .read(cx)
-                .toasts()
-                .any(|toast| toast.title() == "Shown again")
-        })
+    until(&shell, cx, "the window has the answer to the click", |_| {
+        show.taken.load(Ordering::SeqCst) > 0
     });
     watch(cx);
 

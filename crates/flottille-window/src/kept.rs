@@ -281,6 +281,9 @@ pub struct Folds {
     /// Whether each section of each bot's rail is unfolded, by the bot's id and the section's name
     /// (#2251). Read from keys of their own too (`rail-section:<bot>:<section>`).
     pub sections: HashMap<(String, String), bool>,
+    /// The user closed the list at the left to its faces (#2680). Read from a key of its own
+    /// ([`LIST_CLOSED`]), which a window of before does not know and does not erase.
+    pub closed: bool,
     /// The questions whose card the user folded, by the agent that asks and the ask's number
     /// (#2329). Read from keys of their own too (`ask-folded:<agent>:<ask>`).
     pub asks: HashSet<(String, u64)>,
@@ -288,6 +291,10 @@ pub struct Folds {
     /// of their own too (`limit-near:<account>:<limit>:<the hour of its reset>`).
     pub limits: HashMap<String, u64>,
 }
+
+/// The key of the window's state that keeps that the list at the left is closed to its faces: there
+/// only while it is.
+pub const LIST_CLOSED: &str = "list-closed";
 
 /// The key of the window's state that keeps that the line of the limit near `limit` is closed.
 pub fn limit_key(limit: &str) -> String {
@@ -356,6 +363,7 @@ impl Folds {
             projects_open: state["sidebar"]["projects_open"].as_bool(),
             ended: state["sidebar"]["ended"].as_bool(),
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
+            closed: state[LIST_CLOSED].as_bool().unwrap_or(false),
             machines: flags("machines"),
             on_machines: flags("on_machines"),
             rails: state
@@ -444,6 +452,15 @@ mod tests {
         assert!(folds.to_json().get("rails").is_none());
         assert_eq!(rail_key("bot-1"), "rail:bot-1");
         assert_eq!(rail_bot("rail:bot-1"), Some("bot-1"));
+    }
+
+    #[test]
+    fn the_closed_list_is_kept_under_a_key_of_its_own_never_with_the_sidebar() {
+        assert!(Folds::of(&json!({"list-closed": true})).closed);
+        assert!(!Folds::of(&json!({"sidebar": {"projects": {}}})).closed);
+        let folds = Folds::of(&json!({"list-closed": true, "sidebar": {"ended": true}}));
+        // A window of before writes the sidebar whole: the choice is not in it to be lost.
+        assert_eq!(folds.to_json(), json!({"projects": {}, "ended": true}));
     }
 
     #[test]

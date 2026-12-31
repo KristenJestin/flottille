@@ -3,9 +3,7 @@
 //! time and whether it is filed. The daemon says them (`developer.reports`); an export writes
 //! them to a file for the lead agent.
 
-use gpui_design_system::{
-    Button, Field, Icon, ListRow, Menu, Toast, icon, palette, presence_of, space, toast,
-};
+use gpui_design_system::{Button, Field, Icon, ListRow, Menu, icon, palette, presence_of, space};
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
@@ -278,7 +276,7 @@ impl Filing {
         cx.notify();
     }
 
-    /// The daemon's answer: the dialog closes with a toast, or says why under its field.
+    /// The daemon's answer: the dialog closes, or says why under its field.
     pub fn answered(&mut self, id: u64, answer: Result<Value, String>, cx: &mut Context<Self>) {
         if self.finding != Some(id) {
             return;
@@ -287,10 +285,6 @@ impl Filing {
         match answer {
             Ok(_) => {
                 self.open = false;
-                toast(
-                    Toast::success(say!("settings.findings.marked_filed", id = id)),
-                    cx,
-                );
             }
             Err(why) => self.error = Some(why.into()),
         }

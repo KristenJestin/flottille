@@ -90,7 +90,7 @@ fn a_new_bot_gets_a_project_made_from_nothing_on_another_machine(cx: &mut TestAp
     click(&shell, "add-project-way-nothing", cx);
     cx.simulate_input("Garden plans");
     until(&shell, cx, "the server says where it goes", |cx| {
-        present(cx, "add-project-goes")
+        present(cx, "add-project-made")
     });
     // Beside the server's own projects, never this machine's.
     assert!(
@@ -121,6 +121,8 @@ fn a_new_bot_gets_a_project_made_from_nothing_on_another_machine(cx: &mut TestAp
 fn a_new_bot_gets_a_folder_of_this_machine_that_had_no_history(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = two_machines(runner());
     let folder = notes(&pc.user);
+    std::fs::write(folder.join(".env"), "KEY=1\n").unwrap();
+    std::fs::create_dir(folder.join("node_modules")).unwrap();
     let (shell, cx) = window(&pc, cx);
     new_bot(&shell, None, cx);
 
@@ -135,15 +137,72 @@ fn a_new_bot_gets_a_folder_of_this_machine_that_had_no_history(cx: &mut TestAppC
     until(&shell, cx, "what will be done is said", |cx| {
         present(cx, "add-project-detected")
     });
-    let holds = said(cx, "add-project-holds").unwrap();
-    assert!(holds.contains("no history yet"), "{holds}");
-    assert!(!holds.to_lowercase().contains("git"), "{holds}");
+    assert_eq!(
+        said(cx, "add-project-repositories").as_deref(),
+        Some("Repository: None yet: Flottille starts one")
+    );
+    assert_eq!(
+        said(cx, "add-project-left-out").as_deref(),
+        Some("Left out: .env and node_modules.")
+    );
     assert!(!folder.join(".git").exists(), "said before it is done");
     settle(&shell, cx);
     added(&shell, cx);
 
     assert!(folder.join(".git").is_dir());
     assert_eq!(bot(&shell, cx), (json!("Nina"), json!(["app", "notes"])));
+}
+
+/// A folder found by its name; its branch, the forge its address names and its tickets as shown.
+#[gpui_kit::test]
+fn a_folder_is_found_by_its_name_and_added_with_what_was_chosen(cx: &mut TestAppContext) {
+    let (_hub, pc, _server) = two_machines(runner());
+    notes(&pc.user);
+    let shop = pc.user.path("home/code/shop");
+    pc.user.git_init(&shop);
+    let git = |args: &[&str]| pc.user.git(&shop, args);
+    git(&["commit", "--quiet", "--allow-empty", "-m", "start"]);
+    git(&["branch", "develop"]);
+    git(&[
+        "remote",
+        "add",
+        "origin",
+        "https://github.com/acme/shop.git",
+    ]);
+    let (shell, cx) = window(&pc, cx);
+    new_bot(&shell, None, cx);
+    click(&shell, "new-bot-scope-new-project", cx);
+    until(&shell, cx, "both folders are offered", |cx| {
+        present(cx, "add-project-nearby-1")
+    });
+    settle(&shell, cx);
+
+    cx.simulate_input("sho");
+    settle(&shell, cx);
+    assert_eq!(said(cx, "add-project-nearby-0").as_deref(), Some("shop"));
+    assert!(!present(cx, "add-project-nearby-1"));
+    assert!(!present(cx, "add-project-error"), "words are no path");
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "what it will be is said", |cx| {
+        present(cx, "add-project-detected")
+    });
+    settle(&shell, cx);
+    assert_eq!(said(cx, "add-project-forge").as_deref(), Some("GitHub"));
+    assert!(!present(cx, "add-project-left-out"), "nothing is left out");
+    click(&shell, "add-project-branch", cx);
+    click(&shell, "add-project-branch-develop", cx);
+    added(&shell, cx);
+
+    let project = shown_project(&pc.user, "shop");
+    assert_eq!(project["repositories"][0]["base"], json!(["develop"]));
+    assert_eq!(
+        project["repositories"][0]["forge"]["repository"],
+        "acme/shop"
+    );
+    assert_eq!(
+        project["tracker"],
+        json!({"kind": "github", "repository": "."})
+    );
 }
 
 #[gpui_kit::test]
@@ -204,7 +263,7 @@ fn a_new_session_starts_in_the_project_made_for_it_with_what_was_written(cx: &mu
     click(&shell, "add-project-way-nothing", cx);
     cx.simulate_input("garden");
     until(&shell, cx, "where it goes is said", |cx| {
-        present(cx, "add-project-goes")
+        present(cx, "add-project-made")
     });
     settle(&shell, cx);
     added(&shell, cx);
@@ -249,7 +308,7 @@ fn a_name_taken_and_a_folder_that_cannot_be_written_are_said_then_another_goes_o
     refused(cx, "app already exists");
     cx.simulate_input("les");
     until(&shell, cx, "apples has its place", |cx| {
-        present(cx, "add-project-goes") && !present(cx, "add-project-error")
+        present(cx, "add-project-made") && !present(cx, "add-project-error")
     });
     settle(&shell, cx);
     // Another folder, one nothing can be written in, then one it can.

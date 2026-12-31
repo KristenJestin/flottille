@@ -36,6 +36,7 @@ use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
 use crate::sentences::say;
+use crate::settings::subject::place;
 
 /// The ids of its dialogs in the window's host.
 pub const KEEP_MODAL: &str = "memory-keep-form";
@@ -70,7 +71,7 @@ pub enum Then {
     /// `memory.file_now`.
     Filed,
     /// `memory.type_set` of the type named.
-    TypeSaved { asked: For<String>, added: bool },
+    TypeSaved { asked: For<String> },
     /// `memory.type_retire` of `name`.
     TypeRetired { name: String },
 }
@@ -345,18 +346,12 @@ impl MemorySettings {
                 self.read_notes(cx);
                 cx.notify();
             }
-            Then::TypeSaved { asked, added } => {
+            Then::TypeSaved { asked } => {
                 let its = self.type_form.answered(&asked, answer.is_ok());
                 let name = asked.what;
                 self.read_types(cx);
                 match answer {
-                    Ok(_) => {
-                        let said = match added {
-                            true => format!("{name} is a type of the memory"),
-                            false => format!("{name} is kept"),
-                        };
-                        toast(Toast::success(said), cx);
-                    }
+                    Ok(_) => {}
                     Err(why) if its => self.type_problem = Some(why.into()),
                     Err(why) => toast(
                         Toast::failure(format!("{name} was not kept")).detail(why),
@@ -368,11 +363,6 @@ impl MemorySettings {
             Then::TypeRetired { name } => {
                 match answer {
                     Ok(_) => {
-                        toast(
-                            Toast::success(format!("{name} is retired"))
-                                .detail("It takes no new entry; its entries stay."),
-                            cx,
-                        );
                         self.read_types(cx);
                     }
                     Err(why) => {
@@ -742,18 +732,12 @@ impl MemorySettings {
                 .collect();
             params["fields"] = json!(named);
         }
-        let added = self.type_editing.is_none();
         let asked = self.type_form.ask(name);
-        if !added {
+        if self.type_editing.is_some() {
             let name = &asked.what;
             self.unread_types.saving(name, name, &asked, cx);
         }
-        self.ask(
-            "memory.type_set",
-            params,
-            Then::TypeSaved { asked, added },
-            cx,
-        );
+        self.ask("memory.type_set", params, Then::TypeSaved { asked }, cx);
         cx.notify();
     }
 
@@ -1195,7 +1179,13 @@ impl MemorySettings {
             .map(|effort| SharedString::from(effort.to_owned()));
         let smallest = Providers::smallest();
         let this = cx.entity().downgrade();
-        let model = ModelChoice::new("memory-writer-choice", "Model", chosen)
+        let model = ModelChoice::new("memory-writer-choice", "Model", chosen);
+        let model = crate::model_choice::dressed(
+            model,
+            crate::model_choice::offered(&self.providers, None),
+            crate::not_ready::opens_providers(self.shell.clone()),
+        );
+        let model = model
             .models(self.providers.model_entries_giving(&smallest))
             .effort(effort)
             .picked(picked)
@@ -1480,10 +1470,10 @@ impl Render for MemorySettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.on();
         let sections = [
-            ("given", self.given(cx)),
-            ("keep", self.keep_section(cx)),
-            ("writer", self.writer(cx)),
-            ("types", self.types(cx)),
+            ("given", place("memory-given", self.given(cx))),
+            ("keep", place("memory-keep", self.keep_section(cx))),
+            ("writer", place("memory-writer", self.writer(cx))),
+            ("types", place("memory-types", self.types(cx))),
         ];
         // The sections enter one after the other, under the switch, and fold away with it.
         let column = sections.into_iter().enumerate().fold(
@@ -1507,7 +1497,11 @@ impl Render for MemorySettings {
             .id("memory-settings")
             .flex()
             .flex_col()
-            .child(enter("enter-memory-switch", 0, self.switch(cx)))
+            .child(enter(
+                "enter-memory-switch",
+                0,
+                place("memory-on", self.switch(cx)),
+            ))
             .child(column)
             .child(self.left_line(cx))
     }

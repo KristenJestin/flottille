@@ -18,11 +18,14 @@ mod compaction;
 mod desktop;
 mod developer;
 mod features;
+pub mod frame;
 mod judge;
 mod machine;
 mod new_sessions;
 mod providers;
 mod sessions;
+pub mod subject;
+pub mod subjects;
 mod tool_results;
 mod web;
 
@@ -153,6 +156,25 @@ impl Reveal {
         match link.strip_prefix("settings:").unwrap_or(link) {
             "general#machines" | "machines" => Some(Reveal::Machines),
             _ => None,
+        }
+    }
+
+    /// Where it is on the page of the settings: its subject, and the place that lights up.
+    pub fn place(&self) -> (&'static str, &'static str) {
+        match self {
+            Reveal::Judge => ("approvals", "judge"),
+            Reveal::Guidance => ("approvals", "judge-guidance"),
+            Reveal::Providers => ("programs", "providers"),
+            Reveal::Sessions => ("sessions", "sessions"),
+            Reveal::Rules => ("sessions", "rules"),
+            Reveal::Compaction => ("sessions", "compaction"),
+            Reveal::Vault => ("vault", "vault"),
+            Reveal::Feature(name) if name == "review" => ("reviews", "review"),
+            Reveal::Feature(name) if name == WEB => ("connections", "web"),
+            Reveal::Feature(name) if name == COMPACTION => ("sessions", "compaction"),
+            Reveal::Feature(_) => ("connections", "connections"),
+            Reveal::Version => ("version", "version"),
+            Reveal::Machines => ("machines", "devices"),
         }
     }
 
@@ -309,6 +331,8 @@ pub struct SettingsPage {
     web_refused: Option<String>,
     /// The scroll of the section shown, to bring a block in view from a link.
     scroll: ScrollHandle,
+    /// The subject drawn, while the settings are a page (`frame.rs`).
+    subject: Option<&'static str>,
 }
 
 /// A part of the page that is a view of its own, because a `Subpage` or a `Fold` holds a view.
@@ -436,6 +460,7 @@ impl SettingsPage {
             web_saving: false,
             web_refused: None,
             scroll: ScrollHandle::new(),
+            subject: None,
         }
     }
 
@@ -538,6 +563,15 @@ impl SettingsPage {
         &self.travelled
     }
 
+    /// A choice of a model of this page, with what every one offers besides its models.
+    fn dressed(&self, choice: gpui_design_system::ModelChoice) -> gpui_design_system::ModelChoice {
+        crate::model_choice::dressed(
+            choice,
+            crate::model_choice::offered(&self.providers, None),
+            crate::not_ready::opens_providers(self.shell.clone()),
+        )
+    }
+
     pub fn accounts(&self) -> &Entity<crate::accounts::AccountsSection> {
         &self.accounts
     }
@@ -565,6 +599,65 @@ impl SettingsPage {
 
     pub fn providers(&self) -> &Providers {
         &self.providers
+    }
+
+    /// Whether All machines is what this page shows: it is this machine's page, as it is what
+    /// this machine's daemon keeps.
+    pub(crate) fn is_of_all(&self, cx: &gpui_kit::App) -> bool {
+        self.of.is_none() && of_all(cx) && self.has_hub(cx)
+    }
+
+    /// About you says whose it is: every machine's (`all`), or this machine's.
+    fn place_about(&mut self, all: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let hub = self.has_hub(cx);
+        if !self.about.read(cx).is_placed(all, hub, &self.of) {
+            self.about.update(cx, |about, cx| {
+                about.place(all, hub, self.of.clone(), window, cx)
+            });
+        }
+    }
+
+    /// What the judge is told says its scope beside its heading.
+    fn scope_guidance(&mut self, cx: &mut Context<Self>) {
+        let scope = self.scope("guidance", cx);
+        if !self.judge_guidance.read(cx).scope.holds(&scope) {
+            self.judge_guidance
+                .update(cx, |guidance, cx| guidance.scope.set(scope, cx));
+        }
+    }
+
+    /// What All machines holds: only what every machine may share.
+    fn blocks_of_all(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<(&'static str, AnyElement)> {
+        let models = (
+            self.providers.model_entries(),
+            crate::model_choice::offered(&self.providers, None),
+        );
+        let offered: Vec<crate::extensions::Listed> = self
+            .registry(cx)
+            .map(|registry| registry.read(cx).list().to_vec())
+            .unwrap_or_default();
+        // Its fields are made once; then its sections are drawn from it read (#2019).
+        if !self.all_settings.read(cx).has_fields() {
+            self.all_settings
+                .update(cx, |all, cx| all.make_fields(window, cx));
+        }
+        let mut blocks = vec![("about", self.about.clone().into_any_element())];
+        blocks.extend(crate::all_settings::SECTIONS.map(|section| {
+            let drawn = AllSettings::section(
+                &self.all_settings,
+                section,
+                models.clone(),
+                &offered,
+                window,
+                cx,
+            );
+            (section, drawn)
+        }));
+        blocks
     }
 
     /// What the page says of a provider, line by line: its state, once, and the daemon's refusal
@@ -689,8 +782,40 @@ impl SettingsPage {
     }
 }
 
+impl frame::Framed for SettingsPage {
+    const KEY: &'static str = "settings";
+
+    fn subjects() -> &'static [&'static subject::Subject<Self>] {
+        &subjects::SUBJECTS
+    }
+
+    fn whose(&self) -> SharedString {
+        self.of.clone().unwrap_or_default().into()
+    }
+
+    fn show(&mut self, subject: &'static str, cx: &mut Context<Self>) {
+        self.subject = Some(subject);
+        cx.notify();
+    }
+
+    fn first(&self, cx: &mut Context<Self>) -> AnyElement {
+        self.own_line(cx).into_any_element()
+    }
+
+    fn trailing(
+        page: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut gpui_kit::App,
+    ) -> Option<AnyElement> {
+        Self::machine_chooser(page, window, cx)
+    }
+}
+
 impl Render for SettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(subject) = self.subject {
+            return frame::body(self, subject, window, cx);
+        }
         let _frame = crate::timings::frame("settings", cx);
         // Its content is what the daemon was asked: drawn once Developer mode, the last section
         // it reads, answered.
@@ -700,8 +825,7 @@ impl Render for SettingsPage {
         let p = palette(cx);
         // Only the tab shown is built: what a tab holds enters again as it is shown.
         let tab = self.tab.min(SECTIONS.len() - 1);
-        // All machines is shown on this machine's page: it is what this machine's daemon keeps.
-        let all = self.of.is_none() && of_all(cx) && self.has_hub(cx);
+        let all = self.is_of_all(cx);
         // All machines shares General's sections only: its tab, whichever was shown.
         let general = SECTIONS
             .iter()
@@ -719,17 +843,12 @@ impl Render for SettingsPage {
         if SECTIONS[tab].0 == "memory" && !self.memory.read(cx).is_started() {
             self.memory.update(cx, |memory, cx| memory.ensure(cx));
         }
-        let hub = self.has_hub(cx);
-        if !self.about.read(cx).is_placed(all, hub, &self.of) {
-            self.about.update(cx, |about, cx| {
-                about.place(all, hub, self.of.clone(), window, cx)
-            });
-        }
+        self.place_about(all, window, cx);
+        self.scope_guidance(cx);
         // The sections its views draw say their scope themselves, beside their heading.
         let scopes = (
             self.scope("workspaces", cx),
             self.scope("rules", cx),
-            self.scope("guidance", cx),
             self.scope("version", cx),
             self.scope("title-rule", cx),
         );
@@ -741,11 +860,10 @@ impl Render for SettingsPage {
                 }
             }};
         }
-        scoped!(self.title_rule, scopes.4);
+        scoped!(self.title_rule, scopes.3);
         scoped!(self.workspaces, scopes.0);
         scoped!(self.rules, scopes.1);
-        scoped!(self.judge_guidance, scopes.2);
-        scoped!(self.version, scopes.3);
+        scoped!(self.version, scopes.2);
         let only = (
             self.scope("forges", cx),
             self.scope("vault", cx),
@@ -760,31 +878,7 @@ impl Render for SettingsPage {
         scoped!(self.check, only.4);
         let blocks: Vec<(&str, AnyElement)> = match SECTIONS[tab].0 {
             // Only what every machine may share.
-            _ if all => {
-                let models = self.providers.model_entries();
-                let offered: Vec<crate::extensions::Listed> = self
-                    .registry(cx)
-                    .map(|registry| registry.read(cx).list().to_vec())
-                    .unwrap_or_default();
-                // Its fields are made once; then its sections are drawn from it read (#2019).
-                if !self.all_settings.read(cx).has_fields() {
-                    self.all_settings
-                        .update(cx, |all, cx| all.make_fields(window, cx));
-                }
-                let mut blocks = vec![("about", self.about.clone().into_any_element())];
-                blocks.extend(crate::all_settings::SECTIONS.map(|section| {
-                    let drawn = AllSettings::section(
-                        &self.all_settings,
-                        section,
-                        models.clone(),
-                        &offered,
-                        window,
-                        cx,
-                    );
-                    (section, drawn)
-                }));
-                blocks
-            }
+            _ if all => self.blocks_of_all(window, cx),
             "agents" => {
                 let mut blocks = vec![("providers", self.providers_section(window, cx))];
                 // A daemon of before lists no accounts: the section is not drawn for it.
@@ -952,6 +1046,7 @@ impl Render for SettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
+            .into_any_element()
     }
 }
 

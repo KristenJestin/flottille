@@ -443,15 +443,12 @@ fn a_bot_creates_a_bot_with_a_face() {
     };
     let answer = mcp.call("bot_create", worn("halo"));
     assert!(
-        answer.error && answer.text.contains("wizard"),
+        answer.error && answer.text.contains("oilskin-hood"),
         "{}",
         answer.text
     );
-    passed(&mcp.call("bot_create", worn("wizard")));
-    assert_eq!(
-        named(&user, "Wren").unwrap()["look"],
-        worn("wizard")["look"]
-    );
+    passed(&mcp.call("bot_create", worn("cook")));
+    assert_eq!(named(&user, "Wren").unwrap()["look"], worn("cook")["look"]);
 }
 
 #[test]

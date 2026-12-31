@@ -93,6 +93,8 @@ mod window_instance;
 mod window_link;
 #[path = "../window_list.rs"]
 mod window_list;
+#[path = "../window_list_closed.rs"]
+mod window_list_closed;
 #[path = "../window_long_history.rs"]
 mod window_long_history;
 #[path = "../window_machines.rs"]
@@ -169,6 +171,8 @@ mod window_services;
 mod window_settings;
 #[path = "../window_settings_drawn_again.rs"]
 mod window_settings_drawn_again;
+#[path = "../window_settings_page.rs"]
+mod window_settings_page;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]
@@ -187,6 +191,8 @@ mod window_this_machine_behind;
 mod window_timings;
 #[path = "../window_title_rule.rs"]
 mod window_title_rule;
+#[path = "../window_toasts.rs"]
+mod window_toasts;
 #[path = "../window_told_centre.rs"]
 mod window_told_centre;
 #[path = "../window_tunnels.rs"]

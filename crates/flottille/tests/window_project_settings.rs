@@ -1533,14 +1533,6 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
     project(&user, "app");
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, "app", cx);
-    let said = |title: &'static str, cx: &mut VisualTestContext| {
-        until(&shell, cx, title, |cx| {
-            shell.read_with(cx, |s, cx| {
-                let mut toasts = s.toasts().read(cx).toasts();
-                toasts.any(|toast| toast.title() == title)
-            })
-        });
-    };
     // The window reads an answer only as it is polled: a repository's dialog is saved, then the
     // tracker's is opened.
     page.update_in(cx, |page, window, cx| {
@@ -1550,7 +1542,11 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
         page.close_dialog(cx);
         page.open_tracker(window, cx);
     });
-    said("Repository app saved", cx);
+    // The save changes nothing one could wait for: its answer has the time to come.
+    let since = std::time::Instant::now();
+    until(&shell, cx, "a moment", |_| {
+        since.elapsed() > std::time::Duration::from_millis(500)
+    });
     let dialog = page.read_with(cx, |page, _| page.dialog().cloned());
     assert_eq!(dialog, Some(Dialog::Tracker));
 
@@ -1561,13 +1557,18 @@ fn a_late_save_does_not_close_a_project_s_dialog_opened_since(cx: &mut TestAppCo
         page.branch_prefix_field().cloned().unwrap()
     });
     field.update_in(cx, |f, window, cx| f.set_value("team", window, cx));
+    until(&shell, cx, "the repository's save is over", |cx| {
+        page.read_with(cx, |page, cx| page.branch_prefix_savable(cx))
+    });
     page.update_in(cx, |page, window, cx| {
         page.save_branch_prefix(cx);
         page.close_branch_prefix(cx);
         page.edit_branch_prefix(window, cx);
     });
     field.update_in(cx, |f, window, cx| f.set_value("crew", window, cx));
-    said("Branch prefix saved", cx);
+    until(&shell, cx, "the prefix is saved", |cx| {
+        page.read_with(cx, |page, _| page.branch_prefix() == Some("team"))
+    });
     let held = page.read_with(cx, |page, cx| {
         let typed = field.read(cx).value().to_string();
         (page.is_editing_branch_prefix(), typed)
@@ -1647,10 +1648,6 @@ fn a_repository_opened_again_before_its_answer_shows_what_was_saved(cx: &mut Tes
     });
     until(&shell, cx, "the repository is opened again", |cx| {
         page.read_with(cx, |page, _| page.dialog().is_some())
-            && shell.read_with(cx, |s, cx| {
-                let mut toasts = s.toasts().read(cx).toasts();
-                toasts.any(|toast| toast.title() == "Repository app saved")
-            })
     });
     assert_eq!(base(cx), ["main"], "the one removed does not come back");
 }

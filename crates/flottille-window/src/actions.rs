@@ -146,12 +146,12 @@ impl ListenAct {
         }
     }
 
-    /// What its toast says: done, and refused.
-    pub fn said(self) -> (&'static str, &'static str) {
+    /// What its toast says when it is refused: done, the row shows it.
+    pub fn refused(self) -> &'static str {
         match self {
-            ListenAct::Pause => ("Paused", "Not paused"),
-            ListenAct::Resume => ("Listening again", "Not resumed"),
-            ListenAct::Remove => ("Removed", "Not removed"),
+            ListenAct::Pause => "Not paused",
+            ListenAct::Resume => "Not resumed",
+            ListenAct::Remove => "Not removed",
         }
     }
 }
@@ -202,6 +202,8 @@ pub enum Command {
         project: String,
         target: Target,
         pick: Pick,
+        /// The account of its provider it runs on, `None` for the default one.
+        account: Option<String>,
         message: String,
         /// The pictures that go with the first message.
         images: Vec<Picture>,
@@ -567,6 +569,10 @@ pub enum Command {
         repositories: Vec<String>,
         /// It has none: one is started, which the user accepted.
         start: bool,
+        /// What was chosen of the repositories shown: the branch the work starts from, by path,
+        /// and the one whose GitHub issues are the tickets. Their forges are those shown.
+        base: std::collections::BTreeMap<String, String>,
+        issues: Option<String>,
         author: Option<flottille_protocol::Author>,
         /// The Add a project it is asked from, with the name shown there.
         asked: For<String>,
@@ -1571,11 +1577,10 @@ pub enum Outcome {
     NewSessionModeSet {
         refused: Option<String>,
     },
-    /// An account was added, removed or chosen, and how many bots follow the active one to
-    /// another, or the daemon refused with why.
+    /// An account was added, removed or chosen, or the daemon refused with why.
     AccountWritten {
         asked: For<crate::accounts::Writing>,
-        written: Result<u64, String>,
+        written: Result<(), String>,
     },
     /// The daemon's answer to a start check asked again.
     ProviderChecked {
@@ -3559,6 +3564,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             project,
             target,
             pick,
+            account,
             message,
             images,
             texts,
@@ -3573,13 +3579,20 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             match ask_with_files(
                 connect,
                 "agent.start",
-                start_params(
-                    &project,
-                    workspace.as_deref(),
-                    &pick,
-                    &message,
-                    mode.as_deref(),
-                ),
+                {
+                    let mut params = start_params(
+                        &project,
+                        workspace.as_deref(),
+                        &pick,
+                        &message,
+                        mode.as_deref(),
+                    );
+                    // Said only when it is chosen: a machine of before does not know the word.
+                    if let Some(account) = account {
+                        params["account"] = account.into();
+                    }
+                    params
+                },
                 (&images, &texts, &files),
                 bounds.quick,
             ) {
@@ -3675,7 +3688,7 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 ),
             };
             let written = match ask_alone(connect, method, params, bounds.quick) {
-                Ok(Ok(answer)) => Ok(answer["bots"].as_u64().unwrap_or(0)),
+                Ok(Ok(_)) => Ok(()),
                 Ok(Err(why)) | Err(why) => Err(why),
             };
             Outcome::AccountWritten { asked, written }
@@ -4301,6 +4314,8 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             name,
             repositories,
             start,
+            base,
+            issues,
             author,
             asked,
         } => Outcome::ProjectAdded {
@@ -4309,7 +4324,8 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 connect,
                 "project.add",
                 json!({"folder": folder, "name": name, "repositories": repositories,
-                    "start": start, "author": author}),
+                    "start": start, "base": base, "forges": true, "issues": issues,
+                    "author": author}),
                 // The first commit of a folder reads all it holds.
                 if start { bounds.slow } else { bounds.quick },
             )),
@@ -6278,6 +6294,7 @@ mod tests {
             project: "atlas".into(),
             target: Target::Main,
             pick: Pick::default(),
+            account: None,
             message: "Fix the timeout".into(),
             images: Vec::new(),
             texts: Vec::new(),

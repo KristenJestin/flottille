@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 const CLAUDE: &str = "{\"provider\": \"claude\", \"model\": \"sonnet\"}";
 const OPENCODE: &str = "{\"provider\": \"opencode\", \"model\": \"anthropic/claude-sonnet-5\"}";
 
-fn models(provider: &str) -> Value {
+pub(crate) fn models(provider: &str) -> Value {
     match provider {
         "claude" => json!(["opus", "sonnet"]),
         "opencode" => json!(["anthropic/claude-sonnet-5", "openai/gpt-5.5"]),
@@ -46,7 +46,8 @@ fn ready(user: User, enabled: &[&str]) -> User {
         let turns = json!([{"when": "", "do": [tell]}]);
         user.provider_script(
             provider,
-            json!({"models": models(provider), "turns": turns}),
+            json!({"models": models(provider), "turns": turns,
+                "model_rows": {"sonnet": {"name": "Sonnet", "description": "Small, clear tasks"}}}),
         );
     }
     enable(&user, enabled);
@@ -65,12 +66,12 @@ fn ready(user: User, enabled: &[&str]) -> User {
     user
 }
 
-fn user(enabled: &[&str]) -> User {
+pub(crate) fn user(enabled: &[&str]) -> User {
     ready(User::with_fake_providers(), enabled)
 }
 
 /// The bot Ada on Codex, in Full, with `models` in its settings, once it answered: its MCP session.
-fn on_codex(user: &User, models: Value) -> Mcp {
+pub(crate) fn on_codex(user: &User, models: Value) -> Mcp {
     let mut models = models;
     models["bot_provider"] = "codex".into();
     let made = user
@@ -108,33 +109,33 @@ fn on_codex(user: &User, models: Value) -> Mcp {
     )
 }
 
-fn with(mut args: Value, more: Value) -> Value {
+pub(crate) fn with(mut args: Value, more: Value) -> Value {
     let more = more.as_object().unwrap().clone();
     args.as_object_mut().unwrap().extend(more);
     args
 }
 
 /// The launch of a session for a task of the bot of `mcp`, with `more`.
-fn session(mcp: &Mcp, more: Value) -> Value {
+pub(crate) fn session(mcp: &Mcp, more: Value) -> Value {
     let args = json!({"kind": "session", "project": "app", "task": task_for(mcp, "Login"),
         "title": "Login", "brief": "Fix the login."});
     with(args, more)
 }
 
-fn helper(more: Value) -> Value {
+pub(crate) fn helper(more: Value) -> Value {
     let args = json!({"kind": "helper", "project": "app", "title": "Read the export",
         "brief": "Read the export code."});
     with(args, more)
 }
 
 /// What the agent the answer names was started on: its provider and its model.
-fn started_on(user: &User, answer: &common::mcp::Answer) -> (Value, Value) {
+pub(crate) fn started_on(user: &User, answer: &common::mcp::Answer) -> (Value, Value) {
     let id = id_in(done(answer));
     let agent = user.call("agent.show", json!({"agent": id})).unwrap()["agent"].clone();
     (agent["provider"].clone(), agent["chosen"]["model"].clone())
 }
 
-fn sessions(user: &User) -> usize {
+pub(crate) fn sessions(user: &User) -> usize {
     let listed = user.call("agent.list", json!({})).unwrap();
     listed["agents"].as_array().unwrap().len()
 }
@@ -284,10 +285,17 @@ fn on_opus() -> Value {
         "helpers_provider": "claude", "helpers": "opus"})
 }
 
+/// The settings of one that may use Sonnet too, for both.
+fn on_opus_or_sonnet() -> Value {
+    let lines = json!([{"provider": "claude", "model": "opus"},
+        {"provider": "claude", "model": "sonnet"}]);
+    json!({"sessions_models": lines, "helpers_models": lines})
+}
+
 #[test]
 fn a_model_named_alone_is_looked_for_in_the_provider_the_settings_give() {
     let user = user(&["claude", "opencode", "codex"]);
-    let mcp = on_codex(&user, on_opus());
+    let mcp = on_codex(&user, on_opus_or_sonnet());
 
     for args in [
         session(&mcp, json!({"model": "sonnet"})),
@@ -317,7 +325,7 @@ fn with_no_model_named_the_settings_are_followed_and_the_guide_says_them() {
 }
 
 /// The bot Ada of `pc`, on Codex, and the server, which has `site` and Claude alone.
-fn there() -> (impl Sized, Machine, Machine, String, Mcp) {
+pub(crate) fn there() -> (impl Sized, Machine, Machine, String, Mcp) {
     let (pc, server) = (runner_user(), server_user(None));
     sign_in(&pc);
     enable(&pc, &["claude", "codex"]);
@@ -330,7 +338,7 @@ fn there() -> (impl Sized, Machine, Machine, String, Mcp) {
     (hub, pc, server, id, mcp)
 }
 
-fn there_on(server: &Machine, text: &str) -> (Value, Value) {
+pub(crate) fn there_on(server: &Machine, text: &str) -> (Value, Value) {
     let agent = server.agent(&id_in(text));
     (agent["provider"].clone(), agent["chosen"]["model"].clone())
 }
@@ -362,7 +370,7 @@ fn on_another_machine_the_providers_of_that_machine_are_named() {
 fn on_another_machine_a_model_named_alone_is_looked_for_in_the_provider_the_settings_give() {
     let (_hub, pc, server, id, mcp) = there();
     let mut models = pc.user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["models"].clone();
-    models = with(models, on_opus());
+    models = with(models, on_opus_or_sonnet());
     pc.user
         .call("bot.set", json!({"bot": id, "models": models}))
         .unwrap();

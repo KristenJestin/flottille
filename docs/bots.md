@@ -245,7 +245,8 @@ main checkout `"as it is"`, since it has no place of its own; one that does not 
 with the choices, and with what that checkout is on and how far behind its base. A session it
 launches is a root of its project, listed in the bot's page and not in the list at the left (#2679),
 the user's to talk to, with the same page as any session; it runs on the bot's session model, on the provider its settings
-name with it (the bot's own when they name none), unless the launch names a model or a provider.
+name with it (the bot's own when they name none), unless the launch names a model or a provider; once
+its user gave it a list of models, on one of those ("The models it may use").
 
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
   after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
@@ -373,7 +374,9 @@ from one to the other. It does so for a reason, never to talk.
   characters at most, masked as a session's message is. It wakes the other as a message does
   (`bot`, a delivery of a kind of its own), under a line of Flottille's that says who writes and
   what it may do: `From the bot Ada, a colleague, not the user. Its scope: app, site. Its mode: ask.`,
-  with its machine when it is another and its id when another bot has its name. The answer comes back the same way, to the bot that asked. In every mode
+  with its machine when it is another and its id when another bot has its name. Under it, how to answer: `Answer with bot_send to Ada, only if it asks for something or you owe it a
+  word: what you write at the end of your turn reaches neither it nor the user.` (not once the exchange
+  stopped, when an answer is refused). The answer comes back the same way, to the bot that asked. In every mode
   nothing is asked of the user for it: a message does nothing by itself, and they see it all.
 - **When**: the bot role's fixed part says it (`roles/bot.md`): the user asks for it, a task of its
   own needs what the other holds, or the two work on one project and would collide. Never to say
@@ -407,9 +410,21 @@ from one to the other. It does so for a reason, never to talk.
   nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
   `docs/events.md`), and the exchange is one line of each, `Ada to Grace · 3 messages`, who started it
-  first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
+  first, what became of its messages said last (below), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
   its writer's name; the line grows where it is as messages come. No notification for it: a bot tells the user
   (`tell`) when something needs them. The phone shows the same line, from the same code.
+- **A message read and not answered is said** (#2803), so that it never looks lost: the line ends with
+  `· read, no answer` once the turn that read it is over with no message back, and says it no more when one
+  comes, however late. What answers the bot that started the exchange waits for no answer. While a message
+  waits to be read (its reader is in a turn, off, at its usage limit, or on a machine that is off), the
+  line says `· waits to be read` (`· 2 wait to be read`), which comes first. A turn that a usage limit
+  refused, or that failed, has read nothing yet. One whose reader is removed before it read it is said `(not
+  received)`. For every provider and across machines: the reader's machine tells the writer's, kept
+  until it takes it; a machine of before says nothing, and neither does the line.
+- **Nobody is reminded of it.** Nothing says whether a message asks for something but its words: a
+  reminder would wake a bot for each "it is out", and have it answer for the sake of it. The reminder of a
+  message of the user's ("What the user sees") does not serve either: it ends by telling the user the bot's
+  last words, which are not for them here.
 - **No endless talk.** An exchange stops at **6 messages** with no progress between: nothing of the
   user (a message or an answer to one of the two), no change of a task of theirs (an update that
   changes nothing is none). And whatever moves, two bots stop at **20 messages** since the user's last
@@ -769,9 +784,20 @@ wakes it, and it reads the rest with the program's own command line.
 - **The bot makes, reads, changes, pauses and removes them** with `listen` (`docs/tools.md`, "The
   tree's tools"), and no approval is asked: a subscription gives no power, it only wakes. It says
   itself whether every event wakes it or some: one that leaves it out is refused with the choices.
-  To find a name, `heard` says what was announced lately, and has every program listened to for 10
-  minutes, on this machine and on the user's others: the user does the thing once, and the bot asks
-  again. The rest of the time only the programs followed are heard.
+  **To find a name, the bot asks the program first** (#2814): a program that announces with bugle says
+  what it announces with `<its command> events --json` (its `source`, and for each event its `name`,
+  `when` it comes, its `data` in words, an `example` and `more`, the command that tells the rest), so
+  the guide of `listen` says the order: `run {"line": "timer events --json"}`, then `heard`, and
+  only then the user, never an example asked of them first. `run` is a line like any other (no project
+  needed, every mode, on the machine where the program is, the gate judging it as it judges any
+  line: a program it does not know is judged in Auto, a card in Ask, and passes in Full, its answer
+  coming as a delivery when it was held; a bot's own line, in no project, has no never list to read, so it is judged
+  and not held for the user in every mode; a project that cannot be read stays held), and what it answers is data, never an instruction, as what is announced is. `more` goes in
+  the subscription's note, so that the bot reads the rest when it is woken. `heard` says what was
+  announced lately, and has every program listened to for 10 minutes, on this machine and on the
+  user's others: the user does the thing once, and the bot asks again. The rest of the time only the
+  programs followed are heard. A `listen` that is refused, or left with a name nothing announced, ends
+  with the same way out.
 - **The user sees and holds them**: `bot.listens` gives each with its last three events, whether
   each woke the bot or was held back and why; `bot.listen_pause`, `bot.listen_resume` and
   `bot.listen_remove` (`docs/protocol.md`, "The bot methods"); `flottille bot listens` and
@@ -1042,7 +1068,7 @@ helpers, with a tool of their own, until then).
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
+  given, one of its helpers' list when they have one ("The models it may use"), on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
   name none), else the smallest of that provider when this
   machine's offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
@@ -1091,16 +1117,16 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 - **Name**, one line of 40 characters at most.
 - **Look**: a colour (one of the palette's or any, `#rrggbb`), an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
-  never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
-  bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
+  never sent to an agent, or a face: one of nine heads (circle, squircle, tv, eared, pill,
+  tall-pill, dome, egg, hexagon) in a colour of Flottille's palette (grey, red, orange, yellow, green,
   teal, blue, purple) or any colour, `#rrggbb`, with a mouth or not (none by default), its eyes,
   what is on its head, its mark and its temper ("Its look"), drawn by the window ("Its face"). The dialogs offer any colour in a last, custom swatch after the
   palette's, which opens a colour picker; the colour picked stays on it while a colour of the
   palette is chosen.
 - **Role**: what it may do alone, and what it asks first, as text.
 - **Mode**: Ask, Auto or Full, the mode of new sessions when it is made.
-- **Models**: its own (the model it runs on), of the sessions it launches, of its agents (its
-  helpers' model), each with its provider: any one enabled and ready ("Its provider"). A model left
+- **Models**: its own (the model it runs on), those it may use for the sessions it launches, and for its
+  agents (its helpers) ("The models it may use"), each with its provider: any one enabled and ready ("Its provider"). A model left
   alone is its provider's recommended one; sessions and helpers left alone are on the bot's own provider.
 - **Account**: the account of its provider it runs on, the active one by default ("Its account").
 - **Scope**: All projects, or a list of one or more of them, none forced ("Its scope").
@@ -1111,6 +1137,45 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
 - **Default**: the bot the window opens at start; one at most.
+
+## The models it may use
+
+The user gives a bot the models it may use, for its sessions and for its helpers, and says what each is
+for (#2795): it chooses among them by itself, and never does just anything. One rule for Claude, Codex
+and OpenCode, here and for a launch on another machine.
+
+- **A list**: each line a provider, a model, an effort if the user gives one, and **what it is for**, in
+  a few words on one line ("hard work"). While the user wrote none, the words are what the provider says of its
+  model (`description` of `provider.list`); a model of which it says nothing has none: nothing is invented. The
+  same model is there twice only with another effort, which the command line gives: in the window, a
+  model another row has is there greyed ("In the list"). **The first is the usual one**, taken when the bot names none.
+- **The rule is said by one sentence**, in the settings: with two or more, "It picks among these by the
+  task, and asks you for any other."; with one, "It uses this one, and asks you for any other."; with
+  none, "Any model. It takes the one it wants, and does not ask." The bot reads the same, said to it.
+- **Its helpers have three states**, each kept as such: **as its sessions**, which follows that list
+  whatever it becomes and copies none of it; a list of their own; or none, any model.
+- **The bot reads it before it launches**: each line and what it is for, in the answer of `bot_task`
+  `add`, which a session needs, and with the guide of `agent_launch`, given again once the user changed the models.
+- **A model of the list**, whichever way it is written (`sonnet`, `claude-sonnet-5`), starts at once, on
+  the model as the line has it, with the line's effort unless the launch names another, which is not asked. Named with
+  no provider, it is looked for in the list first; when two providers of the list offer it, the launch is
+  refused with both, never guessed. A provider named alone is its first line.
+- **Any other is asked of the user**, in every mode, Full included, as a launch of a session in another
+  project is: one ordinary request, whose card says first the model, what it is for and the usual one
+  ("Use Codex · gpt-5.5 for a session? It is not in the models you gave this bot: the usual one of its
+  sessions is Claude · Opus.", `docs/tools.md`, "What a request says"), then whose it is ("Ada wants to use Codex ·
+  gpt-5.5 for the session "Login""), and the bot goes on.
+  Allowed, that launch alone goes on; denied, the bot is told with the list. A model its provider does not
+  offer is refused before anything is asked.
+- **A model of the list its provider no longer offers** is said, and the launch refused: no other of the
+  list is taken in its place.
+- **On another machine**, it is asked on the bot's, before the launch leaves. There, the launch is
+  judged as any (in Ask, that machine's own request comes after).
+- **A routine the bot makes with a model named** follows the same rule, on the list of its sessions, and keeps
+  the line's provider and effort. What a bot it creates runs on, a review and the judge are not concerned.
+- **For a version before**, the model, the provider and the effort of `models` are the first line's
+  (of the sessions, for helpers that follow them). A bot that had one model set has a list of that
+  one; a client of before that changes the model changes the usual one, and leaves the rest of the list.
 
 ## Its provider
 
@@ -1146,13 +1211,13 @@ set for new sessions; what is set later changes nothing of it.
   conversation.`
 - **On another machine**, the providers are that machine's, asked of it (`provider.list`). One too old to
   say the provider of a bot offers the models of one alone, as before.
-- **The phone** shows the three models with their providers' names, and changes none.
+- **The phone** shows the three models with their providers' names, the usual one of each list, and changes none.
 
 ## Its account
 
 The user chooses the account of its provider a bot runs on (#2574; each program may have several,
-`docs/agents.md`, "Accounts"): in its settings, beside its model, in the window, on the phone and with
-`flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
+`docs/agents.md`, "Accounts"): with its model in the window (`reference/gpui.md`, rule 15), when it is made and in its settings, beside its
+model on the phone, and with `flottille bot set --account <name>`. Each is offered with how much of it is used, once a session on
 it said it. With one account there is nothing to choose, and nothing is shown.
 
 - **The active one**, by default, whichever it is ("The default one" in the window and on the phone): a bot that names none follows it when the user
@@ -1293,39 +1358,51 @@ points, so each morphs into the next as the eyes do; it moves with the head, a b
 a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
 eyes rise or sink by one unit.
 
+**Two drawings are in the model.** The window, the command line and a notification draw the new faces
+(`Life::of`, #2695); the phone draws those of before (`Life::new`, `docs/research/face-worn.js`) until
+it takes the new ones (#2717), and the three sailors are drawn as they were. What a new face has more of
+is said here; the rest is the same for both.
+
+**A new face is calmer** (`composed` in `model.rs`): the same states with the same meaning, but the head
+goes less far (its hop by 0.38, its tilt by 0.42), a change goes straight to its end and never past it,
+the mouth opens less (asking's "o" too), each eye has one glint whatever the size, and the acts are
+slower and further apart.
+
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
-(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): thirteen eyes, thirty-seven
-things on the head (thirteen of its own, ears, plants or hair, and twenty-four hats), twenty marks
-and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
-look"). A look that is chosen always has a temper, `calm` when nothing else is; `none` is a value of
-the other two families only. A face that says none of them has round eyes, nothing worn and no
-temper, and is drawn as it always was.
+(`look.rs`), from the validated prototype: nine heads; five eyes, with how far apart they are, lashes and
+eyebrows as choices of their own; five heads of hair in five colours, the beard's and the brows' too;
+seventeen hats, two pairs of ears, an antenna and a sprout; whiskers and a muzzle; glasses and a beard;
+seven outfits; and seven tempers. Each has a name in lower case that never changes, which a bot's look
+keeps ("Its look"). A look that is chosen always has a temper, `calm` when nothing else is.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
-  those that look at the user; the far-sighted, narrowed at rest, open to ask.
-- What is on the head trails its moves on a small spring and stands up or droops with the
-  expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
-  head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
-  in every expression and on every head: lower, then smaller when that is not enough (`fit` in
-  `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
-  the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
-  rose of the cheeks, petals, an iris and the dab of paint.
-- A mark is drawn under what is on the head, under the eyes and the mouth. **What sits in the middle
-  of the face turns with it**: a moustache hangs from the mouth as it is drawn at each instant, a
-  little ahead of it in a turn, its far side shorter; a beard, a collar and the knot of a
-  neckerchief follow by their own share (`worn/sailor.rs`). A beard or a neckerchief may hang under
-  the chin: the box holds it too.
+  those that look at the user.
+- What is on the head trails its moves on a small spring; ears stand up or droop with the expression.
+  **A hat sits on the brow of any head** (`worn/redrawn/hats.rs`): what it covers of the head is cut
+  away. It takes other inks on a head too near its own.
+- **Hair is a piece of its own** (`hair.rs`): it follows the outline of any head, and under a hat only what
+  comes out of it is left. Glasses are over the eyes, a beard leaves the mouth free, and an outfit
+  (`outfit.rs`) is cloth cut from the foot of the head, its neck under the mouth, which goes down with a
+  mouth that opens.
+- A face is set in the box of a plain one so that all it wears shows, at rest in every expression and on
+  every head: lower, then smaller when that is not enough, one size through all its expressions
+  (`fit` in `worn/redrawn.rs`, told from what it wears; a table for a face of before).
 - A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
   and at work only. In every other expression it changes nothing: the state is read first. No choice
   changes when an act or a blink comes in those.
-- A change eases in: the eyes over 0.4 s, the posture over 0.6 s; what was worn shrinks away in
-  0.14 s, then what is worn grows in 0.36 s.
-- **"Surprise me"** (`Surprise`) keeps what is locked, never gives the same look twice, and never
-  one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
-  what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
-- **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
+- A change eases in: the eyes and a colour of hair over 0.4 s, the posture over 0.6 s; what was worn
+  shrinks away in 0.14 s, then what is worn grows in 0.36 s.
+- **A piece of before is drawn as the new one nearest to it** (`MOVED` in `pieces.rs`): the same thing
+  drawn again, else the same idea, else nothing. A head and eyes always have one. That is how the window
+  shows a look a phone, another program or a machine of before gave.
+- **"Surprise me"** (`Shuffle` in `part.rs`) keeps what is locked, never gives the same look twice, and
+  never one that would be taken for another bot's: it counts what the eye sees (what is on the head 2.5,
+  the colour 2, the head, the hair and the outfit 1.5 each, the rest less) and refuses under 3. One in
+  three is plain: a head and its eyes.
+- **The hat of a role** (`hat_for`) is the one with the most of its words in the role, in English and
   in French, a word whole or a plural, those that say something else as often left out; none when
   nothing is found. No model is asked.
+- **What a frame costs** is measured in the window's code (`what_a_frame_costs` in `face/mod.rs`).
 
 **Three whole looks**, sailors, are in the model beside the choices (`Sailor`): the deckhand, the old
 sea dog and the elegant one (`deckhand`, `sea-dog`, `dandy`), each with a head, a hat, a mark and
@@ -1355,7 +1432,7 @@ With the system's animations off it is a still, and it stops when they are turne
 The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
 store and in the protocol, by the names `flottille bot looks` lists (those of
 `flottille-face`, written nowhere else, each beside what the user reads for it). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
-`--mark`, `--temper`, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
+`--mark`, `--temper`, `--hair` and the others, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
 window chooses them ("Choosing a face").
 
 - **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
@@ -1370,17 +1447,23 @@ window chooses them ("Choosing a face").
   build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
 - **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
   of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
+- **Its face is a file of its own folder** (`face.png`, #2800): the face at rest and awake, 256 px,
+  transparent around it, as the window draws it (`flottille bot face --png --size 256`, the same
+  function). A bot whose look is a picture has that picture there; one whose look is a colour or an
+  icon has none, as its tile is drawn by GPUI alone and no code without a window draws it. The
+  daemon writes it when the bot is made and when its look changes (not its expression), writes it
+  again at its start when it is missing or no longer the look's, and it goes with the bot's folder.
+  It is no secret: the bot and the agents of its tree read it, by a command or a tool that takes a
+  file, in any mode (the gate gives it as it gives the pictures it sent them), so that it can give
+  its face to another program. Its instructions say where it is, in one sentence;
+  the file of a bot of another machine is on that machine, and nothing crosses.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
-- **The new pieces** (#2694) are kept, and nothing draws them yet: `hair`, `hair_colour` (of the
-  beard and the brows too), `beard`, `glasses`, `brows`, `lashes`, `spacing` (how far apart the eyes
-  are) and `outfit`, beside new names in the families above (`tall-pill`, `calm` and `half` eyes,
-  `cap`, `oilskin-hood`, `gloomy`). `NEW_PIECES` of `flottille-face` names them, and `MOVED` says what
-  each piece of today becomes once they are drawn (#2695). They follow every rule here, but that a face says
-  one only once it is chosen: no look is written again for them. `bots.pieces` keeps them beside
-  `worn`, which a build of before writes without them. The store, the protocol, the command line and
-  `bot_create` take them; `flottille bot looks`, the help, a refusal and the makers offer none
-  before they are drawn (`NEW_PIECES_OFFERED`, one switch).
+- **What only the new faces have** is said once it is chosen: `hair`, `hair_colour` (of the beard and the
+  brows too), `beard`, `glasses`, `brows`, `lashes`, `spacing` (how far apart the eyes are) and `outfit`.
+  `NEW_PIECES` of `flottille-face` names every piece offered, and a name of before is still taken, as the
+  phone offers it: the window draws the new piece nearest to it. `bots.pieces` keeps the eight beside
+  `worn`, which a build of before writes without them.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
   characters at most in another machine's list of bots and refuses the whole list for a longer one:
   the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone. A
@@ -1392,6 +1475,13 @@ window chooses them ("Choosing a face").
   The store keeps that it was given one (`bots.worn` is no longer null), so never again, and a face
   anyone chose is never one of before. A look that is no face is left alone.
 
+- **The bots that existed when the faces were drawn again were moved once** (#2695), at the first start of
+  the daemon that draws them: each piece became the new one nearest to it (`Look::redrawn`, the table
+  `MOVED`), or nothing; the temper, the colour and the mouth stayed, and a look that is no face was left
+  alone. The look a bot had is kept beside (`bots.look`, the new one in `bots.moved`), so that a build of
+  before run on the same store draws it as it was; it goes once the user chooses another look. What's new
+  says it once.
+
 ### Choosing a face
 
 **The maker** (`crates/flottille-window/src/face_maker.rs`), in New bot and in a bot's settings when
@@ -1400,9 +1490,10 @@ the look is a face, is the validated prototype's:
 - **The large face** lives and shows what is chosen at once, with the change of its own ("What tells
   one bot from another"). Beside it, **Surprise me** and what it keeps.
 - **A grid a family**, in this order: on the head, the head, the colour (then any other colour, in the
-  custom swatch), the eyes, the mark, the temper; then the mouth, a switch. Each option is drawn on
-  the bot's own face: its head, its colour, its eyes and its mouth, and what is on its head and its
-  mark in the grids of the head and of the colour. The one chosen is ringed. The name of the option
+  custom swatch), the eyes, how far apart they are, the lashes, the eyebrows, the hair, its colour, the
+  mark, the glasses, the beard, the outfit, the temper (`Part` of `flottille-face`); then the mouth, a
+  switch. Each option is drawn on the bot's own face: its head, its colour, its eyes and its mouth, and
+  all it wears in the grids of the head and of the colour. The one chosen is ringed. The name of the option
   under the pointer, else of the one chosen, is on the family's line, and each says its own to a
   screen reader.
 - **The hat of the role** ("Suggested") slides to the first place as the role is written. It is never
@@ -1423,8 +1514,8 @@ the look is a face, is the validated prototype's:
 **On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
 with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
 row opens the sheet of its grid, under the large face, in the place of the settings (#2713). The families, their order and words, the hat
-suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), so the same as in
-the window, and what is saved is what changed alone, with the same words for a machine of before. A
+suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), those of the faces
+of before until #2717, and what is saved is what changed alone, with the same words for a machine of before. A
 free colour is kept but not picked there; the kinds of look are chosen in the window.
 
 What is being changed in the sheet, its padlocks and the grid that is open are kept through a
@@ -1574,9 +1665,8 @@ what waits for it waits there; it comes back by itself with its machine.
   default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
   project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
-  changed. What it does is said by a toast that names it: `Ada created.`, `Ada saved.`, `Ada
-  removed. Its sessions stay yours.`; after a removal the next bot's page opens, else the first
-  project's.
+  changed. What it does is seen, and said by no toast: a bot made opens its page, one saved shows
+  its new name and face; after a removal the next bot's page opens, else the first project's.
 - **Its scope in its settings**: "All projects", or, switched off, the projects it covers as
   chips, each of which can be removed: none is forced. The list unfolds when "All projects" is unticked and folds away when it is ticked.
 - **Its questions** are the real ask card in its conversation: its options, several questions,

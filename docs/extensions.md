@@ -286,7 +286,7 @@ slot, the judge's own code left as it is until it moves:
 - **Per project** (Review): a slot a project may override, on its page in the project's
   Features.
 - **In the window**, every slot is the one model choice of `reference/gpui.md` (rule 15,
-  `ModelChoice`): one select of `<provider> · <model>`, the effort beside it, opening on the model
+  `ModelChoice`): one button for the model and its effort, opening on the model
   the slot runs on left unset, selected and marked `recommended`; choosing it back clears the
   slot. A slot is never set to none from it: an extension is turned off by its switch.
 - **Using it:** a provider no longer enabled or ready makes each use of the slot fail, and a use
@@ -1122,7 +1122,8 @@ read**:
   then an accept with nothing said: one pin writer, not two), and the gate is unchanged: judged
   means the judge in Auto, a card in Ask, and passes in Full. The review stays in the row's menu
   to read the instructions, turn actions off, and set them **passes** or **asked**; the toast
-  after Save says that the tool is given and offers it. **A connection added while the extension
+  after Save says that the tool is given and offers it (a save that changes nothing of it is on its
+  row alone). **A connection added while the extension
   or the connection was off is pinned the same way when it is turned on**, by the extension's
   switch or the connection's own (the toast of the switch says which tools were given). So is one
   that needed a sign-in: its first review failed, and it is pinned once the sign-in ends. The
@@ -1192,7 +1193,8 @@ confirmation). One that all machines declare and this machine does not has no Re
 `From all machines` under its row (`docs/remote.md`, "Settings for all machines"). A click on a row
 edits it. **Sign in** asks `connection.login` and opens the address
 it answers with the system's default handler; meanwhile the row says `Signing in: finish it in
-your browser`, and a toast says how it ended (`Signed in to notes`, or why not), as it says a
+your browser`, and a toast that stays, `Signing in to notes`, which becomes how it ended (`Signed in
+to notes`, or why not). A toast also says a
 connection signed out or whose tokens were not saved.
 Adding or editing one is a form dialog: its name (not editable once made), what it is for, how it
 is reached (radios: a program, its command one line split as a task's, shell syntax refused under
@@ -1230,8 +1232,8 @@ server that is on, gets it pinned at once ("Pinning"): the daemon's answer says 
 gave the tool (`given`), and the toast then says `Server almanac is given to agents`, `Every
 action is judged.`, with a **Review** button that opens the review. One that is not given says why
 under its title: its server did not start (`failing`), or it announces a change nobody read (a
-**Review** button); a server added while Connections is off says it is given when it is turned
-on. The form's button reads `Adding…` or `Saving…` while the daemon lists the server's tools (30
+**Review** button); one added while Connections is off says `Off` on its row, and is given when it is
+turned on. The form's button reads `Adding…` or `Saving…` while the daemon lists the server's tools (30
 seconds at most) and cannot be pressed again. Turning Connections on, or a server on, gives what
 waited, and its toast says so (`Server almanac is given to agents`, or the number and the names).
 A call held for

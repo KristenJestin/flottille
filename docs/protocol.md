@@ -164,7 +164,7 @@ What the daemon says to the user is a **code and its values**, with the sentence
 its name, a time in milliseconds; `says` is the whole sentence. A client words the codes it knows in the
 user's language, from the values, and shows `says` for one it does not know. It never reads a value
 out of `says`. `null` when there is nothing to say. A task's `doing` (`bot.tasks`) is the first in this
-form.
+form; a piece of a project's work (`project.work`) says its own with the same codes.
 
 ## Methods
 
@@ -208,6 +208,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `project.set_commit_checks` | drive |
 | `project.ticket` | read |
 | `project.progress` | read |
+| `project.work` | read |
 | `about.show` | read |
 | `about.set` | drive |
 | `about.reset` | drive |
@@ -646,13 +647,15 @@ absolute or cannot be read. It is `drive`: only what adds a project needs it.
 #### `project.detect`
 
 `{"folder", "name"?}`. What `project.add` would register, written nowhere: `{"name", "folder",
-"shown", "repositories", "base", "start"}`. `shown` is the folder from `~`, `base` is the main branch of each repository, by path, as it is
+"shown", "repositories", "base", "branches", "forges", "start"}`. `shown` is the folder from `~`, `base` is the main branch of each repository, by path, as it is
 read (`docs/projects.md`, "Adding a project"). `start` is `null`, or for a folder that holds no
-repository `{"author"}`: one would be started there, its first commit signed by `author`
-(`Ada <ada@example.org>`), `null` when Git has no name. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
+repository `{"author", "left_out"}`: one would be started there, its first commit signed by `author`
+(`Ada <ada@example.org>`), `null` when Git has no name, without what `left_out` names. `branches`
+are those of each repository, its main one first, and `forges` the forge its remote's address names,
+declared nowhere yet. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
 daemon runs for, `HOME`), as the client's user typed it; the result's `folder` is its resolved
 form (the `~` expanded, links followed), the one the project file holds. `~other` is not
-expanded. `name` is a slug of the folder's name when left out. The repositories are the folder
+expanded. `name` is a slug of the folder's name when left out, numbered when a project has it (`app-2`). The repositories are the folder
 itself (`.`) if it holds a `.git` (a folder or a file), then the folders one or two levels down
 that do, alphabetically; hidden folders and links are not looked into.
 
@@ -671,6 +674,11 @@ shown and to run it again; nothing is written. A client that shows no list leave
 Registers the folder: writes `projects/<name>.toml` with the repositories detected, each with the
 remote `origin` and its main branch for base, and answers the project. Nothing is written in the
 folder or its repositories.
+
+`base` (`{"<path>": "<branch>"}`) is the branch the work starts from where it is not the main one,
+`forges: true` declares the forges `project.detect` read, and `issues` is the path of the repository
+whose GitHub issues are the project's tickets. A branch that is not there, or issues of a repository
+that is not on GitHub, is `refused`.
 
 A folder that holds no repository is `refused`, unless `start` is `true`: the user was told, and
 accepts, that one is started there, with a first commit of what it holds. `author`
@@ -907,6 +915,45 @@ false for a released Jira version, whose tickets are not read, or whose search f
 `problem` says why). The top-level `problem` says why the milestones
 could not be read (`milestones` is then empty); it is not a refusal. `refused` for a project that
 declares no tracker.
+
+#### `project.work`
+
+`{"project"}`. The project's work, each ticket with its sessions and its pull requests as one piece
+(`docs/projects.md`, "Its work"), from the store: nothing is read of a forge or of a tracker.
+
+```json
+{"project": "app",
+ "counts": {"waiting_for_you": 0, "in_progress": 1, "to_do": 12, "done": 3},
+ "more": false,
+ "pieces": [{"id": "ticket #5", "title": "The login fails", "state": "in_progress",
+   "doing": {"code": "checks", "pull": "#12", "ended": 3, "of": 4,
+     "says": "Waits for the checks, 3 of 4"},
+   "tickets": [{"key": "#5", "title": "The login fails", "state": "open", "status": null,
+     "url": "https://github.com/acme/api/issues/5", "mine": true}],
+   "pulls": [{"repository": "api", "key": "#12", "title": "Add the login page", "state": "open",
+     "url": "https://github.com/acme/api/pull/12", "author": "maya", "mine": false,
+     "checks": {"ended": 3, "of": 4, "failing": 0}}],
+   "sessions": [{"id": "3f9a1c2b7d04", "title": "Fix the login", "state": "idle",
+     "needs_you": false, "machine": null, "bot": null}],
+   "tasks": [], "workspaces": ["login"]}]}
+```
+
+- `pieces` are in order: `waiting_for_you`, `in_progress`, `to_do`, then `done`, those done in the
+  last seven days, the last first. `counts` is how many there are of each, those left out of
+  `pieces` counted (`more`, "What one answer holds": the last ones are left out).
+- `state` is one of a task's words. `doing` says it in a sentence ("What the daemon says in a
+  sentence"), never `null`: with the codes and the values of a task's `doing` (`you`, `someone`,
+  `session`, `checks`, `review`) when one is sure, else `{"code": "in_progress"}`, `{"code":
+  "to_do"}` or `{"code": "done", "at"}`, `at` when it was, in milliseconds.
+- `id` names the piece among the project's, a string that means nothing else: it stays while the piece
+  has the same ticket, else the same pull request, task or session.
+- A ticket no round read yet has `null` for all but its `key`. A pull request with no check has
+  `checks` `null`. A session is a live one, `state` as `bot.tasks` says it, `machine` the name of
+  another machine it runs on, and `bot` the id of the bot that leads it. `tasks` are the bots' tasks
+  of the piece (`{"id", "bot", "title", "state"}`), `workspaces` those linked to its tickets.
+
+`project.work_changed` (`docs/events.md`) says when to read it again.
+
 ### The rules methods
 
 `rules.show`, `rules.set` and `rules.reset` read, write and reset how agents are told to work
@@ -1690,7 +1737,9 @@ pictures decoded and written off the runtime's threads.
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail
-  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. A key per question whose
+  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. `"list-closed": true`, a key of its own too, is there while the user has closed the list at the
+  left to its faces (`docs/design.md` §10): a window of before 0.8 does not know it, and erases
+  nothing of it. A key per question whose
   card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
   agent that asks: there only while the question waits and is folded (`docs/design.md` §10, the
   dock), forgotten with its agent. Beside
@@ -1974,14 +2023,16 @@ was removed on 2026-11-21).
 - `remote.ghost {machine, session}` answers what this machine keeps of the session `session` of
   the machine `machine`, by its name (`docs/remote.md`, "One list of every machine"), read from
   this machine's store alone, that machine on or off: `{"events": [event…], "more", "view":
-  {"tree", "requests", "asks", "subscriptions", "runs"} | null, "last": seq | null}`, `events` its
+  {"tree", "requests", "asks", "subscriptions", "runs", "holds"} | null, "last": seq | null}`, `events` its
   last ones (2000 at most, oldest first) as that machine's `agent.show` gives them, numbered
   there, `more` whether it has earlier ones (read there by `agent.show {before}`), `view` what that
   machine's `agent.tree` (`agents`), `approval.list {tree}` (`requests`), `vault.asks` (its tree's
   `asks`), `subscription.list {tree}` (`subscriptions`) and `run.list {tree, ended}` (`commands`,
   as `runs`: the runs of its tree with their states and last lines, #1974; absent from a ghost a
   machine of before sent; a view whose runs that machine could not read leaves them out, and those
-  kept stay, #1981) last answered, `last` the number of its
+  kept stay, #1981) last answered, and `holds` what ties it to a ticket and to pull requests
+  (`{"ticket", "branch": {"name", "repositories", "since"} | null}`, `docs/projects.md`, "Its work";
+  absent from a machine of before), `last` the number of its
   last event, from which that machine's `events.watch {after}` follows it. `not-found` when this
   machine keeps none of it. It is read only: nothing of it is written by a client.
 - `remote.close {request}` keeps the user's close of a session of another machine: `request` is
@@ -3770,7 +3821,8 @@ forgotten once its length has passed. `provider.limits_read` says they changed.
 program standing for the provider (`docs/agents.md`, "For tests and development"). `models` is
 `null` until the daemon read them from the provider's agent (as soon as it is enabled and ready, with
 no prompt) or a session said them, and `efforts` of a model `null` until a
-session had that model (Claude's say every model's: `[]` for one without); `name` is what the provider shows the model by; `default` is there, `true`,
+session had that model (Claude's say every model's: `[]` for one without); `name` is what the provider shows the model by; `description` is there
+when the provider says what the model is for (200 characters at most; never on its own `default`); `default` is there, `true`,
 on the model a new session takes when none is asked, once one said it: what the provider's
 `default` stands for, else its first model listed, the model Flottille sets (`docs/agents.md`,
 "The options"). A provider's own `default`
@@ -4283,6 +4335,13 @@ result:
   "bot_effort"?, "sessions_effort"?, "helpers_effort"?}` (`bot.create`). `bot_provider` is the
   provider it runs on, or goes to with its next turn; the two others are `null` for the bot's own. That
   the keys are there tells that a provider can be chosen here: an older machine says none.
+  `sessions_models` and `helpers_models` are the models it may use for each (`docs/bots.md`, "The models
+  it may use"), the usual one first, empty for any: `[{"provider", "model", "effort", "for"}]`, `provider`
+  `null` for the bot's own, `for` what the model is for (`null` while the user wrote nothing, but in
+  `bot.show`, which gives what its provider says of it when it says something). `helpers_as_sessions`: its helpers follow the list of its
+  sessions, theirs being empty. `sessions`, `sessions_provider` and `sessions_effort` are the first
+  line's, and so are the helpers', their sessions' while they follow them: all an older client knows. That `sessions_models` is there tells that a list
+  can be given here.
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
@@ -4293,9 +4352,9 @@ result:
   as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
   `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
   `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
-  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). So are the
-  new pieces, which nothing draws yet and `bot looks` does not list: `hair`, `hair_colour`, `beard`,
-  `glasses`, `brows`, `lashes`, `spacing` and `outfit`, each there once it was chosen. In `bot.set`
+  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). So are
+  `hair`, `hair_colour`, `beard`, `glasses`, `brows`, `lashes`, `spacing` and `outfit`, each there once
+  it was chosen. A name of before is taken too, and drawn as the new one nearest to it. In `bot.set`
   a face without its `head` or its `colour` says a part of one: all it leaves out is kept, `mouth` too (`null` beside both keeps it);
   `invalid-params` for a bot that has no face. A client shows nothing for a name it does not
   know. Carried between machines as the others are.
@@ -4344,7 +4403,8 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 when none is given, its scope all projects, its mode the one new sessions start in. It has no
 project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
 now and removed with it. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
-"sessions_effort"?, "helpers_effort"?, "bot_provider"?, "sessions_provider"?, "helpers_provider"?}`: the model it runs on and the defaults of the sessions
+"sessions_effort"?, "helpers_effort"?, "bot_provider"?, "sessions_provider"?, "helpers_provider"?,
+"sessions_models"?, "helpers_models"?, "helpers_as_sessions"?}`: the model it runs on and the defaults of the sessions
 and helpers it launches, each its provider's default when left out, the effort of each, the
 model's own when left out, and the provider of each: `bot_provider` the one of new sessions when left
 out, the two others the bot's own when left out or `null`. A provider named that cannot run
@@ -4534,7 +4594,11 @@ message for `quotes` alone. The result has
 and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
 new role is taken by its next turn, on the same conversation, and so is another model of its own.
 Of `models`, a `bot_provider` left out or `null`, and a `sessions_provider` or a `helpers_provider`
-left out, changes none: a client of 0.7.8 or before names none of them. Another `bot_provider` has it
+left out, changes none: a client of 0.7.8 or before names none of them. A `sessions_models` or a
+`helpers_models` given is the whole list, and says the usual model in the place of `sessions` or `helpers`; left out, the list stays, but for its first line
+when `sessions` or `helpers` says another model (`null` empties it). `helpers_as_sessions` left out
+stays, unless a list or another model is given for the helpers. A list with the same line twice, or a `for` of
+more than one line or 200 characters, is `invalid-params`. Another `bot_provider` has it
 change place as a session does (`docs/bots.md`, "Its provider"), its `account` the active one there unless
 one is given. `scope` is `"all"` or a list of
 one or more projects registered on one of the user's machines (one that is not is `not-found`, an
@@ -5121,9 +5185,11 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 `headers`), `connection` (`name`, `action`), `send`, `read_session`, `project`, `about`,
 `workspace`, `service`, `routine`, `session`, `bot`, `connections`, `pull_request`, `checks`,
 `ticket` (each with its `action` when it is known; `pull_request` with its `verdict` or `waived`, `bot`
-with its `mode` in Full), and `unknown`. `outside` is there for what is outside of the project. A value that is not known is left
+with its `mode` in Full), and `unknown`. `runs_on`, `{"provider", "model"}`, is there for what a bot
+starts on a model its user did not give it (`model` `null` for the provider's usual one). `outside` is there for what is outside of the project. A value that is not known is left
 out. `git` says that git keeps all (`true`) or none (`false`) of the files as they are. `lasts` is
-`exception` or `leave` when allowing it lifts a rule for longer than the call. `says` is the English: a client shows
+`exception` or `leave` when allowing it lifts a rule for longer than the call. `starts` names the
+services a run, or a service's start, starts first, left out when there is none. `says` is the English: a client shows
 it for a `code` it does not know. `undone` is `true` only when it is certain. No word of the agent's
 is in it: its reason is `call.why`, shown under its name.
 

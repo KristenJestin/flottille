@@ -240,7 +240,7 @@ fn the_window_renames_a_session_from_its_rows_menu(cx: &mut TestAppContext) {
     until(&shell, cx, "the row says its new title", |cx| {
         row_title(cx, &id).as_deref() == Some("Release notes")
     });
-    assert_eq!(toasts(&shell, cx), ["Session renamed"]);
+    assert_eq!(toasts(&shell, cx), Vec::<String>::new(), "its row shows it");
     assert!(!shell.read_with(cx, |s, cx| s.rename_form().read(cx).is_open()));
 }
 

@@ -3,7 +3,7 @@
 use crate::state::{AgentState, Status};
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{App, AppContext as _, Context, Window};
 
 use super::sessions::JustStarted;
 use super::{NOT_STARTED, Selection, Shell, now_ms};
@@ -11,6 +11,14 @@ use crate::actions::{Command, Goes, Outcome, RunFrom};
 use crate::end_led::LedEnd;
 use crate::kept::DraftKey;
 use crate::sentences::say;
+
+/// What says that `name` is hidden on this machine, `show` showing it again.
+fn hidden_said(name: &str, show: impl Fn(&mut Window, &mut App) + 'static) -> Toast {
+    Toast::success(say!("shell.hidden", name = name))
+        .detail(say!("shell.hidden_where"))
+        .icon(crate::glyphs::SHOW)
+        .undo(say!("common.undo"), show)
+}
 
 /// A save of a project's settings that was refused: the project, what says so when its page is
 /// gone, and why.
@@ -378,15 +386,18 @@ impl Shell {
             Outcome::ProjectHidden { name, hide, result } => match result {
                 Ok(hidden) => {
                     self.project_hides_pending = self.project_hides_pending.saturating_sub(1);
-                    gpui_design_system::toast(
-                        match hide {
-                            true => gpui_design_system::Toast::success("Hidden on this machine")
-                                .detail(format!("{name}: show it again in Settings, General.")),
-                            false => gpui_design_system::Toast::success("Shown again")
-                                .detail(format!("{name} is back in the sidebar.")),
-                        },
-                        cx,
-                    );
+                    // Shown again, it is back in the list.
+                    if hide {
+                        let (shell, again) = (cx.entity().downgrade(), name.clone());
+                        toast(
+                            hidden_said(&name, move |window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.show_project(&again, window, cx))
+                                    .ok();
+                            }),
+                            cx,
+                        );
+                    }
                     // The daemon's list is the truth (another window may have hidden another),
                     // once no hide or show of this window waits for its answer.
                     if self.project_hides_pending == 0 && self.hidden != hidden {
@@ -447,18 +458,14 @@ impl Shell {
             } => match result {
                 Ok(hidden) => {
                     self.bot_hides_pending = self.bot_hides_pending.saturating_sub(1);
-                    if !quiet {
-                        gpui_design_system::toast(
-                            match hide {
-                                true => {
-                                    gpui_design_system::Toast::success("Hidden on this machine")
-                                        .detail(format!(
-                                            "{name}: show it again in Settings, General."
-                                        ))
-                                }
-                                false => gpui_design_system::Toast::success("Shown again")
-                                    .detail(format!("{name} is back in the sidebar.")),
-                            },
+                    if hide && !quiet {
+                        let (shell, again) = (cx.entity().downgrade(), id.clone());
+                        toast(
+                            hidden_said(&name, move |window, cx| {
+                                shell
+                                    .update(cx, |shell, cx| shell.show_bot(&again, window, cx))
+                                    .ok();
+                            }),
                             cx,
                         );
                     }
@@ -494,42 +501,30 @@ impl Shell {
                 }
             },
             Outcome::WakeRemoved { refused } => {
-                let said = match refused {
-                    None => Toast::success(say!("coming.removed")),
-                    Some(why) => Toast::failure(say!("coming.not_removed")).detail(why),
-                };
-                toast(said, cx);
+                if let Some(why) = refused {
+                    toast(Toast::failure(say!("coming.not_removed")).detail(why), cx);
+                }
             }
             Outcome::Listened { act, refused } => {
-                let (done, not_done) = act.said();
-                let said = match refused {
-                    None => Toast::success(done),
-                    Some(why) => Toast::failure(not_done).detail(why),
-                };
-                toast(said, cx);
+                if let Some(why) = refused {
+                    toast(Toast::failure(act.refused()).detail(why), cx);
+                }
             }
-            Outcome::Renamed { refused } => gpui_design_system::toast(
-                match refused {
-                    None => gpui_design_system::Toast::success("Session renamed"),
-                    Some(why) => {
-                        gpui_design_system::Toast::failure("Session not renamed").detail(why)
-                    }
-                },
-                cx,
-            ),
-            Outcome::Pinned { pinned, refused } => gpui_design_system::toast(
-                match (pinned, refused) {
-                    (true, None) => gpui_design_system::Toast::success(crate::session::PINNED),
-                    (false, None) => gpui_design_system::Toast::success(crate::session::UNPINNED),
-                    (true, Some(why)) => {
-                        gpui_design_system::Toast::failure("Session not pinned").detail(why)
-                    }
-                    (false, Some(why)) => {
-                        gpui_design_system::Toast::failure("Session not unpinned").detail(why)
-                    }
-                },
-                cx,
-            ),
+            // Its row shows it.
+            Outcome::Renamed { refused } => {
+                if let Some(why) = refused {
+                    toast(Toast::failure("Session not renamed").detail(why), cx);
+                }
+            }
+            Outcome::Pinned { pinned, refused } => {
+                if let Some(why) = refused {
+                    let said = match pinned {
+                        true => "Session not pinned",
+                        false => "Session not unpinned",
+                    };
+                    toast(Toast::failure(said).detail(why), cx);
+                }
+            }
             Outcome::Detached { from, refused } => gpui_design_system::toast(
                 match refused {
                     None => {
@@ -907,12 +902,11 @@ impl Shell {
                     let removal = page.read(cx).removal().clone();
                     removal.update(cx, |removal, cx| removal.removed(result.clone(), cx));
                 } else if let Ok(done) = &result {
-                    // The page was left meanwhile: the toast is said all the same.
-                    let mut said = Toast::success(format!("The project {project} was removed"));
+                    // The page was left meanwhile: what it did beside is said all the same.
                     if let Some(detail) = crate::project_removal::done_said(done) {
-                        said = said.detail(detail);
+                        let said = format!("The project {project} was removed");
+                        toast(Toast::success(said).detail(detail), cx);
                     }
-                    toast(said, cx);
                 }
                 // Another machine's project leaves that machine's copy, never this machine's list;
                 // a page not shown is not left.
@@ -1646,9 +1640,9 @@ impl Shell {
                         tasks.update(cx, |tasks, cx| tasks.started(refused, cx));
                     }
                 }
-                RunFrom::Settings => crate::tasks::ran(&name, None, refused, cx),
-                RunFrom::Session { workspace } => {
-                    crate::tasks::ran(&name, Some(workspace.as_deref()), refused, cx);
+                RunFrom::Settings => crate::tasks::ran(&name, false, refused, cx),
+                RunFrom::Session { .. } => {
+                    crate::tasks::ran(&name, true, refused, cx);
                 }
             },
             Outcome::ProjectRuns {

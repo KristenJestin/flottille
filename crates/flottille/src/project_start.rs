@@ -8,7 +8,8 @@ use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use flottille_core::project::{Project, slug, valid_name};
+use flottille_core::declared::{ProjectTracker, RepositoryForge};
+use flottille_core::project::{Project, REMOTE, slug, valid_name};
 use flottille_core::protocol::{Author, ProjectAdd, ProjectCreate, ProjectFolder, ProjectPlace};
 use serde_json::{Value, json};
 
@@ -50,15 +51,150 @@ pub async fn main_branch(checkout: &Path, remote: &str) -> String {
         .unwrap_or_else(|| USUAL[0].to_owned())
 }
 
-/// The main branch of each of `repositories` of `folder`, by path.
-async fn main_branches(folder: &Path, repositories: &[String]) -> BTreeMap<String, String> {
-    let mut read = BTreeMap::new();
+/// What the repositories of a project are, as they stand, by path.
+#[derive(Default)]
+struct Looked {
+    /// The main branch of each.
+    base: BTreeMap<String, String>,
+    /// The branches the work can start from.
+    branches: BTreeMap<String, Vec<String>>,
+    /// The forge its remote's address names.
+    forges: BTreeMap<String, RepositoryForge>,
+}
+
+async fn look_at(folder: &Path, repositories: &[String]) -> Looked {
+    let mut looked = Looked::default();
     for path in repositories {
         let checkout = crate::workspaces::main_checkout(folder, path);
-        let branch = main_branch(&checkout, flottille_core::project::REMOTE).await;
-        read.insert(path.clone(), branch);
+        let main = main_branch(&checkout, REMOTE).await;
+        let read = async |args: &[&str]| {
+            let said = git::output(&checkout, args, Class::Read).await;
+            said.unwrap_or_default()
+        };
+        let tracked = format!("refs/remotes/{REMOTE}/");
+        let listed = read(&[
+            "for-each-ref",
+            "--format=%(refname)",
+            "refs/heads/",
+            &tracked,
+        ])
+        .await;
+        let mut branches: Vec<String> = listed
+            .lines()
+            .filter_map(|name| {
+                name.strip_prefix("refs/heads/")
+                    .or_else(|| name.strip_prefix(&tracked))
+            })
+            .filter(|name| *name != "HEAD" && *name != main)
+            .map(str::to_owned)
+            .collect();
+        branches.sort();
+        branches.dedup();
+        branches.insert(0, main.clone());
+        let url = read(&["remote", "get-url", "--end-of-options", REMOTE]).await;
+        if let Some(forge) = RepositoryForge::proposed(url.trim()) {
+            looked.forges.insert(path.clone(), forge);
+        }
+        looked.base.insert(path.clone(), main);
+        looked.branches.insert(path.clone(), branches);
     }
-    read
+    looked
+}
+
+/// The folders a tool makes again from what is beside them, by the file that says so; no file for
+/// one whose name says it alone.
+const MADE_AGAIN: [(&str, &[&str]); 9] = [
+    ("node_modules", &[]),
+    ("__pycache__", &[]),
+    (".next", &["package.json"]),
+    ("dist", &["package.json", "pyproject.toml"]),
+    (
+        "build",
+        &[
+            "package.json",
+            "build.gradle",
+            "build.gradle.kts",
+            "CMakeLists.txt",
+        ],
+    ),
+    (
+        ".gradle",
+        &[
+            "build.gradle",
+            "build.gradle.kts",
+            "settings.gradle",
+            "settings.gradle.kts",
+        ],
+    ),
+    ("target", &["Cargo.toml", "pom.xml"]),
+    ("vendor", &["composer.json"]),
+    ("Pods", &["Podfile"]),
+];
+
+/// Whether the folder `name` of `above` is one a tool makes again: a known one, one its tool marks
+/// so (`CACHEDIR.TAG`), or a Python environment.
+fn is_made_again(above: &Path, name: &str) -> bool {
+    let folder = above.join(name);
+    MADE_AGAIN.iter().any(|(known, beside)| {
+        *known == name
+            && (beside.is_empty() || beside.iter().any(|file| above.join(file).is_file()))
+    }) || ["CACHEDIR.TAG", "pyvenv.cfg"]
+        .iter()
+        .any(|mark| folder.join(mark).is_file())
+}
+
+/// What the first commit of `folder` leaves out, from it: the secrets, by the gate's own lists, and
+/// the folders made again. No link is followed, and none of these folders is looked into.
+fn left_out(folder: &Path) -> Vec<PathBuf> {
+    let mut left = Vec::new();
+    let mut folders = vec![PathBuf::new()];
+    while let Some(at) = folders.pop() {
+        let above = folder.join(&at);
+        // One that cannot be read is git's to say.
+        for entry in std::fs::read_dir(&above).into_iter().flatten().flatten() {
+            let path = at.join(entry.file_name());
+            let is_folder = entry.file_type().is_ok_and(|kind| kind.is_dir());
+            let name = entry.file_name();
+            if crate::gate::is_a_secret(&path)
+                || (is_folder && is_made_again(&above, &name.to_string_lossy()))
+            {
+                left.push(path);
+            } else if is_folder {
+                folders.push(path);
+            }
+        }
+    }
+    left.sort();
+    left
+}
+
+/// The names of what is left out, each once: `.env`, `node_modules`.
+fn names_of(left: &[PathBuf]) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for name in left.iter().filter_map(|path| path.file_name()) {
+        let name = name.to_string_lossy().into_owned();
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// A path as a line of git's exclude file: from the repository's top, taken as it is written.
+fn excluded(path: &Path) -> String {
+    let mut line = String::new();
+    for part in path.components() {
+        line.push('/');
+        for c in part.as_os_str().to_string_lossy().chars() {
+            match c {
+                // A line cannot hold it: any one character.
+                c if c.is_control() || c == char::REPLACEMENT_CHARACTER => line.push('?'),
+                '\\' | '*' | '?' | '[' | ' ' => line.extend(['\\', c]),
+                c => line.push(c),
+            }
+        }
+    }
+    line
 }
 
 /// The name and address a commit made in `dir` would have, `Ada <ada@example.org>`; none when Git
@@ -115,8 +251,16 @@ struct Begun {
 }
 
 impl Begun {
-    fn kept(mut self) {
-        self.made.clear();
+    /// Keeps what was made when `done`, else takes it back before it is said, off the runtime's
+    /// thread: a history may hold many files.
+    async fn ended(mut self, done: Result<Value, Failure>) -> Result<Value, Failure> {
+        match done {
+            Ok(_) => self.made.clear(),
+            Err(_) => {
+                let _ = crate::timings::spawn_blocking(move || drop(self)).await;
+            }
+        }
+        done
     }
 }
 
@@ -155,9 +299,14 @@ async fn make(folders: Vec<PathBuf>) -> Result<Begun, Failure> {
         .map_err(|error| Failure::new("unavailable", error.to_string()))?
 }
 
-/// The repository of `folder` and its first commit, which holds what is there: no file of it is
-/// changed.
-async fn begin(folder: &Path, name: &str, author: Option<Author>) -> Result<(), Failure> {
+/// The repository of `folder` and its first commit, which holds what is there but `left`: no file
+/// of it is changed, what is left out being said in the repository's own settings.
+async fn begin(
+    folder: &Path,
+    name: &str,
+    author: Option<Author>,
+    left: Vec<PathBuf>,
+) -> Result<(), Failure> {
     let git = async |args: &[&str], env: &[(&str, &OsStr)]| {
         git::output_with(folder, args, Class::Work, env)
             .await
@@ -177,6 +326,27 @@ async fn begin(folder: &Path, name: &str, author: Option<Author>) -> Result<(), 
         ] {
             env.push((key, value.as_ref()));
         }
+    }
+    if !left.is_empty() {
+        let info = folder.join(".git").join("info");
+        let written = crate::timings::spawn_blocking(move || {
+            std::fs::create_dir_all(&info)?;
+            let mut lines = String::from("# Left out of the first commit by Flottille.\n");
+            for path in &left {
+                lines.push_str(&excluded(path));
+                lines.push('\n');
+            }
+            let mut file = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(info.join("exclude"))?;
+            std::io::Write::write_all(&mut file, lines.as_bytes())
+        });
+        written
+            .await
+            .map_err(std::io::Error::other)
+            .and_then(|written| written)
+            .map_err(|error| Failure::refused(format!("the history was not started: {error}")))?;
     }
     git(&["add", "--all"], &[]).await?;
     let subject = format!("Start {name}");
@@ -233,11 +403,32 @@ pub async fn detect(daemon: Arc<Daemon>, params: Value) -> Result<Value, Failure
     let (folder, repositories) = folder_and_repositories(&found)?;
     found["shown"] = projects::shown(&folder).into();
     found["start"] = match repositories.is_empty() {
-        true => json!({"author": author_in(&folder).await?}),
+        true => json!({
+            "author": author_in(&folder).await?,
+            "left_out": names_of(&left_out_of(&daemon, "project.detect", &folder).await?),
+        }),
         false => Value::Null,
     };
-    found["base"] = json!(main_branches(&folder, &repositories).await);
+    let looked = look_at(&folder, &repositories).await;
+    found["base"] = json!(looked.base);
+    found["branches"] = json!(looked.branches);
+    found["forges"] = json!(looked.forges);
     Ok(found)
+}
+
+/// [`left_out`], off the runtime's thread.
+async fn left_out_of(
+    daemon: &Arc<Daemon>,
+    method: &str,
+    folder: &Path,
+) -> Result<Vec<PathBuf>, Failure> {
+    let folder = folder.to_owned();
+    let left = aside_as(daemon, method, move |_| {
+        Ok(serde_json::to_value(crate::turn::outside(|| {
+            left_out(&folder)
+        }))?)
+    });
+    Ok(serde_json::from_value(left.await?)?)
 }
 
 async fn planned(
@@ -258,31 +449,49 @@ fn folder_and_repositories(found: &Value) -> Result<(PathBuf, Vec<String>), Fail
     ))
 }
 
+/// What the user chose of the repositories, over what is read.
+#[derive(Clone, Default)]
+struct Choices {
+    base: BTreeMap<String, String>,
+    forges: bool,
+    issues: Option<String>,
+}
+
 /// `project.add`: registers the folder, its history started first when it has none and the user
 /// accepted it (`start`).
 pub async fn add(daemon: Arc<Daemon>, params: Value) -> Result<Value, Failure> {
     let ProjectAdd {
         folder: asked,
         start,
+        base,
+        forges,
+        issues,
         author,
     } = serde_json::from_value(params)?;
+    let choices = Choices {
+        base,
+        forges,
+        issues,
+    };
     let found = planned(&daemon, "project.add", asked.clone()).await?;
     let (folder, repositories) = folder_and_repositories(&found)?;
     if !repositories.is_empty() || !start {
-        return registered(&daemon, asked, &folder, &repositories).await;
+        return registered(&daemon, asked, &folder, &repositories, choices).await;
     }
     let author = author_for(&folder, author).await?;
+    let left = left_out_of(&daemon, "project.add", &folder).await?;
     // Made here, so that what is taken back after a failure is never a repository of the user's.
     let begun = make(vec![folder.join(".git")]).await?;
-    let name = found["name"].as_str().unwrap_or_default();
-    begin(&folder, name, author).await?;
+    let name = found["name"].as_str().unwrap_or_default().to_owned();
     let its = ProjectFolder {
         repositories: None,
         ..asked
     };
-    let project = registered(&daemon, its, &folder, &[".".to_owned()]).await?;
-    begun.kept();
-    Ok(project)
+    let adding = async {
+        begin(&folder, &name, author, left).await?;
+        registered(&daemon, its, &folder, &[".".to_owned()], choices).await
+    };
+    begun.ended(adding.await).await
 }
 
 async fn registered(
@@ -290,10 +499,42 @@ async fn registered(
     asked: ProjectFolder,
     folder: &Path,
     repositories: &[String],
+    choices: Choices,
 ) -> Result<Value, Failure> {
-    let base = main_branches(folder, repositories).await;
+    let looked = look_at(folder, repositories).await;
+    let mut declared = projects::Declared {
+        base: looked.base,
+        ..Default::default()
+    };
+    for (path, branch) in choices.base {
+        if !looked
+            .branches
+            .get(&path)
+            .is_some_and(|there| there.contains(&branch))
+        {
+            return Err(Failure::refused(format!(
+                "{branch} is not a branch of {path}: nothing was registered"
+            )));
+        }
+        declared.base.insert(path, branch);
+    }
+    if let Some(path) = choices.issues {
+        if !matches!(
+            looked.forges.get(&path),
+            Some(RepositoryForge::Github { .. })
+        ) {
+            return Err(Failure::refused(format!(
+                "{path} is not on GitHub, so its issues cannot be the project's tickets: nothing \
+                 was registered"
+            )));
+        }
+        declared.tracker = Some(ProjectTracker::Github { repository: path });
+    }
+    if choices.forges || declared.tracker.is_some() {
+        declared.forges = looked.forges;
+    }
     aside_as(daemon, "project.add", move |daemon| {
-        projects::register(daemon, asked, &base)
+        projects::register(daemon, asked, declared)
     })
     .await
 }
@@ -448,13 +689,15 @@ pub async fn create(daemon: Arc<Daemon>, params: Value) -> Result<Value, Failure
     let name = place["name"].as_str().unwrap_or_default();
     let folder: PathBuf = serde_json::from_value(place["folder"].clone())?;
     let begun = make(made).await?;
-    begin(&folder, name, author).await?;
     let asked = ProjectFolder {
         folder: folder.display().to_string(),
         name: Some(name.to_owned()),
         repositories: None,
     };
-    let project = registered(&daemon, asked, &folder, &[".".to_owned()]).await?;
-    begun.kept();
-    Ok(project)
+    let making = async {
+        begin(&folder, name, author, Vec::new()).await?;
+        let its = [".".to_owned()];
+        registered(&daemon, asked, &folder, &its, Choices::default()).await
+    };
+    begun.ended(making.await).await
 }

@@ -187,11 +187,20 @@ pub fn planned(daemon: &Daemon, asked: ProjectFolder) -> std::result::Result<Val
     }))
 }
 
-/// Registers a folder, the `base` of each repository the one read (`main` for one left out).
+/// What a project is registered with besides its folder, by the path of each repository.
+#[derive(Default)]
+pub struct Declared {
+    /// The base branch, `main` for one left out.
+    pub base: BTreeMap<String, String>,
+    pub forges: BTreeMap<String, RepositoryForge>,
+    pub tracker: Option<flottille_core::declared::ProjectTracker>,
+}
+
+/// Registers a folder, with what is `declared` of it.
 pub fn register(
     daemon: &Daemon,
     asked: ProjectFolder,
-    base: &BTreeMap<String, String>,
+    mut declared: Declared,
 ) -> std::result::Result<Value, Failure> {
     let projects = now(daemon)?;
     let confirmed = asked.repositories.clone();
@@ -213,10 +222,12 @@ pub fn register(
     }
     let mut project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
     for repository in &mut project.repositories {
-        if let Some(read) = base.get(&repository.path) {
-            repository.base = vec![read.clone()];
+        if let Some(read) = declared.base.remove(&repository.path) {
+            repository.base = vec![read];
         }
+        repository.forge = declared.forges.remove(&repository.path);
     }
+    project.tracker = declared.tracker;
     // Looked at again, the lock kept until the project is known: one added meanwhile is
     // there, and no other request sees this one's file before it is said. `FINDING` first,
     // as everywhere (`pushed::FINDING`).
@@ -2448,8 +2459,8 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
     }))
 }
 
-/// Refuses a name a project has.
-pub fn name_is_free(projects: &Projects, name: &str) -> std::result::Result<(), Failure> {
+/// Whether a project has the name.
+fn is_taken(projects: &Projects, name: &str) -> std::result::Result<bool, Failure> {
     // A file that cannot be used is a project all the same: its name is taken. A file that cannot
     // be read is another matter, said as it is.
     let taken = match projects.registry.load(name) {
@@ -2457,7 +2468,12 @@ pub fn name_is_free(projects: &Projects, name: &str) -> std::result::Result<(), 
         Err(Error::Config(_)) => true,
         Err(error) => return Err(error.into()),
     };
-    match taken || projects.known.contains_key(name) {
+    Ok(taken || projects.known.contains_key(name))
+}
+
+/// Refuses a name a project has.
+pub fn name_is_free(projects: &Projects, name: &str) -> std::result::Result<(), Failure> {
+    match is_taken(projects, name)? {
         true => Err(Failure::refused(format!(
             "a project named {name} already exists"
         ))),
@@ -2497,14 +2513,23 @@ fn plan(projects: &Projects, asked: ProjectFolder) -> std::result::Result<Plan, 
         }
         None => {
             let base = folder.file_name().and_then(|name| name.to_str());
-            Some(slug(base.unwrap_or_default()))
+            let own = Some(slug(base.unwrap_or_default()))
                 .filter(|name| !name.is_empty())
                 .ok_or_else(|| {
                     Failure::refused(format!(
                         "no name can be made from {}: give one with --name",
                         folder.display()
                     ))
-                })?
+                })?;
+            // Two folders of one name are two projects: the second one is numbered.
+            let mut name = own.clone();
+            for number in 2.. {
+                if !is_taken(projects, &name)? {
+                    break;
+                }
+                name = format!("{own}-{number}");
+            }
+            name
         }
     };
 
@@ -2630,7 +2655,7 @@ mod tests {
         let add = |name: &str| json!({"name": name, "folder": folder(name)});
         let said = |answer: std::result::Result<Value, Failure>| answer.map_err(|why| why.message);
         let added = |daemon: &Daemon, params: Value| -> std::result::Result<Value, Failure> {
-            register(daemon, serde_json::from_value(params)?, &BTreeMap::new())
+            register(daemon, serde_json::from_value(params)?, Declared::default())
         };
         said(added(&daemon, add("former"))).unwrap();
 

@@ -19,6 +19,24 @@ fn a_deed_is_a_code_its_values_and_the_english_beside() {
 }
 
 #[test]
+fn a_model_a_bot_was_not_given_is_said_before_what_it_starts() {
+    let start = || Deed::own("agent_launch", "").unwrap();
+    let on = |model| start().on_other_model(model, "a session", "its sessions", "Claude · Opus");
+    let deed = on(Some("Codex · gpt-5.5"));
+    assert_eq!(deed.title, "Use Codex · gpt-5.5 for a session?");
+    assert_eq!(
+        deed.does,
+        format!(
+            "It is not in the models you gave this bot: the usual one of its sessions is Claude · \
+             Opus. {}",
+            start().does
+        )
+    );
+    assert_eq!(deed.button, start().button);
+    assert_eq!(on(None).title, "Use another model for a session?");
+}
+
+#[test]
 fn a_machine_of_before_states_nothing() {
     assert_eq!(Stated::of(&Value::Null), None);
     assert_eq!(Stated::of(&json!({"code": "later"})), None);

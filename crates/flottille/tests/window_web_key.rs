@@ -106,16 +106,6 @@ fn label(id: &str, cx: &mut VisualTestContext) -> Option<String> {
     })
 }
 
-fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
-    shell.read_with(cx, |s, cx| {
-        s.toasts()
-            .read(cx)
-            .toasts()
-            .map(|toast| toast.title().to_owned())
-            .collect()
-    })
-}
-
 fn settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     cx.update(|window, cx| window.click("settings", cx));
     until(shell, cx, "the settings page is shown", |cx| {
@@ -182,10 +172,6 @@ fn the_brave_search_key_is_set_in_the_web_tool_s_settings(cx: &mut TestAppContex
         user.call("vault.list", json!({})).unwrap()["entries"],
         json!([])
     );
-    until(&shell, cx, "the toast says it", |cx| {
-        toasts(&shell, cx).contains(&"The Brave Search key is saved".to_owned())
-    });
-
     // The state moves to Set: the old one folds away, the new one unfolds.
     until(&shell, cx, "the state says it is set", |cx| {
         page.read_with(cx, |page, cx| page.web_key_state(cx) == "set")

@@ -1,6 +1,6 @@
 //! Features, Web search: its key and what it says.
 
-use gpui_design_system::{Button, Field, Toast, enter, palette, presence, space, toast};
+use gpui_design_system::{Button, Field, enter, palette, presence, space};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, TestSupportExt as _, Window, div,
@@ -64,8 +64,8 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The daemon's answer to a key set from a page of Features: a toast when it is set, the
-    /// refusal under the field when not.
+    /// The daemon's answer to a key set from a page of Features: the page says that it is set, the
+    /// refusal is under the field.
     pub fn feature_key_answered(
         &mut self,
         feature: &str,
@@ -76,9 +76,8 @@ impl SettingsPage {
             return;
         }
         self.web_saving = false;
-        match refused {
-            None => toast(Toast::success(say!("settings.web.key_saved")), cx),
-            Some(why) => self.web_refused = Some(why),
+        if let Some(why) = refused {
+            self.web_refused = Some(why);
         }
         cx.notify();
     }

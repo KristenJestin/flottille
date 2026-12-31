@@ -8,6 +8,7 @@ use crate::common;
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
@@ -277,7 +278,7 @@ fn a_git_with_no_name_is_said_and_written_for_this_project_alone() {
     let found = user
         .call("project.detect", json!({"folder": folder}))
         .unwrap();
-    assert_eq!(found["start"], json!({"author": null}));
+    assert_eq!(found["start"]["author"], Value::Null);
     let place = user
         .call("project.place", json!({"name": "garden"}))
         .unwrap();
@@ -403,4 +404,149 @@ fn a_session_starts_and_ends_in_a_project_with_no_remote() {
     )
     .unwrap();
     assert!(folder.join("beds.txt").is_file());
+}
+
+fn written(folder: &Path, files: &[&str]) {
+    for file in files {
+        let file = folder.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x\n").unwrap();
+    }
+}
+
+#[test]
+fn the_secrets_are_left_out_of_the_first_commit() {
+    let user = User::new();
+    let folder = notes(&user);
+    written(
+        &folder,
+        &[
+            ".env",
+            ".env.example",
+            "site/.env.local",
+            "site/.npmrc",
+            "keys/id_rsa",
+            "a [b]/.env",
+        ],
+    );
+    let before = common::snapshot(&folder);
+
+    let found = user
+        .call("project.detect", json!({"folder": folder}))
+        .unwrap();
+    assert_eq!(
+        found["start"]["left_out"],
+        json!([".env", "id_rsa", ".env.local", ".npmrc"])
+    );
+    user.call("project.add", json!({"folder": folder, "start": true}))
+        .unwrap();
+
+    assert_eq!(
+        git(&user, &folder, &["ls-files"]),
+        ".env.example\nrecipes/soup.md\ntodo.txt"
+    );
+    assert_eq!(git(&user, &folder, &["status", "--porcelain"]), "");
+    let after: Vec<String> = common::snapshot(&folder)
+        .into_iter()
+        .filter(|line| !line.starts_with(".git ") && !line.starts_with(".git/"))
+        .collect();
+    assert_eq!(after, before, "no file of the user's is touched or added");
+}
+
+#[test]
+fn the_folders_made_again_are_left_out_of_the_first_commit() {
+    let user = User::new();
+    let folder = notes(&user);
+    written(
+        &folder,
+        &[
+            "package.json",
+            "node_modules/left-pad/index.js",
+            "dist/app.js",
+            "api/Cargo.toml",
+            "api/target/debug/api",
+            "cache/CACHEDIR.TAG",
+            "cache/blob",
+            // Of nothing that is made here: the user's own.
+            "recipes/dist/bread.md",
+            "target/2027.md",
+        ],
+    );
+
+    let found = user
+        .call("project.detect", json!({"folder": folder}))
+        .unwrap();
+    assert_eq!(
+        found["start"]["left_out"],
+        json!(["target", "cache", "dist", "node_modules"])
+    );
+    user.call("project.add", json!({"folder": folder, "start": true}))
+        .unwrap();
+
+    assert_eq!(
+        git(&user, &folder, &["ls-files"]),
+        "api/Cargo.toml\npackage.json\nrecipes/dist/bread.md\nrecipes/soup.md\ntarget/2027.md\n\
+         todo.txt"
+    );
+}
+
+/// Its history takes the time it takes: the look is answered at once, and so is every other
+/// request meanwhile.
+#[test]
+fn a_folder_of_fifty_thousand_files_holds_nothing_up() {
+    let user = User::new();
+    let folder = notes(&user);
+    for at in 0..50 {
+        let sub = folder.join(format!("photos/{at}"));
+        std::fs::create_dir_all(&sub).unwrap();
+        for file in 0..1000 {
+            std::fs::write(sub.join(file.to_string()), format!("{at} {file}")).unwrap();
+        }
+    }
+
+    // `User::call` gives an answer ten seconds.
+    user.call("project.detect", json!({"folder": folder}))
+        .unwrap();
+    std::thread::scope(|scope| {
+        let asked = json!({"folder": folder, "start": true});
+        let adding =
+            scope.spawn(|| user.call_within("project.add", asked, Duration::from_secs(300)));
+        while !adding.is_finished() {
+            let since = Instant::now();
+            user.call("project.list", json!({})).unwrap();
+            let took = since.elapsed();
+            assert!(took < Duration::from_secs(3), "{took:?}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        adding.join().unwrap().unwrap();
+    });
+
+    assert_eq!(git(&user, &folder, &["ls-files"]).lines().count(), 50_002);
+}
+
+#[test]
+fn what_is_chosen_of_a_repository_is_what_there_is() {
+    let user = User::new();
+    let shop = repository(&user, "home/code/shop", "main");
+    user.git(&shop, &["branch", "develop"]);
+
+    let found = user
+        .call("project.detect", json!({"folder": shop}))
+        .unwrap();
+    assert_eq!(found["branches"], json!({".": ["main", "develop"]}));
+    assert_eq!(found["forges"], json!({}));
+    let message = refused(
+        &user,
+        "project.add",
+        json!({"folder": shop, "base": {".": "nope"}}),
+    );
+    assert!(message.contains("nope is not a branch"), "{message}");
+    let message = refused(&user, "project.add", json!({"folder": shop, "issues": "."}));
+    assert!(message.contains("not on GitHub"), "{message}");
+    assert_eq!(registered(&user), json!([]));
+
+    let other = repository(&user, "home/work/shop", "main");
+    user.call("project.add", json!({"folder": shop})).unwrap();
+    let second = user.call("project.add", json!({"folder": other})).unwrap();
+    assert_eq!(second["name"], "shop-2", "a folder of the same name");
 }

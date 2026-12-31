@@ -155,6 +155,8 @@ fn a_value_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext)
 
     click(&shell, "all-new_session-model", cx);
     click(&shell, "all-new_session-model-claude-recommended", cx);
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     click(&shell, "all-new-sessions-save", cx);
     eventually("the server starts new sessions on Claude", || {
         call(&server, "provider.list")["new_session"]["provider"] == "claude"
@@ -166,6 +168,8 @@ fn a_value_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext)
 
     click(&shell, "all-judge-model", cx);
     click(&shell, "all-judge-model-none", cx);
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     click(&shell, "all-models-save", cx);
     eventually("the server has no judge", || {
         call(&server, "settings.shared")["all"]["judge"] == "none"
@@ -598,11 +602,6 @@ fn the_session_titles_block_says_whose_rule_it_is_and_goes_back(cx: &mut TestApp
     section.update_in(cx, |s, window, cx| s.type_text("", window, cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click("global-title-rule-save".to_owned(), cx));
-    until(&shell, cx, "the toast names all machines' rule", |cx| {
-        crate::window_any_machine::toasts(&shell, cx)
-            .iter()
-            .any(|title| title == "This machine follows all machines' title rule")
-    });
     until(&shell, cx, "the block follows all machines", |cx| {
         label(cx, mark).as_deref() == Some(ALL)
     });

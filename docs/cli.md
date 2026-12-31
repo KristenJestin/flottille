@@ -829,6 +829,27 @@ A repository with no forge declared ends with `, no forge set`, and a key of the
 longer read (the old `[forges]`) is listed on a `Not read:` line (`docs/forges.md`). The forges
 and the tracker are set in the project's Settings in the window, or in its file.
 
+### `flottille project work <name>`
+
+The project's work (`docs/projects.md`, "Its work"): each ticket with its sessions and its pull
+requests as one piece, under the state it is in, what waits for you first and what was done in the
+last seven days at the end; each with its tickets and its pull requests, and what it is doing when
+Flottille knows it for sure. `No work in shop.` when there is none. `--json` prints `project.work`'s
+answer.
+
+```
+$ flottille project work shop
+Waiting for you
+  Make the export test reliable (#244)
+In progress
+  Fix the login redirect (#231, api #412): Waits for the checks, 3 of 4
+  Why does the nightly run twice?: A session works on it
+To do
+  Speed up the first page (#250)
+Done
+  Keep the map centred after a resize (api #405)
+```
+
 ### `flottille project check <name>`
 
 Detects the repositories again and says how they differ from the configuration, changing nothing.
@@ -1711,23 +1732,23 @@ Showing Ada again on this machine.
 ### `flottille bot show <bot>`
 
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
-on (with its effort), the models of what it launches, each after its provider's name (`Codex · …`), and
+on (with its effort), the models it may use for what it launches, the usual one first, each after its
+provider's name (`Codex · …`) and before what it is for, or `as its sessions` for its helpers, and
 its role (`(empty)` until written).
 
-### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--role <text>] [--provider P] [--model M] [--effort E]`
+### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--role <text>] [--provider P] [--model M] [--effort E] [--sessions-model M]… [--helpers-model M]…`
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
-the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
-`cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
+the nine heads (`circle`, `squircle`, `tv`, `eared`, `pill`, `tall-pill`, `dome`, `egg`,
+`hexagon`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
 refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
-`--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
-`flottille bot looks`, refused with the list for another; `none` for no top or no mark. The pieces of
-the faces to come are taken and kept too (`--hair`, `--hair-colour`, `--beard`, `--glasses`,
-`--brows`, `--lashes`, `--spacing`, `--outfit`), but nothing draws them yet: the help and `bot looks`
-leave them out.
+`--mark`, `--temper`, `--hair`, `--hair-colour`, `--beard`, `--glasses`, `--brows`, `--lashes`,
+`--spacing` (how far apart its eyes are) and `--outfit` say what else a face has (`docs/bots.md`, "Its
+look"), each by a name of `flottille bot looks`, refused with the list for another; `none` takes one off.
+A name of before is still taken, and drawn as the piece nearest to it.
 `--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
 come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--provider` is the provider it runs
@@ -1735,7 +1756,8 @@ on (`claude`, `opencode`, `codex`), the one of new sessions when left out; one t
 refused with its reason. `--model` is the model it runs on,
 one its provider offers, the provider's default when left out, and `--effort` that model's
 effort, the model's own when left out; once the provider's models are known, a model or an effort
-it does not offer is refused, naming what it offers. It runs in a folder of its own
+it does not offer is refused, naming what it offers. `--sessions-model` and `--helpers-model` are the
+models it may use, as `bot set` takes them. It runs in a folder of its own
 under Flottille's data, in no project (`docs/bots.md`, "Its process").
 
 ### `flottille bot looks`
@@ -1750,7 +1772,7 @@ Writes to the bot. Its process starts when it has something to answer; `flottill
 its answer, which is its conversation. When the bot reads it only once it has tidied its memory
 (`docs/bots.md`, "Its compaction"), the command says so.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--provider P] [--model M] [--effort E] [--sessions-model M] [--helpers-model M] [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--account NAME | --active-account] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--provider P] [--model M] [--effort E] [--sessions-model M]… [--helpers-model M]… [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--account NAME | --active-account] [--default | --not-default]`
 
 Changes what is given and nothing else: another head keeps the eyes, the hat, the mark and the
 temper, and `--top none` takes the hat off alone. `--surprise` gives its face another look, but for
@@ -1761,7 +1783,13 @@ conversation, and so is a new `--model` or `--effort`, the model it runs on and 
 other models stay), checked as `bot create` checks them. `--provider` has it go on with another
 provider, with its next turn, on the model that provider recommends unless `--model` names one: the
 same bot, its memory and its tasks, in a new session that starts from a summary (`docs/bots.md`, "Its
-provider"). `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
+provider"). `--sessions-model` is a model it may use for its sessions, given once for each, the usual
+one first: `[provider/]model[@effort][=what it is for]`, as `--sessions-model "claude/opus@high=hard
+work" --sessions-model "claude/haiku=small, clear tasks"`; the bot's own provider when none is named,
+what the provider says of its model when nothing says what it is for. The list becomes the ones given;
+`none` empties it, and any model does. `--helpers-model` is the same for its helpers, and
+`--helpers-model as-sessions` has them follow the list of its sessions, whatever it becomes
+(`docs/bots.md`, "The models it may use"). `--scope` is the projects the bot covers, its leave (`docs/bots.md`, "Its scope"):
 `all`, which follows the projects as they are registered, or their names, comma-separated, one at
 least, none forced; a project that is not registered is refused. `--stale-days` is
 the days after which a task of the bot's that has not moved wakes it, 1 to 30, 3 until set

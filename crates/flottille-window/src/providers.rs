@@ -38,6 +38,8 @@ pub struct Model {
     pub default_effort: Option<String>,
     /// The model this one, the provider's own `default`, stands for, when the provider says.
     pub stands_for: Option<String>,
+    /// What its provider says it is for, when it says something.
+    pub description: Option<String>,
 }
 
 impl Model {
@@ -209,6 +211,7 @@ impl Provider {
                         default: model["default"] == true,
                         default_effort: text(&model["default_effort"]),
                         stands_for: text(&model["stands_for"]),
+                        description: text(&model["description"]),
                     })
                     .collect()
             }),
@@ -452,7 +455,7 @@ impl Providers {
     /// knows them, each provider's recommended one (the model it takes when none is named)
     /// marked; a provider whose models no session said yet, by its name.
     pub fn model_entries(&self) -> Vec<ModelEntry> {
-        self.entries(&[], None, None, None)
+        self.entries(&[], None, None, None, &[])
     }
 
     /// What the agent picker offers: the same, for the one provider `only` when it is given (the
@@ -463,13 +466,19 @@ impl Providers {
         only: Option<&str>,
         projects: Option<(&str, &str)>,
     ) -> Vec<ModelEntry> {
-        self.entries(&[], None, only, projects)
+        self.entries(&[], None, only, projects, &[])
+    }
+
+    /// The same for one row of a list of models: those of `taken` (a provider and a model each), which
+    /// its other rows have, are there and cannot be chosen.
+    pub fn list_entries(&self, only: Option<&str>, taken: &[(String, String)]) -> Vec<ModelEntry> {
+        self.entries(&[], None, only, None, taken)
     }
 
     /// The same, the recommended model of a provider being the one `gives` names for it (a
     /// feature's own rule), its own when `gives` says none.
     pub fn model_entries_giving(&self, gives: &[(String, Option<String>)]) -> Vec<ModelEntry> {
-        self.entries(gives, None, None, None)
+        self.entries(gives, None, None, None, &[])
     }
 
     /// The same where the rule depends on the session's provider (Review's checks): each
@@ -483,6 +492,7 @@ impl Providers {
             Some(&|provider: &Provider| format!("recommended for {} sessions", provider.title)),
             None,
             None,
+            &[],
         )
     }
 
@@ -520,6 +530,7 @@ impl Providers {
         mark: Option<&dyn Fn(&Provider) -> String>,
         only: Option<&str>,
         projects: Option<(&str, &str)>,
+        taken: &[(String, String)],
     ) -> Vec<ModelEntry> {
         let mut entries = Vec::new();
         for provider in self
@@ -549,17 +560,28 @@ impl Providers {
             for model in listed {
                 let levels: Vec<&String> =
                     crate::composer::levels(model.efforts.as_deref().unwrap_or_default()).collect();
+                let maker = flottille_protocol::makers::maker(&model.id);
+                let label = model.label();
+                // Its maker is said beside it.
+                let name = match (&maker, label.rsplit_once('/')) {
+                    (Some(_), Some((_, name))) => name.to_owned(),
+                    _ => label,
+                };
                 let mut entry = ModelEntry::new(
                     provider.name.clone(),
                     provider.title.clone(),
                     Some(model.id.clone().into()),
                     if projects == Some((provider.name.as_str(), model.id.as_str())) {
-                        format!("{} · the project's", model.label())
+                        format!("{name} · the project's")
                     } else {
-                        model.label()
+                        name
                     },
                 )
-                .efforts(levels.iter().copied().cloned());
+                .efforts(levels.iter().copied().cloned())
+                .efforts_titled(crate::model_choice::effort_said);
+                if let Some(maker) = maker {
+                    entry = entry.maker(maker.name, crate::brands::mark(&maker.key));
+                }
                 // The effort it runs with when none is chosen: what its provider said, else the
                 // middle one, as the daemon applies it.
                 if let Some(effort) = model
@@ -575,6 +597,12 @@ impl Providers {
                         Some(mark) => entry.recommended_as(mark(provider)),
                         None => entry.recommended(),
                     };
+                }
+                if taken
+                    .iter()
+                    .any(|(of, id)| *of == provider.name && *id == model.id)
+                {
+                    entry = entry.taken(say!("models.in_the_list"));
                 }
                 entries.push(entry);
             }

@@ -1461,7 +1461,8 @@ English. Screens of the milestone "The window":
 
 - the head of the list at the left: the logo and the window's name, the **update's button**, New bot
   ("+"), then a search field; Settings, Machines and Services are one icon each at the list's foot
-  (#2679). In a narrow window, whose list is a drawer, a bar over the page holds them all. The update's button (an arrow up,
+  (#2679). No bar is over the page, whatever the window's width: the list closes to its faces there
+  (below, "The list closed"). The update's button (an arrow up,
   an icon button of the kit) is beside the name and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
@@ -1498,9 +1499,9 @@ English. Screens of the milestone "The window":
   (#2625; `flottille notifications` and the phone list them): each is seen where it is.
   What waits for the user is on the row of its session (`NEEDS YOU`), of the session that leads it
   or of its bot, on its page, and rings (§11). Two places would hide it, and do not: a project or a bot
-  hidden on this machine is back in the sidebar while something of it waits, and in a narrow window,
-  whose sidebar is a drawer, the button that opens it has the count of what waits, on every machine
-  (`The list · 2 need you`). A bot's message lights its row, a routine's result is counted on its
+  hidden on this machine is back in the sidebar while something of it waits, and in the closed list
+  the dot is on the bot's face, and on the button of the user's sessions, on every machine, whose
+  tooltip counts them (`Your sessions · 2 need you`). A bot's message lights its row, a routine's result is counted on its
   tab and its project's row, a usage limit is in the sidebar's lines and on the rows that wait for
   it, a connection's state on its row in Settings. A pull request, a ticket and a pause are said by
   their session's row alone. **What no row and no page says is a toast that stays** until the user
@@ -1564,6 +1565,21 @@ English. Screens of the milestone "The window":
   (`sessions_open`, `projects_open`). Two lines are always 2 px apart (`design::list::BETWEEN`). When
   the list has no room for everything, the sessions alone give way, down to a third of the window's
   height, and scroll within: the projects stay in sight; past that the whole list scrolls.
+  **The list closed** (#2680): its edge (a line comes under the pointer) or `Ctrl B` closes it to
+  76 px and opens it, which the daemon keeps (`list-closed`); an open dialog or list keeps the key.
+  Under 760 px it closes by itself, with no edge, and opens again with the room. It keeps the bots'
+  faces, in their column, with the orange dot of what waits, the ink dot of what is new and the ring
+  of a machine that is off on the corner of each; under the logo the update's button, New bot and the
+  search's icon, one under the other; and one button for each of the rest: the **usage limits**
+  several wait on (while there are some), **Your sessions** (one dot for them all: orange when one
+  waits, ink when one has something new, blue when one works, its tooltip counting them) and
+  **Projects** (four tiles, the pictures of the first four). Each opens beside it, in a panel, what the
+  open list has under its heading, whole: the ended sessions, the "⋯" of the projects, the "+" as its
+  last line, every row's menu. A page one goes to or a dialog one asks for closes the panel. Settings,
+  Machines and Services are one under the other at its foot. Each line says its name in a tooltip and
+  to a screen reader. The width moves over `PANEL`; as it closes, the words fade over `HOVER` where
+  they are, never cut nor sent to the line, then the buttons come (after `PRESS`, over `MODAL`), and
+  the other way as it opens (`slide.rs`, one entity each part of the list reads).
   **Your sessions** are the user's own (below), of every project, **in one flat list**, those of every
   machine of the user together; one a bot launched is a line of its bot's page and none here, until
   its bot is removed. A row is its title alone, 34 px high, until it has more to say: a workspace,
@@ -1623,15 +1639,16 @@ English. Screens of the milestone "The window":
   heading has a menu of its own, opened with a right click on it (#1536): **Rename…**,
   the New group dialog holding the group's name (its own name, in another case, is its to take;
   another group's is refused as when making one), and **Remove**, which sends its projects back to
-  the list, at the end, none removed: no dialog asks, since nothing is lost but the group, which the
-  toast "Group removed" says with how many projects are back in the list. The heading folds away
+  the list, at the end, none removed: no dialog asks: a toast says it with **Undo**, which puts the group
+  back at its place with the projects no other group took since. The heading folds away
   with its gap, its menu and mark as they were drawn last. A group that is made unfolds
   and fades in, with its space; the rows that go into it from the list slide there, and when the
   stored arrangement reaches a window after its first rows they slide into their groups rather
   than jump. A project that is new, or newly seen on a machine, is at the end of the list, outside
   any group, and unfolds there. **A project can be hidden on one machine** (#1526): each project
   row has a menu of its own (a right click), with **Hide on this machine**; the row folds away
-  with its sessions and its gap, and unfolds again when it is shown. It is the user's view of
+  with its sessions and its gap, a toast says it with **Undo**, and it unfolds again when it is
+  shown. It is the user's view of
   this machine alone, kept by this machine's daemon (`project.hide`, `project.hidden`,
   `docs/protocol.md`), so it hides nothing on another machine's window, sends nothing to the
   machine that has the project, and leaves the project and its sessions as they are. It works on
@@ -1988,7 +2005,7 @@ English. Screens of the milestone "The window":
   Remove…. **Instructions** holds its **Rules** ("What this project's agents are told, after your
   rules for every project."): **Rules for every project** above, read-only and folded, with Edit in
   Settings; a switch, "Use only this project's rules"; the project's editor, Reset to default, and
-  Save once it changed, the toast "Rules saved · Agents started from now on follow them."; its
+  Save once it changed, which folds away once it is saved; its
   **Commands** (a count; added from a list of the templates and a blank one with New command,
   edited, removed); its **Skills** (a count; a path picked in the project folder, or a text; New
   skill, edited, removed); its **Commit and pull request checks** and its **Pull request template**
@@ -2048,10 +2065,9 @@ English. Screens of the milestone "The window":
   tell apart.
   **New sessions** ("What a
   session starts on when its project says nothing and you pick nothing: left alone, the provider's
-  own recommendation."): one `ModelChoice` (rule 15), the provider and its model in one select and
-  the effort beside it, opening on the provider's recommended model and effort, selected and
-  marked `recommended` (`Claude · Opus 5.5 · recommended`, `high · recommended`), never a row
-  named "default". Choosing the recommended model of the first provider back clears the choice
+  own recommendation."): one `ModelChoice` (rule 15), one button for the provider, its model and the
+  effort, opening on the provider's recommended model and effort, chosen and
+  marked `recommended`, never a row named "default". Choosing the recommended model of the first provider back clears the choice
   (`provider.set_new_session`, `docs/agents.md`, "Providers": the project's file first, then this choice, then the last
   pick in the composer, then what the provider proposes); a model or an effort its provider no
   longer offers falls back to what it proposes, and one line under the select says so, once. Under
@@ -2064,12 +2080,12 @@ English. Screens of the milestone "The window":
   enters with the page's other sections and its fold of the line fades in and out. **Session
   titles** ("How sessions are titled, for every project unless it has its own rule…"): the user's
   title rule as a value row ("None" while there is none) whose Edit opens its dialog, one labelled
-  field and Save; a refusal is said under the field, a save in a toast, and the row's words fade
+  field and Save; a refusal is said under the field, and the row's words fade
   to the new ones (`provider.set_new_session_title_rule`, `docs/tools.md`, "The session's title").
   A project's Settings, Instructions, holds the same section for its own rule ("The global rule"
   while it follows it). **Rules for every project**
   ("What every agent is told, in every project. A project adds its own, or uses only its own."):
-  its editor, Reset to default and Save once it changed; saving says in a toast that the agents
+  its editor, Reset to default and Save once it changed; once saved, Save folds away: the agents
   started from now on follow them. **Long tool results** ("A longer result reaches the agent as
   its start and its end; the agent reads the rest when it needs it."): **Cut above**, a narrow
   select, 4,000 to 32,000 characters, 8,000 by default, or Off ("Every result goes to the agent
@@ -2108,7 +2124,8 @@ English. Screens of the milestone "The window":
   three fields, Name ("What agents call you."), How to refer to you ("One line: he/him, she/her,
   they.") and the notes (free text, at most 8,000 characters, its placeholder invented examples),
   each marked optional, and Save, enabled once a field changed, which closes the dialog. A save or
-  a reset is a toast ("About you saved · Agents started from now on read it."); the section enters
+  a reset is seen in the section, which the agents started from now on read, and is a toast only
+  when the other machines have it later; the section enters
   with the page. With a hub, About you is also Settings of **All machines**, whose
   values every machine uses unless it changes a field, each field saying which it shows, All machines
   or This machine (`remote.md`, "Settings for all machines"). Then **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
@@ -2139,7 +2156,7 @@ English. Screens of the milestone "The window":
   settings unfold, and back. Nothing listens and no address is given: every link goes through the
   hub (`remote.md`, decision 3). While this machine is in no hub,
   **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
-  machine proposes, the refusal under its fields, a toast when it is done); a device is added on
+  machine proposes, the refusal under its fields, the devices listed when it is done); a device is added on
   the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
   **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
   **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
@@ -2363,8 +2380,8 @@ English. Screens of the milestone "The window":
   and no state; a rail with, from its top, the session's tree of agents and the sessions it leads (above, "A pilot sums up"; each agent's row with the share
   of its context the agent used, a percentage beside a thin bar, at the right of the name's line so that the second line has the whole row's width and is cut, with its whole text in a tooltip, only when it cannot fit; the session's own
   agent says only what it runs on, the others their name over their model, their effort (by name, `Sonnet 5.5 · medium`) and what they do; a review is one such row, `Review, round 1` over `3/4 checks · 2 findings`, with a chevron at its right end that folds its checks and its findings, folded until the user unfolds it, as every row of the panel that holds agents (#1804); the composer's bar does not say
-  it; under the composer's field, one picker says the provider (not changeable), the model and the
-  effort, the start composer's own: a change chosen while a turn runs waits for its end,
+  it; under the composer's field, one picker says the provider (not changeable), the model, the
+  effort and, once there are two, the account, the start composer's own: a change chosen while a turn runs waits for its end,
   and a dot on the picker says it until the agent took it, saying when it applies,
   nothing under the bar), its workspace (labelled lines: each repository with its changes, branch, commits ahead,
   files not committed and setup steps played, its pull request, its ticket; one sentence for the
@@ -2535,13 +2552,14 @@ English. Screens of the milestone "The window":
   was), else to the window, so that the keyboard works at once. A page that really is a destination (a project's
   settings from "Set up Jira API access", Settings from a notice) is a navigation, and opens no
   dialog;
-- narrow and portrait windows: the rail, then the left tree, become drawers.
+- narrow and portrait windows: the rail becomes a drawer under 1,240 px, the pages have narrow sides
+  under 860 px, and the list at the left closes to its faces under 760 px.
 - a history of the pages shown (project pages, sessions with the agent shown in them, settings),
   as a browser keeps one: it lives as long as the window and is not stored. The mouse's back and
   forward buttons and `Alt+Left` / `Alt+Right` move in it; an open list, modal or drawer takes
   the button first and closes; a page that no longer exists is skipped.
-- **what survives a close of the window** (#1070): the draft of each composer, and what the
-  sidebar has folded, both kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
+- **what survives a close of the window** (#1070): the draft of each composer, what the
+  sidebar has folded and whether it is closed to its faces, all kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
   same in every window of the machine. A draft is the text a session's composer or a project's
   first message holds and did not send, with its pictures (the picture strip and the markers'
@@ -2657,9 +2675,11 @@ window is closed.
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
   "Notifications"), seen from this machine. It says that it is focused once it follows the events:
   what rings while it opens is the desktop's, never a toast nobody draws. **Window focused**: no system notification; the window
-  draws a toast of the kit at the corner, with the same title and text and the same buttons
+  draws a toast of the kit at the top, with the same title and text, the bot's face when it speaks for
+  one, and the same buttons
   (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
-  is written, is in the page: a click opens the session; it folds away after a few seconds unless hovered, and at once when the notification is
+  is written, is in the page: a click opens the session; it folds away after a few seconds unless the pointer or the keyboard is on
+  it (a request's and a question's stay until they are answered), and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
   for the session whose page is open: it is in sight, on whichever of the user's machines the

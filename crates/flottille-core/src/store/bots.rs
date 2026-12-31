@@ -6,7 +6,7 @@ use rusqlite::{OptionalExtension, params};
 use super::{Store, now_ms};
 use crate::Result;
 use crate::agent::GateMode;
-use crate::bot::{Bot, BotTask, FaceStyle, Look, Models, Scope, TaskHandoff, TaskState};
+use crate::bot::{Bot, BotTask, FaceStyle, Look, ModelLine, Models, Scope, TaskHandoff, TaskState};
 
 /// A watch another machine holds for a task of a bot of this one (`docs/bots.md`, "Its tasks").
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -69,9 +69,19 @@ fn links(kept: Option<String>) -> Vec<String> {
     }
 }
 
+/// The columns of a bot as they are written.
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
-    show_work, ceiling, apart, account, session_provider, helper_provider";
+    show_work, ceiling, apart, account, session_provider, helper_provider, session_models, \
+    helper_models";
+
+/// The look a bot has: the one it was moved to, while the one it had is as it was then.
+const LOOK: &str = "CASE WHEN look = moved_from THEN moved ELSE look END";
+
+/// [`BOT`], as it is read.
+fn bot_columns() -> String {
+    BOT.replacen(" look,", &format!(" {LOOK},"), 1)
+}
 
 /// The column after [`BOT`] in a row read by `bot_row`: the provider the bot runs on, or is about to
 /// (`Store::ask_next`), which its agent record alone keeps.
@@ -82,26 +92,77 @@ const PROVIDER: &str = "(SELECT coalesce(next_provider, provider) FROM agents \
 /// sessions: a bot is in no project's tree.
 pub(super) const NOT_A_BOT: &str = "id NOT IN (SELECT id FROM bots)";
 
+/// What is kept of a list of models: its lines, or, for the helpers', that they follow the sessions',
+/// with the former setting written beside it then, by which a former build's change of it is told.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+enum KeptList {
+    Lines(Vec<ModelLine>),
+    AsSessions { as_sessions: FormerSetting },
+}
+
+/// A provider, a model and an effort.
+type FormerSetting = (Option<String>, Option<String>, Option<String>);
+
+fn kept_list(kept: Option<String>) -> KeptList {
+    kept.and_then(|kept| serde_json::from_str(&kept).ok())
+        .unwrap_or(KeptList::Lines(Vec::new()))
+}
+
+fn helpers_former(models: &Models) -> FormerSetting {
+    (
+        models.helpers_provider.clone(),
+        models.helpers.clone(),
+        models.helpers_effort.clone(),
+    )
+}
+
+/// The helpers' list as it is kept.
+fn helpers_kept(models: &Models) -> Result<String> {
+    let kept = match models.helpers_as_sessions {
+        true => KeptList::AsSessions {
+            as_sessions: helpers_former(models),
+        },
+        false => KeptList::Lines(models.helpers_models.clone()),
+    };
+    Ok(serde_json::to_string(&kept)?)
+}
+
 fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
     let look: String = row.get(3)?;
     let mode: String = row.get(4)?;
+    let mut models = Models {
+        bot: row.get(13)?,
+        bot_effort: row.get(14)?,
+        sessions_effort: row.get(15)?,
+        helpers_effort: row.get(16)?,
+        sessions: row.get(5)?,
+        helpers: row.get(6)?,
+        sessions_provider: row.get(21)?,
+        helpers_provider: row.get(22)?,
+        bot_provider: row.get(25)?,
+        ..Models::default()
+    };
+    match kept_list(row.get(23)?) {
+        KeptList::Lines(lines) => models.sessions_models = lines,
+        KeptList::AsSessions { .. } => {}
+    }
+    match kept_list(row.get(24)?) {
+        KeptList::Lines(lines) => models.helpers_models = lines,
+        // Unless a former build gave its helpers a model since.
+        KeptList::AsSessions { as_sessions } => {
+            models.helpers_as_sessions = as_sessions == helpers_former(&models);
+        }
+    }
+    // A bot of before, or one a former build changed since.
+    models.follow_former();
     Ok(Bot {
         id: row.get(0)?,
         name: row.get(1)?,
         role: row.get(2)?,
         look: serde_json::from_str(&look).unwrap_or(Look::Colour("#808080".to_owned())),
         mode: GateMode::parse(&mode).unwrap_or_default(),
-        models: Models {
-            bot: row.get(13)?,
-            bot_effort: row.get(14)?,
-            sessions_effort: row.get(15)?,
-            helpers_effort: row.get(16)?,
-            sessions: row.get(5)?,
-            helpers: row.get(6)?,
-            sessions_provider: row.get(21)?,
-            helpers_provider: row.get(22)?,
-            bot_provider: row.get(23)?,
-        },
+        models,
         machine: row.get(7)?,
         default: row.get(8)?,
         created_at: row.get(9)?,
@@ -143,9 +204,9 @@ impl Store {
         }
         transaction.execute(
             &format!(
-                "INSERT INTO bots ({BOT}, picture, worn, pieces) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
+                "INSERT INTO bots ({BOT}, picture, worn, pieces, moved_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
                  ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, \
-                 ?26)"
+                 ?26, ?27, ?28, '')"
             ),
             params![
                 bot.id,
@@ -171,6 +232,8 @@ impl Store {
                 bot.account.as_deref().unwrap_or_default(),
                 bot.models.sessions_provider,
                 bot.models.helpers_provider,
+                serde_json::to_string(&bot.models.sessions_models)?,
+                helpers_kept(&bot.models)?,
                 picture,
                 worn_by(&bot.look)?,
                 pieces_of(&bot.look)?,
@@ -192,14 +255,18 @@ impl Store {
             )?;
         }
         transaction.execute(
-            "UPDATE bots SET name = ?2, role = ?3, look = ?4, mode = ?5, session_model = ?6, \
+            // One whose look did not change keeps the one it had before it was moved.
+            &format!(
+                "UPDATE bots SET name = ?2, role = ?3, \
+             look = CASE WHEN {LOOK} = ?4 THEN look ELSE ?4 END, mode = ?5, session_model = ?6, \
              helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
              apart = ?19, account = ?21, session_provider = ?22, helper_provider = ?23, \
-             pieces = COALESCE(?24, pieces), \
-             worn = CASE ?20 WHEN '{}' THEN COALESCE(worn, '{}') ELSE COALESCE(?20, worn) END \
-             WHERE id = ?1",
+             session_models = ?24, helper_models = ?25, pieces = COALESCE(?26, pieces), \
+             worn = CASE ?20 WHEN '{{}}' THEN COALESCE(worn, '{{}}') ELSE COALESCE(?20, worn) END \
+             WHERE id = ?1"
+            ),
             params![
                 bot.id,
                 bot.name,
@@ -224,6 +291,8 @@ impl Store {
                 bot.account.as_deref().unwrap_or_default(),
                 bot.models.sessions_provider,
                 bot.models.helpers_provider,
+                serde_json::to_string(&bot.models.sessions_models)?,
+                helpers_kept(&bot.models)?,
                 pieces_of(&bot.look)?,
             ],
         )?;
@@ -292,19 +361,43 @@ impl Store {
     }
 
     pub fn bot(&self, id: &str) -> Result<Option<Bot>> {
-        let mut statement = self
-            .connection
-            .prepare_cached(&format!("SELECT {BOT}, {PROVIDER} FROM bots WHERE id = ?1"))?;
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {}, {PROVIDER} FROM bots WHERE id = ?1",
+            bot_columns()
+        ))?;
         Ok(statement.query_row(params![id], bot_row).optional()?)
     }
 
     /// Every bot, the oldest first.
     pub fn bots(&self) -> Result<Vec<Bot>> {
         let mut statement = self.connection.prepare_cached(&format!(
-            "SELECT {BOT}, {PROVIDER} FROM bots ORDER BY created_at, id"
+            "SELECT {}, {PROVIDER} FROM bots ORDER BY created_at, id",
+            bot_columns()
         ))?;
         let rows = statement.query_map([], bot_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The bots whose face was not moved to the new pieces yet, nor found to have nothing to move.
+    pub fn bots_not_moved(&self) -> Result<Vec<Bot>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {}, {PROVIDER} FROM bots WHERE moved_from IS NULL",
+            bot_columns()
+        ))?;
+        let rows = statement.query_map([], bot_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Gives a bot the look its own was moved to, once, the one it had kept beside it: a build of
+    /// before that runs on this store reads that one. None when there was nothing to move.
+    pub fn move_bot(&mut self, id: &str, to: Option<&Look>) -> Result<()> {
+        let to = to.map(serde_json::to_string).transpose()?;
+        self.connection.execute(
+            "UPDATE bots SET moved = ?2, moved_from = CASE WHEN ?2 IS NULL THEN '' ELSE look END \
+             WHERE id = ?1 AND moved_from IS NULL",
+            params![id, to],
+        )?;
+        Ok(())
     }
 
     /// What the bot's face wears, or wore before it was given another look (`docs/bots.md`, "Its
@@ -457,6 +550,16 @@ impl Store {
             "SELECT {TASK} FROM bot_tasks WHERE state NOT IN ('done', 'dropped') ORDER BY id"
         ))?;
         let rows = statement.query_map([], task_row)?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The tasks of every bot that are open, or were done since `since`, the oldest first.
+    pub fn bot_tasks_open_or_done_since(&self, since: u64) -> Result<Vec<BotTask>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {TASK} FROM bot_tasks WHERE state NOT IN ('done', 'dropped') \
+             OR (state = 'done' AND updated_at >= ?1) ORDER BY id"
+        ))?;
+        let rows = statement.query_map(params![since], task_row)?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
@@ -748,6 +851,82 @@ mod tests {
         assert!(store.ask_next("b1", &next).unwrap());
         let models = store.bot("b1").unwrap().unwrap().models;
         assert_eq!(models.bot_provider.as_deref(), Some("codex"));
+    }
+
+    #[test]
+    fn a_bot_of_before_has_a_list_of_the_one_model_its_settings_have() {
+        let (_dir, mut store) = store();
+        store.add_bot(&bot("b1", false), None).unwrap();
+        // As a former build writes it.
+        let former = "UPDATE bots SET session_model = ?1, session_provider = 'claude', \
+            session_effort = 'high' WHERE id = 'b1'";
+        store.connection.execute(former, ["opus"]).unwrap();
+        let null = "UPDATE bots SET session_models = NULL, helper_models = NULL";
+        store.connection.execute(null, []).unwrap();
+        let mut kept = store.bot("b1").unwrap().unwrap();
+        let line = |model: &str, effort: Option<&str>| ModelLine {
+            provider: Some("claude".into()),
+            model: model.into(),
+            effort: effort.map(str::to_owned),
+            what_for: None,
+        };
+        assert_eq!(kept.models.sessions_models, [line("opus", Some("high"))]);
+
+        // A list is kept with its first line where a former build reads it, and one it changes
+        // meanwhile keeps the rest.
+        kept.models.sessions_models = vec![line("haiku", None), line("opus", Some("high"))];
+        kept.models.lead_former();
+        store.update_bot(&kept, None).unwrap();
+        let read = "SELECT session_model FROM bots WHERE id = 'b1'";
+        let model: String = store
+            .connection
+            .query_row(read, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(model, "haiku");
+        assert_eq!(store.bot("b1").unwrap().unwrap(), kept_now(&store, &kept));
+        store.connection.execute(former, ["sonnet"]).unwrap();
+        let models = store.bot("b1").unwrap().unwrap().models;
+        assert_eq!(
+            models.sessions_models,
+            [line("sonnet", Some("high")), line("opus", Some("high"))]
+        );
+    }
+
+    #[test]
+    fn helpers_as_its_sessions_stay_so_until_a_former_build_gives_them_a_model() {
+        let (_dir, mut store) = store();
+        let mut kept = bot("b1", false);
+        kept.models.sessions = Some("opus".into());
+        kept.models.helpers_as_sessions = true;
+        kept.models.follow_former();
+        store.add_bot(&kept, None).unwrap();
+        let helpers = "SELECT helper_model FROM bots WHERE id = 'b1'";
+        let former: String = store
+            .connection
+            .query_row(helpers, [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(former, "opus", "what a former build launches a helper on");
+
+        // It changes the sessions' alone: the helpers follow.
+        let sessions = "UPDATE bots SET session_model = 'haiku'";
+        store.connection.execute(sessions, []).unwrap();
+        let models = store.bot("b1").unwrap().unwrap().models;
+        assert!(models.helpers_as_sessions);
+        assert_eq!(models.list(false)[0].model, "haiku");
+
+        let helpers = "UPDATE bots SET helper_model = 'sonnet'";
+        store.connection.execute(helpers, []).unwrap();
+        let models = store.bot("b1").unwrap().unwrap().models;
+        assert!(!models.helpers_as_sessions);
+        assert_eq!(models.helpers_models[0].model, "sonnet");
+    }
+
+    /// `bot` with the time of its last write.
+    fn kept_now(store: &Store, bot: &Bot) -> Bot {
+        Bot {
+            updated_at: store.bot(&bot.id).unwrap().unwrap().updated_at,
+            ..bot.clone()
+        }
     }
 
     #[test]

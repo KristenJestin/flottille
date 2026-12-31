@@ -9,6 +9,7 @@ mod form;
 mod header;
 mod list;
 mod look;
+mod models;
 mod new;
 mod notebook;
 pub mod sessions;
@@ -18,13 +19,13 @@ pub use avatar::{
     avatar, avatar_face_id, colour_hex, face, face_expression, face_of, face_shade, off_mark,
     option, page_face_id, row_face_id, same_pictures, status_mark,
 };
-pub(crate) use avatar::{say_listening, say_reaction};
+pub(crate) use avatar::{say_listening, say_reaction, speaks};
 pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
 pub use header::{header, menu, picture_of};
 pub(crate) use list::machine_heading;
 pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
-pub(crate) use look::{say_left_out, say_provider_left_out};
+pub(crate) use look::{say_left_out, say_models_left_out, say_provider_left_out};
 pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
@@ -78,6 +79,11 @@ pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
     ("folder", "Folder", Icon::Folder),
     ("clock", "Clock", Icon::Clock),
 ];
+
+/// The element id of what holds a bot's row, whose tooltip says its name once the list is closed.
+pub fn bot_row_tip_id(id: &str) -> ElementId {
+    ElementId::Name(format!("bot-row-tip-{id}").into())
+}
 
 pub fn section_id() -> ElementId {
     "bots-section".into()
@@ -201,6 +207,10 @@ pub enum Then {
     Created {
         sent: Value,
         provider: Option<String>,
+        /// The account chosen, which the bot is given once it is made: `bot.create` takes none.
+        account: Option<String>,
+        /// The models given for its sessions.
+        models: Value,
         machine: Option<String>,
         asked: For,
     },

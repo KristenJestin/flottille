@@ -23,12 +23,13 @@ use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
 use crate::design::{Scale as _, radius};
 use crate::face::{
-    Expression, Eyes, Face, FaceSize, Head, Locked, Look, Mark, PALETTE, Style, Temper, Top,
-    hat_of, look_of,
+    Expression, Face, FaceSize, Head, Kept, Look, PALETTE, Part, Style, Temper, Top, hat_for,
+    look_of,
 };
-use crate::face_maker::{self, Act, Being, Family, Free, Maker};
+use crate::face_maker::{self, Act, Being, Free, Maker};
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook};
+use crate::sentences::say;
 use crate::shell::Shell;
 
 /// What a look is, beside its colour: one of these, never two.
@@ -68,13 +69,19 @@ pub struct LookChoice {
     /// What the face has beside them. No temper is a bot's of before, on a machine not updated yet.
     pub style: Style,
     /// What "Surprise me" keeps: what was chosen by hand locks itself.
-    pub locked: Locked,
+    pub locked: Kept,
     /// The picture chosen, in base64, and the name of its file.
     pub picture: Option<(String, String)>,
     /// The look holds a picture already (another bot's settings): kept unless another is chosen.
     pub has_picture: bool,
     /// The picture shown in the preview: the one chosen, or the one the bot has.
     pub image: Option<Arc<gpui_kit::Image>>,
+}
+
+/// The place of a head in the choice, from 1.
+fn place_of(head: Head) -> usize {
+    let at = Head::REDRAWN.iter().position(|known| *known == head);
+    at.map_or(1, |at| at + 1)
 }
 
 impl LookChoice {
@@ -171,18 +178,14 @@ impl LookChoice {
             } => {
                 // A head it does not draw is the one drawn in its place, and is kept: what did not
                 // change is not sent.
+                let head = Head::redrawn(head).unwrap_or(Head::Squircle);
+                let at = place_of(head);
                 let face = Self {
                     kind: LookKind::Face,
                     mouth: *mouth,
                     style: *style,
-                    face: flottille_core::bot::FACE_HEADS
-                        .iter()
-                        .position(|known| known == head)
-                        .map_or(1, |at| at + 1),
-                    shown_face: flottille_core::bot::FACE_HEADS
-                        .iter()
-                        .position(|known| known == head)
-                        .map_or(1, |at| at + 1),
+                    face: at,
+                    shown_face: at,
                     colour: COLOURS
                         .iter()
                         .position(|(key, _, _)| key == colour)
@@ -207,18 +210,14 @@ impl LookChoice {
                 (BotLook::Face { .. }, _) | (_, None) => choice.style,
                 (_, Some(worn)) => worn,
             },
-            locked: Locked {
-                head: true,
-                colour: true,
-                ..Locked::default()
-            },
+            locked: Kept::these([Part::Head, Part::Colour]),
             ..choice
         }
     }
 
     /// The face as the model draws it.
     fn drawn(&self) -> Look {
-        let head = Head::ALL[self.shown_face.max(1) - 1];
+        let head = Head::REDRAWN[self.shown_face.max(1) - 1];
         look_of(head.name(), &self.colour_said(), self.mouth, self.style)
             .expect("a head and a colour of the form")
     }
@@ -230,32 +229,28 @@ impl LookChoice {
         {
             self.colour = at;
         }
-        let head = Head::ALL.iter().position(|head| *head == look.head);
-        self.face = head.map_or(self.face, |at| at + 1);
+        self.face = place_of(look.head);
         self.shown_face = self.face;
         self.style = look.style;
     }
 
-    /// Takes the option `at` of `family`, chosen by hand: it locks itself.
-    pub fn choose(&mut self, family: Family, at: usize) {
-        match family {
-            Family::Head => {
+    /// Takes the option `at` of `part`, chosen by hand: it locks itself.
+    pub fn choose(&mut self, part: Part, at: usize) {
+        match part {
+            Part::Head => {
                 self.face = at + 1;
                 self.shown_face = at + 1;
             }
-            Family::Colour => self.colour = at,
-            Family::Top => self.style.top = Top::ALL[at],
-            Family::Eyes => self.style.eyes = Eyes::ALL[at],
-            Family::Mark => self.style.mark = Mark::ALL[at],
-            Family::Temper => self.style.temper = Some(Temper::ALL[at]),
+            Part::Colour => self.colour = at,
+            _ => self.style.wear(part.key(), part.pieces()[at]),
         }
-        *family.lock(&mut self.locked) = true;
+        self.locked.keep(part);
     }
 
     /// Takes any colour, picked in the custom swatch.
     fn pick(&mut self, colour: gpui_kit::Hsla) {
         self.custom = Some(hex_of(colour));
-        self.choose(Family::Colour, COLOURS.len());
+        self.choose(Part::Colour, COLOURS.len());
     }
 
     /// The look and the picture `bot.create` and `bot.set` take: its kind's, its colour while
@@ -266,18 +261,21 @@ impl LookChoice {
             (LookKind::Face, _) if self.face > 0 => (
                 {
                     let mut face = json!({
-                        "head": flottille_core::bot::FACE_HEADS[self.face - 1],
+                        "head": Head::REDRAWN[self.face - 1].name(),
                         "colour": self.colour_said(),
                     });
                     // Written only when it has one, as the store keeps it.
                     if self.mouth {
                         face["mouth"] = true.into();
                     }
-                    face["eyes"] = self.style.eyes.name().into();
-                    face["top"] = self.style.top.name().into();
-                    face["mark"] = self.style.mark.name().into();
-                    if let Some(temper) = self.style.temper {
-                        face["temper"] = temper.name().into();
+                    // What only the new faces have is written once there is some of it.
+                    let plain = Style::default();
+                    for key in Part::ALL.map(Part::key) {
+                        let always = ["eyes", "top", "mark", "temper"].contains(&key);
+                        let piece = self.style.worn(key);
+                        if let Some(piece) = piece.filter(|_| always || piece != plain.worn(key)) {
+                            face[key] = piece.into();
+                        }
                     }
                     json!({ "face": face })
                 },
@@ -397,9 +395,9 @@ pub trait Looks: 'static + Sized {
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
         let (choice, maker) = self.maker();
         match act {
-            Act::Choose(family, at) => choice.choose(family, at),
+            Act::Choose(part, at) => choice.choose(part, at),
             Act::Free if choice.custom.is_none() => return,
-            Act::Free => choice.choose(Family::Colour, COLOURS.len()),
+            Act::Free => choice.choose(Part::Colour, COLOURS.len()),
             Act::Picked(colour) => {
                 // The options wait for it to rest: some eighty pictures at each move of the pointer
                 // would hold the large face, which follows at once.
@@ -413,10 +411,7 @@ pub trait Looks: 'static + Sized {
                 }
                 return;
             }
-            Act::Turn(family) => {
-                let lock = family.lock(&mut choice.locked);
-                *lock = !*lock;
-            }
+            Act::Turn(part) => choice.locked.turn(part),
         }
         maker.nothing_left = false;
         maker.rested = maker.rests.map(|_| {
@@ -434,7 +429,7 @@ pub trait Looks: 'static + Sized {
 
     /// The hat the role suggests now, as it is written.
     fn suggest(&mut self, cx: &mut Context<Self>) {
-        let hat = hat_of(&self.role(cx));
+        let hat = hat_for(&self.role(cx));
         let (_, maker) = self.maker();
         if maker.hat != hat {
             maker.hat = hat;
@@ -491,9 +486,11 @@ pub(super) fn faces_of(shell: &WeakEntity<Shell>, but: Option<&Bot>, cx: &App) -
 /// What the machine kept of the face it was `sent` is not all of it: its Flottille is of before what
 /// a face wears, and says nothing of what it drops.
 fn left_out(sent: &Value, kept: &Value) -> bool {
-    ["eyes", "top", "mark", "temper"]
-        .iter()
-        .any(|key| sent[key].is_string() && sent[key] != kept[key])
+    let mut keys = Part::ALL.into_iter().map(Part::key);
+    keys.any(|key| {
+        let known = !["head", "colour"].contains(&key);
+        known && sent[key].is_string() && sent[key] != kept[key]
+    })
 }
 
 /// Says that the machine `machine` kept a part only of the face of the bot named `name`, when it
@@ -530,6 +527,28 @@ pub(crate) fn say_provider_left_out(
             Toast::notice(format!("{name} runs on the provider of new sessions")).detail(format!(
                 "Update Flottille on {machine} to choose another one."
             )),
+            cx,
+        );
+    }
+}
+
+/// Says that a bot made on `machine`, of before it kept a list of models, has the first of those
+/// `given` alone.
+pub(crate) fn say_models_left_out(
+    given: &Value,
+    answer: &Value,
+    machine: Option<&str>,
+    cx: &mut App,
+) {
+    let bot = &answer["bot"];
+    if let Some(machine) = machine
+        && given.as_array().is_some_and(|given| given.len() > 1)
+        && !bot["models"]["sessions_models"].is_array()
+    {
+        let name = bot["name"].as_str().unwrap_or_default();
+        gpui_design_system::toast(
+            Toast::notice(say!("bots.models.not_kept", name = name))
+                .detail(say!("bots.models.update", machine = machine)),
             cx,
         );
     }
@@ -641,7 +660,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
             "face".to_owned(),
             Face::new(
                 SharedString::from(format!("{scope}-face-preview")),
-                Head::ALL[choice.face - 1],
+                Head::REDRAWN[choice.face - 1],
                 face_shade(&choice.colour_said()),
                 Expression::Awake,
             )
@@ -787,7 +806,7 @@ pub(super) fn look_row<T: Looks>(
                     let look = this.look();
                     // The custom swatch is chosen by a click only once it holds a colour.
                     if at < COLOURS.len() || look.custom.is_some() {
-                        look.choose(Family::Colour, at);
+                        look.choose(Part::Colour, at);
                         cx.notify();
                     }
                 })

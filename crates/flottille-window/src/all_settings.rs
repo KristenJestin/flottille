@@ -13,8 +13,9 @@ use gpui_design_system::color::mix;
 use gpui_design_system::follow_theme;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Item, Listing, ModelChoice, ModelEntry, Section, Segmented,
-    Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of, space, toast,
+    Button, Chosen, EmptyLine, Field, Item, Listing, ModelChoice, ModelEntry, ModelProvider,
+    Section, Segmented, Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of,
+    space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -703,27 +704,29 @@ impl AllSettings {
                 Toast::failure("Partly saved").detail(partly.clone().unwrap_or_default()),
                 cx,
             ),
-            (Some(true), Ok(shown)) => toast(
-                match shown.hub.as_deref() {
-                    Some("later") => Toast::success("Saved on this machine").detail(
+            // A value saved is on its row: only what is not kept everywhere is said.
+            (Some(true), Ok(shown)) => match shown.hub.as_deref() {
+                Some("later") => toast(
+                    Toast::success("Saved on this machine").detail(
                         "The hub is out of reach: the other machines get it once it answers.",
                     ),
-                    Some("old-hub") => Toast::failure("Saved on this machine only")
+                    cx,
+                ),
+                Some("old-hub") => toast(
+                    Toast::failure("Saved on this machine only")
                         .detail(hub_lacks(&shown.kept_here.join(", "))),
-                    _ => Toast::success("Saved for all machines")
-                        .detail("A machine that chose its own keeps it."),
-                },
-                cx,
-            ),
+                    cx,
+                ),
+                _ => {}
+            },
             (Some(true), Err(why)) => {
                 toast(Toast::failure("Not saved").detail(why.clone()), cx);
             }
-            (Some(false), Ok(_)) => toast(Toast::success("Using all machines' value"), cx),
             (Some(false), Err(why)) => toast(
                 Toast::failure("All machines' value is not used").detail(why.clone()),
                 cx,
             ),
-            (None, _) => {}
+            (Some(false), Ok(_)) | (None, _) => {}
         }
         // Saved in part: the values read again, what was typed and not saved kept, as a read.
         let written = if partly.is_some() { None } else { written };
@@ -1029,6 +1032,7 @@ impl AllSettings {
         &self,
         name: &'static str,
         models: Vec<ModelEntry>,
+        providers: Vec<ModelProvider>,
         this: &Entity<Self>,
     ) -> ModelChoice {
         let (chosen, effort) = self
@@ -1038,7 +1042,9 @@ impl AllSettings {
             .cloned()
             .unwrap_or_else(|| chosen_of(&self.text(name)));
         let this = this.downgrade();
-        let mut choice = ModelChoice::new(format!("all-{name}"), model_label(name), chosen).choice(
+        let choice = ModelChoice::new(format!("all-{name}"), model_label(name), chosen);
+        let see = crate::not_ready::opens_providers(self.shell.clone());
+        let mut choice = crate::model_choice::dressed(choice, providers, see).choice(
             OWN,
             "Each machine's own",
             "Nothing is shared: each machine keeps what it has.",
@@ -1062,12 +1068,12 @@ impl AllSettings {
             })
     }
 
-    /// The section `section` of All machines, its models offered from `models` (without
+    /// The section `section` of All machines, its models offered from `models` of `providers` (without
     /// `efforts` for the judge, which takes none).
     pub fn section(
         this: &Entity<Self>,
         section: &'static str,
-        models: Vec<ModelEntry>,
+        (models, providers): (Vec<ModelEntry>, Vec<ModelProvider>),
         offered: &[crate::extensions::Listed],
         window: &mut Window,
         cx: &mut App,
@@ -1104,7 +1110,7 @@ impl AllSettings {
                 "What a session starts on, and how it is titled, on every machine that \
                  chose nothing.",
                 card()
-                    .child(s.model("new_session", models, this))
+                    .child(s.model("new_session", models, providers, this))
                     .child(
                         Field::new(
                             "all-title-rule",
@@ -1130,7 +1136,7 @@ impl AllSettings {
                         "judge" => without_efforts.clone(),
                         _ => models.clone(),
                     };
-                    body = body.child(s.model(name, offered, this));
+                    body = body.child(s.model(name, offered, providers.clone(), this));
                 }
                 (
                     "Models",

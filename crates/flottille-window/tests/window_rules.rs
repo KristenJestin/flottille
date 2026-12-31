@@ -1,6 +1,6 @@
 //! The rules of the window (`docs/reference/gpui.md`, "Rules of the window") that a scan of the
 //! window's sources can hold: a confirmation is a dialog, never buttons that turn into others in
-//! place; an action's result is a toast, never a line under a form; a dialog offers no segmented
+//! place; an action's result is seen on the page or said in a toast, never a line under a form; a dialog offers no segmented
 //! control; a gap or a padding is a step of the spacing scale. Each scan is shown a sample of the
 //! wrong code first.
 
@@ -164,7 +164,7 @@ fn every_confirmation_of_the_window_is_a_dialog() {
     );
 }
 
-// ── 3. An action's result is a toast ───────────────────────────────────────────────────────────
+// ── 3. An action's result is seen on the page, or said in a toast ─────────────────────────────
 
 /// The words that say an action's result, written as a line of a page instead of a toast.
 fn results_under_a_form(source: &str) -> Vec<(usize, String)> {
@@ -186,16 +186,167 @@ fn a_result_written_under_a_form_is_found() {
 }
 
 #[test]
-fn every_result_of_an_action_is_a_toast() {
+fn no_result_of_an_action_is_a_line_under_a_form() {
     let found = offenders(results_under_a_form);
     assert!(
         found.is_empty(),
-        "an action's result is a toast (`gpui_design_system::toast`), never a line under a form:\n{}",
+        "an action's result is seen on the page, or said in a toast (`gpui_design_system::toast`), \
+         never a line under a form:\n{}",
         found.join("\n")
     );
 }
 
-// ── 4. Every control has a visible label: no segmented control in a dialog ─────────────────────
+/// What a success or a notice says that the page does not show, by file, with how many each says. A
+/// success one already sees is said by no toast: one more is a reason more here.
+const SAID: &[(&str, usize, &str)] = &[
+    ("about.rs", 1, "the other machines have it later"),
+    ("all_settings.rs", 1, "the other machines have it later"),
+    (
+        "attachments.rs",
+        2,
+        "what was pasted became a file, and how to have it as text",
+    ),
+    (
+        "bots/look.rs",
+        3,
+        "a machine of an older version left something out",
+    ),
+    ("browsers.rs", 1, "copied"),
+    ("claude.rs", 1, "what was left out, or nothing to import"),
+    ("done.rs", 1, "copied"),
+    ("drawn_blocks.rs", 2, "copied"),
+    (
+        "extensions/connection_request.rs",
+        2,
+        "written in the settings, asked from a session",
+    ),
+    (
+        "extensions/connections.rs",
+        8,
+        "given to agents, waits for a review, signed in elsewhere",
+    ),
+    (
+        "extensions/mod.rs",
+        2,
+        "given to agents by the switch of another line",
+    ),
+    (
+        "extensions/review.rs",
+        2,
+        "it goes on for minutes, and what it finds comes back",
+    ),
+    ("machines_page.rs", 1, "a device joined, from elsewhere"),
+    ("memory/tab.rs", 2, "it is now in another place"),
+    ("programs.rs", 1, "copied"),
+    (
+        "project_removal.rs",
+        1,
+        "what was stopped, and what was kept",
+    ),
+    ("run_block.rs", 1, "copied"),
+    ("runs.rs", 1, "copied"),
+    ("services.rs", 2, "nothing was started"),
+    ("session/markdown.rs", 1, "copied"),
+    (
+        "session/menu.rs",
+        3,
+        "it comes later, or at the next message",
+    ),
+    ("session/removal.rs", 1, "its files stay"),
+    ("session/row.rs", 1, "copied"),
+    ("session/row/parts.rs", 1, "copied"),
+    (
+        "session/runs.rs",
+        2,
+        "it ended out of sight, or changed hands",
+    ),
+    ("settings/developer.rs", 2, "copied, or written in a file"),
+    ("shell/answers.rs", 6, "undone, kept in the vault, or later"),
+    (
+        "shell/bell.rs",
+        2,
+        "a notification, or a machine that is off",
+    ),
+    ("shell/groups.rs", 1, "undone"),
+    (
+        "shell/snapshot.rs",
+        4,
+        "an agent of another session shares it",
+    ),
+    ("sign_in.rs", 1, "it ended in the browser"),
+    (
+        "tasks.rs",
+        3,
+        "in another project, on another page, or changed hands",
+    ),
+    ("vault.rs", 2, "on another machine, or moved by an update"),
+    ("version.rs", 1, "a new version runs"),
+];
+
+#[test]
+fn a_success_the_page_shows_is_said_by_no_toast() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let said: Vec<(String, usize)> = window()
+        .into_iter()
+        .map(|(file, text)| {
+            let file = file.strip_prefix(&root).unwrap().display().to_string();
+            let count = code(&text)
+                .map(|(_, line)| {
+                    line.matches("Toast::success(").count() + line.matches("Toast::notice(").count()
+                })
+                .sum();
+            (file.replace('\\', "/"), count)
+        })
+        .filter(|(_, count)| *count > 0)
+        .collect();
+    let mut wrong: Vec<String> = said
+        .iter()
+        .filter(|(file, count)| {
+            !SAID
+                .iter()
+                .any(|(known, kept, _)| known == file && kept == count)
+        })
+        .map(|(file, count)| format!("{file} says {count}"))
+        .collect();
+    let gone = SAID
+        .iter()
+        .filter(|(known, ..)| !said.iter().any(|(file, _)| file == known));
+    wrong.extend(gone.map(|(known, ..)| format!("{known} says none any more")));
+    assert!(
+        wrong.is_empty(),
+        "a toast says what the page does not show (`docs/reference/gpui.md`, rule 3), and `SAID` \
+         why:\n{}",
+        wrong.join("\n")
+    );
+}
+
+/// The files that offer to undo what a confirmation asked about before.
+fn asked_and_undone(source: &str) -> Vec<(usize, String)> {
+    let asks = code(source).any(|(_, line)| line.contains("dialogs::confirm("));
+    code(source)
+        .filter(|(_, line)| asks && line.contains(".undo("))
+        .map(|(at, line)| (at, line.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_removal_is_asked_before_or_undone_after_never_both() {
+    let both = "crate::dialogs::confirm(\"x\", said, open, cx)\ntoast(Toast::success(said).undo(undo, run), cx)";
+    assert_eq!(asked_and_undone(both).len(), 1);
+    assert!(asked_and_undone("toast(Toast::success(said).undo(undo, run), cx)").is_empty());
+    let found = offenders(asked_and_undone);
+    assert!(
+        found.is_empty(),
+        "a confirmation before or an undo after, never both:\n{}",
+        found.join("\n")
+    );
+}
+
+// ── 4. Every control has a visible label: no segmented control in a dialog's form ──────────────
+
+/// The segmented controls that choose between the ways of one dialog, two to four short words at
+/// its top, what is under them being the way's: each named here on purpose.
+const WAYS: [&str; 1] = ["\"add-project-way\""];
 
 /// The functions that build a dialog and put a segmented control in it.
 fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
@@ -224,7 +375,7 @@ fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
         {
             dialog = true;
         }
-        if line.contains("Segmented::new") {
+        if line.contains("Segmented::new") && !WAYS.iter().any(|way| line.contains(way)) {
             segmented.get_or_insert(at);
         }
     }
@@ -238,6 +389,9 @@ fn a_segmented_control_in_a_dialog_is_found() {
                   .child(Segmented::new(\"skill-kind\", \"Kind\", [], 0))\n}\n\
                   fn bar(&self) {\n    Segmented::new(\"mode\", \"Mode\", [], 0)\n}";
     assert_eq!(segmented_in_a_dialog(sample).len(), 1);
+    let ways = "fn modal(&self) -> Modal {\n    Modal::new(\"add-project-modal\", title)\n\
+                .child(Segmented::new(\"add-project-way\", \"From\", [], 0))\n}";
+    assert!(segmented_in_a_dialog(ways).is_empty());
 }
 
 #[test]
@@ -245,7 +399,8 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
     let found = offenders(segmented_in_a_dialog);
     assert!(
         found.is_empty(),
-        "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`:\n{}",
+        "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`, which only \
+         chooses between the ways of one dialog (`WAYS`):\n{}",
         found.join("\n")
     );
 }
@@ -960,6 +1115,62 @@ fn a_select_of_models_outside_model_choice_is_refused() {
     );
 }
 
+/// The files that make a choice of a model, each with how many it makes and how many it dresses
+/// with what every one offers (`model_choice.rs`).
+fn model_choices() -> Vec<(String, usize, usize)> {
+    let mut found = Vec::new();
+    for (file, source) in window() {
+        let count = |what: [&str; 2]| {
+            code(&source)
+                .map(|(_, line)| what.iter().filter(|what| line.contains(**what)).count())
+                .sum::<usize>()
+        };
+        let made = count(["ModelChoice::new(", "ModelPicker::new("]);
+        if made > 0 {
+            let file = file.display().to_string().replace('\\', "/");
+            let (_, file) = file.rsplit_once("/src/").expect("a source of the window");
+            found.push((
+                file.to_owned(),
+                made,
+                count(["dressed(", "dressed_picker("]),
+            ));
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn each_place_that_chooses_a_model_takes_the_one_choice() {
+    let found = model_choices();
+    let places: Vec<&str> = found.iter().map(|(path, ..)| path.as_str()).collect();
+    assert_eq!(
+        places,
+        [
+            // What every machine may share: new sessions, the judge, the compactor.
+            "all_settings.rs",
+            // A bot, new or changed, then the list of its sessions' models and its helpers'.
+            "bots/form.rs",
+            "bots/models.rs",
+            // A new session, and a running one.
+            "composer.rs",
+            // Each of Review's checks, in Settings and in a project.
+            "extensions/mod.rs",
+            "memory/settings.rs",
+            "routines/form.rs",
+            "settings/compaction.rs",
+            "settings/judge.rs",
+            "settings/new_sessions.rs",
+        ]
+    );
+    for (path, made, dressed) in &found {
+        assert!(
+            dressed >= made,
+            "{path}: a choice without the providers' marks and accounts"
+        );
+    }
+}
+
 // ── 4. A switch's label names what it turns on ─────────────────────────────────────────────────
 
 /// The literals of a source, as a person reads them: comments and the tests at the end of a file
@@ -1165,13 +1376,15 @@ fn no_internal_word_reaches_the_window() {
 
 /// What the window registers rather than creates: the project, a folder that exists already, a
 /// device that exists already and joins the user's list ("Add a device", `docs/remote.md`), an
-/// account the user has with its program ("Add an account", `docs/agents.md`).
-const ADDS: [&str; 5] = [
+/// account the user has with its program ("Add an account", `docs/agents.md`), a model a provider
+/// offers, which joins those a bot may use ("Add a model", `docs/bots.md`).
+const ADDS: [&str; 6] = [
     "Add a project",
     "Add this project",
     "Add this folder",
     "Add a device",
     "Add an account",
+    "Add a model",
 ];
 
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button
@@ -1299,7 +1512,7 @@ fn every_form_of_the_window_that_writes_a_vault_entry_is_listed() {
          actions; another place that builds `VaultWrite::Set` has a form of its own, whose rule \
          for an empty secret is its own: {writers:?}"
     );
-    let (_, vault) = of("vault.rs");
+    let (_, vault) = of("src/vault.rs");
     assert_eq!(
         functions_holding(vault, "VaultWrite::Set {"),
         ["save"],

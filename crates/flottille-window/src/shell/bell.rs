@@ -403,7 +403,8 @@ impl Shell {
             (None, Some(state)) => gpui_design_system::Toast::success("Session closed").detail(
                 format!("{machine} is {state}: it closes there when it is back"),
             ),
-            (None, None) => gpui_design_system::Toast::success("Session closed"),
+            // Its row is gone.
+            (None, None) => return,
         };
         gpui_design_system::toast(toast, cx);
     }
@@ -459,6 +460,15 @@ impl Shell {
             .and_then(|id| self.snapshot.bot(id))
             .map_or(rang.title.clone(), |bot| bot.name.clone());
         let mut toast = gpui_design_system::Toast::notice(title).keyed(key);
+        // What waits for an answer stays until it has one, from here or from elsewhere.
+        let asks = rang.request.is_some() || rang.question.is_some();
+        if asks {
+            toast = toast.stays();
+        }
+        if let Some(bot) = bot.as_deref().and_then(|id| self.snapshot.bot(id)) {
+            let picture = self.bot_pictures.get(&bot.id).cloned();
+            toast = toast.leading(crate::bots::speaks(bot.clone(), picture, asks, rang.id));
+        }
         if let Some(detail) = rang.detail() {
             toast = toast.detail(detail);
         }
@@ -484,11 +494,11 @@ impl Shell {
                         .ok();
                 }
             };
-            if rang.offers.allow {
-                toast = toast.primary_action("Allow", answer(Answer::Once));
-            }
             if rang.offers.deny {
                 toast = toast.quiet_action("Deny", answer(Answer::Deny));
+            }
+            if rang.offers.allow {
+                toast = toast.primary_action("Allow", answer(Answer::Once));
             }
         }
         if let (Some(seq), Some(session)) = (rang.question, rang.session.as_deref()) {
@@ -588,11 +598,16 @@ impl Shell {
     /// Brings the sessions' and the bots' marks up to the notification centre the daemon keeps and
     /// what the agents changed.
     pub(super) fn ring(&mut self, cx: &mut Context<Self>) {
+        let mut told = false;
         for (id, row) in &self.sessions {
             let said = self.news.get(id).map(String::as_str);
             if row.read(cx).unread() != said {
                 row.update(cx, |row, cx| row.set_unread(said, cx));
+                told = true;
             }
+        }
+        if told {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.say_own(cx));
         }
         // What was answered or read, anywhere, leaves the screen: its toast folds away.
         let here = self.snapshot.bell.iter().map(|item| (None, item));

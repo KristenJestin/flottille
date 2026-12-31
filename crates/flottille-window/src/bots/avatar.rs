@@ -99,10 +99,7 @@ fn reaction_of(bot: &Bot, cx: &App) -> Option<Reaction> {
 
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
-    Head::ALL
-        .into_iter()
-        .find(|head| head.name() == name)
-        .unwrap_or(Head::Squircle)
+    Head::redrawn(name).unwrap_or(Head::Squircle)
 }
 
 /// The shade of a face's or an icon's colour as its look says it: a name of the palette in its own
@@ -259,6 +256,27 @@ pub fn avatar(
     }
 }
 
+/// The side of a bot's picture in a toast.
+const TOAST_AVATAR: f32 = 36.;
+
+/// The bot that speaks in the toast of the notification `n`, drawn in place of its icon.
+/// `waiting`: it asks something.
+pub(crate) fn speaks(
+    bot: Bot,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    n: u64,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |window, cx| {
+        let id = ElementId::Name(format!("bot-toast-face-{n}").into());
+        let size = FaceSize::of_side(TOAST_AVATAR);
+        match face(&bot, id, size, TOAST_AVATAR, waiting, window, cx) {
+            Some(face) => face,
+            None => avatar(&bot, TOAST_AVATAR, picture.clone(), waiting, window, cx),
+        }
+    }
+}
+
 /// The bot as a choice of a select, `key` its key: its name, after a mark of its look (its icon,
 /// or a bot in its colour).
 pub fn option(bot: &Bot, key: String) -> SelectOption {
@@ -292,7 +310,7 @@ pub fn off_mark(ink: gpui_kit::Hsla) -> gpui_kit::Div {
 }
 
 /// How wide a bot's mark is: the state icon's box.
-const MARK: f32 = 16.;
+pub(super) const MARK: f32 = 16.;
 
 /// The one mark a bot's row ends with, its state said once (#2112): the dashed ring while its
 /// machine is off, the pulsing dot while it needs the user, the spinner while it works when its look

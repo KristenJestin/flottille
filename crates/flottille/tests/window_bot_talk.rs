@@ -106,9 +106,13 @@ fn both_conversations_show_the_exchange_folded(cx: &mut TestAppContext) {
 
     // Another message grows the same line, where it is, still open.
     write(&his, "Grace", "Then I release it.");
-    assert_eq!(exchange(&shell, cx, "Ada to Grace · 3 messages"), at);
+    let read = "Ada to Grace · 3 messages · read, no answer";
+    assert_eq!(exchange(&shell, cx, read), at);
     let text = label(cx, format!("row-{at}-notice-text")).unwrap();
-    assert!(text.ends_with("Ada: Then I release it."), "{text}");
+    assert!(
+        text.ends_with("Ada (read, no answer): Then I release it."),
+        "{text}"
+    );
     click(&shell, cx, format!("row-{at}-notice-toggle"));
     assert!(
         !present(cx, format!("row-{at}-notice-text")),
@@ -117,10 +121,14 @@ fn both_conversations_show_the_exchange_folded(cx: &mut TestAppContext) {
 
     // The other's page holds the same.
     shell.update_in(cx, |shell, window, cx| shell.open_bot(&grace, window, cx));
-    let at = exchange(&shell, cx, "Ada to Grace · 3 messages");
+    let at = exchange(&shell, cx, read);
     settle(&shell, cx);
     assert!(
         !present(cx, format!("row-{at}-notice-text")),
         "it is folded"
     );
+
+    // Answered, it says it no more.
+    write(&hers, "Ada", "Do.");
+    assert_eq!(exchange(&shell, cx, "Ada to Grace · 4 messages"), at);
 }

@@ -3,7 +3,7 @@
 use gpui_kit::{App, Context, Window};
 
 use super::sessions::Start;
-use super::{Selection, Shell, is_modal};
+use super::{Selection, Shell};
 use crate::actions::Command;
 use crate::history::Way;
 use crate::page::Page;
@@ -149,8 +149,10 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
-    /// Opens a project's page or a session's: a choice made in a drawer closes it.
+    /// Opens a project's page or a session's: a choice made in a panel of the closed list
+    /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_panels(window, cx);
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -168,7 +170,6 @@ impl Shell {
         }
         if selection == Selection::WhatsNew {
             self.open_whats_new(window, cx);
-            self.left.update(cx, |drawer, cx| drawer.close(cx));
             return;
         }
         // A machine still reading its key gives way: this page is the one asked last.
@@ -194,7 +195,6 @@ impl Shell {
         } else {
             self.reach(machine, selection, window, cx);
         }
-        self.left.update(cx, |drawer, cx| drawer.close(cx));
     }
 
     /// Says that none of the machines of the row `row` can start its project: each with its
@@ -224,10 +224,11 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // A modal is no place of the history: Back goes to the pages under it.
-        if !is_modal(&selection) {
+        if !self.is_modal(&selection, cx) {
             self.history.open(selection.clone(), self.front.clone());
         }
         self.show_selection(selection, window, cx);
+        self.note_subject(cx);
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
@@ -235,7 +236,7 @@ impl Shell {
     pub fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = None;
         // A modal is no place of the history: Back or Forward closes it, as a click outside.
-        if self.selected.as_ref().is_some_and(is_modal) {
+        if self.shows_modal(cx) {
             self.close_modal(window, cx);
             return;
         }
@@ -291,6 +292,12 @@ impl Shell {
                 None => page.update(cx, |page, cx| page.show(&agent, cx)),
             }
         }
+        // The settings show the subject that was shown there.
+        if visit.selection == Selection::Settings
+            && let Some(frame) = self.main.read(cx).settings_frame().cloned()
+        {
+            frame.update(cx, |frame, cx| frame.stand(visit.subject, window, cx));
+        }
         // A project's page shows the tab it was left on: Progress, or Work again.
         if matches!(visit.selection, Selection::Project(_))
             && let Some(page) = self.main.read(cx).project_page().cloned()
@@ -307,15 +314,24 @@ impl Shell {
                 self.feed_progress(cx);
             }
         }
-        self.left.update(cx, |drawer, cx| drawer.close(cx));
+        self.leave_panels(window, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
     }
 
+    /// The history stands on the subject the settings show, when they are the page open.
+    pub(super) fn note_subject(&mut self, cx: &App) {
+        if self.selected == Some(Selection::Settings)
+            && let Some(frame) = self.main.read(cx).settings_frame()
+        {
+            self.history.stand_on_subject(frame.read(cx).at(cx));
+        }
+    }
+
     /// The row of the sidebar that shows the page open: the session's own, or the launcher's of a
     /// launch, which has no row of its own (#1635).
-    pub(super) fn highlighted(&self) -> Option<String> {
-        let Some(Selection::Session(id)) = self.selected_under() else {
+    pub(super) fn highlighted(&self, cx: &App) -> Option<String> {
+        let Some(Selection::Session(id)) = self.selected_under(cx) else {
             return None;
         };
         let launcher = self
@@ -328,9 +344,9 @@ impl Shell {
     }
 
     /// The page open, the one under it while a modal is over it: its row keeps its state.
-    fn selected_under(&self) -> Option<&Selection> {
+    fn selected_under(&self, cx: &App) -> Option<&Selection> {
         match &self.selected {
-            Some(selection) if is_modal(selection) => self
+            Some(selection) if self.is_modal(selection, cx) => self
                 .behind
                 .as_ref()
                 .and_then(|(_, selection)| selection.as_ref()),
@@ -340,14 +356,14 @@ impl Shell {
 
     /// Gives the selected state to the row that shows the page open, and takes it from the others.
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
-        let on = self.highlighted();
+        let on = self.highlighted(cx);
         for (id, row) in &self.sessions {
             let selected = on.as_deref() == Some(id.as_str());
             if row.read(cx).is_selected() != selected {
                 row.update(cx, |row, cx| row.set_selected(selected, cx));
             }
         }
-        let project = match self.selected_under() {
+        let project = match self.selected_under(cx) {
             Some(Selection::Project(name)) => Some(name.clone()),
             _ => None,
         };
@@ -359,7 +375,7 @@ impl Shell {
             }
         }
         // A bot's row as soon as its page opens, not at the next read of the bots.
-        let bot = self.selected_bot();
+        let bot = self.selected_bot(cx);
         self.bots_section
             .update(cx, |section, cx| section.set_selected(bot, cx));
     }
@@ -380,8 +396,8 @@ impl Shell {
             self.reveal_asked = None;
         }
         // A modal over the page: the page, its row and what it reads stay as they are.
-        let modal = is_modal(&selection);
-        let from_a_modal = self.selected.as_ref().is_some_and(is_modal);
+        let modal = self.is_modal(&selection, cx);
+        let from_a_modal = self.shows_modal(cx);
         // Recorded when the modal is asked (`reach` brings another machine's pages first).
         if modal && !from_a_modal && self.behind.is_none() {
             self.behind = Some((self.front.clone(), self.selected.clone()));
@@ -427,6 +443,13 @@ impl Shell {
                 false => 0,
             };
             self.settings.update(cx, |page, cx| page.choose(tab, cx));
+            if let Some(frame) = self.main.read(cx).settings_frame().cloned() {
+                let open = self.selected == Some(Selection::Settings);
+                frame.update(cx, |frame, cx| match open {
+                    true => frame.read(cx),
+                    false => frame.opened(window, cx),
+                });
+            }
             self.actions.send(Command::ReadProviders);
             self.read_settings();
             self.read_pages(cx);
@@ -637,9 +660,5 @@ impl Shell {
             leads,
             &session.title,
         )
-    }
-
-    pub fn open_tree(&mut self, cx: &mut Context<Self>) {
-        self.left.update(cx, |drawer, cx| drawer.open(cx));
     }
 }

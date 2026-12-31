@@ -72,6 +72,14 @@ pub mod step {
 
 /// The height of a field of one line.
 pub const FIELD: Pixels = px(36.);
+/// The height of the field a dialog starts from.
+pub const LARGE_FIELD: Pixels = px(44.);
+/// The height of a line of a plain list, and of a setting in a dialog.
+pub const LINE: Pixels = px(34.);
+pub const SETTING: Pixels = px(46.);
+/// The width of a select at the end of a setting: of one word, of a few.
+pub const SELECT: Pixels = px(152.);
+pub const WIDE_SELECT: Pixels = px(224.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
@@ -82,6 +90,13 @@ pub mod list {
     /// How wide it is, and how wide under [`WIDE`](crate::shell::WIDE).
     pub const WIDTH: Pixels = px(272.);
     pub const WIDTH_MEDIUM: Pixels = px(236.);
+    /// How wide it is closed to its faces.
+    pub const CLOSED: Pixels = px(76.);
+    /// The line at its right, and what its two sides take: 10 px, 8 px and that line.
+    pub const BORDER: Pixels = px(1.);
+    pub const SIDES: Pixels = px(10. + 8. + 1.);
+    /// The room between its sides once it is closed: what a button there takes.
+    pub const INSIDE_CLOSED: Pixels = px(76. - 10. - 8. - 1.);
     /// Between two lines one can touch, whatever the list: the light of one never meets the next.
     pub const BETWEEN: Pixels = super::step::HAIR;
     /// A line of one line of text: a session, a project.
@@ -99,8 +114,24 @@ pub mod list {
     pub const FOLD: Pixels = px(28.);
     /// The dot of a line that waits for the user.
     pub const DOT: Pixels = px(9.);
+    /// Where that dot is on a bot's line, by its middle: how far from the right and from the top,
+    /// the list open, then closed.
+    pub const DOT_OPEN: (f32, f32) = (14.5, 39.5);
+    pub const DOT_CLOSED: (f32, f32) = (8.5, 12.5);
     /// The logo beside the name.
     pub const LOGO: Pixels = px(24.);
+    /// The icon of the projects once the list is closed, and the picture of each of its four tiles.
+    pub const TILES: Pixels = px(24.);
+    pub const TILE: Pixels = px(9.);
+    /// What is in the panel of a button of the closed list: the sessions, the projects.
+    pub const SESSIONS_PANEL: Pixels = px(260.);
+    pub const PROJECTS_PANEL: Pixels = px(232.);
+    /// The edge one closes it by: how wide it answers, how much of it is past the list, how far it is
+    /// from the top and the bottom, and the line that shows there.
+    pub const EDGE: Pixels = px(13.);
+    pub const EDGE_PAST: Pixels = px(6.);
+    pub const EDGE_INSET: Pixels = px(28.);
+    pub const EDGE_LINE: Pixels = px(2.);
 }
 
 /// The space on each side of what a dialog holds.

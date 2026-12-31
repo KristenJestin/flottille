@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 
-use flottille_core::agent::AgentState;
+use flottille_core::agent::{Agent, AgentState};
 use flottille_core::approval;
 use flottille_core::bot::{BotTask, TaskState, TaskWait};
 use flottille_core::declared::ProjectTracker;
@@ -453,10 +453,13 @@ pub async fn tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     }
     Outcome::Done(match asked.action {
         Action::Add => format!(
-            "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.",
+            "Task {} \"{}\" added, {}. Give its id as task when you launch a session for it.{}",
             task.id,
             task.title,
-            stands(&task)
+            stands(&task),
+            // Read before the session it is for is launched.
+            crate::bot_models::told(daemon, bot, true)
+                .map_or(String::new(), |list| format!(" {list}"))
         ),
         Action::Attach => format!(
             "Task {} \"{}\" has {} session(s): {}. One you did not launch works for you until \
@@ -1231,6 +1234,16 @@ pub struct Drawn {
     held: Option<std::collections::HashSet<String>>,
     /// The projects of this machine.
     projects: Option<Vec<Project>>,
+    /// The sessions drawn already, by their ids.
+    sessions: HashMap<String, Drawing>,
+}
+
+/// A session as a task shows it, what it does for the task, and its line in the tree.
+#[derive(Clone, Default)]
+pub struct Drawing {
+    pub shown: Value,
+    pub does: Session,
+    pub line: Value,
 }
 
 impl Drawn {
@@ -1271,15 +1284,37 @@ fn line_facts(line: &Value) -> (Value, Value, Value) {
 /// it waits for the user, its pull request and its ticket, drawn from what Flottille knows of it
 /// now, on this machine or another (its ghost there); and what it does for the task.
 fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> (Value, Session) {
-    if let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) {
-        let line = crate::tree::Known::of_summaries(daemon, std::slice::from_ref(&agent))
-            .ok()
-            .map(|known| crate::tree::summary_known(daemon, &agent, &HashMap::new(), &known))
+    let Drawing { shown, does, .. } = drawing(daemon, id, drawn);
+    (shown, does)
+}
+
+/// [`session_of`] with the session's line, drawn once for all that is read with `drawn`.
+pub fn drawing(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Drawing {
+    if !drawn.sessions.contains_key(id) {
+        match daemon.read(|store| store.agent(id)) {
+            Ok(Some(agent)) => draw_here(daemon, std::slice::from_ref(&agent), drawn),
+            _ => {
+                let away = draw_away(daemon, id, drawn);
+                drawn.sessions.insert(id.to_owned(), away);
+            }
+        }
+    }
+    drawn.sessions[id].clone()
+}
+
+/// Draws `agents`, sessions of this machine, in a few queries however many they are.
+pub fn draw_here(daemon: &Daemon, agents: &[Agent], drawn: &mut Drawn) {
+    let known = crate::tree::Known::of_summaries(daemon, agents).ok();
+    for agent in agents {
+        let line = known
+            .as_ref()
+            .map(|known| crate::tree::summary_known(daemon, agent, &HashMap::new(), known))
             .unwrap_or_default();
+        let id = agent.id.as_str();
         let (model, pull, ticket) = line_facts(&line);
         // As its own window and its machine's list say it: a question or a request for the user.
         let needs_you = !agent.state.is_final()
-            && (crate::tree::asks_the_user(daemon, &agent) || drawn.held(daemon).contains(id));
+            && (crate::tree::asks_the_user(daemon, agent) || drawn.held(daemon).contains(id));
         let does = Session {
             id: agent.id.clone(),
             needs_you,
@@ -1301,8 +1336,14 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> (Value, Session) 
             "pull_request": pull,
             "ticket": ticket,
         });
-        return (shown, does);
+        drawn
+            .sessions
+            .insert(agent.id.clone(), Drawing { shown, does, line });
     }
+}
+
+/// The session `id` of another machine, by the ghost kept of it here.
+fn draw_away(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> Drawing {
     match drawn
         .elsewhere(daemon)
         .iter()
@@ -1345,14 +1386,17 @@ fn session_of(daemon: &Daemon, id: &str, drawn: &mut Drawn) -> (Value, Session) 
                 "pull_request": pull,
                 "ticket": ticket,
             });
-            (shown, does)
+            Drawing { shown, does, line }
         }
         // Gone from every list: closed and forgotten, or its machine off.
         None => {
             let shown = json!({"id": id, "title": id, "state": "unknown", "needs_you": false,
                 "machine": null, "project": null, "model": null, "pull_request": null,
                 "ticket": null});
-            (shown, Session::default())
+            Drawing {
+                shown,
+                ..Drawing::default()
+            }
         }
     }
 }
@@ -1365,6 +1409,11 @@ pub fn doing(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {
 }
 
 fn doing_with(daemon: &Daemon, task: &BotTask, sessions: &[Session]) -> Value {
+    crate::task_doing::of(task, sessions, &watch_waits(daemon, task))
+}
+
+/// What the watches of the task wait for, on whatever machine each is held.
+pub fn watch_waits(daemon: &Daemon, task: &BotTask) -> Vec<Waits> {
     let mut waits: Vec<Waits> = watches(daemon, &task.bot, task.id)
         .iter()
         .map(|watch| Waits::of_watch(daemon, watch))
@@ -1376,7 +1425,27 @@ fn doing_with(daemon: &Daemon, task: &BotTask, sessions: &[Session]) -> Value {
             .filter(|watch| crate::across::linked(daemon, &watch.machine))
             .filter_map(|watch| serde_json::from_value(watch.waits).ok()),
     );
-    crate::task_doing::of(task, sessions, &waits)
+    waits
+}
+
+/// What a task holds as it reads, whatever its bot gave: its tickets, its pull requests, and the
+/// project it is of, when that is sure.
+pub struct Holds {
+    pub tickets: Vec<Reference>,
+    pub pulls: Vec<Reference>,
+    pub project: Option<String>,
+}
+
+pub fn holds(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Holds {
+    let reader = Reader::of(daemon, task, drawn);
+    let (tickets, pulls): (Vec<Held>, Vec<Held>) =
+        reader.all(task).into_iter().partition(|held| held.ticket);
+    let read = |held: Vec<Held>| held.into_iter().map(|one| one.read).collect();
+    Holds {
+        tickets: read(tickets),
+        pulls: read(pulls),
+        project: reader.own.map(|at| reader.projects[at].name.clone()),
+    }
 }
 
 fn shown(daemon: &Daemon, task: &BotTask, drawn: &mut Drawn) -> Value {

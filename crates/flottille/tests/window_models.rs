@@ -238,7 +238,7 @@ fn while_efforts_are_learned_the_label_has_none_until_they_are_said(cx: &mut Tes
     });
     settle(cx);
     assert!(
-        said(cx).ends_with("low") || said(cx).ends_with("high"),
+        said(cx).ends_with("Low") || said(cx).ends_with("High"),
         "{}",
         said(cx)
     );
@@ -253,6 +253,8 @@ fn the_effort_picked_for_another_model_reaches_the_session(cx: &mut TestAppConte
         has("agent-picker-effort-max", cx)
     });
     cx.update(|window, cx| window.click("agent-picker-effort-max", cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_input("Please look around");
     cx.simulate_keystrokes("enter");
@@ -388,4 +390,108 @@ fn the_composer_still_says_to_sign_in_when_the_models_were_refused_for_no_login(
     let said = provider_warning(cx).unwrap();
     assert!(said.contains("run codex login"), "{said}");
     assert!(!said.contains("shell_of_tomorrow"), "{said}");
+}
+
+/// Opens the composer's picker, once the models are known.
+fn open_picker(shell: &Entity<Shell>, model: &str, cx: &mut VisualTestContext) {
+    until(shell, cx, "the models are offered", |cx| {
+        said(cx).contains(model)
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("agent-picker", cx));
+    settle(cx);
+}
+
+fn label(id: &str, cx: &mut VisualTestContext) -> Option<String> {
+    let id: gpui_kit::ElementId = id.to_owned().into();
+    cx.update(|window, _| window.try_find(id)?.label().map(str::to_owned))
+}
+
+fn click(id: &str, cx: &mut VisualTestContext) {
+    let id: gpui_kit::ElementId = id.to_owned().into();
+    cx.update(|window, cx| window.click(id, cx));
+    settle(cx);
+}
+
+#[gpui_kit::test]
+fn a_hundred_models_of_one_provider_by_search_and_by_keyboard(cx: &mut TestAppContext) {
+    let models: Vec<String> = (1..=100).map(|n| format!("wave-{n:03}")).collect();
+    let user = efforts_user(json!([]), json!({"models": models}));
+    let (shell, cx) = atlas(&user, cx);
+    open_picker(&shell, "wave-001", cx);
+    cx.simulate_input("087");
+    settle(cx);
+    assert!(has("agent-picker-model-claude-wave-087", cx));
+    assert!(!has("agent-picker-model-claude-wave-001", cx));
+    cx.simulate_keystrokes("enter");
+    settle(cx);
+    assert!(said(cx).starts_with("Claude · wave-087"), "{}", said(cx));
+    // Without the search, line by line from the one chosen.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.simulate_keystrokes("down down enter");
+    settle(cx);
+    assert!(said(cx).starts_with("Claude · wave-089"), "{}", said(cx));
+}
+
+#[gpui_kit::test]
+fn a_provider_turned_off_stays_in_sight_and_says_so(cx: &mut TestAppContext) {
+    let user = efforts_user(json!([]), json!({}));
+    user.call("provider.disable", json!({"name": "opencode"}))
+        .unwrap();
+    let (shell, cx) = atlas(&user, cx);
+    open_picker(&shell, "fake-small", cx);
+    assert_eq!(
+        label("agent-picker-provider-opencode", cx).as_deref(),
+        Some("OpenCode, off")
+    );
+    click("agent-picker-provider-opencode", cx);
+    assert_eq!(
+        label("agent-picker-lacks", cx).as_deref(),
+        Some("OpenCode is turned off.")
+    );
+    assert!(said(cx).starts_with("Claude · "), "nothing was chosen");
+    click("agent-picker-see", cx);
+    until(&shell, cx, "the settings open on the providers", |cx| {
+        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
+    });
+}
+
+#[gpui_kit::test]
+fn one_account_is_never_said_and_one_of_two_is_chosen_with_the_model(cx: &mut TestAppContext) {
+    let user = efforts_user(json!([]), json!({}));
+    let (shell, cx) = atlas(&user, cx);
+    open_picker(&shell, "fake-small", cx);
+    assert!(!has("agent-picker-account", cx), "one account");
+
+    for name in ["home/.claude", "claude-work"] {
+        std::fs::create_dir_all(user.path(name)).unwrap();
+        std::fs::write(user.path(name).join(".credentials.json"), "{}").unwrap();
+    }
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "work", "folder": user.path("claude-work")}),
+    )
+    .unwrap();
+    until(&shell, cx, "the account is said", |cx| {
+        has("agent-picker-account", cx)
+    });
+    settle(cx);
+    click("agent-picker-account", cx);
+    assert!(
+        !has("agent-picker-model-claude-fake-small", cx),
+        "the accounts take the place of the models"
+    );
+    click("agent-picker-account-work", cx);
+    assert!(said(cx).ends_with(" · work"), "{}", said(cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+
+    click("composer-field", cx);
+    cx.simulate_input("Please look around");
+    cx.simulate_keystrokes("enter");
+    until(&shell, cx, "the session is on that account", |_| {
+        let agents = user.call("agent.list", serde_json::Value::Null).unwrap();
+        agents["agents"][0]["account"] == "work"
+    });
 }

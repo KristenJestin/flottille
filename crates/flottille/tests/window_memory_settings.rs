@@ -233,7 +233,10 @@ fn the_writers_model_is_the_memorys_own_choice(cx: &mut TestAppContext) {
     )
     .unwrap();
     let (shell, cx) = memory_tab(&user, cx);
-    shows(&shell, cx, "memory-writer-choice-model", "Claude · haiku");
+    until(&shell, cx, "the writer's model", |cx| {
+        label(cx, "memory-writer-choice-model")
+            .is_some_and(|said| said.starts_with("Claude · haiku"))
+    });
     // The models are offered once the daemon listed the providers' models.
     until(&shell, cx, "Claude's models are known", |cx| {
         shell.read_with(cx, |s, cx| {
@@ -251,12 +254,10 @@ fn the_writers_model_is_the_memorys_own_choice(cx: &mut TestAppContext) {
         let writer = &settings(&user)["writer"];
         writer["model"] == "fake-large" && writer["picked"] == false
     });
-    shows(
-        &shell,
-        cx,
-        "memory-writer-choice-model",
-        "Claude · fake-large",
-    );
+    until(&shell, cx, "the writer's model", |cx| {
+        label(cx, "memory-writer-choice-model")
+            .is_some_and(|said| said.starts_with("Claude · fake-large"))
+    });
 }
 
 #[gpui_kit::test]
@@ -582,11 +583,12 @@ fn a_late_save_does_not_close_a_dialog_of_the_memory_opened_since(cx: &mut TestA
             m.open_type(None, window, cx);
         });
         set(&shell, cx, "memory-type-name", "incident");
-        until(&shell, cx, said, |cx| {
-            shell.read_with(cx, |s, cx| {
+        until(&shell, cx, said, |cx| match said.contains(" not ") {
+            true => shell.read_with(cx, |s, cx| {
                 let mut toasts = s.toasts().read(cx).toasts();
                 toasts.any(|toast| toast.title() == said)
-            })
+            }),
+            false => present(cx, "memory-type-runbook"),
         });
         assert!(memory.read_with(cx, |m, _| m.type_is_open()), "{said}");
         assert_eq!(typed("memory-type-name", cx), "incident");

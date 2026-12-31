@@ -43,6 +43,7 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.set_commit_checks", Drive),
     ("project.ticket", Read),
     ("project.progress", Read),
+    ("project.work", Read),
     ("about.show", Read),
     ("about.set", Drive),
     ("about.reset", Drive),

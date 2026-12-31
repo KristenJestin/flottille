@@ -69,24 +69,20 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The daemon's answer to what new sessions start on: a toast says it.
+    /// The daemon's answer to what new sessions start on: a toast says why it did not change.
     pub fn new_session_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         self.new_session_pending = false;
-        match refused {
-            Some(why) => toast(
+        if let Some(why) = refused {
+            toast(
                 Toast::failure(say!("settings.new_sessions.not_changed")).detail(why),
                 cx,
-            ),
-            None => toast(
-                Toast::success(say!("settings.new_sessions.saved"))
-                    .detail(say!("settings.new_sessions.saved_when")),
-                cx,
-            ),
+            );
         }
         cx.notify();
     }
 
-    /// The daemon's answer to the mode new sessions start in: a toast of its own says it.
+    /// The daemon's answer to the mode new sessions start in: a toast of its own says why it did
+    /// not change.
     pub fn new_session_mode_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         // Taken, the mode stays on the choice while the providers are read again: it never slides
         // back to the old one and forward once more.
@@ -94,16 +90,11 @@ impl SettingsPage {
         if let (None, Some(mode)) = (&refused, asked) {
             self.providers.new_session_mode = Some(mode);
         }
-        match refused {
-            Some(why) => toast(
+        if let Some(why) = refused {
+            toast(
                 Toast::failure(say!("settings.new_sessions.mode_not_changed")).detail(why),
                 cx,
-            ),
-            None => toast(
-                Toast::success(say!("settings.new_sessions.mode_saved"))
-                    .detail(say!("settings.new_sessions.mode_saved_when")),
-                cx,
-            ),
+            );
         }
         cx.notify();
     }
@@ -161,27 +152,29 @@ impl SettingsPage {
             "new-sessions-on",
             say!("settings.new_sessions.start_on"),
             chosen,
-        )
-        .follows()
-        .models(self.providers.model_entries())
-        .effort(
-            shown
-                .as_ref()
-                .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
-        )
-        .disabled(self.new_session_pending)
-        .on_choose(move |chosen, effort, _, cx| {
-            let chosen = match chosen {
-                Chosen::Model(provider, model) => Some((
-                    provider.to_string(),
-                    model.map(|m| m.to_string()),
-                    effort.map(|e| e.to_string()),
-                )),
-                _ => None,
-            };
-            this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
-                .ok();
-        });
+        );
+        let choice = self
+            .dressed(choice)
+            .follows()
+            .models(self.providers.model_entries())
+            .effort(
+                shown
+                    .as_ref()
+                    .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
+            )
+            .disabled(self.new_session_pending)
+            .on_choose(move |chosen, effort, _, cx| {
+                let chosen = match chosen {
+                    Chosen::Model(provider, model) => Some((
+                        provider.to_string(),
+                        model.map(|m| m.to_string()),
+                        effort.map(|e| e.to_string()),
+                    )),
+                    _ => None,
+                };
+                this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
+                    .ok();
+            });
         let notice = presence_of(
             "new-sessions-fallback-line",
             self.new_session_fallback().map(SharedString::from),
