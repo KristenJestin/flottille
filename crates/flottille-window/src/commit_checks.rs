@@ -408,7 +408,6 @@ impl CommitChecks {
         for answer in read["repositories"].as_array().into_iter().flatten() {
             let mut new = RepositoryChecks::of(answer);
             if let Some(kept) = old.remove(&new.path) {
-                let written = saved.as_ref().is_some_and(|(path, _)| *path == new.path);
                 let typing = self.form.on() == Some(&new.path) && kept.typing(cx);
                 new.fields = kept.fields;
                 new.rows = kept.rows;
@@ -420,18 +419,6 @@ impl CommitChecks {
                             field.update(cx, |field, cx| field.set_value(&text, window, cx));
                         }
                     }
-                }
-                if written {
-                    let count = new.saved[0].len() + new.saved[1].len();
-                    let detail = match count {
-                        0 => "No check runs on your agents' commits in it.".to_owned(),
-                        _ => "They run on your agents' next commits in it.".to_owned(),
-                    };
-                    let label = repository_label(&self.project, &new.path);
-                    toast(
-                        Toast::success(format!("Commit checks of {label} saved")).detail(detail),
-                        cx,
-                    );
                 }
             }
             repositories.push(new);

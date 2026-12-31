@@ -592,17 +592,7 @@ impl MemoryTab {
                     .update(cx, |form, cx| form.answered(&asked, refused.as_deref(), cx));
                 self.read(cx);
                 match answer {
-                    Ok(answer) => {
-                        let id = answer["entry"]["id"]
-                            .as_str()
-                            .unwrap_or_default()
-                            .to_owned();
-                        let said = match editing {
-                            Some(_) => format!("{id} is kept as you wrote it"),
-                            None => format!("{id} is in the memory"),
-                        };
-                        toast(Toast::success(said), cx);
-                    }
+                    Ok(_) => {}
                     Err(why) => {
                         if !open {
                             let said = match editing {

@@ -212,10 +212,10 @@ pub struct Removed<'a> {
 }
 
 /// What a toast says of a workspace's removal, from the project page's place or the session's
-/// rail: removed, or not removed with the refusal's detail.
-pub(crate) fn removal_toast(name: &str, refused: Option<&str>, done: Removed<'_>) -> Toast {
-    let removed = || Toast::success(format!("Workspace {name} removed"));
-    match (refused, done.warned, done.left) {
+/// rail: not removed with the refusal's detail, or what was left. One that went whole is seen to
+/// leave.
+pub(crate) fn removal_toast(name: &str, refused: Option<&str>, done: Removed<'_>) -> Option<Toast> {
+    Some(match (refused, done.warned, done.left) {
         (Some(why), ..) => {
             Toast::failure(format!("Workspace {name} was not removed")).detail(why.to_owned())
         }
@@ -223,13 +223,11 @@ pub(crate) fn removal_toast(name: &str, refused: Option<&str>, done: Removed<'_>
             "Workspace {name} removed, but a teardown step failed"
         ))
         .detail(failed.to_owned()),
-        (None, None, Some(left)) => removed().detail(format!(
-            "Its files stay in {left} if its disk comes back; its branches are kept."
-        )),
-        (None, None, None) => {
-            removed().detail("Its folder is gone; a branch with commits of its own stays.")
-        }
-    }
+        (None, None, Some(left)) => Toast::success(format!("Workspace {name} removed")).detail(
+            format!("Its files stay in {left} if its disk comes back; its branches are kept."),
+        ),
+        (None, None, None) => return None,
+    })
 }
 
 /// A workspace's "⋯" menu.

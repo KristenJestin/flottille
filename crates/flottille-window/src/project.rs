@@ -36,6 +36,7 @@ use std::rc::Rc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
     Button, Chip, Field, Icon, PageHeader, Tabs, Toast, changing, enter, fade, follow_theme, icon,
     palette, presence, selectable, space, toast,
@@ -1068,6 +1069,7 @@ pub(crate) fn input_frame(
         .items_center()
         .mono_code()
         .child(Input::new(field))
+        .child(uncovered("uncovered"))
         .test_support()
 }
 
@@ -1454,11 +1456,6 @@ impl NewWorkspace {
         let for_composer = refused.is_none() && asked.what;
         match refused {
             None => {
-                toast(
-                    Toast::success(format!("Workspace {name} is being prepared"))
-                        .detail("Its place on the project page lists the steps of its setup."),
-                    cx,
-                );
                 if !self.form.is_open() {
                     self.name
                         .update(cx, |name, cx| name.set_value("", window, cx));

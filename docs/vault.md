@@ -219,7 +219,7 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   is set in Settings, Features, **Web**: **Brave Search key**, a masked field with no account,
   its state under it (`Key: Set`, `Key: Missing`, `Key: Refused by Brave` when Brave answered
   `401` to it, or a `422` saying the token is invalid), and **Save**, which sends it (`key.set {feature: "web:brave", secret}`),
-  empties the field and says it in a toast. The Web row's tag says which provider a search asks
+  empties the field, and the state under it goes to `Set`. The Web row's tag says which provider a search asks
   first: `Brave Search` with a key that is set, `DuckDuckGo` without one or with one Brave
   refused. A feature added later has its own field
   in its own settings, the same `key.set` with its own `feature`.

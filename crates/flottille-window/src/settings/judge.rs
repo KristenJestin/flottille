@@ -89,22 +89,17 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The daemon's answer to a judge chosen: a toast says it.
+    /// The daemon's answer to a judge chosen: a toast says why it was not.
     pub fn judge_answered(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
         self.judge_pending = false;
         if refused.is_some() {
             self.judge_turning = None;
         }
-        match &refused {
-            Some(why) => toast(
+        if let Some(why) = &refused {
+            toast(
                 Toast::failure(say!("settings.judge.not_changed")).detail(why.clone()),
                 cx,
-            ),
-            None => toast(
-                Toast::success(say!("settings.judge.saved"))
-                    .detail(say!("settings.judge.saved_when")),
-                cx,
-            ),
+            );
         }
         self.judge_refused = refused;
         cx.notify();

@@ -660,7 +660,7 @@ whether remote is on (a **Turn on** button while it is off, a **Remote** switch 
 off asks once), then offers **Connect to your hub** while this machine is in no member list: one button, which opens a dialog where the code is pasted
 (a field that hides what is typed), and the card this machine proposes confirmed (its name, This
 device is, a select of the five icons, This device can, Run agents / Control only / View only);
-a refusal stays in the dialog, a success closes it with a toast. There is no Add a device and no
+a refusal stays in the dialog, a success closes it on the list. There is no Add a device and no
 join request: a device is added on the hub's host. Then the page shows the devices of the
 list (each row its name, its machine's state, its role and who added it; Rename and Remove… in its
 "⋯", Remove asking once; the row of a controller or a viewer, which runs nothing and so is not
@@ -669,7 +669,7 @@ changes it on the hub's host, copyable, #1247; a phone, which never runs agents,
 words, #1286: the window tells it by what the device said it is, `phone`, and never by its icon or its
 name); #1177 took this machine's addresses off the page.
 Every new member is a toast, `New device: pixel (control only), added at 18:42 by the hub`, with
-Remove. The sidebar lists the sessions of every machine ("One list of every machine"); opening one
+Remove, which stays until it is closed. The sidebar lists the sessions of every machine ("One list of every machine"); opening one
 of another machine shows its page, read on that machine's own connection, every request signed with
 the device key, as the command line signs it, and carried by this machine's daemon; the rest of the
 window stays as it is ("Built (#1271)"). Sharing a

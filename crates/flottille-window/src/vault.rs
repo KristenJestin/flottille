@@ -1142,7 +1142,7 @@ impl VaultSection {
         );
     }
 
-    /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
+    /// The daemon's answer to a write: the list, read again, shows it; a refusal of
     /// the dialog it was asked from stays in it, every field as typed, the secret back in its
     /// field. Another dialog opened since is left as it is.
     pub fn written(
@@ -1160,16 +1160,7 @@ impl VaultSection {
         let sent = self.sent_secret.take_if(|_| its);
         self.read(cx);
         match refused {
-            None => {
-                let said = match asked.what {
-                    Writing::Added(name) => Toast::success(format!("Entry {name} added"))
-                        .detail("Its secret is in your keyring."),
-                    Writing::Saved { name, .. } => Toast::success(format!("Entry {name} saved")),
-                    Writing::Removed(name) => Toast::success(format!("Entry {name} removed"))
-                        .detail("Its secret is gone from your keyring."),
-                };
-                toast(said, cx);
-            }
+            None => {}
             Some(why) if !its => {
                 let said = match asked.what {
                     Writing::Added(name) => format!("The entry {name} was not added"),

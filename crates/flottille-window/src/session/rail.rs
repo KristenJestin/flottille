@@ -638,7 +638,7 @@ impl SessionRail {
         cx.notify();
     }
 
-    /// What the daemon answered to the removal: a toast says it; once removed, the section folds
+    /// What the daemon answered to the removal: a toast says why not, or what was left; once removed, the section folds
     /// away, and the page stays.
     pub(super) fn removal_answered(
         &mut self,
@@ -650,7 +650,9 @@ impl SessionRail {
             return;
         }
         let name = self.workspace.clone().unwrap_or_default();
-        toast(removal_toast(&name, refused, done), cx);
+        if let Some(said) = removal_toast(&name, refused, done) {
+            toast(said, cx);
+        }
         self.removed = refused.is_none();
         cx.notify();
     }

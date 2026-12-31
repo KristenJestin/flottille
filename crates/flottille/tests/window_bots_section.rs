@@ -424,7 +424,7 @@ fn a_right_click_on_a_bots_row_opens_its_menu(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_results_name_the_bot(cx: &mut TestAppContext) {
+fn what_is_seen_of_a_bot_made_saved_and_removed_is_said_by_no_toast(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the Bots section", |cx| {
@@ -436,19 +436,9 @@ fn the_results_name_the_bot(cx: &mut TestAppContext) {
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
-    until(&shell, cx, "made", |cx| {
-        toasts(&shell, cx).contains(&"Ada created.".to_owned())
-    });
-    let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
-
     until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
-    // The toast leaves before the settings open: it would sit over their Save.
-    for _ in 0..400 {
-        step(&shell, cx);
-    }
-    until(&shell, cx, "the toast gone", |cx| {
-        toasts(&shell, cx).is_empty()
-    });
+    let id = bots(&user)[0]["id"].as_str().unwrap().to_owned();
+    settle(&shell, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&id, window, cx)
     });
@@ -461,20 +451,6 @@ fn the_results_name_the_bot(cx: &mut TestAppContext) {
     field.update_in(cx, |field, window, cx| field.set_value("Grace", window, cx));
     settle(&shell, cx);
     click(&shell, cx, "bot-settings-save");
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while !toasts(&shell, cx).contains(&"Grace saved.".to_owned()) {
-        let error = shell.read_with(cx, |s, cx| {
-            s.bot_settings_dialog().read(cx).error().map(str::to_owned)
-        });
-        assert!(
-            Instant::now() < deadline,
-            "never saved: toasts {:?}, error {error:?}, bots {:?}",
-            toasts(&shell, cx),
-            bots(&user)
-        );
-        step(&shell, cx);
-    }
-
     until(&shell, cx, "renamed", |cx| {
         label(cx, "bot-title").as_deref() == Some("Grace")
     });
@@ -482,9 +458,9 @@ fn the_results_name_the_bot(cx: &mut TestAppContext) {
     click(&shell, cx, flottille_window::bots::bot_menu_id());
     click(&shell, cx, "bot-menu-remove");
     click(&shell, cx, "bot-removal-action");
-    until(&shell, cx, "removed", |cx| {
-        toasts(&shell, cx).contains(&"Grace removed. Its sessions stay yours.".to_owned())
-    });
+    until(&shell, cx, "removed", |cx| !present(cx, "bot-header"));
+    assert!(bots(&user).is_empty());
+    assert_eq!(toasts(&shell, cx), Vec::<String>::new());
 }
 
 /// Removes the bot whose page is open, through its ⋯ and the confirmation.
@@ -578,12 +554,6 @@ fn a_removal_keeps_the_name_and_the_next_page_it_was_asked_with_across_a_read(
     }
     std::thread::sleep(Duration::from_millis(500));
 
-    until(&shell, cx, "the toast", |cx| !toasts(&shell, cx).is_empty());
-    assert!(
-        toasts(&shell, cx).contains(&"Ada removed. Its sessions stay yours.".to_owned()),
-        "{:?}",
-        toasts(&shell, cx)
-    );
     until(&shell, cx, "Grace's page", |cx| {
         label(cx, "bot-title").as_deref() == Some("Grace")
     });

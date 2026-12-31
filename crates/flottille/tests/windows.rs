@@ -598,7 +598,7 @@ mod window {
         assert!(!file().contains("windows"), "{}", file());
         assert_eq!(pending_frames(cx), 0, "nothing moves at rest");
 
-        // On: the switch slides, the file says it, a toast says what it does.
+        // On: the switch slides, the file says it.
         cx.update(|window, cx| window.click("project-windows", cx));
         until(&shell, cx, "the setting is saved", |_| {
             file().contains("windows = true")
@@ -606,9 +606,11 @@ mod window {
         assert!(pending_frames(cx) > 0, "the switch moves");
         settle(cx);
         assert_eq!(pending_frames(cx), 0, "the switch moved, then stopped");
-        until(&shell, cx, "the toast says it", |cx| {
-            toasts(&shell, cx).iter().any(|t| t == "Windows allowed")
-        });
+        assert_eq!(
+            toasts(&shell, cx),
+            Vec::<String>::new(),
+            "the switch shows it"
+        );
 
         // Off again: the key leaves the file.
         cx.update(|window, cx| window.click("project-windows", cx));

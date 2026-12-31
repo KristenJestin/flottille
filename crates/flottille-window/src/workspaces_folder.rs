@@ -318,8 +318,7 @@ impl WorkspacesFolder {
     }
 
     /// The daemon's answer to the read `asked_at` or to a write: what it keeps now, or why not. A
-    /// path refused is said under the field it was typed in, any other refusal and a save are
-    /// toasts; the choice goes back to what is kept. What is typed in a dialog opened since stays.
+    /// path refused is said under the field it was typed in, any other refusal is a toast; the choice goes back to what is kept. What is typed in a dialog opened since stays.
     pub fn answered(
         &mut self,
         asked_at: u64,
@@ -338,13 +337,6 @@ impl WorkspacesFolder {
         let open = self.form.is_open();
         match said {
             Ok(shown) => {
-                if written.is_some() {
-                    toast(
-                        Toast::success("Workspaces folder saved")
-                            .detail("It applies to the workspaces made from now on."),
-                        cx,
-                    );
-                }
                 // What a dialog open says stays until its text changes.
                 if !open {
                     self.problem = None;

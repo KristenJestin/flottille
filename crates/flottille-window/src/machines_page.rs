@@ -293,6 +293,8 @@ impl MachinesSection {
                         role_words(&role),
                         crate::session::clock(at)
                     ))
+                    // It has what the others have: it is said until it was seen.
+                    .stays()
                     .action("Remove", move |_, cx| {
                         this.update(cx, |this, cx| {
                             this.ask_removal(Removal::Member(removed.clone()), cx)
@@ -324,7 +326,6 @@ impl MachinesSection {
                         code.update(cx, |field, cx| field.set_value("", window, cx));
                     }
                 }
-                toast(Toast::success("This machine is connected to your hub"), cx);
             }
             // The refusal stays in the dialog it was asked from, beside what the user typed.
             (Asked::Pair(asked), Err(why)) => {
@@ -340,34 +341,21 @@ impl MachinesSection {
             }
             (Asked::Configure { on }, done) => {
                 self.configuring = false;
-                match done {
-                    Ok(_) => {
-                        let said = if on { "Remote is on" } else { "Remote is off" };
-                        toast(Toast::success(said), cx);
-                    }
-                    Err(why) => toast(Toast::failure("Remote was not changed").detail(why), cx),
+                if let Err(why) = done {
+                    toast(Toast::failure("Remote was not changed").detail(why), cx);
                 }
             }
             (Asked::Notify(notify), done) => {
                 self.notify_chosen = None;
-                match done {
-                    Ok(_) => {
-                        let said = match notify.as_str() {
-                            "always" => "Your phone is told always",
-                            _ => "Your phone is told when you are away",
-                        };
-                        toast(Toast::success(said), cx);
-                    }
-                    Err(why) => toast(
+                if let Err(why) = done {
+                    toast(
                         Toast::failure("When your phone is told was not changed").detail(why),
                         cx,
-                    ),
+                    );
                 }
             }
-            (Asked::Rename(name), Ok(_)) => {
-                self.changing = false;
-                toast(Toast::success(format!("Renamed {name}")), cx)
-            }
+            // The list shows it.
+            (Asked::Rename(_) | Asked::Remove(_) | Asked::Look(_), Ok(_)) => self.changing = false,
             (Asked::Rename(name), Err(why)) => {
                 self.changing = false;
                 toast(
@@ -375,20 +363,12 @@ impl MachinesSection {
                     cx,
                 )
             }
-            (Asked::Remove(name), Ok(_)) => {
-                self.changing = false;
-                toast(Toast::success(format!("Removed {name}")), cx)
-            }
             (Asked::Remove(name), Err(why)) => {
                 self.changing = false;
                 toast(
                     Toast::failure(format!("{name} was not removed")).detail(why),
                     cx,
                 )
-            }
-            (Asked::Look(name), Ok(_)) => {
-                self.changing = false;
-                toast(Toast::success(format!("Changed the look of {name}")), cx)
             }
             (Asked::Look(name), Err(why)) => {
                 self.changing = false;

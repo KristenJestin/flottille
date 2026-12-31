@@ -255,6 +255,27 @@ pub fn avatar(
     }
 }
 
+/// The side of a bot's picture in a toast.
+const TOAST_AVATAR: f32 = 36.;
+
+/// The bot that speaks in the toast of the notification `n`, drawn in place of its icon.
+/// `waiting`: it asks something.
+pub(crate) fn speaks(
+    bot: Bot,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    n: u64,
+) -> impl Fn(&mut Window, &mut App) -> AnyElement + 'static {
+    move |window, cx| {
+        let id = ElementId::Name(format!("bot-toast-face-{n}").into());
+        let size = FaceSize::of_side(TOAST_AVATAR);
+        match face(&bot, id, size, waiting, window, cx) {
+            Some(face) => face,
+            None => avatar(&bot, TOAST_AVATAR, picture.clone(), waiting, window, cx),
+        }
+    }
+}
+
 /// The bot as a choice of a select, `key` its key: its name, after a mark of its look (its icon,
 /// or a bot in its colour).
 pub fn option(bot: &Bot, key: String) -> SelectOption {

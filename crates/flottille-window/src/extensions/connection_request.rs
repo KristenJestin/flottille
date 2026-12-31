@@ -409,10 +409,10 @@ impl ConnectionRequest {
                             .then(|| answer["failure"].as_str().map(str::to_owned))
                             .flatten();
                         let said = match (accepted, name, failure) {
-                            (true, Some((name, _)), Some(why)) => {
+                            (true, Some((name, _)), Some(why)) => Some(
                                 Toast::failure(format!("The server {name} was not written"))
-                                    .detail(why)
-                            }
+                                    .detail(why),
+                            ),
                             (true, Some((name, action)), None) => {
                                 let done = match action.as_str() {
                                     "add" => "was added",
@@ -422,18 +422,22 @@ impl ConnectionRequest {
                                     "off" => "was turned off",
                                     _ => "was set",
                                 };
-                                Toast::success(format!(
-                                    "Request accepted: the server {name} {done}"
-                                ))
-                                .detail("The agent is told how it went.")
+                                Some(
+                                    Toast::success(format!(
+                                        "Request accepted: the server {name} {done}"
+                                    ))
+                                    .detail("The agent is told how it went."),
+                                )
                             }
                             (true, None, _) => {
-                                Toast::success(format!("Request #{number} accepted"))
+                                Some(Toast::success(format!("Request #{number} accepted")))
                             }
-                            (false, ..) => Toast::success("Request refused: nothing was written")
-                                .detail("The agent is told you refused it."),
+                            // Its card says it.
+                            (false, ..) => None,
                         };
-                        toast(said, cx);
+                        if let Some(said) = said {
+                            toast(said, cx);
+                        }
                     }
                     Err(why) => match self.number == Some(number) && self.open {
                         true => {

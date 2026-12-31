@@ -450,14 +450,10 @@ fn refuse_writes_nothing_without_a_confirmation(cx: &mut TestAppContext) {
     // Refusing writes nothing, as the rail's Deny: it is not confirmed.
     click(cx, "connection-request-refuse");
     assert!(!present(cx, "connection-request-refusal"));
-    until(&shell, cx, "the toast", |cx| {
-        toasts(&shell, cx)
-            .iter()
-            .any(|t| t == "Request refused: nothing was written")
-    });
     until(&shell, cx, "the dialog closes", |cx| {
         !visible(cx, "connection-request")
     });
+    assert_eq!(toasts(&shell, cx), Vec::<String>::new(), "its card says it");
     assert_eq!(pending(&user), 0);
     assert!(connection(&user, "almanac").is_none());
 }

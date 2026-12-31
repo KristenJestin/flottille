@@ -4,6 +4,7 @@ use crate::state::AgentState;
 use std::collections::HashMap;
 use std::time::Duration;
 
+use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, Entity, Window};
 
 use super::Shell;
@@ -11,6 +12,7 @@ use crate::actions::Command;
 use crate::arrange::{Arrangement, Change, Listed};
 use crate::group_name::GroupName;
 use crate::kept::Written;
+use crate::sentences::say;
 use crate::tree::ProjectNode;
 use crate::tree::{Arranged, ArrangedGroup};
 
@@ -76,26 +78,28 @@ impl Shell {
         self.arrange(Change::RenameGroup { id, name }, cx);
     }
 
-    /// A group removed: its projects go back to the list, at the end, none removed, which a
-    /// toast says.
+    /// A group removed: its projects go back to the list, at the end, none removed. A toast says
+    /// it, with the time to put it back.
     pub fn remove_group(&mut self, id: &str, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(held) = self
-            .listing()
-            .groups
-            .into_iter()
-            .find(|group| group.id == id)
-            .map(|group| group.projects.len())
-        else {
+        let groups = &self.arrangement.groups;
+        let Some(index) = groups.iter().position(|group| group.id == id) else {
             return;
         };
+        let group = groups[index].clone();
         self.arrange(Change::RemoveGroup(id.to_owned()), cx);
-        let said = gpui_design_system::Toast::success("Group removed");
-        gpui_design_system::toast(
-            match held {
-                0 => said,
-                1 => said.detail("Its project is back in the list."),
-                held => said.detail(format!("Its {held} projects are back in the list.")),
-            },
+        let shell = cx.entity().downgrade();
+        toast(
+            Toast::success(say!("shell.group_removed", name = group.name)).undo(
+                say!("common.undo"),
+                move |_, cx| {
+                    let group = group.clone();
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.arrange(Change::PutBack { group, index }, cx)
+                        })
+                        .ok();
+                },
+            ),
             cx,
         );
     }

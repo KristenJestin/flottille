@@ -268,20 +268,6 @@ impl ProjectRepositories {
             Ok(value) => {
                 self.problem = None;
                 let read = Repositories::of(&value);
-                let said = match &busy {
-                    None => None,
-                    Some(Busy::Adding(path)) => Some(
-                        Toast::success(format!("{} added to {project}", label(path)))
-                            .detail("Each new workspace gets its own copy of it."),
-                    ),
-                    Some(Busy::Removing(path)) => Some(
-                        Toast::success(format!("{} removed from {project}", label(path)))
-                            .detail("It shows again as found in the folder, and Add puts it back."),
-                    ),
-                };
-                if let Some(said) = said {
-                    toast(said, cx);
-                }
                 self.read = Some(read);
             }
             Err(why) => match &busy {

@@ -278,7 +278,7 @@ impl Filing {
         cx.notify();
     }
 
-    /// The daemon's answer: the dialog closes with a toast, or says why under its field.
+    /// The daemon's answer: the dialog closes, or says why under its field.
     pub fn answered(&mut self, id: u64, answer: Result<Value, String>, cx: &mut Context<Self>) {
         if self.finding != Some(id) {
             return;
@@ -287,10 +287,6 @@ impl Filing {
         match answer {
             Ok(_) => {
                 self.open = false;
-                toast(
-                    Toast::success(say!("settings.findings.marked_filed", id = id)),
-                    cx,
-                );
             }
             Err(why) => self.error = Some(why.into()),
         }

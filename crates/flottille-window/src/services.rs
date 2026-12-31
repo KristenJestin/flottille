@@ -857,7 +857,7 @@ impl ServicesPage {
         perform_later(&self.shell, command, cx);
     }
 
-    /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
+    /// The daemon's answer to a write: the list, read again, shows it; a refusal of
     /// the form it was asked from stays in it, and another opened since is left as it is.
     pub fn written(
         &mut self,
@@ -870,16 +870,7 @@ impl ServicesPage {
             .update(cx, |form, cx| form.written(&asked, refused.as_deref(), cx));
         self.read(cx);
         match refused {
-            None => {
-                let said = match asked.what {
-                    Writing::Added(name) => Toast::success(format!("Service {name} added"))
-                        .detail("A task that needs it starts it; Start runs it now."),
-                    Writing::Saved(name) => Toast::success(format!("Service {name} saved"))
-                        .detail("A change reaches its next start."),
-                    Writing::Removed(name) => Toast::success(format!("Service {name} removed")),
-                };
-                toast(said, cx);
-            }
+            None => {}
             Some(why) if !its => {
                 let said = match asked.what {
                     Writing::Added(name) => format!("The service {name} was not added"),
@@ -945,7 +936,7 @@ impl ServicesPage {
         cx.notify();
     }
 
-    /// The daemon started or stopped the service, or refused with why: a toast says it. A stop
+    /// The daemon started or stopped the service, which its row says, or refused: a toast says why. A stop
     /// refused because something running needs it (`needed`), which started since the list was
     /// read, is asked in the confirmation instead, with what needs it as the daemon's data says.
     pub fn acted(
@@ -965,30 +956,26 @@ impl ServicesPage {
             return;
         }
         let said = match (start, answer) {
-            (true, Ok(answer)) => {
-                let started = names_of(&answer["started"]);
-                let others: Vec<&String> = started.iter().filter(|s| *s != name).collect();
-                match answer["service"]["state"].as_str() {
-                    Some("outside") => Toast::success(format!("{name} runs outside Flottille"))
+            (true, Ok(answer)) => match answer["service"]["state"].as_str() {
+                Some("outside") => Some(
+                    Toast::success(format!("{name} runs outside Flottille"))
                         .detail("It answered already: nothing was started."),
-                    _ if started.is_empty() => Toast::success(format!("{name} runs already")),
-                    _ if others.is_empty() => Toast::success(format!("{name} started")),
-                    _ => Toast::success(format!("{name} started")).detail(format!(
-                        "After what it needs: {}.",
-                        others
-                            .iter()
-                            .map(|s| s.as_str())
-                            .collect::<Vec<_>>()
-                            .join(", ")
-                    )),
+                ),
+                _ if names_of(&answer["started"]).is_empty() => {
+                    Some(Toast::success(format!("{name} runs already")))
                 }
+                // Its row says that it runs, and those of what it needs.
+                _ => None,
+            },
+            (false, Ok(_)) => None,
+            (true, Err(why)) => Some(Toast::failure(format!("{name} did not start")).detail(why)),
+            (false, Err(why)) => {
+                Some(Toast::failure(format!("{name} was not stopped")).detail(why))
             }
-            (false, Ok(_)) => Toast::success(format!("{name} stopped"))
-                .detail("What it needs and what needs it go on."),
-            (true, Err(why)) => Toast::failure(format!("{name} did not start")).detail(why),
-            (false, Err(why)) => Toast::failure(format!("{name} was not stopped")).detail(why),
         };
-        toast(said, cx);
+        if let Some(said) = said {
+            toast(said, cx);
+        }
         self.read(cx);
         cx.notify();
     }

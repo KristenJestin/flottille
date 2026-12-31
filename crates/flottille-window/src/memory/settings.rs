@@ -69,7 +69,7 @@ pub enum Then {
     /// `memory.file_now`.
     Filed,
     /// `memory.type_set` of the type named.
-    TypeSaved { asked: For<String>, added: bool },
+    TypeSaved { asked: For<String> },
     /// `memory.type_retire` of `name`.
     TypeRetired { name: String },
 }
@@ -344,18 +344,12 @@ impl MemorySettings {
                 self.read_notes(cx);
                 cx.notify();
             }
-            Then::TypeSaved { asked, added } => {
+            Then::TypeSaved { asked } => {
                 let its = self.type_form.answered(&asked, answer.is_ok());
                 let name = asked.what;
                 self.read_types(cx);
                 match answer {
-                    Ok(_) => {
-                        let said = match added {
-                            true => format!("{name} is a type of the memory"),
-                            false => format!("{name} is kept"),
-                        };
-                        toast(Toast::success(said), cx);
-                    }
+                    Ok(_) => {}
                     Err(why) if its => self.type_problem = Some(why.into()),
                     Err(why) => toast(
                         Toast::failure(format!("{name} was not kept")).detail(why),
@@ -367,11 +361,6 @@ impl MemorySettings {
             Then::TypeRetired { name } => {
                 match answer {
                     Ok(_) => {
-                        toast(
-                            Toast::success(format!("{name} is retired"))
-                                .detail("It takes no new entry; its entries stay."),
-                            cx,
-                        );
                         self.read_types(cx);
                     }
                     Err(why) => {
@@ -741,18 +730,12 @@ impl MemorySettings {
                 .collect();
             params["fields"] = json!(named);
         }
-        let added = self.type_editing.is_none();
         let asked = self.type_form.ask(name);
-        if !added {
+        if self.type_editing.is_some() {
             let name = &asked.what;
             self.unread_types.saving(name, name, &asked, cx);
         }
-        self.ask(
-            "memory.type_set",
-            params,
-            Then::TypeSaved { asked, added },
-            cx,
-        );
+        self.ask("memory.type_set", params, Then::TypeSaved { asked }, cx);
         cx.notify();
     }
 

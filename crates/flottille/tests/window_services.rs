@@ -1289,11 +1289,12 @@ fn a_late_save_does_not_close_a_service_form_opened_since(cx: &mut TestAppContex
         });
         page.update_in(cx, |p, window, cx| p.edit(None, window, cx));
         name.update_in(cx, |f, window, cx| f.set_value("redis", window, cx));
-        until(&shell, cx, said, |cx| {
-            shell.read_with(cx, |s, cx| {
+        until(&shell, cx, said, |cx| match said.contains(" not ") {
+            true => shell.read_with(cx, |s, cx| {
                 let mut toasts = s.toasts().read(cx).toasts();
                 toasts.any(|toast| toast.title() == said)
-            })
+            }),
+            false => has("service-mongo", cx),
         });
         let held = form.read_with(cx, |f, cx| {
             let name = name.read(cx).value().to_string();

@@ -24,6 +24,7 @@ use std::f32::consts::PI;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
     Button, Icon, Item, Listing, Palette, Placement, Type, changed, fade, hoverable, icon, palette,
     presence, presence_of, space, turning,
@@ -1009,6 +1010,8 @@ impl Waiting {
                     .flex()
                     .items_center()
                     .gap(space::SM)
+                    // Under no toast: what is answered here is always in reach.
+                    .child(uncovered(id("approval-answers-place")))
                     .child(div().flex_1().child(toggle))
                     // Where no Allow ever is: a removal that would lose something is confirmed.
                     .children((!card.losses().is_empty()).then(|| {

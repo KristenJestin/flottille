@@ -139,7 +139,6 @@ fn a_wake_is_removed_from_the_bot_s_page_once_confirmed(cx: &mut TestAppContext)
     assert!(present(cx, part_id(&first, "row")), "it is folding away");
     settle(&shell, cx);
     assert!(!present(cx, part_id(&first, "row")));
-    toasted(&shell, cx, "Removed");
     assert_eq!(wakes(&user)[0]["why"], "the demo");
 
     // The last folds away with its section.
@@ -174,6 +173,5 @@ fn what_is_coming_for_a_bot_of_another_machine_is_seen_and_removed_from_here(
     click(&shell, cx, part_id(&key, "remove"));
     cx.update(|window, cx| window.click(format!("{REMOVAL}-action"), cx));
     until(&shell, cx, "the section gone", |cx| !present(cx, HEADING));
-    toasted(&shell, cx, "Removed");
     assert!(wakes(&server.user).is_empty());
 }

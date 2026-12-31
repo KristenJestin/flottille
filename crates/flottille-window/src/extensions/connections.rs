@@ -37,6 +37,7 @@ use crate::design::{Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::next_read;
+use crate::sentences::say;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -605,6 +606,23 @@ pub enum Writing {
     Edited(String),
     Switched(String, bool),
     Removed(String),
+}
+
+/// The key of the toast of a sign-in to `name`, for itself or on another machine: what says that it
+/// goes on becomes what says how it ended.
+fn sign_in_key(name: &str, machine: Option<&str>) -> String {
+    format!("sign-in-{name}-{}", machine.unwrap_or_default())
+}
+
+/// What says that a sign-in goes on, in the browser, whatever page is shown here meanwhile.
+fn signing_in(name: &str, machine: Option<&str>) -> Toast {
+    let said = match machine {
+        Some(machine) => say!("connections.signing_in_on", name = name, machine = machine),
+        None => say!("connections.signing_in", name = name),
+    };
+    Toast::running(said)
+        .detail(say!("connections.signing_in_where"))
+        .keyed(sign_in_key(name, machine))
 }
 
 /// Whether the window opens `url` to sign in: the daemon gives an `https` address, or an `http`
@@ -1451,6 +1469,7 @@ impl ConnectionsSection {
                             cx.defer(move |cx| {
                                 shell.update(cx, |shell, _| shell.open_link(&url)).ok();
                             });
+                            toast(signing_in(&name, Some(&machine)), cx);
                         }
                         // The tunnel ends with the sign-in, which nobody can finish now.
                         Err(why) => {
@@ -1487,6 +1506,7 @@ impl ConnectionsSection {
                             .detail(why),
                     ),
                 };
+                let said = said.keyed(sign_in_key(&name, Some(&machine)));
                 self.elsewhere.insert(name, (machine, state));
                 toast(said, cx);
             }
@@ -1500,6 +1520,7 @@ impl ConnectionsSection {
                             cx.defer(move |cx| {
                                 shell.update(cx, |shell, _| shell.open_link(&url)).ok();
                             });
+                            toast(signing_in(&name, None), cx);
                         }
                         Err(why) => {
                             self.signing.remove(&name);
@@ -1528,11 +1549,6 @@ impl ConnectionsSection {
                         drop(review);
                         self.review_open = false;
                         self.review_after_request = false;
-                        toast(
-                            Toast::success(format!("Server {name} accepted"))
-                                .detail("Agents get its tool while it is on."),
-                            cx,
-                        );
                         self.read(cx);
                     }
                     Err(why) => review.error = Some(why.into()),
@@ -1560,6 +1576,7 @@ impl ConnectionsSection {
                 // server announces as it is added, edited or turned on): the list the window
                 // holds may already be the new one, so the answer is what is read.
                 let given = saved["given"] == true;
+                let waits = saved["state"] == "awaiting review";
                 let reviewing = |toast: Toast, name: &str, cx: &mut Context<Self>| {
                     let review = cx.weak_entity();
                     let name = name.to_owned();
@@ -1586,21 +1603,22 @@ impl ConnectionsSection {
                             cx,
                         )
                     }
-                    Writing::Added(name) => Toast::success(format!("Server {name} added")),
-                    Writing::Edited(name) => Toast::success(format!("Server {name} saved")),
-                    Writing::Switched(name, true) => {
+                    Writing::Added(name) if waits => Toast::success(format!("Server {name} added")),
+                    Writing::Edited(name) if waits => {
+                        Toast::success(format!("Server {name} saved"))
+                    }
+                    Writing::Switched(name, true) if waits => {
                         Toast::success(format!("Server {name} turned on"))
                     }
-                    Writing::Switched(name, false) => {
-                        Toast::success(format!("Server {name} turned off"))
-                            .detail("Its tool left every agent.")
+                    // Its row shows it.
+                    _ => {
+                        cx.notify();
+                        return;
                     }
-                    Writing::Removed(name) => Toast::success(format!("Server {name} removed")),
                 };
-                // What is not given says why: its server did not start, it announces a change
-                // nobody read, or it is off.
+                // What is not given says why: its server did not start, or it announces a change
+                // nobody read.
                 let said = match (&writing, saved["state"].as_str(), saved["failing"].as_str()) {
-                    (Writing::Removed(_) | Writing::Switched(_, false), ..) => said,
                     (_, Some("awaiting review"), Some(why)) => {
                         said.detail(format!("It waits for its review: {why}"))
                     }
@@ -1618,9 +1636,6 @@ impl ConnectionsSection {
                         name,
                         cx,
                     ),
-                    (Writing::Added(_), Some("off"), _) => {
-                        said.detail("It is off: agents get its tool when you turn it on.")
-                    }
                     _ => said,
                 };
                 toast(said, cx);
@@ -1675,9 +1690,14 @@ impl ConnectionsSection {
                 .detail("Its tool left every agent; sign in again from its menu."),
             _ => Toast::failure(format!("{name}'s sign-in was not saved")).detail(why),
         };
-        if matches!(said, "signed_in" | "sign_in_failed") {
-            self.signing.remove(name);
-        }
+        // The toast that said it goes on says how it ended.
+        let shown = match matches!(said, "signed_in" | "sign_in_failed") {
+            true => {
+                self.signing.remove(name);
+                shown.keyed(sign_in_key(name, None))
+            }
+            false => shown,
+        };
         toast(shown, cx);
         self.read(cx);
         // The review that waited for it reads the server again by itself.

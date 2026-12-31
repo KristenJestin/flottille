@@ -406,9 +406,9 @@ pub struct Shell {
     bot_routines: HashMap<String, Vec<String>>,
     /// Each bot's status as its row and its page's header mark it, and their two icons.
     bot_marks: HashMap<String, BotMarks>,
-    /// Each removal asked, by the bot's id: its name and what opens after it, taken as it was
-    /// asked, so that a read of the bots in between changes neither.
-    bot_removals: HashMap<String, (String, Option<Selection>)>,
+    /// Each removal asked, by the bot's id: what opens after it, taken as it was asked, so that a
+    /// read of the bots in between does not change it.
+    bot_removals: HashMap<String, Option<Selection>>,
     /// Whether the default bot was opened, as the window opens: once.
     default_bot_opened: bool,
     /// The bots whose picture, or role, was asked for.

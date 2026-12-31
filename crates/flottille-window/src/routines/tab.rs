@@ -326,16 +326,11 @@ impl RoutinesTab {
                 self.form
                     .update(cx, |form, cx| form.answered(&asked, done, cx));
                 self.read(cx);
-                match answer {
-                    Ok(_) => {
-                        toast(Toast::success(format!("{name} is kept")), cx);
-                    }
-                    Err(why) => {
-                        toast(
-                            Toast::failure(format!("{name} was not kept")).detail(why),
-                            cx,
-                        );
-                    }
+                if let Err(why) = answer {
+                    toast(
+                        Toast::failure(format!("{name} was not kept")).detail(why),
+                        cx,
+                    );
                 }
             }
         }
