@@ -110,8 +110,10 @@ fn version_card(
     let p = palette(cx);
     let entity = page.version.clone();
     let section = entity.read(cx);
-    let (open, build) = (section.details, section.shown().map(Shown::build_line));
-    let details = details(&entity, build.unwrap_or_default(), open, window, cx);
+    let open = section.details;
+    let build = section.shown().map(Shown::build_line).unwrap_or_default();
+    let failed = section.shown().and_then(|shown| shown.failed.clone());
+    let details = details(&entity, (build, failed), open, window, cx);
     let section = entity.read(cx);
     let known = section.shown().is_some();
     let shown = section.shown().cloned().unwrap_or_default();
@@ -156,10 +158,8 @@ fn version_card(
         true => button.disabled(true),
         false => button.on_click(move |_, window, cx| act(window, cx)),
     };
-    // One refusal at a time, the most recent cause first.
-    let wrong = (shown.refused.clone())
-        .or(shown.download_failed.clone())
-        .or(shown.failed.clone());
+    // One refusal at a time, the most recent cause first. Why it could not look is in the details.
+    let wrong = (shown.refused.clone()).or(shown.download_failed.clone());
     let wrong = presence_of(
         "version-message-line",
         wrong.map(SharedString::from),
@@ -375,7 +375,7 @@ fn download(
 /// This build, for a question or a report.
 fn details(
     section: &Entity<VersionSection>,
-    build: String,
+    (build, failed): (String, Option<String>),
     open: bool,
     window: &mut Window,
     cx: &mut Context<SettingsPage>,
@@ -383,7 +383,7 @@ fn details(
     let p = palette(cx);
     let build = SharedString::from(build);
     let to = section.downgrade();
-    let body = div()
+    let build = div()
         .flex()
         .gap(space::MD)
         .text_detail()
@@ -403,6 +403,22 @@ fn details(
                 .child(build)
                 .test_support(),
         );
+    let failed = presence_of(
+        "version-failed-block",
+        failed.map(SharedString::from),
+        move |why| {
+            div()
+                .id("version-failed")
+                .reads(why.clone())
+                .pt(space::SM)
+                .text_detail()
+                .text_color(p.mute)
+                .child(why)
+                .test_support()
+                .into_any_element()
+        },
+    );
+    let body = div().flex().flex_col().child(build).child(failed);
     folded(
         "version-details",
         say!("settings.subjects.version.details"),

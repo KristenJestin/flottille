@@ -288,12 +288,7 @@ pub(super) fn folded(
         head.child(
             line()
                 .gap(space::SM)
-                .child(
-                    div()
-                        .text_heading()
-                        .text_color(mix(p.mute, p.text, over))
-                        .child(title),
-                )
+                .child(div().text_heading().text_color(p.text).child(title))
                 .child(
                     icon(Icon::Next)
                         .size(space::MD)
