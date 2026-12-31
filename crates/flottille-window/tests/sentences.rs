@@ -146,7 +146,6 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("shell/bots.rs", 7),
     ("shell/elsewhere.rs", 9),
     ("shell/folds.rs", 2),
-    ("shell/groups.rs", 0),
     ("shell/navigation.rs", 4),
     ("shell/opener.rs", 4),
     ("shell/pages.rs", 1),
