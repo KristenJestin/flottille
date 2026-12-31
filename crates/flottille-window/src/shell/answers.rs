@@ -1023,18 +1023,18 @@ impl Shell {
                 let section = self.settings.read(cx).sign_in().clone();
                 section.update(cx, |section, cx| section.checked(&program, answer, cx));
             }
-            Outcome::SignInStarted { program, answer } => {
+            Outcome::SignInStarted { login, answer } => {
                 let section = self.settings.read(cx).sign_in().clone();
-                section.update(cx, |section, cx| section.started(&program, answer, cx));
+                section.update(cx, |section, cx| section.started(&login, answer, cx));
             }
             Outcome::SignInAnswered {
-                program,
+                login,
                 what,
                 refused,
             } => {
                 let section = self.settings.read(cx).sign_in().clone();
                 section.update(cx, |section, cx| {
-                    section.answered(&program, what, refused, cx)
+                    section.answered(&login, what, refused, cx)
                 });
             }
             Outcome::Vault { read, listed } => {

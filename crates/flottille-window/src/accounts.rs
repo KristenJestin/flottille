@@ -12,12 +12,12 @@ use std::collections::HashMap;
 
 use flottille_protocol::accounts::said;
 use gpui_design_system::{
-    Button, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal, Section, Toast,
-    changing, palette, presence, presence_of, space, toast,
+    Button, Disclosure, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal,
+    Section, Toast, changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled,
     Subscription, TestSupportExt as _, Window, div, px,
 };
@@ -32,6 +32,7 @@ use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 use crate::providers::Providers;
+use crate::sentences::say;
 
 /// The id of the dialog an account is added in, the one the window's host holds.
 pub const MODAL: &str = "account-modal";
@@ -80,7 +81,7 @@ pub struct SignIn {
     then: String,
     /// A key in the environment goes over every account: so it is of the programs a daemon that does
     /// not say it has accounts for.
-    key_overrides: bool,
+    pub(crate) key_overrides: bool,
 }
 
 impl SignIn {
@@ -96,7 +97,7 @@ impl SignIn {
     }
 
     /// The command that signs in the account kept in `folder`; the first one's names none.
-    fn line(&self, folder: Option<&str>) -> String {
+    pub(crate) fn line(&self, folder: Option<&str>) -> String {
         match folder {
             Some(folder) => format!("{}={} {}", self.variable, in_a_shell(folder), self.command),
             None => self.command.clone(),
@@ -128,6 +129,12 @@ pub struct Account {
     /// The windows of its usage limits, those its plan has; empty until a session on it said them,
     /// and from a daemon of before, which says the active account's alone.
     pub limits: Vec<Value>,
+    /// The name the user has it shown by, on its machine.
+    pub shown: Option<String>,
+    /// When a session last said its limits: none ran on it before that.
+    pub limits_at: Option<u64>,
+    /// A sign-in of it runs, started from a window.
+    pub signing_in: bool,
 }
 
 impl Account {
@@ -138,7 +145,15 @@ impl Account {
             signed_in: value["signed_in"] == true,
             active: value["active"] == true,
             limits: value["limits"].as_array().cloned().unwrap_or_default(),
+            shown: value["shown"].as_str().map(str::to_owned),
+            limits_at: value["limits_at"].as_u64(),
+            signing_in: value["signing_in"] == true,
         }
+    }
+
+    /// The name it is shown by.
+    pub fn called(&self) -> String {
+        self.shown.clone().unwrap_or_else(|| said(&self.name))
     }
 
     /// One a machine no longer has, which something still names.
@@ -149,6 +164,9 @@ impl Account {
             signed_in: false,
             active: false,
             limits: Vec::new(),
+            shown: None,
+            limits_at: None,
+            signing_in: false,
         }
     }
 
@@ -210,11 +228,47 @@ impl Program {
         )
     }
 
-    /// The example of a folder for one more: beside the first one's.
-    fn example(&self) -> String {
+    /// The folder a new one called `name` has: beside the first one's.
+    fn folder_for(&self, name: &str) -> String {
         let first = self.accounts.first().map(Account::place);
         let first = first.filter(|place| !place.is_empty());
-        format!("{}-work", first.as_deref().unwrap_or("~/account"))
+        folder_of(first.as_deref().unwrap_or("~/account"), name)
+    }
+}
+
+/// An account added from the page of the settings, whose sign-in comes next.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Added {
+    pub provider: String,
+    pub name: String,
+    pub folder: String,
+}
+
+/// What the dialog is open on.
+#[derive(Clone, Debug, PartialEq)]
+struct Form {
+    program: Program,
+    kind: Kind,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    /// One more account, by its name and its folder.
+    New,
+    /// The same by its name alone, on the way to its sign-in: its folder is made from it.
+    Guided,
+    /// The name of one that is there.
+    Named(Account),
+}
+
+/// The folder of a new account called `name`, beside `first`, the program's own.
+fn folder_of(first: &str, name: &str) -> String {
+    let words = name.to_lowercase();
+    let words = words.split(|c: char| !c.is_alphanumeric());
+    let words: Vec<&str> = words.filter(|word| !word.is_empty()).collect();
+    match words.is_empty() {
+        true => String::new(),
+        false => format!("{first}-{}", words.join("-")),
     }
 }
 
@@ -222,6 +276,9 @@ impl Program {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Writing {
     Added(String),
+    /// Added from the page of the settings: its sign-in comes next.
+    Guided(Added),
+    Named(String),
     Removed(String),
     /// Of the program by its title.
     Chosen {
@@ -249,18 +306,24 @@ pub struct AccountsSection {
     programs: Listing<Program>,
     rows: HashMap<String, Listing<Account>>,
     menus: HashMap<String, Entity<Menu>>,
-    /// Open on the program the account is added to.
-    form: Opened<Program>,
-    /// What the dialog was last opened on, which its title still names while it fades away.
-    adding: String,
+    /// Open on the program the account is added to, or on the account that is named.
+    form: Opened<Form>,
+    /// The dialog's title, which it still has while it fades away, and what it says under it.
+    title: String,
+    sentence: Option<SharedString>,
+    /// The folder made from the name typed, which follows it until the user types one.
+    made: String,
+    /// Where it is kept is shown.
+    kept_open: bool,
     fields: Option<Fields>,
     /// A choice or a removal the daemon has not answered yet.
     changing: bool,
     form_error: Option<SharedString>,
     /// The account whose removal is asked.
     confirming: Option<Of>,
-    /// What the confirmation names, kept while it fades away.
+    /// What the confirmation names, kept while it fades away, and how it is shown.
     asked: Of,
+    asked_called: String,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -274,12 +337,16 @@ impl AccountsSection {
             rows: HashMap::new(),
             menus: HashMap::new(),
             form: Opened::default(),
-            adding: String::new(),
+            title: String::new(),
+            sentence: None,
+            made: String::new(),
+            kept_open: false,
             fields: None,
             changing: false,
             form_error: None,
             confirming: None,
             asked: Of::default(),
+            asked_called: String::new(),
             _subscriptions: Vec::new(),
         }
     }
@@ -295,6 +362,11 @@ impl AccountsSection {
 
     pub fn is_confirming(&self) -> bool {
         self.confirming.is_some()
+    }
+
+    /// Whether a choice or a removal waits for the daemon.
+    pub fn is_changing(&self) -> bool {
+        self.changing
     }
 
     pub fn form_error(&self) -> Option<&str> {
@@ -330,42 +402,94 @@ impl AccountsSection {
             let name = line_field("Work", window, cx);
             let folder = line_field("", window, cx);
             for input in [&name, &folder] {
-                self._subscriptions
-                    .push(cx.subscribe(input, |this, _, event, cx| match event {
+                self._subscriptions.push(cx.subscribe_in(
+                    input,
+                    window,
+                    |this, _, event, window, cx| match event {
                         // A refusal goes once what it was about changes, and the command to sign
                         // in follows the folder.
                         InputEvent::Change => {
                             this.form_error = None;
+                            this.follow_name(window, cx);
                             cx.notify();
                         }
                         InputEvent::PressEnter { .. } => this.save(cx),
                         _ => {}
-                    }));
+                    },
+                ));
             }
             self.fields = Some(Fields { name, folder });
         }
         self.fields.as_ref().expect("made above")
     }
 
-    /// Opens the dialog on the program of `provider`, empty, the caret in the name.
-    pub fn add(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let listed = self.listed.iter().flatten();
-        let Some(program) = listed.into_iter().find(|one| one.provider == provider) else {
+    /// While the user typed no folder of their own, it is made from the name.
+    fn follow_name(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(form), Some(fields)) = (self.form.on(), &self.fields) else {
             return;
         };
-        let program = program.clone();
+        let folder = fields.folder.clone();
+        let typed = folder.read(cx).value();
+        if form.kind != Kind::Guided || typed != self.made {
+            return;
+        }
+        let made = form.program.folder_for(&fields.name.read(cx).value());
+        if made != self.made {
+            self.made = made.clone();
+            folder.update(cx, |f, cx| f.set_value(made, window, cx));
+        }
+    }
+
+    /// Opens the dialog on the program of `provider`, empty, the caret in the name.
+    pub fn add(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(provider, Kind::New, window, cx);
+    }
+
+    /// The same by its name alone, its sign-in coming next ([`Added`]).
+    pub fn add_guided(&mut self, provider: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(provider, Kind::Guided, window, cx);
+    }
+
+    /// Opens the dialog on the name of `account`.
+    pub fn name(
+        &mut self,
+        provider: &str,
+        account: Account,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open(provider, Kind::Named(account), window, cx);
+    }
+
+    fn open(&mut self, provider: &str, kind: Kind, window: &mut Window, cx: &mut Context<Self>) {
+        let mut listed = self.listed.iter().flatten();
+        let Some(program) = listed.find(|one| one.provider == provider).cloned() else {
+            return;
+        };
+        let title = &program.title;
+        let called = match &kind {
+            Kind::Named(account) => account.called(),
+            _ => String::new(),
+        };
+        self.sentence = (kind == Kind::New).then(|| dialog_sentence(title).into());
+        self.title = match called.is_empty() {
+            true => format!("New {title} account"),
+            false => called.clone(),
+        };
+        self.made = String::new();
+        self.kept_open = false;
+        self.form_error = None;
+        let example = program.folder_for("work");
+        self.form.open(Form { program, kind });
         let fields = self.fields(window, cx);
         let (name, folder) = (fields.name.clone(), fields.folder.clone());
-        name.update(cx, |f, cx| f.set_value("", window, cx));
+        name.update(cx, |f, cx| f.set_value(called, window, cx));
         folder.update(cx, |f, cx| {
             f.set_value("", window, cx);
-            f.set_placeholder(program.example(), window, cx);
+            f.set_placeholder(example, window, cx);
         });
         let focus = name.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
-        self.adding = program.title.clone();
-        self.form.open(program);
-        self.form_error = None;
         self.modals.update(cx, |modals, cx| modals.open(MODAL, cx));
         cx.notify();
     }
@@ -399,22 +523,39 @@ impl AccountsSection {
         cx.notify();
     }
 
-    /// Adds the account typed in the dialog.
+    /// Adds the account typed in the dialog, or gives the one it is open on its name.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let Some(fields) = self.fields.as_ref().filter(|_| !self.form.is_waiting()) else {
             return;
         };
-        let Some(provider) = self.form.on().map(|program| program.provider.clone()) else {
+        let Some(Form { program, kind }) = self.form.on().cloned() else {
             return;
         };
+        let provider = program.provider;
         let name = fields.name.read(cx).value().trim().to_owned();
         let folder = fields.folder.read(cx).value().trim().to_owned();
         self.form_error = None;
-        let write = AccountWrite::Add {
-            name: name.clone(),
-            folder,
+        let (write, writing) = match kind {
+            Kind::Named(account) => (
+                AccountWrite::Rename {
+                    name: account.name,
+                    shown: name.clone(),
+                },
+                Writing::Named(name),
+            ),
+            kind => {
+                let writing = match kind {
+                    Kind::Guided => Writing::Guided(Added {
+                        provider: provider.clone(),
+                        name: name.clone(),
+                        folder: folder.clone(),
+                    }),
+                    _ => Writing::Added(name.clone()),
+                };
+                (AccountWrite::Add { name, folder }, writing)
+            }
         };
-        let asked = self.form.ask(Writing::Added(name));
+        let asked = self.form.ask(writing);
         let command = Command::AccountWrite {
             provider,
             write,
@@ -430,8 +571,8 @@ impl AccountsSection {
         let Some(program) = listed.find(|program| program.provider == provider) else {
             return;
         };
-        let active = program.accounts.iter().find(|account| account.active);
-        if active.is_some_and(|account| account.name == name) {
+        let account = program.accounts.iter().find(|account| account.name == name);
+        if account.is_some_and(|account| account.active) {
             return;
         }
         let write = AccountWrite::Choose {
@@ -449,13 +590,19 @@ impl AccountsSection {
         if self.confirming.as_ref() != Some(&of) {
             self.confirming = Some(of.clone());
             self.asked = of;
+            let mut listed = self.listed.iter().flatten();
+            let program = listed.find(|program| program.provider == provider);
+            let mut accounts = program.iter().flat_map(|program| &program.accounts);
+            let account = accounts.find(|account| account.name == name);
+            self.asked_called = account.map_or_else(|| name.to_owned(), Account::called);
             cx.notify();
             return;
         }
         self.confirming = None;
         let (provider, name) = of;
-        let write = AccountWrite::Remove { name: name.clone() };
-        self.write(provider, write, Writing::Removed(name), cx);
+        let write = AccountWrite::Remove { name };
+        let writing = Writing::Removed(self.asked_called.clone());
+        self.write(provider, write, writing, cx);
     }
 
     /// The daemon's answer to an add, a removal or a choice, which the list shows; a refusal of the
@@ -467,14 +614,25 @@ impl AccountsSection {
         cx: &mut Context<Self>,
     ) {
         let its = self.form.answered(&asked, written.is_ok());
-        if !matches!(asked.what, Writing::Added(_)) {
+        if matches!(asked.what, Writing::Removed(_) | Writing::Chosen { .. }) {
             self.changing = false;
         }
         match (written, asked.what) {
+            // Its sign-in says the rest.
+            (Ok(()), Writing::Guided(added)) => cx.emit(added),
             // The list shows it.
             (Ok(()), _) => {}
-            (Err(why), _) if its => self.form_error = Some(why.into()),
-            (Err(why), Writing::Added(name)) => toast(
+            (Err(why), writing) if its => {
+                self.form_error = Some(why.into());
+                // It may be about the folder, which the user did not type.
+                self.kept_open |= matches!(writing, Writing::Guided(_));
+            }
+            (Err(why), Writing::Named(name)) => toast(
+                Toast::failure(say!("settings.subjects.programs.not_named", account = name))
+                    .detail(why),
+                cx,
+            ),
+            (Err(why), Writing::Added(name) | Writing::Guided(Added { name, .. })) => toast(
                 Toast::failure(format!("The account {name} was not added")).detail(why),
                 cx,
             ),
@@ -513,7 +671,7 @@ impl AccountsSection {
         let id = |part: &str| ElementId::Name(format!("account-{part}-{key}").into());
         let mut row = ListRow::new(
             ElementId::Name(format!("account-{key}").into()),
-            SharedString::from(said(&account.name)),
+            SharedString::from(account.called()),
         )
         .tag(SharedString::from(account.place()))
         .line(account.said(&program.sign_in));
@@ -622,14 +780,30 @@ impl AccountsSection {
         )
     }
 
-    /// The confirmation of a removal.
-    fn confirm(&self, cx: &mut Context<Self>) -> gpui_design_system::Confirm {
-        let (provider, name) = self.asked.clone();
-        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        crate::dialogs::confirm(
+    /// The confirmation of a removal, for the page that draws the accounts itself.
+    pub(crate) fn confirmation(this: &Entity<Self>, cx: &mut App) -> gpui_design_system::Confirm {
+        let section = this.read(cx);
+        let (asked, called) = (section.asked.clone(), section.asked_called.clone());
+        let open = section.confirming.is_some();
+        Self::confirm(this, asked, called, open, cx)
+    }
+
+    /// The confirmation of the removal of `asked`, shown by the name `called`.
+    fn confirm(
+        this: &Entity<Self>,
+        asked: Of,
+        called: String,
+        open: bool,
+        cx: &mut App,
+    ) -> gpui_design_system::Confirm {
+        let (provider, name) = asked;
+        let (of, again) = (this, this.downgrade());
+        let this = this.downgrade();
+        crate::dialogs::confirm_of(
             "account-removal",
-            format!("Remove the account {name}?"),
-            self.confirming.is_some(),
+            format!("Remove the account {called}?"),
+            open,
+            of,
             cx,
         )
         .sentence(
@@ -652,25 +826,30 @@ impl AccountsSection {
         })
     }
 
-    /// The dialog an account is added in, drawn by the window's host: open while adding. A
-    /// refusal is said under its fields, and the dialog stays.
+    /// The dialog an account is added or named in, drawn by the window's host. A refusal is said
+    /// under its fields, and the dialog stays.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
         let open = this.read(cx).form.is_open();
         let closed = this.downgrade();
-        let program = this.read(cx).form.on().cloned();
-        let adding = this.read(cx).adding.clone();
-        let title = format!("New {adding} account");
-        let modal = crate::dialogs::modal_of(MODAL, title, open, this, cx)
-            .sentence(dialog_sentence(&adding))
-            .on_close(move |_, cx| {
+        let form = this.read(cx).form.on().cloned();
+        let title = this.read(cx).title.clone();
+        let sentence = this.read(cx).sentence.clone();
+        let mut modal =
+            crate::dialogs::modal_of(MODAL, title, open, this, cx).on_close(move |_, cx| {
                 closed.update(cx, |this, cx| this.close(cx)).ok();
             });
+        if let Some(sentence) = sentence {
+            modal = modal.sentence(sentence);
+        }
         let s = this.read(cx);
-        // Made as it opens (`add`).
-        let Some((fields, program)) = s.fields.as_ref().zip(program) else {
+        // Made as it opens (`open`).
+        let Some((fields, Form { program, kind })) = s.fields.as_ref().zip(form) else {
             return modal;
         };
         let (name, folder) = (fields.name.clone(), fields.folder.clone());
+        if kind != Kind::New {
+            return Self::short_dialog(this, modal, &program, &kind, name, folder, window, cx);
+        }
         // The command to sign in, once it can name the folder: it unfolds, and follows what is typed.
         let typed = folder.read(cx).value().trim().to_owned();
         let command = (!typed.is_empty()).then(|| program.sign_in.line(Some(&typed)));
@@ -728,6 +907,93 @@ impl AccountsSection {
             )
     }
 }
+
+impl AccountsSection {
+    /// The dialog of the page of the settings: a name, and where it is kept for who looks.
+    #[allow(clippy::too_many_arguments)]
+    fn short_dialog(
+        this: &Entity<Self>,
+        modal: Modal,
+        program: &Program,
+        kind: &Kind,
+        name: Entity<InputState>,
+        folder: Entity<InputState>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Modal {
+        let p = palette(cx);
+        let s = this.read(cx);
+        let (error, waiting) = (s.form_error.clone(), s.form.is_waiting());
+        let (typed, place) = (name.read(cx).value(), folder.read(cx).value());
+        let guided = *kind == Kind::Guided;
+        let kept = match kind {
+            Kind::Named(account) => Field::new(
+                "account-place-field",
+                say!("settings.subjects.programs.folder"),
+                crate::programs::command_row("account-place".into(), account.place().into(), p),
+            )
+            .into_any_element(),
+            _ => {
+                let toggled = this.downgrade();
+                let field = Field::new(
+                    "account-folder-field",
+                    say!("settings.subjects.programs.folder"),
+                    boxed("account-folder", Input::new(&folder), cx),
+                )
+                .hint(say!(
+                    "settings.subjects.programs.folder_hint",
+                    title = program.title
+                ));
+                Disclosure::new(
+                    "account-kept",
+                    say!("settings.subjects.programs.kept"),
+                    s.kept_open,
+                )
+                .body(field)
+                .on_toggle(move |open, _, cx| {
+                    toggled
+                        .update(cx, |this, cx| {
+                            this.kept_open = open;
+                            cx.notify();
+                        })
+                        .ok();
+                })
+                .into_any_element()
+            }
+        };
+        let button = match guided {
+            true => say!("common.continue"),
+            false => say!("common.save"),
+        };
+        let lacks = typed.trim().is_empty() || (guided && place.trim().is_empty());
+        modal
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(space::LG)
+                            .child(Field::new(
+                                "account-name-field",
+                                say!("settings.subjects.programs.name"),
+                                boxed_short("account-name", Input::new(&name), cx),
+                            ))
+                            .child(kept),
+                    )
+                    .child(problem_line("account-error", error, space::LG, cx)),
+            )
+            .action(
+                Button::primary("account-add", button)
+                    .disabled(waiting || lacks)
+                    .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
+            )
+    }
+}
+
+impl EventEmitter<Added> for AccountsSection {}
 
 /// How much of each limit of an account is used, and when it resets, each with its bar: those the
 /// account has and no other, some plans having the week alone. `windows` as the daemon gave them.
@@ -815,10 +1081,13 @@ impl Render for AccountsSection {
         let section = Section::new("accounts", "Accounts")
             .sentence(SENTENCE)
             .child(programs);
-        div()
-            .text_color(p.text)
-            .child(section)
-            .child(self.confirm(cx))
+        div().text_color(p.text).child(section).child(Self::confirm(
+            &cx.entity(),
+            self.asked.clone(),
+            self.asked_called.clone(),
+            self.confirming.is_some(),
+            cx,
+        ))
     }
 }
 
@@ -839,6 +1108,16 @@ mod tests {
             line("/srv/sam's"),
             r"CODEX_HOME='/srv/sam'\''s' codex login"
         );
+    }
+
+    #[test]
+    fn the_folder_of_a_new_account_is_made_from_its_name() {
+        assert_eq!(folder_of("~/.claude", "Work"), "~/.claude-work");
+        assert_eq!(
+            folder_of("~/.codex", " Côté  Studio 2 "),
+            "~/.codex-côté-studio-2"
+        );
+        assert_eq!(folder_of("~/.codex", "…"), "");
     }
 
     #[test]

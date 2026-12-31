@@ -98,8 +98,8 @@ pub struct Provider {
     /// around its expiry.
     pub cache_lifetime: fn() -> Option<u64>,
     /// Why its agents cannot run on this machine whatever the user does in Flottille, as a
-    /// clause after the provider's name; `None` when nothing stops them.
-    pub unready: fn() -> Option<String>,
+    /// clause after the provider's name, and what it is about; `None` when nothing stops them.
+    pub unready: fn() -> Option<(WhyNot, String)>,
     /// The process of that pid is gone: what Flottille kept for it goes.
     pub forget_process: fn(&Paths, u32),
     /// A session of the agent, on that account (none: the first one), is over (replaced, or the
@@ -272,7 +272,7 @@ pub fn overridden(provider: &Provider) -> Option<PathBuf> {
 }
 
 /// Nothing on the machine stops the provider's agents.
-pub fn ready_here() -> Option<String> {
+pub fn ready_here() -> Option<(WhyNot, String)> {
     None
 }
 
@@ -324,6 +324,39 @@ pub enum Version {
     Listed,
     /// All of it: Codex's start check too, some seconds when it is not known yet.
     Ask,
+}
+
+/// What it is that keeps a provider's agents from running (`why_kind` of `provider.list`): the window
+/// says each in its own words, never by reading the sentence.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WhyNot {
+    Disabled,
+    /// Its program is not on `PATH`.
+    Absent,
+    /// It cannot run bare on this system.
+    System,
+    /// The machine has settings of its own for it, which nothing turns off.
+    MachineSettings,
+    /// It offers a tool or asks for an address that Flottille does not know.
+    Newer,
+    /// It did something else its start check refuses.
+    Misdeed,
+    /// Its start check could not be made to its end.
+    Unchecked,
+}
+
+impl WhyNot {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            WhyNot::Disabled => "disabled",
+            WhyNot::Absent => "absent",
+            WhyNot::System => "system",
+            WhyNot::MachineSettings => "machine_settings",
+            WhyNot::Newer => "newer",
+            WhyNot::Misdeed => "misdeed",
+            WhyNot::Unchecked => "unchecked",
+        }
+    }
 }
 
 /// What a warning of a provider is about (`warning_kinds` of `provider.list`).
@@ -458,9 +491,16 @@ impl Check {
             .then_some((start_check, program))
     }
 
-    /// Why its bare mode does not hold, as its start check found.
-    fn not_bare(&self) -> Option<&str> {
-        self.found.as_ref()?.why.as_deref()
+    /// Why its bare mode does not hold, as its start check found, and what that is about.
+    fn not_bare(&self) -> Option<(WhyNot, &str)> {
+        let found = self.found.as_ref()?;
+        let named = !found.refused_tools.is_empty() || !found.refused_addresses.is_empty();
+        let kind = match found.complete {
+            false => WhyNot::Unchecked,
+            true if named => WhyNot::Newer,
+            true => WhyNot::Misdeed,
+        };
+        Some((kind, found.why.as_deref()?))
     }
 
     /// The lines of `providers.toml` that accept what its start check refused.
@@ -471,28 +511,35 @@ impl Check {
 
     /// Why its agents cannot run now, as a clause after the provider's name; `None` when they can.
     pub fn why_not(&self) -> Option<String> {
+        self.not_ready().map(|(_, why)| why)
+    }
+
+    /// The same, with what it is about.
+    fn not_ready(&self) -> Option<(WhyNot, String)> {
         let provider = self.provider;
         if !self.enabled {
-            return Some(format!(
+            let why = format!(
                 "is not enabled (`enabled = true` under [{}] in providers.toml enables it)",
                 provider.name
-            ));
+            );
+            return Some((WhyNot::Disabled, why));
         }
         if self.overridden.is_some() {
             return None;
         }
         if self.program.is_none() {
-            return Some(format!(
+            let why = format!(
                 "is not ready: `{}` is not on PATH ({})",
                 provider.program, provider.install
-            ));
+            );
+            return Some((WhyNot::Absent, why));
         }
         if let Some(why) = (provider.unready)() {
             return Some(why);
         }
-        if let Some(why) = self.not_bare() {
+        if let Some((kind, why)) = self.not_bare() {
             let consent = self.consent();
-            return Some(match consent.is_empty() {
+            let why = match consent.is_empty() {
                 false => format!(
                     "is not ready: {why} (`{}` under [{}] in providers.toml accepts it, at the \
                      user's own risk)",
@@ -500,7 +547,8 @@ impl Check {
                     provider.name
                 ),
                 true => format!("is not ready: {why}"),
-            });
+            };
+            return Some((kind, why));
         }
         // A missing login is never a refusal: the provider may be signed in where the daemon
         // cannot look (the macOS Keychain, a cloud's own credentials), or need no sign-in.
@@ -598,12 +646,14 @@ impl Check {
     /// The provider as `flottille doctor` and `provider.list` report it.
     pub fn to_json(&self) -> Value {
         let provider = self.provider;
+        let (why_kind, why) = self.not_ready().unzip();
         json!({
             "name": provider.name,
             "title": provider.title,
             "enabled": self.enabled,
-            "ready": self.ready(),
-            "why": self.why_not(),
+            "ready": why.is_none(),
+            "why": why,
+            "why_kind": why_kind.map(WhyNot::as_str),
             "program": {
                 "name": provider.program,
                 "present": self.program.is_some(),

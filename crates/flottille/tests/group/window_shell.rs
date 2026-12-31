@@ -171,6 +171,8 @@ mod window_settings;
 mod window_settings_drawn_again;
 #[path = "../window_settings_page.rs"]
 mod window_settings_page;
+#[path = "../window_settings_programs.rs"]
+mod window_settings_programs;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]

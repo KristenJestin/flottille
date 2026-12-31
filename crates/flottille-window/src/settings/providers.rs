@@ -29,6 +29,8 @@ impl SettingsPage {
         let programs = crate::accounts::Program::list(providers);
         self.accounts
             .update(cx, |section, cx| section.set(programs, cx));
+        self.sign_in
+            .update(cx, |section, cx| section.accounts_listed(providers, cx));
         if providers.known && providers.error.is_none() {
             let rule = providers.new_session_title_rule.clone().unwrap_or_default();
             self.title_rule
@@ -66,7 +68,7 @@ impl SettingsPage {
     }
 
     /// The start check of a provider made again: the daemon says Checking… until it is done.
-    fn check_provider(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn check_provider(&mut self, name: &str, cx: &mut Context<Self>) {
         let command = Command::CheckProvider {
             name: name.to_owned(),
         };
@@ -93,7 +95,7 @@ impl SettingsPage {
         );
     }
 
-    fn flip(&mut self, name: &str, cx: &mut Context<Self>) {
+    pub(super) fn flip(&mut self, name: &str, cx: &mut Context<Self>) {
         let Some(provider) = self.providers.get(name) else {
             return;
         };

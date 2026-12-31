@@ -198,7 +198,7 @@ of `providers.toml` that accepts it, `accept_tools` or `accept_addresses`), says
 information, Codex's features that are on and that Flottille does not know. A warning too is a provider with no login file and no API key, which
 may be signed in where Flottille does not look (the macOS Keychain); so are the switches of its bare
 mode that Codex said it ignores, named (`docs/agents.md`, "Bare mode for Codex"). `--json` prints the report: `{"providers": [{"name",
-"title", "enabled", "ready", "why", "program": {"name", "present", "path", "version", "checked"},
+"title", "enabled", "ready", "why", "why_kind", "program": {"name", "present", "path", "version", "checked"},
 "login": {"present", "path", "api_key"}, "override", "check": {"passed", "refused_tools", "accepted_tools", "refused_addresses", "accepted_addresses", "consent", "unknown_features"}}], "warnings", "ready"}` (`provider.list`,
 `docs/protocol.md`, gives the same with the models).
 

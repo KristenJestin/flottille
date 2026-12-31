@@ -176,6 +176,19 @@ pub fn confirm<T: 'static>(
     Confirm::new(id, question).open(open)
 }
 
+/// The kit's `Confirm` of the entity `of`, open as `open` says, made as [`modal_of`] is.
+pub fn confirm_of<T: 'static>(
+    id: impl Into<ElementId>,
+    question: impl Into<SharedString>,
+    open: bool,
+    of: &Entity<T>,
+    cx: &mut App,
+) -> Confirm {
+    let id = id.into();
+    said_by(&id, open, of, cx);
+    Confirm::new(id, question).open(open)
+}
+
 /// `column`, the part `id` of a dialog that scrolls by itself, brought to the stop that has the
 /// focus as the dialog's own body is. Its place is forgotten once it is no longer drawn.
 pub fn following(

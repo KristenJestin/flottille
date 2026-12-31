@@ -3693,6 +3693,7 @@ when they name none:
       "enabled": true,
       "ready": true,
       "why": null,
+      "why_kind": null,
       "warnings": [],
       "warning_kinds": [],
       "program": {"name": "claude", "present": true, "path": "/usr/bin/claude",
@@ -3728,7 +3729,11 @@ when they name none:
 ```
 
 `why` is `null` when the provider's agents can run, else a clause after its name that says why
-not and what to do. `warnings` say what may stop its agents that the daemon cannot tell for
+not and what to do. `why_kind` tells what that is about, `null` when they can: `disabled`, `absent` (its
+program is not found), `system` (it cannot run bare on this system), `machine_settings` (the machine has settings
+of its own for it), `newer` (its start check saw a tool or an address Flottille does not know), `misdeed` (it
+saw something else it refuses) or `unchecked` (the check could not be made). The window says each in words of
+its own, with `why` under its details; a daemon of 0.7 says none. `warnings` say what may stop its agents that the daemon cannot tell for
 sure: a version other than the one Flottille was checked against, no sign-in it can see, and the
 sign-in line of the provider (`Codex's login expired: sign in again (run codex login)`) when its
 agent refused to list its models for no login: it stays while its program, its API keys and its

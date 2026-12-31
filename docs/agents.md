@@ -104,6 +104,15 @@ the row, and Check again only (never Sign in, and no line to type in a terminal)
 installed**. A check the window could not even ask the daemon says so, not that the program failed. The state changes with
 the same fade as any other.
 
+**The page of the settings** (#2703, `docs/reference/gpui.md`, "A subject of the settings") has both in one
+subject, Programs: what the bots think with, each program with its accounts under it, then Code and tickets.
+Why a program cannot be used is said by the `why_kind` of `provider.list`, in words for who only wants to
+use it, with the one thing to do; the daemon's own sentence, an address, a line to write and the name of a
+variable wait under **Details**. **Sign in** opens the same dialog on any account, added ones included; one that
+signs in only in a terminal is given its line there, and one that is not installed the page of who makes it: the
+dialog looks every 5 s, while it is open, whether that is done, and goes on. A new account is asked its name
+alone: its folder is made from it, beside the program's own.
+
 **What a sign-in shows and keeps.** The daemon runs the program's command below, spawned without
 a shell with the daemon's environment (the user's own configuration, where the program keeps its
 login), its input closed unless it asks for a code. It reads what the program prints line by line
