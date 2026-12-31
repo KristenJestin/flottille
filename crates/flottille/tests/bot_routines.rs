@@ -1,6 +1,6 @@
 //! A bot's routines (`docs/bots.md`, "Its routines"; #1968): the existing routines, owned by the
-//! bot that made them with `routine`. A run of one is a new root session as every run is; its
-//! result wakes the bot, saying its summary and the items new and left; nothing to say wakes it
+//! bot that made them with `routine`. A run of one is a new root session, led by the bot
+//! (`bot_routine_runs.rs`); its result wakes the bot, saying its summary and the items new and left; nothing to say wakes it
 //! and rings nothing. A bot removed leaves its routines, the user's, unowned, waking nobody.
 //! Against the real daemon with the fake ACP agent, the clock the daemon's tests move
 //! (`FLOTTILLE_TEST_CLOCK`, `test.advance`), throwaway projects and temporary XDG folders.
@@ -42,7 +42,7 @@ fn user() -> User {
 }
 
 /// The project `name` over a throwaway repository.
-fn project(user: &User, name: &str) {
+pub(crate) fn project(user: &User, name: &str) {
     let folder = user.path(&format!("work/{name}"));
     user.git_init(&folder);
     std::fs::write(folder.join("README.md"), format!("{name}\n")).unwrap();
@@ -52,7 +52,7 @@ fn project(user: &User, name: &str) {
         .unwrap();
 }
 
-fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -60,7 +60,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-fn turns(user: &User, agent: &str) -> usize {
+pub(crate) fn turns(user: &User, agent: &str) -> usize {
     flottille_core::store::Store::open_read_only(&user.path("state/flottille/flottille.db"))
         .unwrap()
         .last_agent_events(agent, "agent.turn_ended", 200)
@@ -70,7 +70,7 @@ fn turns(user: &User, agent: &str) -> usize {
 
 /// The bot `name`, in Full, once it answered its first message: its id and its
 /// MCP session.
-fn bot(user: &User, name: &str) -> (String, Mcp) {
+pub(crate) fn bot(user: &User, name: &str) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
@@ -87,7 +87,7 @@ fn bot(user: &User, name: &str) -> (String, Mcp) {
 }
 
 /// The routine `name` the bot makes with `routine`, every day at 07:00 UTC.
-fn make(mcp: &Mcp, name: &str, prompt: &str) {
+pub(crate) fn make(mcp: &Mcp, name: &str, prompt: &str) {
     let made = mcp.call(
         "routine",
         json!({"action": "create", "name": name, "prompt": prompt,
@@ -120,7 +120,7 @@ fn to_seven(user: &User) {
     }
 }
 
-fn runs(user: &User, name: &str) -> Vec<Value> {
+pub(crate) fn runs(user: &User, name: &str) -> Vec<Value> {
     user.call("routine.show", json!({"routine": name})).unwrap()["runs"]
         .as_array()
         .unwrap()
@@ -128,7 +128,7 @@ fn runs(user: &User, name: &str) -> Vec<Value> {
 }
 
 /// The routine's last run, once it is no longer under way.
-fn ended_run(user: &User, name: &str) -> Value {
+pub(crate) fn ended_run(user: &User, name: &str) -> Value {
     eventually("the run's end", || {
         runs(user, name)
             .first()
@@ -149,7 +149,7 @@ fn listed(user: &User, name: &str) -> Value {
 }
 
 /// The bodies of what woke the bot with a routine's result, oldest first.
-fn wakes(user: &User) -> Vec<(String, String)> {
+pub(crate) fn wakes(user: &User) -> Vec<(String, String)> {
     let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
     let mut statement = store
         .prepare("SELECT agent, body FROM deliveries WHERE kind = 'routine-ran' ORDER BY rowid")
@@ -211,10 +211,7 @@ fn a_scheduled_run_starts_its_session_and_its_result_wakes_the_bot() {
         "a root of its project: {started}"
     );
     assert_eq!(started["project"], "app");
-    assert!(
-        started["launched_by"].is_null(),
-        "as any routine's: {started}"
-    );
+    assert_eq!(started["led_by"], bot.as_str(), "led by its bot: {started}");
     eventually("the bot woken", || turns(&user, &bot) > before);
     let woke = wakes(&user);
     assert_eq!(woke.len(), 1, "{woke:?}");

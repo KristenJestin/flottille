@@ -230,6 +230,8 @@ pub struct Remote {
     /// The next runs of the routines here that bots of other machines own, while its member is a
     /// runner: a message of its own (`docs/bots.md`, "What is coming").
     coming: tokio::sync::watch::Sender<Option<flottille_link::ComingList>>,
+    /// What this build takes, said once its daemon runs: it never changes.
+    takes: tokio::sync::watch::Sender<Option<flottille_link::Takes>>,
     /// The accounts of this machine's programs, while its member is a runner: a message of its own
     /// (`docs/agents.md`, "Accounts").
     accounts: tokio::sync::watch::Sender<Option<flottille_link::AccountList>>,
@@ -517,6 +519,7 @@ impl Remote {
             routines: tokio::sync::watch::Sender::new(None),
             listens: tokio::sync::watch::Sender::new(None),
             coming: tokio::sync::watch::Sender::new(None),
+            takes: tokio::sync::watch::Sender::new(None),
             accounts: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
@@ -848,11 +851,11 @@ impl Remote {
             "remote.connected",
             json!({"name": name, "fingerprint": link.peer().fingerprint()}),
         );
-        // The faces it said before are its version's: a machine of before sends none again, and
-        // its bots are shown by their state; one of this version sends them again now.
+        // The faces it said before, and what it takes, are its version's: a machine of before says
+        // none again, and its bots are shown by their state; one of this version says them now.
         if let Some(daemon) = self.daemon() {
             let machine: String = key.iter().map(|byte| format!("{byte:02x}")).collect();
-            forget_faces(&daemon, &machine);
+            forget_said(&daemon, &machine);
         }
         tokio::spawn(offer(
             link.clone(),
@@ -970,6 +973,16 @@ impl Remote {
             Some((
                 name.to_owned(),
                 "the accounts of this machine's programs: its agents do not see them there",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
+            self.takes.subscribe(),
+            MachineMessage::Takes,
+            Some((
+                name.to_owned(),
+                "what this machine takes: the runs of the routines its bots own there are the \
+                 user's",
             )),
         ));
         let (tell, in_front) = tokio::sync::watch::channel(None);
@@ -1279,6 +1292,14 @@ impl Remote {
             let changed = *current != offers;
             *current = offers;
             changed
+        });
+        let daemon = self.daemon().is_some();
+        self.takes.send_if_modified(|current| {
+            let says = daemon && current.is_none();
+            if says {
+                *current = Some(flottille_link::Takes::ours());
+            }
+            says
         });
         self.accounts.send_if_modified(|current| {
             let changed = *current != accounts;
@@ -2367,21 +2388,37 @@ pub(crate) fn offer_again(daemon: &Daemon) {
     }
 }
 
-/// Forgets the faces the machine `machine` (hexadecimal) said of its bots, when it said any.
-fn forget_faces(daemon: &Daemon, machine: &str) {
+/// Forgets what the machine of key `machine` said that depends on its build, as a link to it is
+/// made: its bots' faces and what it takes. One of this build says them again now.
+fn forget_said(daemon: &Daemon, machine: &str) {
     let kept = daemon
         .read(|store| store.machine_sessions())
         .unwrap_or_default()
         .into_iter()
         .find(|(kept, ..)| kept == machine);
-    if let Some((_, name, list, _)) = kept
-        && !list["faces"].is_null()
-    {
-        let _ = daemon.write(|store| {
-            store.keep_machine_part(machine, &name, "faces", &Value::Null, now())?;
-            Ok(((), None::<flottille_core::protocol::Event>))
-        });
+    let Some((_, name, list, _)) = kept else {
+        return;
+    };
+    for part in ["faces", "takes"] {
+        if !list[part].is_null() {
+            let _ = daemon.write(|store| {
+                store.keep_machine_part(machine, &name, part, &Value::Null, now())?;
+                Ok(((), None::<flottille_core::protocol::Event>))
+            });
+        }
     }
+}
+
+/// Whether the machine of key `machine` said it takes `what`, linked or since it was last: not one
+/// of before, nor one that said nothing yet.
+pub(crate) fn takes(daemon: &Daemon, machine: &str, what: &str) -> bool {
+    daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default()
+        .iter()
+        .find(|(kept, ..)| kept == machine)
+        .and_then(|(_, _, list, _)| list["takes"].as_array())
+        .is_some_and(|takes| takes.iter().any(|taken| taken == what))
 }
 
 /// The bots of this machine a session they lead on another machine works for, as that machine's
@@ -3084,6 +3121,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Takes(takes)) => {
+                let (taking, key, takes) = (remote.clone(), link.peer(), takes.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_takes(&key, generation, takes)
+                })
+                .await
+                .unwrap_or_else(|_| Err("what it takes could not be kept".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: what {name} takes was not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Announced(announced)) => {
                 let (remote, announced, peer) =
                     (remote.clone(), (**announced).clone(), link.peer());
@@ -3468,6 +3517,36 @@ impl Remote {
             .map_err(|error| error.to_string())?;
         self.kept_for(key);
         (self.emit)("remote.sessions", json!({"name": member.name}));
+        Ok(json!({}))
+    }
+
+    /// What the machine of key `key` takes, said over its link: kept beside its sessions, while it
+    /// is off too ([`takes`]).
+    fn took_takes(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        takes: flottille_link::Takes,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        takes.check()?;
+        if !self.on_link(key, generation) {
+            return Ok(json!({}));
+        }
+        let daemon = self
+            .daemon()
+            .ok_or_else(|| "the daemon is stopping".to_owned())?;
+        let takes = json!(takes.names);
+        daemon
+            .write(|store| {
+                store
+                    .keep_machine_part(&hex_of(key), &member.name, "takes", &takes, now())
+                    .map(|()| ((), None))
+            })
+            .map_err(|error| error.to_string())?;
         Ok(json!({}))
     }
 

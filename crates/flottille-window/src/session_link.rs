@@ -298,6 +298,8 @@ pub struct Request {
     /// The fields of About you an agent proposes for all machines (`project set_about {all}`),
     /// which Allow signs as `about.share` before it allows the request.
     pub shares_about: Option<Vec<(String, String)>>,
+    /// The routine a run of a bot's asks it for, by its name.
+    pub routine: Option<String>,
 }
 
 /// The fields of a `project {action: set_about, all: true}`, as the request carries them whole.
@@ -358,6 +360,7 @@ impl Request {
             },
             needs: crate::waiting::Needs::of(&request["call"]["needs"]),
             shares_about: shares_about(&request["tool"], &request["call"]),
+            routine: request["routine"]["name"].as_str().map(str::to_owned),
         }
     }
 
@@ -1636,8 +1639,12 @@ impl Link {
                 false => agent,
             };
             let ours = tree.contains(agent)
+                // A session one of the tree leads is of it too, from its start.
                 || (name == "agent.created"
-                    && data["parent"].as_str().is_some_and(|p| tree.contains(p)));
+                    && [&data["parent"], &data["led_by"]]
+                        .into_iter()
+                        .filter_map(Value::as_str)
+                        .any(|above| tree.contains(above)));
             // An agent that joins a followed session's tree: its requests are the following's to say.
             if name == "agent.created"
                 && data["parent"]

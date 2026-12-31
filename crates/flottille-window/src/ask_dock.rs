@@ -36,6 +36,8 @@ pub struct Waiting {
     pub answers: Option<Vec<flottille_core::question::Answer>>,
     /// The answer this window sent was taken back: the ask waits for another.
     pub taken_back: bool,
+    /// The routine a bot asks it for, by its name.
+    pub routine: Option<String>,
 }
 
 /// What the page says about its asks, for the dock.
@@ -180,6 +182,7 @@ impl AskDock {
                     card.update(cx, |card, cx| {
                         card.set_given(waiting.answers.as_deref(), waiting.taken_back, window, cx);
                         card.set_header(&asks.title, waiting.when.clone(), cx);
+                        card.set_routine(waiting.routine.as_deref(), cx);
                     });
                     match waiting.answers {
                         Some(_) => given.push(card),

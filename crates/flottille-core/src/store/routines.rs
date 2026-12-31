@@ -65,6 +65,29 @@ fn routine_row(row: &rusqlite::Row) -> rusqlite::Result<Routine> {
     })
 }
 
+/// [`Store::asks_for_routine`], read within a write.
+pub(super) fn asks_for_routine(
+    connection: &rusqlite::Connection,
+    agent: &str,
+) -> Result<Option<serde_json::Value>> {
+    Ok(connection
+        .query_row(
+            "WITH RECURSIVE above (id, parent, led) AS ( \
+                 SELECT id, parent, led FROM agents WHERE id = ?1 \
+                 UNION SELECT a.id, a.parent, a.led FROM agents a \
+                 JOIN above ON a.id = above.parent) \
+             SELECT r.id, r.name FROM above \
+             JOIN routine_runs run ON run.session = above.id \
+             JOIN routines r ON r.id = run.routine WHERE above.led = 1 LIMIT 1",
+            params![agent],
+            |row| {
+                Ok(serde_json::json!({"id": row.get::<_, String>(0)?,
+                    "name": row.get::<_, String>(1)?}))
+            },
+        )
+        .optional()?)
+}
+
 fn run_row(row: &rusqlite::Row) -> rusqlite::Result<Run> {
     Ok(Run {
         id: row.get(0)?,
@@ -352,6 +375,12 @@ impl Store {
                 run_row,
             )
             .optional()?)
+    }
+
+    /// The routine whose run, led by a bot, `agent` is of: the run's session, or an agent of its
+    /// tree. `{id, name}`, as what it asks the user names it; none for any other agent.
+    pub fn asks_for_routine(&self, agent: &str) -> Result<Option<serde_json::Value>> {
+        asks_for_routine(&self.connection, agent)
     }
 
     /// The routine's runs that may still be under way, the last first: those running, and those

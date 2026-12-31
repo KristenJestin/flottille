@@ -392,6 +392,12 @@ impl SessionPage {
                         answers: answers.clone(),
                         taken_back: crate::question_card::sent_as(&self.opened.id, *seq, cx)
                             .is_some_and(|sent| view.model.withdrew(&sent)),
+                        routine: self
+                            .shown_questions()
+                            .into_iter()
+                            .flatten()
+                            .find(|asked| asked.seq == *seq)
+                            .and_then(|asked| asked.routine.clone()),
                     });
                 }
             }
@@ -416,6 +422,7 @@ impl SessionPage {
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
                         answers: None,
                         taken_back: false,
+                        routine: asked.routine.clone(),
                     });
                 }
             }

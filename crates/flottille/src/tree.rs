@@ -789,6 +789,7 @@ async fn launch(daemon: &Arc<Daemon>, caller: &Agent, args: Value, pinned: &[Str
             }),
             launched_by: session.then(|| caller.id.clone()),
             led,
+            routine: None,
             launched: None,
             account: Some(runs.tree()),
         },
@@ -1103,6 +1104,7 @@ pub fn launch_for_extension(
             gate_mode: Some(crate::judge::mode(daemon, &parent.id)),
             launched_by: None,
             led: false,
+            routine: None,
             launched: Some(agents::Launched {
                 extension,
                 kind,
@@ -1663,6 +1665,10 @@ fn session_send(daemon: &Arc<Daemon>, caller: &Agent, args: Value) -> Done {
         None => (session_named(caller), String::new()),
     };
     let id = flottille_core::agent::new_id().map_err(failed)?;
+    let id = match bot {
+        true => crate::bot_talk::written_in(&id, crate::judge::mode(daemon, &caller.id)),
+        false => id,
+    };
     deliveries::deliver_message(
         daemon,
         &session.id,
@@ -3081,6 +3087,12 @@ async fn report(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, args: Value
     if let Some(said) = crate::bot_handoff::reported(daemon, grant, caller, &asked.text) {
         return Ok(said);
     }
+    if crate::routines::speaks_by_result(daemon, caller) {
+        return Err(refused(
+            "refused: this session is the run of a routine: what it found goes with \
+             routine_result, once, at its end, and what it needs answered with ask",
+        ));
+    }
     let length = asked.text.chars().count();
     if length > REPORT_CHARS {
         return Err(refused(format!(
@@ -3258,6 +3270,8 @@ struct Asking {
     /// The number of a question of its that a message of the user's answered: it asks nothing.
     answered: Option<u64>,
     questions: Option<Vec<question::Question>>,
+    /// A bot's: the run of its routine it asks this for, whose routine the card names.
+    run: Option<String>,
 }
 
 /// `ask {"answered": n}`: the agent went on with a message of the user's that answered its question
@@ -3349,22 +3363,34 @@ fn ask(daemon: &Arc<Daemon>, grant: &Grant, caller: &Agent, tool: &str, args: Va
     if let Some(why) = question::refusal(&questions) {
         return Err(refused(&why));
     }
+    let routine = match &asked.run {
+        None => None,
+        Some(run) => Some(
+            crate::routines::asked_for(daemon, &caller.id, run).ok_or_else(|| {
+                refused(format!(
+                    "refused: {run} is no run of a routine of yours: leave run out"
+                ))
+            })?,
+        ),
+    };
     match crate::late_words::known(grant) {
         Ok(values) => {
             let questions = crate::late_words::questions_masked(questions, &values);
-            put_question(daemon, caller, questions, ("", ""), &[])
+            put_question(daemon, caller, questions, routine, ("", ""), &[])
         }
-        Err(why) => crate::late_words::ask(daemon, caller, &grant.place, questions, &why),
+        Err(why) => crate::late_words::ask(daemon, caller, &grant.place, questions, routine, &why),
     }
 }
 
 /// Puts `questions`, masked, to whom `caller` asks. `mark` is a field of its event and its value,
 /// for words that wait or that waited (`late_words`; none when it is empty), and `closed` the asks
-/// this one stands for, which wait no more.
+/// this one stands for, which wait no more. `routine` is the one a bot asks it for, by its id and
+/// its name: a client says it over the question; a run's own question names its own.
 pub(crate) fn put_question(
     daemon: &Arc<Daemon>,
     caller: &Agent,
     questions: Vec<question::Question>,
+    routine: Option<Value>,
     mark: (&str, &str),
     closed: &[u64],
 ) -> Done {
@@ -3385,6 +3411,9 @@ pub(crate) fn put_question(
     };
     let mut asked = json!({"agent": caller.id, "question": question, "questions": questions,
         "to": to, "pilot": pilot});
+    if let Some(routine) = routine.or_else(|| named_routine(daemon, &caller.id)) {
+        asked["routine"] = routine;
+    }
     if let Some(machine) = &offline {
         asked["offline"] = json!(machine);
     }
@@ -3466,6 +3495,14 @@ pub(crate) fn put_question(
          with what does not depend on it, or end your turn saying what you wait for."
             .into(),
     ))
+}
+
+/// The routine whose run, led by a bot, `agent` is of (`Store::asks_for_routine`).
+fn named_routine(daemon: &Daemon, agent: &str) -> Option<Value> {
+    daemon
+        .read(|store| store.asks_for_routine(agent))
+        .ok()
+        .flatten()
 }
 
 /// The agent that leads `agent`'s session and still follows it: where its questions go
@@ -3618,6 +3655,9 @@ pub fn questions_to_user(
         let mut asked = json!({"agent": session.id, "question": question["question"],
             "questions": question["questions"], "to": "user", "pilot": null, "moved_from": pilot});
         moved_mark(daemon, question, &mut asked);
+        if !question["routine"].is_null() {
+            asked["routine"] = question["routine"].clone();
+        }
         if let Some(machine) = offline {
             asked["offline"] = json!(machine);
         }
@@ -4236,7 +4276,13 @@ fn end(daemon: &Arc<Daemon>, id: &str, state: AgentState, reason: &str) -> bool 
         .flatten();
     crate::subscriptions::followed_ended(daemon, &agent, &why, reports.as_deref());
     // Its pilot on another machine is told, as one here is, unless it ended with its pilot.
-    if crate::across::remote_led(daemon, &agent) && reason != ITS_PILOT_ENDED {
+    if crate::across::remote_led(daemon, &agent) && crate::routines::ends_by_result(daemon, &agent)
+    {
+        // The end of a run of a bot's routine is told by the routine, once: that machine only ends
+        // its following of it.
+        let (kind, urgency) = (crate::across::RUN_ENDED, approval::BETWEEN_TURNS);
+        crate::across::tell(daemon, id, kind, "", urgency, false, true);
+    } else if crate::across::remote_led(daemon, &agent) && reason != ITS_PILOT_ENDED {
         crate::across::tell(
             daemon,
             id,
@@ -5323,8 +5369,12 @@ fn unanswered_in(
         .filter(|event| to != "pilot" || event.seq > moved)
         .filter(|event| !answered(event))
         .map(|event| {
-            json!({"seq": event.seq, "at": event.at, "question": event.data["question"],
-                "questions": question::of(&event.data)})
+            let mut said = json!({"seq": event.seq, "at": event.at,
+                "question": event.data["question"], "questions": question::of(&event.data)});
+            if event.data["routine"].is_object() {
+                said["routine"] = event.data["routine"].clone();
+            }
+            said
         })
         .collect())
 }

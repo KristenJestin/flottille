@@ -4674,7 +4674,7 @@ impl Store {
             &transaction,
             &request.agent,
             "approval.requested",
-            request.to_event(),
+            asked_event(&transaction, &request)?,
         )?;
         transaction.commit()?;
         Ok((request, Some(event)))
@@ -4994,7 +4994,7 @@ impl Store {
             &transaction,
             &request.agent,
             "approval.requested",
-            request.to_event(),
+            asked_event(&transaction, &request)?,
         )?;
         transaction.commit()?;
         Ok(Some(event))
@@ -6839,7 +6839,7 @@ impl Store {
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
         for part in [
             "projects", "pilots", "routines", "words", "bots", "looks", "cards", "listens",
-            "coming",
+            "coming", "takes",
         ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {
@@ -8787,6 +8787,15 @@ impl Store {
             .optional()?)
     }
 
+    /// The notification of `source` is `session`'s from now on: the page it was kept for is gone.
+    pub fn move_notification(&self, source: &str, session: &str) -> Result<()> {
+        self.connection.execute(
+            "UPDATE notifications SET session = ?2 WHERE source = ?1",
+            params![source, session],
+        )?;
+        Ok(())
+    }
+
     /// The notification of `source` says `title` now, waiting and unread again: its number,
     /// `None` when there is no such row or it says so already.
     pub fn renew_notification(&self, source: &str, title: &str) -> Result<Option<u64>> {
@@ -9441,6 +9450,16 @@ fn append_event(connection: &Connection, name: &str, data: Value) -> Result<Even
         name: name.to_owned(),
         data,
     })
+}
+
+/// `request` as its event says it: the routine it is asked for beside it, when a run a bot leads
+/// asks it ([`Store::asks_for_routine`]).
+fn asked_event(connection: &Connection, request: &Request) -> Result<Value> {
+    let mut said = request.to_event();
+    if let Some(routine) = routines::asks_for_routine(connection, &request.agent)? {
+        said["routine"] = routine;
+    }
+    Ok(said)
 }
 
 fn append_agent_event(

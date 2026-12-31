@@ -1489,13 +1489,19 @@ pub(crate) async fn answer(daemon: &Arc<Daemon>, act: RingAct) -> Result<(), Str
 /// The default action: the page of what the notification is of, in this machine's window. An
 /// incident opens its page with the system's handler.
 async fn opened(daemon: &Arc<Daemon>, page: Page) {
-    let bot = page.bot;
     let Some(session) = page.session else {
         if let Some(link) = page.link {
             flottille_window::open::system()(std::path::Path::new(&link));
         }
         return;
     };
+    // A run of a routine has no page the user goes to: its bot's, on whichever machine it runs.
+    let carrier = match page.bot {
+        true => None,
+        false => crate::across::run_s_bot(daemon, &session),
+    };
+    let bot = page.bot || carrier.is_some();
+    let session = carrier.unwrap_or(session);
     // A bot's conversation is its page, never a session's, and is named the same on every machine.
     let machine = (page.from)
         .filter(|_| !bot)

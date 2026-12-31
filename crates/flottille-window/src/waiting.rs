@@ -882,6 +882,16 @@ impl Waiting {
                     .flex()
                     .flex_col()
                     .gap(space::XS)
+                    .children(card.routine.as_deref().map(|routine| {
+                        let said = flottille_protocol::words::for_routine(routine);
+                        div()
+                            .id(id("approval-routine"))
+                            .reads(SharedString::from(said.clone()))
+                            .text_small()
+                            .text_color(p.mute)
+                            .child(SharedString::from(said))
+                            .test_support()
+                    }))
                     .child(head)
                     // The whole call, wrapping over as many lines as it takes: what is allowed is
                     // read before it is allowed, never guessed from its start.
