@@ -88,7 +88,7 @@ impl Shell {
         }
         self.read_bots(cx);
         self.offer_bots(cx);
-        let selected = self.selected_bot();
+        let selected = self.selected_bot(cx);
         let pictures = self.bot_pictures.clone();
         let listed = bots.clone();
         self.bots_section.update(cx, |section, cx| {
@@ -128,11 +128,11 @@ impl Shell {
 
     /// The bot whose line shows the page open: its own page, or that of a session it launched, which
     /// has no line of its own in the list.
-    pub(super) fn selected_bot(&self) -> Option<String> {
+    pub(super) fn selected_bot(&self, cx: &gpui_kit::App) -> Option<String> {
         match &self.selected {
             Some(Selection::Bot(id)) => Some(id.clone()),
             Some(Selection::Session(_)) => {
-                let row = self.highlighted()?;
+                let row = self.highlighted(cx)?;
                 let found = self
                     .snapshot
                     .session(&row)

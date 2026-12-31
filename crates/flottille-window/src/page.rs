@@ -18,6 +18,7 @@ use crate::project_settings::ProjectSettingsPage;
 use crate::services::ServicesPage;
 use crate::session::SessionPage;
 use crate::settings::SettingsPage;
+use crate::settings::frame::Frame;
 use crate::shell::{Layout, Shell};
 
 /// What the main area says while Flottille does not answer.
@@ -58,6 +59,8 @@ pub struct MainArea {
     session: Option<Entity<SessionPage>>,
     /// The settings page, one for the window's life: it follows the providers while closed too.
     settings: Entity<SettingsPage>,
+    /// The page of the settings, while they are one rather than a modal (`settings/frame.rs`).
+    settings_frame: Option<Entity<Frame<SettingsPage>>>,
     /// The open project's settings page.
     project_settings: Option<Entity<ProjectSettingsPage>>,
     /// The services page, one for the window's life.
@@ -95,6 +98,7 @@ impl MainArea {
         shell: WeakEntity<Shell>,
         settings: Entity<SettingsPage>,
         services: Entity<ServicesPage>,
+        settings_frame: Option<Entity<Frame<SettingsPage>>>,
         _: &mut Context<Self>,
     ) -> Self {
         Self {
@@ -104,6 +108,7 @@ impl MainArea {
             project: None,
             session: None,
             settings,
+            settings_frame,
             project_settings: None,
             services,
             not_answering: None,
@@ -124,6 +129,9 @@ impl MainArea {
     /// The Settings of the machine whose pages are in front: each machine has its own.
     pub fn set_settings(&mut self, settings: Entity<SettingsPage>, cx: &mut Context<Self>) {
         if self.settings != settings {
+            if let Some(frame) = &self.settings_frame {
+                frame.update(cx, |frame, cx| frame.set_page(settings.clone(), cx));
+            }
             self.settings = settings;
             cx.notify();
         }
@@ -209,9 +217,24 @@ impl MainArea {
         (self.page == Page::Services).then_some(&self.services)
     }
 
-    /// Settings, while their modal is open.
+    /// Settings, while they are shown.
     pub fn settings_page(&self) -> Option<&Entity<SettingsPage>> {
-        matches!(self.modal, Some(Page::Settings)).then_some(&self.settings)
+        (*self.page() == Page::Settings).then_some(&self.settings)
+    }
+
+    /// The page of the settings, while they are one.
+    pub fn settings_frame(&self) -> Option<&Entity<Frame<SettingsPage>>> {
+        self.settings_frame.as_ref()
+    }
+
+    /// Whether `page` is a modal over the page, which stays as it is: a project's settings, and
+    /// Settings while they are no page of their own.
+    fn is_modal(&self, page: &Page) -> bool {
+        match page {
+            Page::Settings => self.settings_frame.is_none(),
+            Page::ProjectSettings { .. } => true,
+            _ => false,
+        }
     }
 
     /// What is shown: the modal open, else the page.
@@ -275,8 +298,7 @@ impl MainArea {
             let narrow = self.layout == Layout::Narrow;
             settings.update(cx, |page, cx| page.set_narrow(narrow, cx));
         }
-        // Settings and a project's settings are a modal over the page, which stays as it is.
-        if matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
+        if self.is_modal(&page) {
             // Another kind of modal replaces the one open: that one folds out as it closes. A
             // project's settings in place of another's are the same modal, its content swapped.
             if let Some(open) = &self.modal
@@ -338,6 +360,13 @@ impl MainArea {
         }
         self.page = page;
         cx.notify();
+    }
+
+    /// How wide the main area is, which says how many columns the settings have.
+    pub fn set_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        if let Some(frame) = &self.settings_frame {
+            frame.update(cx, |frame, cx| frame.set_width(width, cx));
+        }
     }
 
     pub fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
@@ -417,7 +446,8 @@ impl Render for MainArea {
             Page::Project { .. } => page.children(self.project.clone()),
             Page::Session { .. } => page.children(self.session.clone()),
             // A modal, never the page under it.
-            Page::Settings | Page::ProjectSettings { .. } => page,
+            Page::ProjectSettings { .. } => page,
+            Page::Settings => page.children(self.settings_frame.clone()),
             Page::Services => page.child(self.services.clone()),
         };
         let page = page.children(veil);

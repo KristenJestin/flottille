@@ -85,7 +85,7 @@ impl Shell {
                 let this = this.clone();
                 let id = session.id.clone();
                 // A session opened before the tree showed it (one just started).
-                let selected = self.highlighted().as_deref() == Some(session.id.as_str());
+                let selected = self.highlighted(cx).as_deref() == Some(session.id.as_str());
                 cx.new(|cx| {
                     let mut row = SessionRow::new(id, this, cx);
                     row.set_selected(selected, cx);

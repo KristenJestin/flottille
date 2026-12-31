@@ -109,6 +109,15 @@ impl Layout {
             Self::Narrow
         }
     }
+
+    /// The width of the tree, while it is beside the page.
+    fn side(self) -> Option<Pixels> {
+        match self {
+            Self::Wide => Some(design::list::WIDTH),
+            Self::Medium => Some(design::list::WIDTH_MEDIUM),
+            Self::Narrow => None,
+        }
+    }
 }
 
 /// A session the user asked from a project's composer: its page opens at once, standing in for
@@ -170,14 +179,6 @@ impl Sharing {
 /// How a window starts again from the binary that replaced its own, given the page it shows
 /// (`Shell::page_name`): false when there is no other file to start from.
 pub type Reexec = Arc<dyn Fn(Option<String>) -> bool + Send + Sync>;
-
-/// Whether `selection` is shown as a modal over the page: Settings and a project's settings.
-fn is_modal(selection: &Selection) -> bool {
-    matches!(
-        selection,
-        Selection::Settings | Selection::ProjectSettings(_)
-    )
-}
 
 pub struct Shell {
     /// How many times it was rendered: a scenario counts what a face that lives costs.
@@ -708,9 +709,21 @@ impl Shell {
                 cx,
             );
         });
+        let settings_frame = crate::settings::frame::as_page(cx).then(|| {
+            let settings = settings.clone();
+            let frame = cx.new(|cx| crate::settings::frame::Frame::new(settings, window, cx));
+            cx.subscribe(
+                &frame,
+                |shell, _, went: &crate::settings::frame::Went, _| {
+                    shell.history.show_subject(went.0)
+                },
+            )
+            .detach();
+            frame
+        });
         let main = {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
-            cx.new(|cx| MainArea::new(this, settings, services, cx))
+            cx.new(|cx| MainArea::new(this, settings, services, settings_frame, cx))
         };
         let left = cx.new(|_| {
             Drawer::new(
@@ -1056,6 +1069,23 @@ impl Shell {
         shell
     }
 
+    /// Whether `selection` is shown as a modal over the page: a project's settings, and Settings
+    /// while they are no page of their own (`settings/frame.rs`).
+    fn is_modal(&self, selection: &Selection, cx: &App) -> bool {
+        match selection {
+            Selection::Settings => self.main.read(cx).settings_frame().is_none(),
+            Selection::ProjectSettings(_) => true,
+            _ => false,
+        }
+    }
+
+    /// Whether what is shown is a modal over the page.
+    fn shows_modal(&self, cx: &App) -> bool {
+        self.selected
+            .as_ref()
+            .is_some_and(|selection| self.is_modal(selection, cx))
+    }
+
     /// The quick switcher.
     pub fn switcher(&self) -> &Entity<Switcher> {
         &self.switcher
@@ -1217,7 +1247,11 @@ impl Shell {
     }
 
     fn relayout(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = Layout::of(window.viewport_size().width);
+        let width = window.viewport_size().width;
+        let layout = Layout::of(width);
+        let side = layout.side().unwrap_or_default();
+        self.main
+            .update(cx, |main, cx| main.set_width(width - side, cx));
         if layout == self.layout && !first {
             return;
         }
@@ -1318,11 +1352,7 @@ impl Render for Shell {
         let (judge_notice, compaction_notice) =
             (judge_notice.is_some(), compaction_notice.is_some());
         let p = palette(cx);
-        let side = match self.layout {
-            Layout::Wide => Some(design::list::WIDTH),
-            Layout::Medium => Some(design::list::WIDTH_MEDIUM),
-            Layout::Narrow => None,
-        };
+        let side = self.layout.side();
         let body = div()
             .flex_1()
             .min_h_0()
@@ -1418,7 +1448,7 @@ impl Render for Shell {
                 // them, wherever the focus is.
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
-                    && this.selected.as_ref().is_some_and(is_modal)
+                    && this.shows_modal(cx)
                 {
                     cx.stop_propagation();
                     this.close_modal(window, cx);

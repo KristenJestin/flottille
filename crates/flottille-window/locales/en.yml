@@ -114,6 +114,124 @@ models:
   open_settings: "Open Settings"
 
 settings:
+  page:
+    title: "Settings"
+    find: "Find a setting"
+    none: "No setting by that name."
+    back: "Back to the subjects"
+    inside: "%{outer} / %{inner}"
+    groups:
+      crew: "Your crew"
+      uses: "What they use"
+      flottille: "Flottille"
+  subjects:
+    all_machines:
+      title: "All machines"
+    general:
+      title: "General"
+      about: "About you"
+      words:
+        about: "you name"
+        pronouns: "pronouns"
+        appearance: "theme look"
+        colours: "omarchy desktop theme"
+        shade: "light dark"
+        hidden: "hide show projects bots sidebar"
+      name: "Name"
+      pronouns: "How to refer to you"
+      notes: "Anything every agent should know"
+    projects:
+      title: "Projects"
+    notifications:
+      title: "Notifications"
+      words:
+        dnd: "dnd silence mute"
+        quiet: "night days"
+      phone: "Notify the phone"
+    bots:
+      title: "Bots"
+    sessions:
+      title: "Sessions"
+      words:
+        start_on: "model program effort"
+        mode: "ask auto full"
+        rules: "instructions"
+        remind: "question answer"
+        end: "days idle"
+        resume: "quota"
+        compaction: "compact context tokens"
+        tool_results: "output tokens"
+        workspaces: "where place"
+      titles: "Session titles"
+      rules: "Rules for every project"
+      workspaces: "Workspaces folder"
+    reviews:
+      title: "Reviews"
+      switch: "Review changes"
+      words: "features"
+    approvals:
+      title: "Approvals"
+      told: "What the judge is told"
+      words:
+        judge: "approvals permissions auto"
+        told: "guidance"
+    programs:
+      title: "Programs"
+      words:
+        providers: "agents claude codex opencode"
+        accounts: "limits quota sign in"
+        forges: "github gitlab bitbucket jira sign in"
+      accounts: "Accounts"
+      forges: "Forges and trackers"
+    connections:
+      title: "Connections"
+      servers: "Servers"
+      words:
+        servers: "mcp services features"
+        web: "search duckduckgo features"
+    services:
+      title: "Local services"
+    vault:
+      title: "Vault"
+      words: "keys passwords secrets"
+    memory:
+      title: "Memory"
+      switch: "Keep the memory of the work"
+      given: "What a session is given"
+      kept: "How long it is kept"
+      writer: "The memory writer"
+      types: "Types"
+      words:
+        switch: "notes remember"
+        given: "digest"
+        types: "kinds notes"
+    machines:
+      title: "Machines"
+      remote: "Remote"
+      hub: "Hub"
+      words:
+        hub: "pair code"
+        devices: "computers phone"
+        travelled: "folder"
+      devices: "Devices"
+      travelled: "Projects from other machines"
+    usage:
+      title: "Usage"
+      per_task: "Cost per merged task"
+      words: "tokens"
+      filled: "Where the tokens go"
+      weeks: "Weekly trend"
+      tasks: "Costliest tasks"
+      calls: "Refused and failed calls"
+    version:
+      title: "Version"
+      channel: "Update channel"
+      words:
+        channel: "stable beta next"
+        check: "doctor sandbox"
+        timings: "slow"
+        export: "bug report"
+      updates: "Updates"
   judge:
     none: "No judge"
     not_changed: "The judge was not changed"
