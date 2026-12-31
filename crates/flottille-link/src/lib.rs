@@ -62,8 +62,8 @@ pub use memory::{
     check_memory_id,
 };
 pub use offers::{
-    AccountList, Capabilities, MOST_ACCOUNTS, MOST_AGENTS, MOST_PROJECTS, Offered, OfferedAccount,
-    RUN_LED, Takes,
+    AccountList, Capabilities, MOST_ACCOUNTS, MOST_AGENTS, MOST_PROJECTS, ModelList, Offered,
+    OfferedAccount, OfferedModels, RUN_LED, Takes,
 };
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{
