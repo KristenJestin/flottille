@@ -1,13 +1,15 @@
 //! The fields the dialog that makes a bot and the settings of one share: its role, its mode, its
 //! models, its scope.
 
+use std::rc::Rc;
+
 use gpui_design_system::{
     ChipOption, ChipPicker, ChoiceRow, Chosen, ModelChoice, Switch, Toast, palette, presence, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, Subscription, TestSupportExt as _, WeakEntity, div,
+    Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
 
@@ -97,18 +99,25 @@ pub(super) fn mode_radios<V: 'static>(
         .into_any_element()
 }
 
+/// Opens where a provider is set up.
+pub(super) type See = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The models a field of a bot offers, and what one left alone stands for.
 pub(super) struct ModelOffer<'a> {
     pub(super) providers: &'a crate::providers::Providers,
     /// The provider of a model that names none: the bot's own for what it launches, which follows it.
     pub(super) own: Option<String>,
-    /// What is left alone names no provider, so that it follows the bot's.
-    pub(super) follows: bool,
     /// A machine of before takes no provider for a bot: the models of this one alone.
     pub(super) only: Option<String>,
+    /// Where a provider that cannot be used is set up.
+    pub(super) see: See,
 }
 
-/// A model of a bot's, through the window's model choice: those of every provider enabled and ready,
+/// The account a model of a bot's runs on, chosen with it: the one named, `None` for the default
+/// one, and what naming one does.
+pub(super) type AccountOffer<V> = (Option<String>, fn(&mut V, Option<String>, &mut Context<V>));
+
+/// The model a bot runs on, through the window's model choice: those of every provider enabled and ready,
 /// as New session's. One left alone is its provider's recommended one, shown by its own name,
 /// selected and marked, as everywhere a model is chosen.
 pub(super) fn model_field<V: 'static>(
@@ -117,6 +126,7 @@ pub(super) fn model_field<V: 'static>(
     pick: &ModelPick,
     offer: ModelOffer,
     set: fn(&mut V, ModelPick, &mut Context<V>),
+    account: Option<AccountOffer<V>>,
     cx: &mut Context<V>,
 ) -> AnyElement {
     let own = offer.own.unwrap_or_default();
@@ -126,9 +136,23 @@ pub(super) fn model_field<V: 'static>(
         "" => Chosen::First,
         provider => offer.providers.chosen(provider, pick.model.as_deref()),
     };
-    let (follows, before) = (offer.follows, offer.only.is_some());
+    let before = offer.only.is_some();
     let this = cx.entity().downgrade();
-    ModelChoice::new(id, label, chosen)
+    let see = offer.see;
+    let providers = crate::model_choice::offered(offer.providers, offer.only.as_deref());
+    let choice = ModelChoice::new(id, label, chosen);
+    let mut choice =
+        crate::model_choice::dressed(choice, providers, move |window, cx| see(window, cx));
+    if let Some((account, set)) = account {
+        let this = this.clone();
+        choice = choice
+            .account(account.map(Into::into))
+            .on_account(move |_, account, _, cx| {
+                let account = account.map(|account| account.to_string());
+                this.update(cx, |this, cx| set(this, account, cx)).ok();
+            });
+    }
+    choice
         .models(offer.providers.agent_entries(offer.only.as_deref(), None))
         .effort(pick.effort.clone().map(Into::into))
         .on_choose(move |chosen, effort, _, cx| {
@@ -137,9 +161,8 @@ pub(super) fn model_field<V: 'static>(
             let Chosen::Model(provider, model) = chosen else {
                 return;
             };
-            let left_alone = follows && model.is_none() && provider == own;
             let pick = ModelPick {
-                provider: (!left_alone && !before).then(|| provider.to_string()),
+                provider: (!before).then(|| provider.to_string()),
                 model: model.map(|model| model.to_string()),
                 effort: effort.map(|effort| effort.to_string()),
             };

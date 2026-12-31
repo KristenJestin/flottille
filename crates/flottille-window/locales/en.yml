@@ -170,10 +170,19 @@ list:
   services: "Services"
   updating: "Updating the store…"
   finishing: "Restarting in a moment…"
-  open: "The list"
-  open_waiting:
-    one: "The list · %{count} needs you"
-    other: "The list · %{count} need you"
+  open: "Open the list (Ctrl B)"
+  close: "Close the list (Ctrl B)"
+  limits: "Usage limits"
+  bot_there: "%{name} on %{machine}"
+  sessions_waiting:
+    one: "Your sessions · %{count} needs you"
+    other: "Your sessions · %{count} need you"
+  sessions_new:
+    one: "Your sessions · %{count} has something new"
+    other: "Your sessions · %{count} have something new"
+  sessions_working:
+    one: "Your sessions · %{count} works"
+    other: "Your sessions · %{count} work"
 
 bot_page:
   sessions: "Sessions"
@@ -200,6 +209,28 @@ coming:
     title: "Remove this date?"
     of_a_bot: "%{bot} no longer comes back to “%{what}” on %{at}. It is told at its next turn."
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
+
+bots:
+  models:
+    of_sessions: "Model of its sessions"
+    of_helpers: "Model of its helpers"
+    another_of_sessions: "Another model of its sessions"
+    another_of_helpers: "Another model of its helpers"
+    what_for: "What it is for"
+    example: "for example hard work"
+    first: "Use it first: the usual one"
+    remove: "Remove"
+    add: "Add a model"
+    several: "It picks among these by the task, and asks you for any other."
+    one: "It uses this one, and asks you for any other."
+    any: "Any model. It takes the one it wants, and does not ask."
+    not_kept: "%{name} keeps only the first of its models"
+    update: "Update Flottille on %{machine} to give it a list."
+    helpers:
+      title: "Models of its helpers"
+      as_sessions: "As its sessions"
+      own: "A list of their own"
+      any: "Any model"
 
 connections:
   signing_in: "Signing in to %{name}"
@@ -273,6 +304,40 @@ models:
   not_ready: "%{title} · not ready: %{why}"
   checking: "%{title} · being checked before it starts"
   open_settings: "Open Settings"
+  choose: "Choose a model"
+  find: "Find a model"
+  none_found: "No model by that name."
+  recommended: "recommended"
+  within: "in %{provider}"
+  in_the_list: "In the list"
+  effort:
+    title: "Effort"
+    of: "Effort of %{model}"
+    as_recommended: "as recommended"
+    is_recommended: "%{effort} is recommended"
+    none: "None to choose"
+    follows: "It follows the model."
+    minimal: "Minimal"
+    low: "Low"
+    medium: "Medium"
+    high: "High"
+    xhigh: "Very high"
+    max: "Max"
+  account:
+    its: "Its account"
+    of: "%{provider} account"
+    signed_in: "Signed in"
+    signed_out: "Not signed in"
+    removed: "Removed"
+    full: "%{account}, at its limit"
+    taken_next: "It goes on there with its next turn, at once when something waits."
+  lacks:
+    off: "%{title}, off"
+    off_line: "%{title} is turned off."
+    missing: "%{title}, not installed"
+    missing_line: "%{title} is not installed."
+    not_ready: "%{title}, not ready"
+    not_ready_line: "%{title} is not ready."
 
 settings:
   page:

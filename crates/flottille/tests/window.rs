@@ -30,7 +30,7 @@ use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
 use flottille_window::state::{Mark, icon_id, mark_id};
-use flottille_window::tree::{project_id, session_id};
+use flottille_window::tree::{Part, project_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -600,7 +600,7 @@ fn when_the_daemon_is_restarted_the_window_reconnects_and_catches_up_without_a_g
 }
 
 #[gpui_kit::test]
-fn below_860_the_tree_is_a_drawer_opened_by_the_menu_button(cx: &mut TestAppContext) {
+fn a_narrow_window_has_its_list_closed_to_its_faces_and_its_rail_a_drawer(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     let id = start(&user, "atlas", None, "On a portrait screen");
@@ -608,32 +608,34 @@ fn below_860_the_tree_is_a_drawer_opened_by_the_menu_button(cx: &mut TestAppCont
     until(&shell, cx, "the session is known", |cx| {
         shell.read_with(cx, |s, _| s.session(&id).is_some())
     });
+    settle(cx);
     assert_eq!(shell.read_with(cx, |s, _| s.layout()), Layout::Narrow);
-    cx.update(|window, cx| window.render_frame(cx));
     assert!(
         cx.update(|window, _| window.try_find(session_id(&id)).is_none()),
-        "the tree is not drawn beside the page"
+        "the rows are not drawn beside the page"
     );
-    cx.update(|window, cx| window.click("open-tree", cx));
-    gpui_design_system_advance(cx);
+    let button = Part::Sessions.button_id();
+    cx.update(|window, cx| window.click(button.clone(), cx));
+    settle(cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
+    settle(cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Session(id))
+        Some(Selection::Session(id.clone()))
     );
-    let drawer = shell.read_with(cx, |s, _| s.left_drawer().clone());
     assert!(
-        !drawer.read_with(cx, |d, _| d.is_open()),
-        "a choice closes the drawer"
+        cx.update(|window, _| window.try_find(session_id(&id)).is_none()),
+        "a choice closes the panel"
     );
 
-    // Wider again: the tree is beside the page, the rail of a session a drawer.
+    // Wider again: the list is open beside the page, the rail of a session a drawer.
     cx.simulate_resize(size(px(1000.), px(800.)));
     until(&shell, cx, "the layout follows the width", |cx| {
         shell.read_with(cx, |s, _| s.layout()) == Layout::Medium
     });
-    cx.update(|window, cx| window.render_frame(cx));
-    assert!(cx.update(|window, _| window.try_find("open-tree").is_none()));
+    settle(cx);
+    assert!(cx.update(|window, _| window.try_find(session_id(&id)).is_some()));
+    assert!(cx.update(|window, _| window.try_find(button).is_none()));
     assert!(cx.update(|window, _| window.try_find("open-rail").is_some()));
     cx.simulate_resize(size(px(1300.), px(800.)));
     until(&shell, cx, "three columns", |cx| {
@@ -654,7 +656,8 @@ fn the_narrow_session_opens_its_rail_with_a_panel_icon_labelled_session_details(
     until(&shell, cx, "the session is known", |cx| {
         shell.read_with(cx, |s, _| s.session(&id).is_some())
     });
-    cx.update(|window, cx| window.click("open-tree", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(Part::Sessions.button_id(), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
     until(&shell, cx, "the session's page is open", |cx| {
@@ -690,15 +693,6 @@ fn the_narrow_session_opens_its_rail_with_a_panel_icon_labelled_session_details(
         page.read_with(cx, |p, cx| p.drawer().read(cx).is_open()),
         "a click opens the rail"
     );
-}
-
-/// Lets a drawer's slide end.
-fn gpui_design_system_advance(cx: &mut VisualTestContext) {
-    for _ in 0..30 {
-        cx.executor().advance_clock(Duration::from_millis(16));
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    }
 }
 
 // The project page (#12).
@@ -1857,12 +1851,12 @@ fn open_session_through<'a>(
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(user, connect, width, cx);
     until(&shell, cx, "the session is in the tree", |cx| {
-        cx.update(|window, _| window.try_find(session_id(lead)).is_some())
+        shell.read_with(cx, |s, _| s.session(lead).is_some())
     });
     // Its row unfolds into the tree: it is there to be clicked once it has.
     settle(cx);
-    if width < 860. {
-        cx.update(|window, cx| window.click("open-tree", cx));
+    if width < flottille_window::shell::CLOSES {
+        cx.update(|window, cx| window.click(Part::Sessions.button_id(), cx));
         settle(cx);
     }
     cx.update(|window, cx| window.click(session_id(lead), cx));
@@ -2658,7 +2652,7 @@ fn the_auto_judge_is_chosen_in_settings_which_say_it_uses_the_quota(cx: &mut Tes
     // One select of the models, the cost said once under it.
     assert_eq!(
         text_of("judge-model", cx).as_deref(),
-        Some("OpenCode · open/small · recommended")
+        Some("OpenCode · small")
     );
     assert_eq!(
         text_of("judge-cost", cx).as_deref(),
@@ -2973,7 +2967,7 @@ fn the_judge_s_model_picker_names_the_provider_s_default_model_once_it_is_known(
     // The recommended model's entry is the chosen one, marked, never a second entry of the provider's own.
     assert_eq!(
         text_of("judge-model", cx).as_deref(),
-        Some("OpenCode · open/small · recommended")
+        Some("OpenCode · small")
     );
     cx.update(|window, cx| window.click("judge-model", cx));
     settle(cx);
@@ -4701,6 +4695,7 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     // The efforts' section opens as the model's efforts come.
     settle(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
+    close_picker(cx);
     type_task("Please launch a helper", cx);
     cx.simulate_keystrokes("enter");
     until(&shell, cx, "the session's page opens", |cx| {
@@ -4918,7 +4913,8 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
     settle(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     settle(cx);
-    assert_eq!(picker_said(cx), "OpenCode · open/small · high");
+    assert_eq!(picker_said(cx), "OpenCode · small · High");
+    close_picker(cx);
     // The select: the mode, with its line.
     cx.update(|window, cx| window.click("start-mode", cx));
     settle(cx);
@@ -4949,7 +4945,7 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
 // Providers' follow-ups (#48).
 
 /// The efforts the fake agents offer, in the order a label ends on one of them.
-const EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+const EFFORTS: [&str; 5] = ["Low", "Medium", "High", "Very high", "Max"];
 
 /// What the composer's one agent picker says closed: `Provider · Model · effort`.
 fn picker_said(cx: &mut VisualTestContext) -> String {
@@ -5066,11 +5062,16 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
 
     // Another provider is not the one the project's model goes to: its own default there.
-    open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-provider-opencode", cx));
+    settle(cx);
+    let learnt = "agent-picker-model-opencode-recommended";
+    cx.update(|window, cx| window.click(learnt, cx));
+    settle(cx);
     assert_eq!(model_shown(cx), "models learnt at its first session");
-    // The menu stays open after a provider: the next section is chosen in it.
     cx.update(|window, cx| window.click("agent-picker-provider-claude", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("agent-picker-model-claude-fake-large", cx));
+    settle(cx);
     assert_eq!(model_shown(cx), "fake-large · the project's");
     close_picker(cx);
 
@@ -5233,14 +5234,15 @@ fn picking_the_recommended_effort_in_the_composer_wins_over_the_setting(cx: &mut
     let own = "low";
     assert_eq!(
         effort_shown(cx),
-        "high",
+        "High",
         "the composer starts on the setting's effort"
     );
     click_when_drawn(&shell, cx, "agent-picker");
     click_when_drawn(&shell, cx, &format!("agent-picker-effort-{own}"));
     until(&shell, cx, "the composer shows the effort", |cx| {
-        effort_shown(cx) == own
+        effort_shown(cx) == "Low"
     });
+    close_picker(cx);
     let shown = start_from_composer(&shell, &user, cx);
     assert_eq!(shown["taken"]["model"], "fake-small");
     assert_eq!(shown["chosen"]["effort"], own);
@@ -5711,7 +5713,6 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     cx.update(|window, cx| window.click("agent-picker-model-claude-haiku", cx));
     settle(cx);
     assert_eq!(model_shown(cx), "Haiku");
-    open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-model-claude-fable", cx));
     settle(cx);
     assert_eq!(model_shown(cx), "Fable");
@@ -5938,7 +5939,7 @@ fn the_effort_shown_is_the_one_the_model_runs_with(cx: &mut TestAppContext) {
 
     // Claude does not say which effort a model runs with: the middle of those it offers, the one
     // Flottille applies.
-    assert_eq!(effort_shown(cx), "high");
+    assert_eq!(effort_shown(cx), "High");
     open_picker(cx);
     for level in ["low", "medium", "high", "xhigh", "max"] {
         assert_eq!(
@@ -5964,7 +5965,7 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     });
     settle(cx);
 
-    assert_eq!(effort_shown(cx), "low");
+    assert_eq!(effort_shown(cx), "Low");
     open_picker(cx);
     assert_eq!(chosen_in_menu("agent-picker-effort-low", cx), Some(true));
     assert_eq!(chosen_in_menu("agent-picker-effort-high", cx), Some(false));
@@ -5974,12 +5975,11 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     open_picker(cx);
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     settle(cx);
-    assert_eq!(effort_shown(cx), "high");
-    open_picker(cx);
+    assert_eq!(effort_shown(cx), "High");
     cx.update(|window, cx| window.click("agent-picker-effort-low", cx));
     settle(cx);
     assert_eq!(composer.read_with(cx, |c, _| c.pick().effort.clone()), None);
-    assert_eq!(effort_shown(cx), "low");
+    assert_eq!(effort_shown(cx), "Low");
 }
 
 #[gpui_kit::test]
@@ -7780,20 +7780,27 @@ fn forward_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
     );
 }
 
+/// Whether the projects are open beside the closed list.
+fn panel_is_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.sidebar().read(cx).panel_is_open(Part::Projects, cx)
+    })
+}
+
 #[gpui_kit::test]
-fn back_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
+fn back_with_a_panel_of_the_closed_list_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 700., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("open-tree", cx));
+    cx.update(|window, cx| window.click(Part::Projects.button_id(), cx));
     settle(cx);
-    assert!(shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(panel_is_open(&shell, cx));
 
     navigate_at(gpui_kit::NavigationDirection::Back, 500., cx);
-    assert!(!shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(!panel_is_open(&shell, cx));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into()))
@@ -7860,19 +7867,21 @@ fn alt_right_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn alt_left_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
+fn alt_left_with_a_panel_of_the_closed_list_open_closes_it_and_goes_nowhere(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     project(&user, "atlas");
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 700., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("open-tree", cx));
+    cx.update(|window, cx| window.click(Part::Projects.button_id(), cx));
     settle(cx);
-    assert!(shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(panel_is_open(&shell, cx));
 
     cx.simulate_keystrokes("alt-left");
-    assert!(!shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(!panel_is_open(&shell, cx));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into()))

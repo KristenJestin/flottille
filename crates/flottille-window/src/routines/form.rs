@@ -703,15 +703,23 @@ impl Render for RoutineForm {
         let p = palette(cx);
         let this = cx.entity().downgrade();
         let model = {
-            let (entries, chosen) = match self.shell.upgrade() {
+            let (entries, offered, chosen) = match self.shell.upgrade() {
                 Some(shell) => {
                     let providers = shell.read(cx).providers();
-                    (providers.model_entries(), self.model.clone())
+                    let offered = crate::model_choice::offered(providers, None);
+                    (providers.model_entries(), offered, self.model.clone())
                 }
-                None => (Vec::new(), Chosen::First),
+                None => (Vec::new(), Vec::new(), Chosen::First),
+            };
+            let to_providers = crate::not_ready::opens_providers(self.shell.clone());
+            let closes = cx.entity().downgrade();
+            let see = move |window: &mut Window, cx: &mut gpui_kit::App| {
+                closes.update(cx, |this, cx| this.close(cx)).ok();
+                to_providers(window, cx);
             };
             let this = cx.entity().downgrade();
-            ModelChoice::new("routine-model", "Agent", chosen)
+            let choice = ModelChoice::new("routine-model", "Agent", chosen);
+            crate::model_choice::dressed(choice, offered, see)
                 .follows()
                 .models(entries)
                 .effort(self.effort.clone().map(Into::into))

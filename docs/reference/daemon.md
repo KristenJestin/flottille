@@ -212,9 +212,12 @@ Either one is enough (`eu-stack` comes with elfutils, `gdb` with gdb). Where the
 process trace only its own descendants (`/proc/sys/kernel/yama/ptrace_scope` at 1, the default of
 most distributions), run it with `sudo`: the daemon does not open itself to every process of the
 user, its agents' commands included, which could then read its memory and the vault's secrets in
-it. A release build keeps its symbols and the line tables of Flottille's own crates (`[profile.release]`,
-compressed by `tools/package.sh`), so each frame says its function, and Flottille's its file and
-line.
+it. A release build keeps its symbols (`[profile.release]`), so each frame says its function. Its
+file and line come with the debug file published beside the archive
+(`flottille-<version>-x86_64-linux.debug.gz`, which nobody downloads otherwise, the archive being
+half the size without it): unpack it next to the installed program under the name its debug link
+gives (`flottille.debug`, beside `~/.local/bin/flottille` or wherever the program is), and `gdb` and
+`eu-stack` find it by the program's debug link, and give Flottille's own files and lines.
 
 Then `flottille daemon stop`.
 

@@ -70,6 +70,12 @@ fn no_effort_the_picker_offers_reads_default() {
         providers.model_entries(),
         [entry
             .efforts(["low", "medium", "high", "xhigh"])
+            .efforts_titled(|level| match level {
+                "low" => "Low".into(),
+                "medium" => "Medium".into(),
+                "high" => "High".into(),
+                _ => "Very high".into(),
+            })
             .recommended()
             .proposes("high")]
     );

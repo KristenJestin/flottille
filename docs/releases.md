@@ -380,10 +380,17 @@ The two jobs:
   - **The archive**: `flottille-<version>-x86_64-linux.tar.gz` (`tools/package.sh`), one folder
     `flottille-<version>/` holding `flottille` (the window included), `LICENSE` and
     `LICENSE-fonts.txt` (the SIL Open Font License of Figtree, DM Mono and Geist, the fonts the
-    window carries), `LICENSE-icons.txt` (those of the icons it draws, MIT and ISC) and
+    window carries), `LICENSE-icons.txt` (those of the icons and the marks it draws, MIT and ISC) and
     `share/`: the desktop entry and the icon (`packaging/linux/`, see "The launcher entry"), and its
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
-    give the same archive: no owner, no time of the build.
+    give the same archive: no owner, no time of the build. The program in it has no debug
+    section (the line tables, half of its weight, which an update would download for nothing), and
+    keeps its symbols: a stuck daemon's stacks still name each function.
+  - **The debug file**: `flottille-<version>-x86_64-linux.debug.gz`, the debug sections of that
+    very program, beside the archive and tied to it by the program's build id and debug link
+    (`docs/reference/daemon.md`, "Before ending a stuck daemon"). It ends `.debug.gz`, never
+    `.tar.gz`: `install.sh` and `flottille update` take a release's archive by that ending, and
+    nobody downloads the debug file but who diagnoses.
   - **The face's fixture**: `face-fixture-<version>.txt`, the very
     `crates/flottille-face/src/phone.txt` the face's model is held to, which a program that
     ports the living face checks itself against (`docs/reference/face.md`).

@@ -1,32 +1,36 @@
-//! What heads the window: the head of the list at the left (the name, the update, New bot, the
-//! search), or a bar over a narrow window, whose list is a drawer; and the restart an update waits
-//! for.
+//! The head of the list at the left (the name, the update, New bot, the search), open or closed to
+//! its faces, what its foot opens, and the restart an update waits for.
 
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius};
 use crate::glyphs;
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_design_system::color::mix;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Badge, Button, Icon, Palette, Type as _, changing, icon, palette, presence_of, pressable, space,
+    Button, Icon, Palette, Type as _, changing, fade, icon, palette, presence, presence_of,
+    pressable, space, tipped,
 };
 use gpui_kit::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, div, px, svg,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
+    StatefulInteractiveElement, Styled, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
+    svg,
 };
 
 use super::{RECONNECTING, Selection, Shell};
-use crate::sentences::{say, say_count};
+use crate::sentences::say;
 use crate::settings::Reveal;
+use crate::slide::{At, Slide};
 use crate::tree::SessionRow;
 use crate::update_bar::UpdateBar;
 
 /// The head of the list: the name, the update's button while there is something to say of it, New bot
-/// and the search. While the list is a drawer, a bar over the window: the button that opens it, with
-/// the count of what waits for the user, which its rows say, then the same and what the list's foot
-/// holds.
+/// and the search. As the list closes, the name and the words of the search fade, and the logo, the
+/// update, New bot and the search go one under the other.
 pub struct TopBar {
     shell: WeakEntity<Shell>,
     /// How many requests, questions and vault entries wait for the user's answer.
@@ -37,22 +41,33 @@ pub struct TopBar {
     /// While offline: the daemon finishes before it goes and a new one starts after it, and the
     /// bar says so.
     pub(super) finishing: bool,
-    /// It is a bar over the window, not the head of the list.
-    menu: bool,
     /// The update's button, beside the name, and its panel.
     update: Entity<UpdateBar>,
+    /// How far the list is closed.
+    slide: Entity<Slide>,
+    /// How wide the logo and the name are, which the update stands after.
+    named: Rc<Cell<Pixels>>,
 }
 
 impl TopBar {
-    pub(super) fn new(shell: WeakEntity<Shell>, update: Entity<UpdateBar>) -> Self {
+    pub(super) fn new(
+        shell: WeakEntity<Shell>,
+        update: Entity<UpdateBar>,
+        slide: Entity<Slide>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // The update's button takes a place of its own once the list is closed.
+        cx.observe(&update, |_, _, cx| cx.notify()).detach();
+        cx.observe(&slide, |_, _, cx| cx.notify()).detach();
         Self {
             shell,
             update,
+            slide,
+            named: Rc::default(),
             waiting: 0,
             online: true,
             updating: false,
             finishing: false,
-            menu: false,
         }
     }
 
@@ -102,13 +117,6 @@ impl TopBar {
             cx.notify();
         }
     }
-
-    pub(super) fn set_menu(&mut self, menu: bool, cx: &mut Context<Self>) {
-        if self.menu != menu {
-            self.menu = menu;
-            cx.notify();
-        }
-    }
 }
 
 /// How often the window looks whether "Restart Flottille" ended.
@@ -129,8 +137,7 @@ pub(super) fn restart_flottille(program: std::io::Result<std::path::PathBuf>) {
     }
 }
 
-/// What is gone to from the list's foot, or from the top bar of a narrow window: Settings, the
-/// machines, the services of this one.
+/// What is gone to from the list's foot: Settings, the machines, the services of this one.
 pub(crate) fn places(shell: &WeakEntity<Shell>) -> [Button; 3] {
     let opens = |id: &'static str,
                  icon,
@@ -174,10 +181,9 @@ impl TopBar {
         )
     }
 
-    /// What it says while the window cannot reach Flottille: it fades in and out, and fades again
-    /// when what it says changes.
-    fn offline_line(&self, p: Palette) -> impl IntoElement + use<> {
-        let said = (!self.online).then(|| {
+    /// What it says while the window cannot reach Flottille.
+    fn offline_said(&self) -> Option<SharedString> {
+        (!self.online).then(|| {
             SharedString::from(if self.updating {
                 say!("list.updating")
             } else if self.finishing {
@@ -185,7 +191,13 @@ impl TopBar {
             } else {
                 RECONNECTING
             })
-        });
+        })
+    }
+
+    /// The same as a line under the search: it fades in and out, and fades again when what it says
+    /// changes.
+    fn offline_line(&self, p: Palette, at: At) -> impl IntoElement + use<> {
+        let said = self.offline_said().filter(|_| !at.shut);
         presence_of("offline-block", said, move |said| {
             changing("offline-change", said, move |said| {
                 div()
@@ -201,24 +213,70 @@ impl TopBar {
         })
     }
 
-    /// The window's search: `Search  Ctrl K`, as a field that opens the quick switcher.
-    fn search(&self, p: Palette) -> impl IntoElement + use<> {
+    /// The same in the closed list: a sign, which says it in its tooltip.
+    fn offline_mark(
+        &self,
+        p: Palette,
+        at: At,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let said = self.offline_said();
+        let shown = said.is_some() && at.shut;
+        let said = said.unwrap_or_default();
+        let mark = div()
+            .id("offline-mark")
+            .w(design::list::INSIDE_CLOSED)
+            .h(design::BUTTON)
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(at.marks)
+            .reads(said.clone())
+            .child(icon(Icon::Warning).size(px(18.)).text_color(p.faint));
+        let mark = tipped(mark, said, f32::from(design::BUTTON), window, cx);
+        presence("offline-mark-block", shown, mark)
+    }
+
+    /// The window's search: `Search  Ctrl K`, as a field that opens the quick switcher; its icon
+    /// alone once the list is closed.
+    fn search(&self, p: Palette, at: At) -> impl IntoElement + use<> {
         let shell = self.shell.clone();
+        let glyph = px(18.);
+        let left = at.between(
+            design::step::SNUG,
+            (design::list::INSIDE_CLOSED - glyph) / 2.,
+        );
+        // As wide as in the open list: the words fade where they are.
+        let held = div()
+            .absolute()
+            .top_0()
+            .left(left)
+            .h_full()
+            .w(at.inside_open() - design::step::SNUG * 2.)
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .child(
+                icon(Icon::Search)
+                    .size(glyph)
+                    .flex_none()
+                    .text_color(p.faint),
+            )
+            .child(div().flex_1().opacity(at.words).child(say!("list.search")))
+            .child(div().text_small().opacity(at.words).child("Ctrl K"));
         pressable(
             div()
                 .id("top-search")
+                .relative()
+                .w_full()
+                .overflow_hidden()
                 .aria_label(say!("list.search"))
                 .h(design::FIELD)
-                .px(design::step::SNUG)
                 .rounded(radius::CONTROL)
-                .flex()
-                .items_center()
-                .gap(space::SM)
                 .cursor_pointer()
                 .text_interface()
-                .child(icon(Icon::Search).size(px(18.)).text_color(p.faint))
-                .child(div().flex_1().child(say!("list.search")))
-                .child(div().text_small().child("Ctrl K"))
+                .child(held)
                 .presses(move |_, window, cx| {
                     shell
                         .update(cx, |shell, cx| shell.toggle_switcher(window, cx))
@@ -231,107 +289,101 @@ impl TopBar {
         )
     }
 
-    /// The head of the list: the window's name, the update beside it, New bot, then the search.
-    fn head(&self, p: Palette) -> impl IntoElement + use<> {
+    /// The logo and the window's name, whose width it keeps.
+    fn name(&self, p: Palette, at: At) -> impl IntoElement + use<> {
+        let named = self.named.clone();
+        let measure = canvas(
+            move |bounds, _, _| named.set(bounds.size.width),
+            |_, _, _, _| {},
+        );
+        div()
+            .absolute()
+            .top_0()
+            .left(at.between(
+                space::SM,
+                (design::list::INSIDE_CLOSED - design::list::LOGO) / 2.,
+            ))
+            .h(design::FIELD)
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            // The boat, bare, in the ink of the text.
+            .child(
+                svg()
+                    .path(glyphs::BOAT)
+                    .size(design::list::LOGO)
+                    .flex_none()
+                    .text_color(p.text),
+            )
+            .child(
+                div()
+                    .text_reading()
+                    .semibold()
+                    .whitespace_nowrap()
+                    .opacity(at.words)
+                    .child("Flottille"),
+            )
+            .child(measure.absolute().size_full())
+    }
+}
+
+impl Render for TopBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let at = Slide::at(&self.slide, window, cx);
+        // Closed, what is on the first line goes under it, one line each.
+        let line = design::BUTTON + design::list::BETWEEN;
+        let (hair, under) = (
+            design::step::HAIR,
+            design::FIELD + design::list::BETWEEN * 2.,
+        );
+        let updates = self.update.read(cx).is_wanted(cx);
+        let updates = line * fade("list-head-update", updates, PANEL, window, cx);
+        let first = div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(at.between(design::FIELD, under + design::BUTTON + hair + updates))
+            .child(self.name(p, at))
+            .child(
+                div()
+                    .absolute()
+                    .top(at.between(hair, under))
+                    .left(at.between(
+                        space::SM + self.named.get() + space::SM,
+                        (design::list::INSIDE_CLOSED - design::BUTTON) / 2.,
+                    ))
+                    .child(self.update.clone()),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(at.between(hair, under + updates))
+                    .right(at.between(hair, px(0.)))
+                    .w(at.between(design::BUTTON, design::list::INSIDE_CLOSED))
+                    .child(self.new_bot().full_width()),
+            );
         div()
             .id("list-head")
             .flex_none()
             .flex()
             .flex_col()
-            .child(
-                div()
-                    .h(design::FIELD)
-                    .pl(space::SM)
-                    .pr(design::step::HAIR)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(name(p))
-                    .child(self.update.clone())
-                    .child(div().flex_1())
-                    .child(self.new_bot()),
-            )
+            .child(first)
             .child(
                 div()
                     .pt(design::step::TIGHT)
                     .pb(space::MD)
-                    .child(self.search(p)),
+                    .child(self.search(p, at)),
             )
-            .child(div().px(design::step::SNUG).child(self.offline_line(p)))
-            .test_support()
-    }
-
-    /// The bar over a narrow window, whose list is a drawer: what the list's head and foot hold.
-    fn bar(&self, p: Palette) -> impl IntoElement + use<> {
-        let menu_shell = self.shell.clone();
-        let tree = match self.waiting {
-            0 => Button::icon("open-tree", Icon::Menu, say!("list.open")),
-            waiting => Button::icon(
-                "open-tree",
-                Icon::Menu,
-                say_count!("list.open_waiting", waiting as u64),
-            )
-            .badge(Badge::count(waiting)),
-        };
-        div()
-            .flex_none()
-            .h(px(40.))
-            .w_full()
-            .px(space::MD)
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .bg(p.rail)
-            .border_b_1()
-            .border_color(p.line)
-            .child(tree.on_click(move |_, _, cx| {
-                menu_shell.update(cx, |shell, cx| shell.open_tree(cx)).ok();
-            }))
-            .child(name(p))
-            .child(div().flex_1())
-            .child(self.offline_line(p))
-            .child(self.update.clone())
-            .child(self.new_bot())
             .child(
                 div()
-                    .w(px(BAR_SEARCH))
-                    .min_w(design::FIELD)
-                    .flex_shrink_1()
-                    .overflow_hidden()
-                    .child(self.search(p)),
+                    .w(at.inside_open())
+                    .px(design::step::SNUG)
+                    .opacity(at.words)
+                    .child(self.offline_line(p, at)),
             )
-            .children(places(&self.shell))
-    }
-}
-
-/// How wide the search is in the bar of a narrow window.
-const BAR_SEARCH: f32 = 150.;
-
-/// The logo and the window's name.
-fn name(p: Palette) -> impl IntoElement {
-    div()
-        .flex_none()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        // The boat, bare, in the ink of the text.
-        .child(
-            svg()
-                .path(glyphs::BOAT)
-                .size(design::list::LOGO)
-                .flex_none()
-                .text_color(p.text),
-        )
-        .child(div().text_reading().semibold().child("Flottille"))
-}
-
-impl Render for TopBar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        match self.menu {
-            true => self.bar(p).into_any_element(),
-            false => self.head(p).into_any_element(),
-        }
+            .child(self.offline_mark(p, at, window, cx))
+            .test_support()
     }
 }
 

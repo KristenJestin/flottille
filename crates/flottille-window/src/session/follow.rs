@@ -634,6 +634,7 @@ impl SessionPage {
             let pinned = root.pinned;
             self.rail.update(cx, |rail, cx| rail.set_pinned(pinned, cx));
             let (places, waits) = (root.places.clone(), root.quota.is_some());
+            options.update(cx, |options, cx| options.set_places(places.clone(), cx));
             self.rail
                 .update(cx, |rail, cx| rail.set_places(places, waits, cx));
             let running = root.state == "working";

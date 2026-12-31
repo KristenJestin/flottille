@@ -152,27 +152,29 @@ impl SettingsPage {
             "new-sessions-on",
             say!("settings.new_sessions.start_on"),
             chosen,
-        )
-        .follows()
-        .models(self.providers.model_entries())
-        .effort(
-            shown
-                .as_ref()
-                .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
-        )
-        .disabled(self.new_session_pending)
-        .on_choose(move |chosen, effort, _, cx| {
-            let chosen = match chosen {
-                Chosen::Model(provider, model) => Some((
-                    provider.to_string(),
-                    model.map(|m| m.to_string()),
-                    effort.map(|e| e.to_string()),
-                )),
-                _ => None,
-            };
-            this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
-                .ok();
-        });
+        );
+        let choice = self
+            .dressed(choice)
+            .follows()
+            .models(self.providers.model_entries())
+            .effort(
+                shown
+                    .as_ref()
+                    .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
+            )
+            .disabled(self.new_session_pending)
+            .on_choose(move |chosen, effort, _, cx| {
+                let chosen = match chosen {
+                    Chosen::Model(provider, model) => Some((
+                        provider.to_string(),
+                        model.map(|m| m.to_string()),
+                        effort.map(|e| e.to_string()),
+                    )),
+                    _ => None,
+                };
+                this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
+                    .ok();
+            });
         let notice = presence_of(
             "new-sessions-fallback-line",
             self.new_session_fallback().map(SharedString::from),

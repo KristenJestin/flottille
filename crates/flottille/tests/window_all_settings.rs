@@ -155,6 +155,8 @@ fn a_value_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext)
 
     click(&shell, "all-new_session-model", cx);
     click(&shell, "all-new_session-model-claude-recommended", cx);
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     click(&shell, "all-new-sessions-save", cx);
     eventually("the server starts new sessions on Claude", || {
         call(&server, "provider.list")["new_session"]["provider"] == "claude"
@@ -166,6 +168,8 @@ fn a_value_chosen_on_all_machines_reaches_every_machine(cx: &mut TestAppContext)
 
     click(&shell, "all-judge-model", cx);
     click(&shell, "all-judge-model-none", cx);
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     click(&shell, "all-models-save", cx);
     eventually("the server has no judge", || {
         call(&server, "settings.shared")["all"]["judge"] == "none"

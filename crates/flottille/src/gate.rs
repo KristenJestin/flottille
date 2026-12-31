@@ -555,6 +555,11 @@ pub fn given(own: &[PathBuf], path: &Resolved, reads: impl Fn(&str) -> bool) -> 
     if path.unfollowed.is_some() {
         return false;
     }
+    // A bot's face is no secret, and is its own to read, with its tree, for the program it gives
+    // it to (#2800).
+    if face_of_a_bot(data, path).is_some_and(&reads) {
+        return true;
+    }
     let images = data.join("images");
     let Ok(real) = place::real_path(&images) else {
         return false;
@@ -572,6 +577,23 @@ pub fn given(own: &[PathBuf], path: &Resolved, reads: impl Fn(&str) -> bool) -> 
         .iter()
         .any(|images| kept(images, &path.written) == Some(found))
         && reads(found.0)
+}
+
+/// The bot whose face file `path` is, right in its folder of the data folder, both as written and
+/// where it leads (no link, no `..` out of it).
+fn face_of_a_bot<'a>(data: &Path, path: &'a Resolved) -> Option<&'a str> {
+    let bots = data.join("bots");
+    let real = place::real_path(&bots).ok()?;
+    let kept = |bots: &Path, file: &'a Path| -> Option<&'a str> {
+        let mut parts = file.strip_prefix(bots).ok()?.iter();
+        let (bot, name) = (parts.next()?.to_str()?, parts.next()?.to_str()?);
+        (parts.next().is_none() && bot != ".." && name == crate::bot_face::FILE).then_some(bot)
+    };
+    let found = kept(&real, &path.path)?;
+    [&bots, &real]
+        .iter()
+        .any(|bots| kept(bots, &path.written) == Some(found))
+        .then_some(found)
 }
 
 /// Why the gate holds `agent_launch` with `root`.
@@ -641,6 +663,40 @@ pub fn launch_elsewhere(grant: &Grant, args: &Value) -> Verdict {
         return refused;
     }
     found.verdict(Kind::Action)
+}
+
+/// Why what a bot launches on a model its user did not give it comes to them, every time.
+pub const OTHER_MODEL: &str = "it runs on a model that is not in the list the user gave this bot: \
+    the user decides, every time, in every mode, Full included";
+
+/// `verdict`, of a call that names such a model: base, never judged, and held in Full
+/// (`asks_other_model`), with what else it is held for.
+pub fn other_model(verdict: Verdict) -> Verdict {
+    let mut ask = match verdict {
+        Verdict::Deny(why) => return Verdict::Deny(why),
+        Verdict::Ask(ask) => ask,
+        Verdict::Allow => Ask {
+            reasons: Vec::new(),
+            base: 0,
+            class: Class::Base,
+            kind: Kind::Action,
+            pin: None,
+        },
+    };
+    ask.reasons.insert(0, OTHER_MODEL.into());
+    ask.base += 1;
+    ask.class = Class::Base;
+    Verdict::Ask(ask)
+}
+
+/// Whether `reasons` hold a call for its model.
+pub fn for_other_model(reasons: &[String]) -> bool {
+    reasons.iter().any(|reason| reason == OTHER_MODEL)
+}
+
+/// Whether a held call is held for its model: only the user answers it.
+pub fn asks_other_model(ask: &Ask) -> bool {
+    for_other_model(&ask.reasons)
 }
 
 /// Whether a held call starts a session in another project: only the user answers it.

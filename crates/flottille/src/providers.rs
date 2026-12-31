@@ -868,6 +868,14 @@ fn default_among(models: &[Value]) -> Option<&Value> {
         })
 }
 
+/// What `provider` says its model `model` is for, when it says something.
+pub(crate) fn description(daemon: &Daemon, provider: &str, model: &str) -> Option<String> {
+    let models = models_of(daemon, provider);
+    let id = provider::listed_model(models.iter().filter_map(|m| m["id"].as_str()), model)?;
+    let model = models.iter().find(|m| m["id"] == id)?;
+    model["description"].as_str().map(str::to_owned)
+}
+
 /// The model `provider` takes when none is named, by its id; `None` before a session said it.
 pub fn default_model(daemon: &Daemon, provider: &str) -> Option<String> {
     default_among(&models_of(daemon, provider))
@@ -1146,6 +1154,12 @@ pub fn learn(
                 _ => known.and_then(|m| m.get("default_effort")).cloned(),
             };
             let mut model = json!({"id": id, "name": name, "efforts": efforts});
+            // What the provider says it is for. That of its own choice names the model it runs.
+            if let Some(said) = description.filter(|_| id != provider::OWN_CHOICE) {
+                let line = said.split_whitespace().collect::<Vec<_>>().join(" ");
+                let most = flottille_core::bot::MODEL_FOR_MAX;
+                model["description"] = line.chars().take(most).collect::<String>().into();
+            }
             if default {
                 model["default"] = true.into();
             }

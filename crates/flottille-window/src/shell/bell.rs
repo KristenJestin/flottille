@@ -598,11 +598,16 @@ impl Shell {
     /// Brings the sessions' and the bots' marks up to the notification centre the daemon keeps and
     /// what the agents changed.
     pub(super) fn ring(&mut self, cx: &mut Context<Self>) {
+        let mut told = false;
         for (id, row) in &self.sessions {
             let said = self.news.get(id).map(String::as_str);
             if row.read(cx).unread() != said {
                 row.update(cx, |row, cx| row.set_unread(said, cx));
+                told = true;
             }
+        }
+        if told {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.say_own(cx));
         }
         // What was answered or read, anywhere, leaves the screen: its toast folds away.
         let here = self.snapshot.bell.iter().map(|item| (None, item));

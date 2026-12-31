@@ -126,7 +126,9 @@ impl SettingsPage {
             .model_entries_giving(&smallest)
             .into_iter()
             .map(|entry| entry.efforts(Vec::<String>::new()));
-        let model = ModelChoice::new("judge", say!("settings.judge.model"), chosen)
+        let model = ModelChoice::new("judge", say!("settings.judge.model"), chosen);
+        let model = self
+            .dressed(model)
             .models(models)
             .picked(self.providers.judge_picked)
             .cost(judge_quota())

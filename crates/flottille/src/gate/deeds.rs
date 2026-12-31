@@ -173,6 +173,32 @@ pub fn lasting(deed: Deed, lasts: Option<&str>) -> Deed {
     }
 }
 
+/// `deed` with the services the call starts first, by their names: what tells at the answer whether
+/// it still starts no other ([`allowed_first`]).
+pub fn starting(deed: Deed, first: &[String]) -> Deed {
+    match first {
+        [] => deed,
+        first => deed.with("starts", first.to_vec()),
+    }
+}
+
+/// The services a call allowed as `read` is read again with, when it now starts `first`: those the
+/// user allowed when `first` is some of them, as one that came up meanwhile is only less to do.
+/// `first` in any other case, and the deed then differs.
+pub fn allowed_first(read: &Value, first: &[String]) -> Vec<String> {
+    let allowed: Vec<String> = read["starts"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|name| Some(name.as_str()?.to_owned()))
+        .collect();
+    let left = allowed.iter().filter(|name| first.contains(name));
+    match left.eq(first) {
+        true => allowed,
+        false => first.to_vec(),
+    }
+}
+
 /// What `call` does. `first`: the services it starts first, which are not a part of its line.
 pub fn of(call: &Call, first: &[String]) -> Told {
     let action = call.args["action"].as_str().unwrap_or_default();
@@ -1018,6 +1044,28 @@ mod tests {
     fn unknown(place: &Fixture, lines: &[&str]) {
         for line in lines {
             assert_eq!(deed(place, line).code, "unknown", "{line}");
+        }
+    }
+
+    #[test]
+    fn a_call_is_read_again_with_the_services_allowed_only_when_it_starts_no_other() {
+        let names = |names: &[&str]| names.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        let read = |first: &[&str]| starting(Deed::unknown_command(), &names(first)).to_json();
+        type Names = &'static [&'static str];
+        let cases: [(Names, Names, Names); 7] = [
+            // The same, or less.
+            (&["db", "cache"], &["db", "cache"], &["db", "cache"]),
+            (&["db", "cache"], &["cache"], &["db", "cache"]),
+            (&["db"], &[], &["db"]),
+            // More, another, or in another order.
+            (&[], &["db"], &["db"]),
+            (&["db"], &["db", "cache"], &["db", "cache"]),
+            (&["db"], &["cache"], &["cache"]),
+            (&["db", "cache"], &["cache", "db"], &["cache", "db"]),
+        ];
+        for (allowed, now, again) in cases {
+            let said = allowed_first(&read(allowed), &names(now));
+            assert_eq!(said, names(again), "{allowed:?} then {now:?}");
         }
     }
 

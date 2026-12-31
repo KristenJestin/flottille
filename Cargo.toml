@@ -10,8 +10,9 @@ repository = "https://github.com/KristenJestin/flottille"
 
 # A stuck daemon's stacks (`eu-stack`, `gdb`) say each frame's function, and the file and line of
 # Flottille's own (`docs/reference/daemon.md`): the symbols kept, and the line tables of the
-# workspace's crates only: 292 MB against 130 MB without, 164 MB once `tools/package.sh`
-# compresses them; those of every dependency too (GPUI's above all) would make it 718 MB.
+# workspace's crates only: 292 MB against 130 MB without; those of every dependency too (GPUI's
+# above all) would make it 718 MB. `tools/package.sh` takes the debug sections out of the archive's
+# program, symbols kept, and publishes them in a file of their own, `.debug.gz`, beside it.
 [profile.release]
 debug = "line-tables-only"
 strip = "none"

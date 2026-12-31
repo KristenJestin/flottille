@@ -535,6 +535,12 @@ impl Shell {
     /// What the window keeps under `key` when it is one of a bot's rail (whether it is open, or
     /// which of its sections are) or of a question's card (that it is folded).
     pub(super) fn own_key_kept(&self, key: &str) -> Option<serde_json::Value> {
+        if key == crate::kept::LIST_CLOSED {
+            return Some(match self.list_closed {
+                true => serde_json::json!(true),
+                false => serde_json::Value::Null,
+            });
+        }
         if let Some(bot) = crate::kept::rail_bot(key) {
             let open = self.rails.get(bot).copied().unwrap_or(true);
             return Some(serde_json::json!(open));
@@ -961,6 +967,8 @@ impl Shell {
             crate::bots::Then::Created {
                 sent,
                 provider,
+                account,
+                models,
                 machine,
                 asked,
             } => {
@@ -984,6 +992,16 @@ impl Shell {
                         machine.as_deref(),
                         cx,
                     );
+                    crate::bots::say_models_left_out(&models, made, machine.as_deref(), cx);
+                    if let Some(account) = account {
+                        let then = crate::bots::Then::Set(
+                            id.to_owned(),
+                            serde_json::Value::Null,
+                            crate::opening::For::no_form(()),
+                        );
+                        let set = serde_json::json!({"bot": id, "account": account});
+                        self.ask_bot("bot.set", set, then, machine.clone(), cx);
+                    }
                     self.sync_bots(window, cx);
                 }
             }

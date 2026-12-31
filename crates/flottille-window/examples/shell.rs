@@ -3,12 +3,12 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
-//! repositories detected in a folder, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--tree` the
-//! left drawer (in a narrow window), `--rail` the session page's drawer (in a window narrower than
+//! repositories detected in a folder, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
+//! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
 //! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--menu` one of the project page composer's
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
 //! `--edit-command`, `--add-skill` and `--edit-skill` the modals of the Commands and Skills
@@ -36,11 +36,13 @@ use flottille_window::composer::Menu;
 use flottille_window::glyphs::Assets;
 use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
+use flottille_window::tree::Part;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
 
 fn main() {
     let (mut session, mut agent) = (None, None);
-    let (mut tree, mut rail, mut new_workspace, mut settings) = (false, false, false, false);
+    let (mut closed, mut rail, mut new_workspace, mut settings) = (false, false, false, false);
+    let mut panel = None::<Part>;
     let (mut menu, mut project_settings) = (None, None);
     let (mut project, mut add_project) = (None, None);
     let (mut add_command, mut add_skill) = (false, false);
@@ -66,7 +68,14 @@ fn main() {
             "--project" => project = Some(args.next().expect("a project")),
             "--add-project" => add_project = Some(args.next().expect("a folder")),
             "--agent" => agent = Some(args.next().expect("an agent id")),
-            "--tree" => tree = true,
+            "--closed" => closed = true,
+            "--panel" => {
+                panel = Some(match args.next().as_deref() {
+                    Some("sessions") => Part::Sessions,
+                    Some("projects") => Part::Projects,
+                    other => panic!("no panel {other:?}"),
+                })
+            }
             "--rail" => rail = true,
             "--new-workspace" => new_workspace = true,
             "--settings" => settings = true,
@@ -183,8 +192,12 @@ fn main() {
                         if let Some(name) = project_settings.clone() {
                             shell.open(Selection::ProjectSettings(name), window, cx);
                         }
-                        if tree {
-                            shell.open_tree(cx);
+                        if closed {
+                            shell.toggle_list(window, cx);
+                        }
+                        if let Some(part) = panel {
+                            let list = shell.sidebar().clone();
+                            list.update(cx, |list, cx| list.open_panel(part, window, cx));
                         }
                         if let Some(menu) = menu {
                             let open = shell.main().read(cx).project_page().cloned();

@@ -286,7 +286,7 @@ slot, the judge's own code left as it is until it moves:
 - **Per project** (Review): a slot a project may override, on its page in the project's
   Features.
 - **In the window**, every slot is the one model choice of `reference/gpui.md` (rule 15,
-  `ModelChoice`): one select of `<provider> · <model>`, the effort beside it, opening on the model
+  `ModelChoice`): one button for the model and its effort, opening on the model
   the slot runs on left unset, selected and marked `recommended`; choosing it back clears the
   slot. A slot is never set to none from it: an extension is turned off by its switch.
 - **Using it:** a provider no longer enabled or ready makes each use of the slot fail, and a use

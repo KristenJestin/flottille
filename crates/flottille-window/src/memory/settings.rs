@@ -1179,7 +1179,13 @@ impl MemorySettings {
             .map(|effort| SharedString::from(effort.to_owned()));
         let smallest = Providers::smallest();
         let this = cx.entity().downgrade();
-        let model = ModelChoice::new("memory-writer-choice", "Model", chosen)
+        let model = ModelChoice::new("memory-writer-choice", "Model", chosen);
+        let model = crate::model_choice::dressed(
+            model,
+            crate::model_choice::offered(&self.providers, None),
+            crate::not_ready::opens_providers(self.shell.clone()),
+        );
+        let model = model
             .models(self.providers.model_entries_giving(&smallest))
             .effort(effort)
             .picked(picked)

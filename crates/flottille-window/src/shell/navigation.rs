@@ -149,8 +149,10 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
-    /// Opens a project's page or a session's: a choice made in a drawer closes it.
+    /// Opens a project's page or a session's: a choice made in a panel of the closed list
+    /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
+        self.leave_panels(window, cx);
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -168,7 +170,6 @@ impl Shell {
         }
         if selection == Selection::WhatsNew {
             self.open_whats_new(window, cx);
-            self.left.update(cx, |drawer, cx| drawer.close(cx));
             return;
         }
         // A machine still reading its key gives way: this page is the one asked last.
@@ -194,7 +195,6 @@ impl Shell {
         } else {
             self.reach(machine, selection, window, cx);
         }
-        self.left.update(cx, |drawer, cx| drawer.close(cx));
     }
 
     /// Says that none of the machines of the row `row` can start its project: each with its
@@ -314,7 +314,7 @@ impl Shell {
                 self.feed_progress(cx);
             }
         }
-        self.left.update(cx, |drawer, cx| drawer.close(cx));
+        self.leave_panels(window, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
     }
@@ -660,9 +660,5 @@ impl Shell {
             leads,
             &session.title,
         )
-    }
-
-    pub fn open_tree(&mut self, cx: &mut Context<Self>) {
-        self.left.update(cx, |drawer, cx| drawer.open(cx));
     }
 }

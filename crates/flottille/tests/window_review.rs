@@ -1363,14 +1363,14 @@ fn a_check_s_select_opens_on_the_recommended_model_selected(cx: &mut TestAppCont
     let user = user_with_models();
     let (shell, cx) = review_page(&user, true, cx);
 
-    // Each check's select opens on the model it runs on, chosen as if the user had, marked
-    // recommended; never a row named Default.
+    // Each check's choice opens on the model it runs on, chosen as if the user had; never a row
+    // named Default.
     for (key, _, _) in CHECKS {
         shows(
             &shell,
             cx,
             &format!("review-setting-{key}_model-model"),
-            "Claude · opus · recommended for Claude sessions",
+            "Claude · opus · Low",
         );
     }
     // The last check runs one size smaller: its recommended model is that one.
@@ -1378,7 +1378,7 @@ fn a_check_s_select_opens_on_the_recommended_model_selected(cx: &mut TestAppCont
         &shell,
         cx,
         "review-setting-verifier_model-model",
-        "Claude · sonnet · recommended for Claude sessions",
+        "Claude · sonnet",
     );
     let card = bounds(cx, "review-checks");
     let models = label(cx, "review-checks-models").unwrap();
@@ -1400,8 +1400,8 @@ fn a_check_s_select_opens_on_the_recommended_model_selected(cx: &mut TestAppCont
     shows(
         &shell,
         cx,
-        "review-setting-bugs_model-model-claude-sonnet",
-        "Claude · sonnet",
+        "review-setting-bugs_model-model-claude-opus-note",
+        "recommended for Claude sessions",
     );
     assert!(!present(cx, "review-setting-bugs_model-model-first"));
     assert_eq!(
@@ -1421,17 +1421,17 @@ fn choosing_the_recommended_model_back_clears_the_choice(cx: &mut TestAppContext
     click_when_drawn(&shell, cx, "review-setting-bugs_model-model-claude-sonnet");
     until(&shell, cx, "the choice is stored", |cx| {
         slot(&user, "bugs_model") == json!({"provider": "claude", "model": "sonnet"})
-            && label(cx, "review-setting-bugs_model-model").as_deref() == Some("Claude · sonnet")
+            && label(cx, "review-setting-bugs_model-model")
+                .is_some_and(|said| said.starts_with("Claude · sonnet"))
     });
     settle(cx);
 
     // Back on the recommended one: it keeps following the rule, nothing is stored.
-    click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
     click_when_drawn(&shell, cx, "review-setting-bugs_model-model-claude-opus");
     until(&shell, cx, "the choice is cleared", |cx| {
         slot(&user, "bugs_model") == Value::Null
             && label(cx, "review-setting-bugs_model-model").as_deref()
-                == Some("Claude · opus · recommended for Claude sessions")
+                == Some("Claude · opus · Low")
     });
     settle(cx);
     at_rest(cx);
@@ -1442,21 +1442,21 @@ fn a_review_check_chooses_its_effort(cx: &mut TestAppContext) {
     let user = user_with_models();
     let (shell, cx) = review_page(&user, true, cx);
 
-    // The effort select is beside the check's model, as the compactor's is: the model's
-    // recommended effort selected and marked.
+    // The effort is at the foot of the check's models: the recommended one is chosen.
     // The model proposes `low`: choosing `high` stores it.
+    click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
     shows(
         &shell,
         cx,
-        "review-setting-bugs_model-effort",
-        "low · recommended",
+        "review-setting-bugs_model-effort-note",
+        "as recommended",
     );
-    click_when_drawn(&shell, cx, "review-setting-bugs_model-effort");
     click_when_drawn(&shell, cx, "review-setting-bugs_model-effort-high");
     until(&shell, cx, "the effort is stored and shown", |cx| {
         slot(&user, "bugs_model")
             == json!({"provider": "claude", "model": "opus", "effort": "high"})
-            && label(cx, "review-setting-bugs_model-effort").as_deref() == Some("high")
+            && label(cx, "review-setting-bugs_model-model").as_deref()
+                == Some("Claude · opus · High")
     });
     settle(cx);
     // The other checks are untouched.
@@ -1493,6 +1493,7 @@ fn a_review_slot_with_no_choice_opens_on_the_first_provider_s_strongest(cx: &mut
     let (shell, cx) = review_page(&user, true, cx);
     // The select is opened once, and the window left to learn OpenCode's models while it is.
     click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
+    click_when_drawn(&shell, cx, "review-setting-bugs_model-provider-opencode");
     until(&shell, cx, "OpenCode's models are shown", |cx| {
         present(cx, "review-setting-bugs_model-model-opencode-open-small")
     });
@@ -1503,26 +1504,27 @@ fn a_review_slot_with_no_choice_opens_on_the_first_provider_s_strongest(cx: &mut
         &shell,
         cx,
         "review-setting-bugs_model-model",
-        "Claude · opus · recommended for Claude sessions",
+        "Claude · opus · Low",
     );
     shows(
         &shell,
         cx,
         "review-setting-verifier_model-model",
-        "Claude · sonnet · recommended for Claude sessions",
+        "Claude · sonnet",
     );
     click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
     shows(
         &shell,
         cx,
-        "review-setting-bugs_model-model-opencode-open-small",
-        "OpenCode · open/small · recommended for OpenCode sessions",
+        "review-setting-bugs_model-model-claude-opus-note",
+        "recommended for Claude sessions",
     );
+    click_when_drawn(&shell, cx, "review-setting-bugs_model-provider-opencode");
     shows(
         &shell,
         cx,
-        "review-setting-bugs_model-model-claude-sonnet",
-        "Claude · sonnet",
+        "review-setting-bugs_model-model-opencode-open-small-note",
+        "recommended for OpenCode sessions",
     );
     assert_eq!(slot(&user, "bugs_model"), Value::Null);
     at_rest(cx);
@@ -1534,14 +1536,18 @@ fn choosing_any_provider_s_recommended_model_clears_a_review_slot(cx: &mut TestA
     let (shell, cx) = review_page(&user, true, cx);
     let pick = |key: &str, cx: &mut VisualTestContext| {
         click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
+        click_when_drawn(&shell, cx, "review-setting-bugs_model-provider-opencode");
         click_when_drawn(
             &shell,
             cx,
             &format!("review-setting-bugs_model-model-{key}"),
         );
+        cx.simulate_keystrokes("escape");
+        settle(cx);
     };
     // The select is opened once, and the window left to learn OpenCode's models while it is.
     click_when_drawn(&shell, cx, "review-setting-bugs_model-model");
+    click_when_drawn(&shell, cx, "review-setting-bugs_model-provider-opencode");
     until(&shell, cx, "OpenCode's models are shown", |cx| {
         present(cx, "review-setting-bugs_model-model-opencode-open-small")
     });
@@ -1558,7 +1564,7 @@ fn choosing_any_provider_s_recommended_model_clears_a_review_slot(cx: &mut TestA
     until(&shell, cx, "the slot is cleared", |cx| {
         slot(&user, "bugs_model") == Value::Null
             && label(cx, "review-setting-bugs_model-model").as_deref()
-                == Some("Claude · opus · recommended for Claude sessions")
+                == Some("Claude · opus · Low")
     });
     settle(cx);
     at_rest(cx);
