@@ -1305,8 +1305,8 @@ slower and further apart.
 
 **Its eyes are white** (#2809, `white` in `composed.rs`), with a dark pupil and its light; those of before
 stay dark. Behind each eye is a ball in the head's colour, 7 % darker: the lids, which end where the head
-does. What they leave open is white. The pupil carries the gaze, the eye hardly moves, and it is cut with its light by
-the outline the lids leave (`oval_within` in `geometry.rs`), concave or not. Nearly shut, asleep, or just
+does. What they leave open is white. The pupil carries the gaze, the eye hardly moves, and it is cut with
+its light by the outline the lids leave (`oval_within` in `geometry.rs`), concave or not. Nearly shut, asleep, or just
 finished (a smile of the eyes), an eye has no white: it is the dark line or arch it was.
 
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
