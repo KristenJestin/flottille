@@ -810,6 +810,35 @@ pub fn binary() -> Result<PathBuf> {
     Ok(crate::client::program_to_start(std::env::current_exe()?).canonicalize()?)
 }
 
+/// Why this machine cannot install an update by itself: no build is published for its system, or
+/// Flottille may not write beside its binary, where one is staged. None when it can.
+pub fn cannot_install() -> Option<String> {
+    let able = || -> Result<()> {
+        published()?;
+        let binary = binary()?;
+        let folder = binary.parent().ok_or("the binary has no folder")?;
+        match writable(folder) {
+            true => Ok(()),
+            false => Err(format!(
+                "Flottille may not write in {}, where it is installed: it is updated there as it \
+                 was installed",
+                folder.display()
+            )
+            .into()),
+        }
+    };
+    able().err().map(|why| why.to_string())
+}
+
+fn writable(folder: &Path) -> bool {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(path) = std::ffi::CString::new(folder.as_os_str().as_bytes()) else {
+        return false;
+    };
+    // SAFETY: a C string alive for the call.
+    unsafe { libc::access(path.as_ptr(), libc::W_OK) == 0 }
+}
+
 /// The version of the build installed at this process's path over it, when it is newer than this
 /// one: what a restart applies, with nothing staged.
 pub fn installed_over() -> Option<String> {

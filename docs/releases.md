@@ -882,6 +882,9 @@ is the old one or the new one, never half of one.
   resumed as after any daemon restart). Restart when idle: the daemon restarts itself once idle (as
   Install when idle reads it), this once, at once when nothing runs; `flottille update --when-idle`
   stages and asks the same.
+- **From another machine** (`flottille --machine server update`): the same download, check and
+  Restart when idle, asked of that machine by a `runner` of the user's (`docs/remote.md`, "The
+  version").
   A newer build installed at the daemon's path while it ran is offered the same way (Restart to
   update, never a Download it would refuse). A restart that cannot start the daemon again leaves
   why, which the next daemon says in the section.

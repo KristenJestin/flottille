@@ -67,7 +67,8 @@ pub use offers::{
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{
     Accepted, CLOSE_LASTS, CLOSES_SERVED_MOST, ClosesServed, KEPT_WRITES, NONCES_PER_DEVICE, Nonce,
-    REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, kept_write, runs_agents,
+    REQUEST_WINDOW, Request, RequestError, Requests, Signed, kept_close, kept_write,
+    refused_as_local, runs_agents,
 };
 pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;

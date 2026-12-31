@@ -43,7 +43,7 @@ through [`flottille mcp`](#the-door-for-outside-agents).
   back as if that machine's daemon were here. A path typed is that machine's
   (`flottille --machine server project add ~/code/app`). A machine that is off is refused at once,
   `flottille: server is offline since 22:14`; nothing is kept for it. `flottille daemon`,
-  `window`, `update`, `mcp`, `bridge`, `remote`, `doctor`, `vault provide`, `read-page` and `browser-network` are this
+  `window`, `mcp`, `bridge`, `remote`, `doctor`, `vault provide`, `read-page` and `browser-network` are this
   machine's own and refuse the flag; they ignore the variable, which a shell may have exported for
   the commands it aims, and the daemon a command starts never reads it. `vault share` is this
   machine's too, and takes the flag as the machine the entry is shared with.
@@ -416,6 +416,14 @@ the window's **Restart when idle**. `--auto install|check|never` writes what the
 updates by itself, the choice of Settings, General, Version: `install` downloads each new build as
 soon as it is seen and installs it once idle, `check` (the default) checks and leaves the rest to
 you, `never` makes no request (`updates.toml`'s `check`: `install`, `automatically`, `never`).
+With `--machine <name>` (`docs/remote.md`, "The version"), that machine takes the next build of its
+own channel, checked there as it does for itself, and restarts to apply it once no agent works
+there. The command ends when the machine is back at its new version, or as soon as its restart waits
+for an agent. `--channel`, `--branch`, `--version`, `--force` and `--stage` are refused with it;
+`--auto` sets that machine's own choice. `--json` (with `--machine` only) prints `{"machine",
+"from", "version", "state"}`, `state` being `updated`, `waiting` (its restart waits) or `current`
+(its channel has nothing newer). `update.check`, `update.show`, `update.download`,
+`update.restart`.
 
 ```
 $ flottille update --channel beta
@@ -431,6 +439,10 @@ $ flottille update --stage
 $ flottille update --when-idle
 0.3.1-alpha.feat-specs.6 is staged beside ~/.local/bin/flottille: applied at the next start of the daemon.
 Flottille restarts to apply it once no agent works.
+$ flottille --machine server update
+server runs Flottille 0.7.5, and downloads 0.7.7.
+server restarts to apply it.
+server now runs Flottille 0.7.7.
 $ flottille update --auto install
 Flottille installs its updates by itself once no agent works.
 $ flottille update --channel next
