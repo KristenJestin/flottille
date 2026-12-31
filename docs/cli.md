@@ -630,7 +630,9 @@ back as it was.
 ### `flottille connection list [--json]`
 
 Your connections (`docs/extensions.md`, "Connections"): whether Connections is on, and each
-connection with its tool, its state, why it is cut off or failing, and the setting of each action.
+connection with its tool, its state, why it is cut off or failing, and the setting of each action,
+in the three groups of `docs/extensions.md` ("The three groups"): what it only reads, what it changes,
+what cannot be undone or nobody knows.
 
 ### `flottille connection add <name> --about S (--command W... | --url U) [--env V=E]... [--header H=E]... [--only A=v1,v2]... [--except P]... [--client-id ID] [--idle-minutes N]`
 
@@ -661,8 +663,8 @@ instructions or actions): its diff is read first.
 ### `flottille connection review <name> [--json]`
 
 Starts its server and prints, as plain text, what it announces against what you accepted: the
-version, the instructions and each action, old lines `-`, new lines `+`, and what each limit
-covers.
+version, the instructions and each action, in the same three groups, old lines `-`, new lines `+`,
+and what each limit covers.
 
 ### `flottille connection login <name> [--no-browser]`
 
