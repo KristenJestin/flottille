@@ -3914,7 +3914,9 @@ and "Can be undone", from the gate's own reading of the call (`gate/deeds.rs`); 
 reason** (`why`), under whose words they are ("The session “…” says", never a name alone, which could
 be Flottille's). Nothing the agent wrote is ever stated: a file or a package is named only when its
 name is short and made of ASCII letters, digits and `._-+@/`, so that no sentence passes for one. A
-link is not named, nor what is outside of the project, which the card says it is. The exact line or call stays on the card, whole. The button says the action
+link is not named, nor what is outside of the project, which the card says it is. The exact line or call stays on the card, whole. An action the
+daemon has words for (`says`) shows them there, its exact call in the details; on the phone both are on the
+card. The button says the action
 ("Delete them"), never "Allow", and the answer is as before: once, or no.
 
 **A call is known only when every option and every argument of it is one Flottille lists**: a card that

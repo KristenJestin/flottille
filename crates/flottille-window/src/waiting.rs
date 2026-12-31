@@ -721,11 +721,13 @@ impl Waiting {
             .map(|stated| stated.title.clone())
             .or_else(|| card.asked.clone())
             .unwrap_or_else(|| format!("Request #{number}"));
-        // The call; an action, which changes the project, says it in words instead.
+        // The call; an action, which changes the project, says it in words instead when it has some:
+        // its exact call is then in the details.
         let (line, from_says) = match (card.kind.as_str(), &card.call) {
             ("call", Some(call)) => (Some(call.clone()), false),
             // The title of a workspace's removal says what it does: the rest is in the details.
             _ if card.removes_a_workspace() => (None, false),
+            (_, Some(call)) if card.says.is_empty() => (Some(call.clone()), false),
             _ => (card.says.first().cloned(), true),
         };
         let one_line = |d: gpui_kit::Stateful<gpui_kit::Div>| {
@@ -777,7 +779,7 @@ impl Waiting {
             .children(
                 card.call
                     .clone()
-                    .filter(|_| card.removes_a_workspace())
+                    .filter(|_| card.removes_a_workspace() || from_says)
                     .map(|call| {
                         div()
                             .id(id("approval-call"))
