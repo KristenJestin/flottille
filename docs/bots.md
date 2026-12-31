@@ -1042,7 +1042,7 @@ helpers, with a tool of their own, until then).
 - **Where and on what**: in the main checkout of the project it names, a project of the bot's
   scope (the only one of its scope when left out, "A project when a call names none"), through the same runner
   as every agent (bare mode, the gate on every call, in the bot's mode). Its model is the one
-  given, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
+  given, on the provider given with it or else the one of its helpers, else the bot's helpers' model on the provider its settings name with it (the bot's own when they
   name none), else the smallest of that provider when this
   machine's offers it, else the provider's default; its effort the one given, else the
   helpers' effort of its settings with their model, else its provider's default.
@@ -1137,7 +1137,8 @@ set for new sessions; what is set later changes nothing of it.
   account, no sign-in file is no reason to refuse it (OpenCode runs with none, and Claude on macOS
   keeps its sign-in in the Keychain).
 - **What it launches**: a model of its sessions or its helpers names its provider, on which they start.
-  Left alone, they start on the bot's own. A model chosen before its provider was kept is one of the
+  Left alone, they start on the bot's own. A launch that names a model and no provider looks for it there
+  too, never elsewhere (`docs/tools.md`, "A model goes with its provider"). A model chosen before its provider was kept is one of the
   provider the bot ran on: it stays so when the bot goes to another.
 - **The settings say what a change does**, in one line that unfolds under the choice while it differs from what the
   bot runs on (`runs_on` of `bot.show`): `Taken with its next turn. Its conversation goes on.`, or `It
@@ -1421,15 +1422,15 @@ the look is a face, is the validated prototype's:
 
 **On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
 with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
-row opens the page of its grid, under the large face. The families, their order and words, the hat
+row opens the sheet of its grid, under the large face, in the place of the settings (#2713). The families, their order and words, the hat
 suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), so the same as in
 the window, and what is saved is what changed alone, with the same words for a machine of before. A
 free colour is kept but not picked there; the kinds of look are chosen in the window.
 
-What is being changed in the sheet, its padlocks and the page that is open are kept through a
+What is being changed in the sheet, its padlocks and the grid that is open are kept through a
 rotation, a change of theme and the end of the process, not the faces "Surprise me" already gave.
 While it is saved it is not edited, and an answer that comes late closes only the opening it was
-asked from. Back goes from the page to the sheet, then out of the sheet.
+asked from. Back goes from the grid to the settings, then out of them.
 
 ## Machines are one
 

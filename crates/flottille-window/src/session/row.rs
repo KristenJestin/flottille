@@ -98,6 +98,10 @@ pub struct ApprovalCard {
     /// What it changes, in words, one line each.
     pub says: Vec<String>,
     pub asked: Option<String>,
+    /// What it does, as Flottille states it: none from a machine of before.
+    pub stated: Option<flottille_protocol::deeds::Stated>,
+    /// The agent's own reason, under its name (`Otto says`): never a part of what is stated.
+    pub said: Option<(String, String)>,
     /// The call itself, on one line: a command's line, else the tool and its arguments.
     pub call: Option<String>,
     pub why: Option<String>,

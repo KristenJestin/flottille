@@ -57,6 +57,7 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Page
 import org.flottille.app.ui.PageHead
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
@@ -233,6 +234,15 @@ fun UpdateLine(model: UpdateModel, onOpen: () -> Unit, modifier: Modifier = Modi
                 Goes(model, Modifier.align(Alignment.BottomCenter))
             }
         }
+    }
+}
+
+/** The app's own update; a build that looks for none has no way here. */
+data object UpdatesPage : Page {
+    @Composable
+    override fun Content(back: () -> Unit) {
+        val app = LocalApp.current
+        UpdatePage(app.updates ?: return, app.view.machines, back)
     }
 }
 

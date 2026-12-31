@@ -236,9 +236,9 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `update.show` | read |
 | `update.set` | drive |
 | `update.check` | drive |
-| `update.download` | local |
-| `update.cancel` | local |
-| `update.restart` | local |
+| `update.download` | drive |
+| `update.cancel` | drive |
+| `update.restart` | drive |
 | `update.hold` | local |
 | `update.release` | local |
 | `whatsnew.show` | read |
@@ -1127,15 +1127,17 @@ in Flottille's configuration folder is `"automatically"` (the default, Check onl
 asked; with `"install"` it downloads each new build as soon as it sees it and restarts once idle.
 
 - `update.show` answers `{"version", "full", "build_channel", "commit", "channel", "branch",
-  "check", "latest", "failed", "checking", "staged", "installed", "downloading", "download_failed", "restart",
-  "holds", "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
+  "check", "latest", "failed", "checking", "staged", "installed", "downloading", "download_failed",
+  "cannot_install", "restart", "holds", "refused", "stops"}`: this build's version alone, its `--version` whole, the channel it was built on and
   its commit; the channel checked (and an alpha's branch); `"automatically"`, `"install"` or
   `"never"` (an `updates.toml` that cannot be read is `"never"`, and `failed` says why); the
   channel's latest build when it is newer than this one; why the last check failed; whether a
   check runs; the version staged beside the binary; the version of a newer build installed at the
   daemon's path while it ran from the file it replaced (null otherwise), which a restart applies
   as it does a staged one; the download's `{"done", "total"}` in bytes
-  (`total` null when the server does not say it); why the last download failed; `"idle"` while a
+  (`total` null when the server does not say it); why the last download failed; why this
+  machine cannot install an update by itself (no build published for its system, or a folder of the
+  binary Flottille may not write; null when it can); `"idle"` while a
   restart waits for Flottille to be idle (asked once, or by `"install"`); what this daemon's start refused of a staged build, or why the restart before it could not start the daemon again; and the
   sessions a restart stops, `[{"id", "title", "project"}]` (each root whose agent or one of its
   sub-agents has a process, whatever its state), oldest first. The download's progress is told at
@@ -1148,7 +1150,7 @@ asked; with `"install"` it downloads each new build as soon as it sees it and re
   when this one is newer than it (a beta or a next kept above the latest stable), and `no_next`,
 why the next channel has no build now (`there is no next version right now (its line is in beta
 X)`): its state, not a failure of the check.
-- `update.check` checks once now, whatever `check` says.
+- `update.check` checks once now, whatever `check` says; its answer says `checking`, until it ends.
 - `update.download` downloads the latest build and stages it beside the binary; it answers at once
   and says the rest in `update.changed`.
 - `update.cancel` stops the download that runs, leaving nothing staged, and answers as
@@ -1171,8 +1173,10 @@ X)`): its state, not a failure of the check.
   `holds`, how many connections hold it.
 
 Each change emits `update.changed` with what `update.show` answers. `update.download`,
-`update.cancel` and `update.restart` are `local`: they replace this machine's binary. The user's door alone reaches
-them: no tool of an agent does.
+`update.cancel` and `update.restart` are `drive`, asked by a `runner` alone: the user updates a
+machine from another one (`docs/remote.md`, "The version"), from no phone. They name no version:
+the machine takes the next build of its own channel. The user's door alone reaches them: no tool of
+an agent does.
 
 ### The what's new methods
 
@@ -5073,6 +5077,29 @@ gate"). `kind` is `call`, or `action` (a change of the project an agent asked fo
 for a `call`). `judgement` is the judge's verdict when one was asked in Auto, else `null`:
 `{"by", "verdict", "reason"}`, `by` the provider and model that judged (`claude haiku`),
 `verdict` `ask` or `failed` (it could not decide: `reason` says why), `reason` its sentence.
+
+**A request's deed** (#2684). `deed` is what the call does, as Flottille reads it (`docs/tools.md`,
+"What a request says"); `null` for a request asked before it was kept:
+
+```json
+{"code": "delete", "files": 214, "git": false, "undone": false,
+ "says": {"title": "Delete 214 files?", "does": "Everything in the folder “out” is deleted. Git does not keep what is there now.", "button": "Delete them"}}
+```
+
+`code` is of a closed list, with the values of its kind beside it: `put_online` (`push`: `add`,
+`overwrite` or `remove`),
+`publish`, `commit`, `install` (`into` `project` or `computer`, `packages`, `package`), `delete`
+(`files`, `more` when there are more than that, `git`, `history` when a `.git` folder goes with them), `change_file` (`name`, `new`, `git`), `read`
+(`name`, `secrets` for a place where some are kept), `write_server` (`host`, `file`, `delete`, `entry`,
+`headers`), `read_page` (`host`, `entry`,
+`headers`), `connection` (`name`, `action`), `send`, `read_session`, `project`, `about`,
+`workspace`, `service`, `routine`, `session`, `bot`, `connections`, `pull_request`, `checks`,
+`ticket` (each with its `action` when it is known; `pull_request` with its `verdict` or `waived`, `bot`
+with its `mode` in Full), and `unknown`. `outside` is there for what is outside of the project. A value that is not known is left
+out. `git` says that git keeps all (`true`) or none (`false`) of the files as they are. `lasts` is
+`exception` or `leave` when allowing it lifts a rule for longer than the call. `says` is the English: a client shows
+it for a `code` it does not know. `undone` is `true` only when it is certain. No word of the agent's
+is in it: its reason is `call.why`, shown under its name.
 
 #### `approval.list`
 

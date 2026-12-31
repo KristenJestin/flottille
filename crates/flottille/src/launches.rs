@@ -231,7 +231,17 @@ pub async fn launch(
             false => String::new(),
         };
         let why = actioned(&why, machine, &asked.provider);
-        return Err(refused(format!("refused: {why}{others}{signed_in}")));
+        let runs_there = offers
+            .iter()
+            .find(|(name, _)| name == machine)
+            .is_some_and(|(_, offers)| offers.agents.contains(&asked.provider));
+        let way = match &asked.model {
+            Some(model) if !runs_there => {
+                crate::named_models::way_out(model, &remote.models_of(machine))
+            }
+            _ => String::new(),
+        };
+        return Err(refused(format!("refused: {why}{others}{signed_in}{way}")));
     }
     // A child counts in its parent's project cap here too, refused above it, never queued.
     let _slot = match child {
@@ -1154,6 +1164,11 @@ async fn judged(
             &accounts,
         ));
     }
+    if let Some(model) = &asked.model
+        && let Some(why) = crate::named_models::refusal(daemon, &asked.provider, model)
+    {
+        return Err(why);
+    }
     let unsigned = || {
         let signed_in = crate::accounts::signed_in_said(&asked.provider, &accounts);
         Err(format!(
@@ -1718,6 +1733,7 @@ async fn with_agent(
         let judgement: Option<Judgement> =
             serde_json::from_value(launch.asked["judgement"].clone()).unwrap_or_default();
         let shown = call_shown(daemon, &launch, &asked, &masks);
+        let deed = crate::gate::deeds::tool("agent_launch", "", &shown).to_json();
         let request = Request {
             number: 0,
             agent: agent.id.clone(),
@@ -1742,6 +1758,7 @@ async fn with_agent(
             place: Some(format!("workspace {workspace}")),
             digest: None,
             does: None,
+            deed: Some(deed),
         };
         let (request, _) = daemon
             .write(|store| {

@@ -432,6 +432,16 @@ data class Request(
     val allLosses: List<Loss> = losses,
     /** Its machine left something out of it: the lines above are not all. */
     val cut: Boolean = false,
+    /** What it does, as Flottille states it, never in the agent's words: empty from a machine of before. */
+    val title: String = "",
+    val does: String = "",
+    /** The button that lets it be done: the action. */
+    val button: String = "",
+    /** That it can be undone, when it is certain; else empty. */
+    val undone: String = "",
+    /** The agent's own reason, under whose words it is (`Otto says`); empty when it gave none. */
+    val saysWho: String = "",
+    val said: String = "",
 ) {
     /** A removal that holds work saved nowhere else: allowed from its confirmation alone. */
     val loses: Boolean get() = losses.isNotEmpty()

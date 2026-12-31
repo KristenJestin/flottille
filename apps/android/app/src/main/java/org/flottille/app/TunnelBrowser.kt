@@ -8,7 +8,6 @@ import android.webkit.WebStorage
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
-import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -32,6 +31,7 @@ import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
+import org.flottille.app.ui.OnBack
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
@@ -62,7 +62,7 @@ fun TunnelBrowser(
     val over = ended?.let { "The tunnel ended: $it" }
     val unloaded = failed?.let { "The page could not be loaded: $it" }
     Said(over ?: unloaded)
-    BackHandler {
+    OnBack {
         val shown = web[0]
         if (shown != null && shown.canGoBack()) shown.goBack() else onClose()
     }

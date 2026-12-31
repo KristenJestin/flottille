@@ -791,8 +791,12 @@ is in the signed entry, and changes on the hub's host only (`flottille-hub role`
   offers only the runners that have that project and that agent signed in; a child launched there
   needs a free slot too (a session for the user counts in no children cap). A `controller` or a
   `viewer` runs no agent: a launch aimed at one is refused, naming it.
-- **Every method is `read` or `drive`**: a `controller` may call every `drive` method on a runner,
+- **Every method is `read` or `drive`**: a `controller` may call every `drive` method on a runner
+  but those that update it (below),
   a `viewer` only `read`.
+- **A machine is updated by a `runner` only** (`update.download`, `update.cancel`,
+  `update.restart`): `refused: pixel is a controller: a runner may update a machine`. No computer is
+  updated from a phone.
 - **`workspace.show` and `workspace.forge` are `read`, though they write**: the branch a
   worktree moved to and the forge's state are the daemon catching up on
   facts, not a decision of the user, so a `viewer` sees the workspaces and their pull requests. A `viewer` that asks `workspace.forge {watch: true}` keeps that forge polled while its
@@ -847,8 +851,20 @@ is `online · older build 0.7.0-next.54` (or `newer`), and every page of it the 
 line above it, which unfolds and fades in, and folds away once the builds are the same or another
 machine's page is shown: `server runs Flottille 0.7.0-next.54, this machine 0.7.0-next.70: what its
 pages show here may be missing or hidden. Update it: flottille update on server.`, or, this machine
-being the older, `… Update this machine: flottille update.` Updating stays each machine's own
-(`update.download` and `update.restart` are local), so the line says where to run it.
+being the older, `… Update this machine: flottille update.`
+
+**A machine is updated from another one (#2789).** `flottille --machine server update` sends the
+server `update.check`, `update.download` and `update.restart {"when": "idle"}`, which run there
+through the code of its own window: it takes the next build of its own channel and checks the file
+as it does for itself; the caller gives no version, no address and no channel, so a machine whose
+channel has nothing newer says so, though this one runs a later build. `update.show` says the rest:
+a build ready or not, what goes on, what failed, and whether that machine can install it by itself
+(`cannot_install`). Its restart waits until it is idle, and says it (`restart`: `"idle"`); it cuts
+the link, which comes back by itself, and `remote.machines` then says the new version. Nothing is
+kept for a machine that is off. A build of before this refuses the call, and the machine that
+carries it says so: ``server runs Flottille 0.7.5, which is not updated from another machine: run
+`flottille update` on server``; one with no protocol in common is not linked, and is said as above.
+`update.hold` stays each machine's own: it belongs to one connection.
 
 A field a build of before requires and this one no longer has is still said for it, and read by
 none here, rather than raising the number: a bot's home (#2072), gone since a bot has none, is said
@@ -1193,6 +1209,7 @@ messages, signed with its machine key, each naming the agent of its own that it 
 | `close` | The user's close of a session of the receiver (`agent.stop`, as their device signed it), kept by the sender while the receiver was off. Taken when its signature is a member's that may stop a session, for the receiver, signed less than 30 days ago; served once (its nonce is remembered 30 days), and not for a session started or resumed after it was signed. |
 | `listens` | What a runner's bots listen to of what programs announce (`bots.md`, "What it listens to"): each subscription by its number, its program, the events it waits for (every one when none is named) and its condition, and `every_until`, until when one of them looks for a program's name (10 minutes at most on the receiver, whatever the clocks say); 300 subscriptions at most, each named as bugle names it. Sent after the sessions and again when it changes, kept by the receiver beside them, which hears those programs for the sender. A message of its own: a machine of before refuses it as a kind it does not know, the sender stops sending it on that link, and what is announced there wakes none of its bots. |
 | `accounts` | The accounts of a runner's programs, for the agents of the receiver to name one (`agents.md`, "The account of a launch"): each by its program and the name its user sees, whether it is the default one, signed out, at its usage limit and until when; 256 at most, each name one line of 200 characters at most. Never a folder nor anything of a sign-in. Sent when a link is made and again when they change, kept by the receiver while the link lasts. A message of its own: a machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
+| `models` | The models each provider ready on a runner said it offers, for the agents of the receiver to name one with its provider (`tools.md`, "A model goes with its provider"): 512 of a provider at most, each id one line of 200 characters at most. Sent, kept and refused by a machine of before as `accounts` is. |
 | `coming` | The next runs of the routines a runner holds for bots of other machines (`bots.md`, "What is coming"): each by its bot's id and the key of the bot's machine, the routine's id, its name, its schedule and when it runs next; 500 at most. Sent after the sessions, empty too, and again when they change, kept by the receiver beside them, which says those of its own bots. A message of its own: a machine of before refuses it as a kind it does not know, and the sender stops sending it on that link. |
 | `takes` | What the sender takes beyond what every build of its protocol does, by name: `run-led`, it leads the runs of the routines its bots own on another machine (`bots.md`, "Its routines"). Sent when a link is made, kept by the receiver beside its sessions while it is off too, and forgotten as the next link is made, whose machine says it again. A message of its own: a machine of before refuses it as a kind it does not know, and says none: a run of a routine a bot of it owns is then the user's, as before. |
 | `announced` | What a program announced on the sender, to a machine whose `listens` wants it: `{"program", "events", "met", "passed", "lost"}`. `events` (`{"id", "name", "data", "at"}`, masked by the sender) are those a subscription waits for, its condition met: for each, the last five, `met` saying how many there were. `passed` are the last ones nobody waits for, three of a name and 20 at most, for the page of the bot: they alone make no message for a machine that is off. `lost` counts what the sender could not read. 512 KiB of data at most, what is `passed` left out first. Kept by the sender until it is answered, one message a program, and each event taken once by its id. Taken from any machine but a viewer, by the code that takes one announced on the receiver. Never sent to a machine that said no `listens`, one of before included. |
@@ -1852,6 +1869,21 @@ As built (#818):
   button 46 high, a line 48, nothing that is tapped under 44, but a link within a line of words. By
   day the orange is a fill, never a word. No screen writes a colour, a corner or a text size by hand
   (`TokensTest`); `LookTest` draws each screen, light and dark, to `app/build/captures`.
+- **How one moves** (#2713) is in two files, `ui/Pages.kt` and `ui/Sheet.kt`; no screen has a way of its
+  own, and no library of navigation is needed. **A page** is a value that draws itself (`data class … :
+  Page`), opened in one line from anywhere: `LocalPages.current.open(SettingsPage)`. It comes from the
+  right over the one it was opened from, which steps aside, or from the bottom when it is a form
+  (`rises`); it finds the core and what the phone gives in `LocalApp`, and is given `back`, which leaves
+  it. `openInstead` puts it in the place of the form that made it, `openFromHome` straight over the first
+  page (a notification). **A sheet** is `Sheet(visible = …)` at the end of the page it is of: a second one
+  takes the place of the first and gives it back when it closes. None knows the others. **The way back is
+  Android's own** (`PredictiveBackHandler`, `enableOnBackInvokedCallback`): a page and a sheet follow the
+  finger from Android 14 on, come back when it gives up, and leave by the same motion as with the button; a
+  sheet is dragged down by its head too. What a page has open takes Back first, by `OnBack`, never
+  `BackHandler`. With the system's animations off nothing moves. **What was typed stays**: a page under
+  another stays as it was left, only undrawn; through a rotation or the end of the process, what is in
+  `rememberSaveable` or in the drafts does, the pages open included. The pictures attached to a message,
+  and a pair code, are not kept past that.
 - **A Rust core, `flottille-mobile`**, exposed through UniFFI: the protocol client (the typed
   protocol of the preparation), the device key, joining through the hub, the member list and its
   checks, the link, the resumption after the last event seen, and a view state computed in Rust.
@@ -1972,7 +2004,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   **Remove this phone** (it asks once). There is no Add a device. The hub's card says
   that the link is in clear when its URL is `http://`.
 - **New session** (#1768): a primary button at the top of Sessions (none on a `viewer`, which
-  starts nothing) opens a sheet. First the project: every project of every machine the phone sees
+  starts nothing) opens a form. First the project: every project of every machine the phone sees
   (the view's `listed`: each runner's `project.list`, read as its link loads and kept by
   `project.added` and `project.removed`, kept while it is offline), the most recent first (its
   latest session's last exchange), those with no session yet after, by name; each row carries its
@@ -1997,7 +2029,7 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   one": no rule of the phone's); the session is under its project at once and its page opens. A
   machine that is off is said in the window's words (`server is offline since 22:14: pick another
   machine, or wait for it.`) and nothing is asked of it; a refusal (an agent not signed in) is the
-  machine's sentence, in the sheet, the message kept; choices that could not be read stay said,
+  machine's sentence, in the form, the message kept; choices that could not be read stay said,
   with **Try again**. Each project's form is its own: an answer for one never reaches another's. A
   machine that cannot list its projects keeps the list it gave last.
 - **The core's view state** gives each session its `created` (what orders the list), its `pilot`
@@ -2020,8 +2052,8 @@ core behind it, the screens' tests play a fake) and never the generated bindings
   (`Motion`); every press fades and sinks (`FButton`), a choice's fill and ring move over `PANEL`, a
   row inserted, removed or moved animates (`animateItem`), a state that changes fades (machine
   state, hub state, a greyed row, the selected tab), a page and its sections come in staggered
-  (`Entrance`), a message unfolds and fades in (`Message`), the confirmation and Settings come and go
-  with `MODAL` and `PANEL`. In Sessions (#1441) a fold's rows come and go with `animateItem` and the
+  (`Entrance`), a message unfolds and fades in (`Message`), the confirmation comes and goes with `MODAL`,
+  a page, a form and a sheet slide over `PANEL`. In Sessions (#1441) a fold's rows come and go with `animateItem` and the
   chevron turns over `PANEL`, a row's mark cross-fades over `HOVER` (a folded pilot's or project's
   included), a running mark turns and one that needs the user pulses.
 - **Tested** against a fake core by Compose UI tests under Robolectric (`app/src/test`), one per
@@ -2113,7 +2145,7 @@ library, and nothing of the core.
   replaces itself by one of a higher version code with no page, says so and is connected again (`ci.sh`).
 
 **The session page, as built (#826).** Tapping a session opens `SessionPage`; its one entry point is
-a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
+its page, a `SessionKey` (machine and agent), which an intent can carry too (`MainActivity` reads the extras
 `org.flottille.app.MACHINE` and `AGENT`), so that a notification opens a session by those two ids.
 **Only the app's own intents do**: the main activity is exported (the launcher, the share sheet),
 so any app could name a session in it; the extras are honoured only on an intent that came through

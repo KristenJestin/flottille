@@ -105,8 +105,8 @@ fn holder(daemon: &Daemon, agent: &str) -> String {
 }
 
 /// Writes the request for a held call, or finds the one its call key already made, and answers
-/// the agent at once. `card` is what it changes, in words, for the user; `judgement` what the
-/// judge said of it, in Auto; `digest`, for a workspace's removal, the workspace's state read
+/// the agent at once. `card` is what it changes, in words, for the user; `deed` what it does, as
+/// Flottille reads it (`mcp::deed`); `judgement` what the judge said of it, in Auto; `digest`, for a workspace's removal, the workspace's state read
 /// before its card, and for an exception's ask what it covers (`approval::Scope`).
 ///
 /// `masks`, read just before: nothing it writes is unmasked, and nothing waits here.
@@ -119,6 +119,7 @@ pub fn ask(
     key: Option<&str>,
     ask: gate::Ask,
     card: actions::Card,
+    deed: Value,
     judgement: Option<Judgement>,
     digest: Option<String>,
     masks: &mcp::Masks,
@@ -178,6 +179,7 @@ pub fn ask(
         place: Some(place),
         digest,
         does: Some(card.does),
+        deed: Some(mcp::whole_with(&deed, masks)),
     };
     // Two first messages of a pair at once ask the user once: the second finds the first's
     // request in the same lock that writes it.
@@ -1055,10 +1057,15 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     let Now {
         card,
         verdict,
+        first,
         scope,
         masks,
-        ..
     } = now?;
+    let lasts = match &verdict {
+        Verdict::Ask(ask) => gate::deeds::lasts(ask),
+        _ => None,
+    };
+    let deed = mcp::deed(daemon, &grant, tool, &arguments, &first, lasts).await;
     let (mut reasons, base, digest) = match verdict {
         Verdict::Deny(why) => return Err(masks.text(&why)),
         // Nothing its exception lifted holds it any more: it asks none.
@@ -1095,6 +1102,7 @@ async fn as_now(daemon: &Arc<Daemon>, number: u64) -> Result<Request, String> {
     Ok(Request {
         says: card.says,
         does: Some(card.does),
+        deed: Some(mcp::whole_with(&deed, &masks)),
         kind,
         reasons,
         base,
@@ -1237,6 +1245,16 @@ async fn performed(
         Verdict::Ask(ask) if excepted.is_none() => ask.pin.clone(),
         _ => scope,
     };
+    // Its card states what is on the disk too, which changes while the request waits: the files it
+    // takes, whether git keeps them. Read again, it is what the user allowed or it is asked again.
+    let stated = match &request.deed {
+        Some(read) => {
+            let lasts = read["lasts"].as_str();
+            let now = mcp::deed(daemon, &grant, tool, &arguments, &first, lasts).await;
+            mcp::whole_with(&now, &masks) == *read
+        }
+        None => true,
+    };
     let added = added_steps(daemon, &agent, request);
     // A connection's write compares once more, where it writes, what it does with what the user
     // read: the words go with it.
@@ -1298,6 +1316,10 @@ async fn performed(
         };
         let why = format!("{why}; it would now: {}", card.says.join("; "));
         return ask_again(daemon, number, tool, false, why).await;
+    }
+    if !stated {
+        let why = "what its card says is no longer so".to_owned();
+        return ask_again(daemon, number, tool, true, why).await;
     }
     if pin.is_some() && pin != request.digest {
         let why = "what it acts on changed since the user allowed it".to_owned();
@@ -1614,6 +1636,7 @@ pub(crate) mod tests {
             place: None,
             digest: None,
             does: None,
+            deed: None,
         }
     }
 

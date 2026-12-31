@@ -813,7 +813,7 @@ fn a_card_whose_files_change_starts_its_steps_again(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(cx, format!("allow-{number}")).as_deref(),
-        Some("Allow")
+        Some("Start it")
     );
 
     // Other files: nothing of the files listed before is said shared.
@@ -822,7 +822,7 @@ fn a_card_whose_files_change_starts_its_steps_again(cx: &mut TestAppContext) {
     assert_eq!(word(cx, number, 1), None, "one file listed");
     assert_eq!(
         label(cx, format!("allow-{number}")).as_deref(),
-        Some("Allow")
+        Some("Start it")
     );
     assert_eq!(pending(&server).len(), 1, "the launch is still held");
 }

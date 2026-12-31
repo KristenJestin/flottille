@@ -54,6 +54,11 @@ pub struct Request {
     /// `None` for a request stored before this was kept: its `says` are compared.
     #[serde(default)]
     pub does: Option<Vec<String>>,
+    /// What the call does, as Flottille reads it, never in the agent's words: a kind, its values and
+    /// the English beside (`flottille_protocol::deeds`), masked. `None` for a request stored before
+    /// this was kept.
+    #[serde(default)]
+    pub deed: Option<Value>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -224,6 +229,7 @@ impl Request {
             "kind": self.kind,
             "says": says,
             "judgement": judgement,
+            "deed": self.deed,
             "held_by": self.held_by,
             "forwards": forwards,
             "cut": cut.to_json(),
@@ -263,7 +269,7 @@ impl Request {
     /// a request said otherwise since is not decided on what the user no longer sees (#2217).
     pub fn words(&self) -> String {
         use sha2::Digest as _;
-        let said = json!([
+        let mut said = json!([
             self.tool,
             self.shown,
             self.says,
@@ -273,6 +279,10 @@ impl Request {
             // Two states of what it acts on may read the same.
             self.digest
         ]);
+        // One stored before it was kept is named as it was.
+        if let (Some(deed), Some(said)) = (&self.deed, said.as_array_mut()) {
+            said.push(deed.clone());
+        }
         let hash = sha2::Sha256::digest(said.to_string().as_bytes());
         hash.iter()
             .take(8)
@@ -485,6 +495,7 @@ mod tests {
             place: None,
             digest: None,
             does: None,
+            deed: None,
         };
         // Two states of what it acts on that read the same are two answers.
         let changed = Request {

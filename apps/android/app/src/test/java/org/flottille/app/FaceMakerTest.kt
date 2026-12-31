@@ -3,6 +3,9 @@ package org.flottille.app
 import androidx.activity.OnBackPressedDispatcher
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.semantics.SemanticsProperties
+import androidx.compose.ui.semantics.getOrNull
+import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
@@ -121,8 +124,12 @@ class FaceMakerTest {
         rule.onNodeWithTag("face-option:$name").assertIsSelected()
     }
 
+    private fun tagged(prefix: String) =
+        SemanticsMatcher("its tag starts with $prefix") { it.config.getOrNull(SemanticsProperties.TestTag)?.startsWith(prefix) == true }
+
+    /** The sheet of a family closes, and gives its place back to the form. */
     private fun back() {
-        rule.onNodeWithTag("face-back").performClick()
+        rule.onNode(hasContentDescription("Close") and hasAnyAncestor(tagged("face-page:"))).performClick()
         rule.waitForIdle()
     }
 
@@ -238,7 +245,7 @@ class FaceMakerTest {
     }
 
     @Test
-    fun a_tap_on_a_family_s_page_never_falls_to_the_sheet_under_it() {
+    fun a_tap_on_a_family_s_sheet_never_falls_to_what_is_under_it() {
         open("server")
         family("top")
         choose("wizard")
@@ -257,7 +264,7 @@ class FaceMakerTest {
     }
 
     @Test
-    fun the_next_opening_shows_no_page_of_the_last() {
+    fun the_next_opening_shows_no_family_of_the_last() {
         val phone = open("server")
         family("eyes")
         choose("iris")
@@ -303,7 +310,7 @@ class FaceMakerTest {
     }
 
     @Test
-    fun back_goes_from_the_page_to_the_sheet_then_out_of_the_sheet_then_of_the_bot() {
+    fun back_goes_from_the_family_s_sheet_to_the_form_then_out_of_it_then_of_the_bot() {
         open("server")
         family("top")
         pressBack()
