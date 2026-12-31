@@ -52,9 +52,7 @@ class SessionsTabTest {
         rule.setContent {
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
         }
-        // The app opens on Needs you (#1443): these are the Sessions tab's.
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
     }
 
     private fun session(
@@ -109,7 +107,7 @@ class SessionsTabTest {
         start(phone)
         rule.waitForIdle()
 
-        // Not among the live ones: one folded group below every project says how many ended.
+        // Not among the live ones: one folded group at the foot says how many ended.
         assertEquals(listOf("session:server:a2"), rows())
         rule.onNodeWithTag("ended").assertTextContains("Ended", substring = true)
         rule.onNodeWithTag("ended").assertTextContains("1", substring = true)
@@ -177,7 +175,7 @@ class SessionsTabTest {
     }
 
     @Test
-    fun a_project_folds_and_stays_folded() {
+    fun your_sessions_fold_and_stay_folded() {
         val phone = FakePhone(
             joined(
                 Project("alpha", listOf(session("a1", 100))),
@@ -189,27 +187,26 @@ class SessionsTabTest {
         // The machine is a mark on each row, never a group above the projects.
         assertTrue(!exists("machine:server"))
         rule.onNodeWithTag("on:server:a1", useUnmergedTree = true).assert(hasContentDescription("server, online", substring = true))
-        rule.onNodeWithTag("project:alpha").assertIsDisplayed()
         assertEquals(listOf("session:server:a1", "session:server:b1"), rows())
 
-        rule.onNodeWithTag("project:alpha").performClick()
+        rule.onNodeWithTag("own").performClick()
         rule.waitForIdle()
-        assertEquals(listOf("session:server:b1"), rows())
+        assertEquals(emptyList<String>(), rows())
 
-        // Folded it stays: when its sessions report, and when the tab is left and come back to.
+        // Folded it stays: when its sessions report, and when the page is left and come back to.
         phone.state.value = joined(
             Project("alpha", listOf(session("a1", 100, state = "working", last = 900), session("a0", 150))),
             Project("beta", listOf(session("b1", 50))),
         )
         rule.waitForIdle()
-        assertEquals(listOf("session:server:b1"), rows())
-        rule.onNodeWithTag("tab:machines").performClick()
+        assertEquals(emptyList<String>(), rows())
+        rule.onNodeWithTag("open-machines").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
+        rule.onNodeWithTag("machines-back").performClick()
         rule.waitForIdle()
-        assertEquals(listOf("session:server:b1"), rows())
+        assertEquals(emptyList<String>(), rows())
 
-        rule.onNodeWithTag("project:alpha").performClick()
+        rule.onNodeWithTag("own").performClick()
         rule.waitForIdle()
         assertEquals(listOf("session:server:a0", "session:server:a1", "session:server:b1"), rows())
     }
@@ -252,7 +249,7 @@ class SessionsTabTest {
     }
 
     @Test
-    fun the_sessions_are_by_project_with_the_machine_as_a_mark_on_each_row() {
+    fun the_sessions_are_one_list_with_the_project_and_the_machine_on_each_row() {
         val phone = FakePhone(
             joinedTwo(
                 Project(
@@ -265,11 +262,12 @@ class SessionsTabTest {
         start(phone)
         rule.waitForIdle()
 
-        // One group per project, the machines of its sessions mixed in it, newest first.
+        // One list, the projects and the machines mixed in it, newest first.
         assertTrue(!exists("machine:laptop") && !exists("machine:server"))
         assertEquals(listOf("session:server:a2", "session:laptop:a1", "session:server:b1"), rows())
-        rule.onNodeWithTag("project:alpha").assertTextContains("2", substring = true)
-        rule.onNodeWithTag("project:beta").assertTextContains("1", substring = true)
+        rule.onNodeWithTag("own").assertTextContains("3")
+        rule.onNodeWithTag("project-of:server:a2", useUnmergedTree = true).assertTextContains("alpha")
+        rule.onNodeWithTag("project-of:server:b1", useUnmergedTree = true).assertTextContains("beta")
         // Each row says its machine with its mark.
         rule.onNodeWithTag("on:server:a2", useUnmergedTree = true).assert(hasContentDescription("server, online", substring = true))
         rule.onNodeWithTag("on:laptop:a1", useUnmergedTree = true).assert(hasContentDescription("laptop, online", substring = true))
@@ -371,7 +369,6 @@ class SessionsTabTest {
         // of its own: it has no row but under its launcher.
         assertEquals(listOf("session:laptop:r1"), rows())
         rule.onNodeWithTag("session:laptop:r1").assertTextContains("1 child session")
-        assertTrue(!exists("project:docs"))
         rule.onNodeWithTag("fold:laptop:r1").performClick()
         rule.waitForIdle()
         assertEquals(listOf("session:laptop:r1", "session:server:s1"), rows())
@@ -559,7 +556,7 @@ class SessionsTabTest {
         rule.onNodeWithTag("session:server:a2").assertTextContains("Free · nothing in hand")
         assertTrue(!exists("key:server:a2"))
         assertEquals(Palette.Light.faint, ink("about:server:a2"))
-        assertEquals(Palette.Light.text, ink("about:server:a1"))
+        assertEquals(Palette.Light.mute, ink("about:server:a1"))
     }
 
     @Test

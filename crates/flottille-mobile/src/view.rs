@@ -180,6 +180,12 @@ pub struct SessionView {
     /// The machine `pilot` is listed on: this session's own, or another when an agent of another
     /// machine launched it; empty with no pilot.
     pub pilot_machine: String,
+    /// The bot at the top of those that lead it, on `bot_machine`: a session of that bot's, found on
+    /// its page and no row of the user's own. Both empty when no bot leads it.
+    #[uniffi(default = "")]
+    pub bot: String,
+    #[uniffi(default = "")]
+    pub bot_machine: String,
     /// What it is about, as its machine derives it (`docs/design.md` §10, "What a session is
     /// about"); none while it never held anything: its row then says its title.
     pub subject: Option<SubjectView>,
@@ -240,6 +246,15 @@ pub struct BotView {
     pub default: bool,
     /// Its questions that wait for the user.
     pub waiting: u32,
+    /// The last thing it said to the user, its first words, and when, in ms after the epoch; empty
+    /// and 0 while it said nothing, and for one of a machine of before 0.8.
+    #[uniffi(default = "")]
+    pub last_said: String,
+    #[uniffi(default = 0)]
+    pub last_at: u64,
+    /// The projects it covers, by name; empty when it covers every one.
+    #[uniffi(default = [])]
+    pub scope: Vec<String>,
     /// What its face shows, as its machine says it (`expression`, `docs/bots.md`, "Its face"):
     /// `offline` while its machine is not linked.
     pub expression: String,
@@ -687,6 +702,12 @@ pub struct RequestView {
     /// The machine `session` lives on: the one the request waits on, except for a caller of
     /// another machine stood in for there, whose session the phone lists on its own machine.
     pub session_machine: String,
+    /// Whose page it is answered on, on `page_machine`: the bot that leads the session that asked,
+    /// else that session. Never empty: a caller no machine lists is its own page.
+    #[uniffi(default = "")]
+    pub page: String,
+    #[uniffi(default = "")]
+    pub page_machine: String,
     /// The call laid out, one entry per argument of the tool, as text: what the card shows beside
     /// the daemon's sentence, never the call's JSON.
     pub arguments: Vec<ArgumentView>,
@@ -769,6 +790,14 @@ pub struct AskView {
     pub questions: Vec<AskQuestion>,
     /// When it was asked, in milliseconds since the Unix epoch, as a request's `at`.
     pub at: u64,
+    /// Whose page it is answered on, as a request's.
+    #[uniffi(default = "")]
+    pub page: String,
+    #[uniffi(default = "")]
+    pub page_machine: String,
+    /// The title of the session that asks, for the page of the bot that leads it.
+    #[uniffi(default = "")]
+    pub asker: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, uniffi::Record)]
@@ -943,6 +972,12 @@ fn expression_of(bot: &Value) -> String {
     bot["expression"].as_str().unwrap_or("loading").to_owned()
 }
 
+/// What a bot said last (`last` of `bot.list` and `bot.state`): its first words, and when.
+fn last_of(bot: &Value) -> Option<(String, u64)> {
+    let last = &bot["last"];
+    Some((last["text"].as_str()?.to_owned(), last["at"].as_u64()?))
+}
+
 /// How old a reaction may be to be played.
 const FRESH_MS: u64 = 5_000;
 
@@ -956,6 +991,9 @@ struct BotHeld {
     reaction: Option<BotReactionView>,
     default: bool,
     show_work: bool,
+    /// What it said last to the user, and when.
+    last: Option<(String, u64)>,
+    scope: Vec<String>,
     created: u64,
     /// Its own machine listed it; else another machine did, which its own one replaces.
     own: bool,
@@ -974,6 +1012,10 @@ impl BotHeld {
             reaction: None,
             default: bot["default"] == true,
             show_work: bot["show_work"] == true,
+            last: last_of(bot),
+            scope: (bot["scope"].as_array().into_iter().flatten())
+                .map(text)
+                .collect(),
             created: bot["created_at"].as_u64().unwrap_or_default(),
             own,
             wait: Wait::of(&bot["quota"]),
@@ -1754,6 +1796,10 @@ impl View {
                     held.state = text(&data["state"]);
                     held.expression = expression_of(data);
                     held.unread_since = data["unread_since"].as_u64();
+                    // A machine of before 0.8 does not say it.
+                    if data.get("last").is_some() {
+                        held.last = last_of(data);
+                    }
                 }
                 if let Some(followed) = &mut self.followed
                     && followed.machine == machine
@@ -2381,6 +2427,7 @@ impl View {
         );
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
+        let (page_machine, page) = self.page_of(&lives_on, &caller);
         let stated = held.stated.clone().unwrap_or(Stated {
             title: String::new(),
             does: String::new(),
@@ -2420,7 +2467,9 @@ impl View {
                 Some(_) => format!("agent {caller}"),
                 None => String::new(),
             },
-            session_machine: lives_on,
+            page,
+            page_machine,
+            session_machine: lives_on.clone(),
             arguments: held.arguments.clone(),
             missing: words::show_more(&held.cut, hidden).unwrap_or_default(),
             words: held.words.clone(),
@@ -2438,10 +2487,18 @@ impl View {
                 true => String::new(),
                 false => {
                     let bot = self.bot_name(machine, &held.agent);
-                    let title = self.said_name(machine, &held.agent);
+                    let title = Some(self.title_of(&lives_on, &caller))
+                        .filter(|title| !title.trim().is_empty())
+                        .unwrap_or_else(|| self.said_name(machine, &held.agent));
+                    let of = self.title_of(&lives_on, &self.session_of(&lives_on, &caller));
+                    let own = self.said_name(machine, &held.agent) == THE_CONVERSATION;
+                    let helper = self
+                        .children
+                        .contains_key(&(lives_on.clone(), caller.clone()));
                     deeds::says(match &bot {
                         Some(bot) => Who::Bot(bot),
-                        None if title == THE_CONVERSATION => Who::Agent,
+                        None if own => Who::Agent,
+                        None if helper => Who::Helper(&title, &of),
                         None => Who::Session(&title),
                     })
                 }
@@ -2472,6 +2529,12 @@ impl View {
     /// is. None for a session no agent leads (the user's own, one handed to the user), and for
     /// one whose leader the phone does not list: it keeps its own row until it does.
     fn pilot_of(&self, machine: &str, session: &Session) -> Option<(String, String)> {
+        self.leader_of(machine, session)
+            .filter(|key| self.sessions.contains_key(key))
+    }
+
+    /// The root that leads `session` of `machine`, a session or a bot, and the machine it is on.
+    fn leader_of(&self, machine: &str, session: &Session) -> Option<(String, String)> {
         let lead = session.led_by.as_deref()?;
         let key = match lead.split_once('@') {
             None => (machine.to_owned(), self.root_of(machine, lead)),
@@ -2486,14 +2549,37 @@ impl View {
                         .as_ref()
                         .map(|from| (from.machine.clone(), caller.to_owned()))
                         .filter(|key| {
-                            self.sessions.contains_key(key) || self.children.contains_key(key)
+                            self.sessions.contains_key(key)
+                                || self.children.contains_key(key)
+                                || self.bots.contains_key(key)
                         });
-                    let (of, caller) = named.or_else(|| self.lives(caller))?;
+                    let bot = || self.bots.keys().find(|(_, id)| id == caller).cloned();
+                    let (of, caller) = named.or_else(|| self.lives(caller)).or_else(bot)?;
                     (of.clone(), self.root_of(&of, &caller))
                 }
             },
         };
-        self.sessions.contains_key(&key).then_some(key)
+        Some(key)
+    }
+
+    /// The bot at the top of those that lead the root `agent` of `machine`, itself when it is one.
+    fn bot_over(&self, machine: &str, agent: &str) -> Option<(String, String)> {
+        let mut at = (machine.to_owned(), agent.to_owned());
+        // The bound only guards against a loop in bad data.
+        for _ in 0..64 {
+            if self.bots.contains_key(&at) {
+                return Some(at);
+            }
+            at = self.leader_of(&at.0, self.sessions.get(&at)?)?;
+        }
+        None
+    }
+
+    /// Whose page what `agent` of `machine` asks the user is answered on, the machine first.
+    fn page_of(&self, machine: &str, agent: &str) -> (String, String) {
+        let root = self.session_of(machine, agent);
+        self.bot_over(machine, &root)
+            .unwrap_or_else(|| (machine.to_owned(), root))
     }
 
     /// The pilot of each session that has one: a launcher's row is wherever it is, and a loop of
@@ -2539,10 +2625,13 @@ impl View {
             let (pilot_machine, pilot) = pilots
                 .remove(&(machine.clone(), agent.clone()))
                 .unwrap_or_default();
+            let (bot_machine, bot) = self.bot_over(machine, agent).unwrap_or_default();
             projects
                 .entry(&session.project)
                 .or_default()
                 .push(SessionView {
+                    bot,
+                    bot_machine,
                     machine: machine.clone(),
                     agent: agent.clone(),
                     title: session.title.clone(),
@@ -2640,7 +2729,19 @@ impl View {
                 .iter()
                 .map(|((machine, _), held)| self.request_view(machine, held))
                 .collect(),
-            asks: self.asks.values().cloned().collect(),
+            asks: self
+                .asks
+                .values()
+                .map(|ask| {
+                    let (page_machine, page) = self.page_of(&ask.machine, &ask.agent);
+                    AskView {
+                        page,
+                        page_machine,
+                        asker: self.title_of(&ask.machine, &ask.agent),
+                        ..ask.clone()
+                    }
+                })
+                .collect(),
             tunnels: self.tunnels.clone(),
             tunnels_ended: self.tunnels_ended.clone(),
             notices: self.notices.clone(),
@@ -2667,7 +2768,11 @@ impl View {
         bots.into_iter()
             .map(|((machine, id), held)| {
                 let linked = self.is_online(machine);
+                let (last_said, last_at) = held.last.clone().unwrap_or_default();
                 BotView {
+                    last_said,
+                    last_at,
+                    scope: held.scope.clone(),
                     machine: machine.clone(),
                     bot: id.clone(),
                     name: held.name.clone(),
@@ -3558,6 +3663,10 @@ fn ask_view(machine: &str, agent: &str, asked: u64, ask: &Value, at: u64) -> Ask
         question,
         questions,
         at,
+        // Where it is answered follows who leads it now: said when the view is computed.
+        page: String::new(),
+        page_machine: String::new(),
+        asker: String::new(),
     }
 }
 
@@ -5368,6 +5477,112 @@ mod tests {
             &serde_json::json!({"name": "bot.removed", "at": 33, "data": {"bot": "b1"}}),
         );
         assert_eq!(bots_of(&view).len(), 1);
+    }
+
+    /// #2714: with no "Needs you" on the phone, whatever waits names the page it is answered on.
+    #[test]
+    fn what_waits_names_the_page_it_is_answered_on() {
+        let mut view = linked_to(&["server", "laptop"]);
+        view.bots(
+            "laptop",
+            &serde_json::json!({"bots": [bot("b1", "Ada", "at_rest", 10)]}),
+        );
+        let mut own = agent("s1", "app", "idle", 1);
+        own["title"] = "Release".into();
+        let helper = serde_json::json!({"id": "h1", "parent": "s2", "depth": 1,
+            "title": "Reads the code", "project": "app"});
+        let agents = serde_json::json!({"agents": [
+            own,
+            led_from_laptop("s2", "app", "idle", "b1", "b1"),
+            {"id": "s3", "parent": null, "depth": 0, "title": "s3", "project": "app",
+                "created_at": 3, "state": "idle", "led_by": "s2"},
+            helper,
+        ]});
+        let request = |number: u64, agent: &str| {
+            serde_json::json!({"number": number, "agent": agent, "tool": "run",
+                "call": {"line": "make", "why": "It is ready."}, "created_at": 1})
+        };
+        view.load(
+            "server",
+            &agents,
+            &serde_json::json!({"requests": [request(1, "s1"), request(2, "s2"),
+                request(3, "s3"), request(4, "h1"), request(5, "gone@ffff")]}),
+        );
+        view.apply(
+            "server",
+            &serde_json::json!({"name": "agent.asked", "seq": 9, "at": 9,
+                "data": {"agent": "s2", "to": "user", "question": "Which one?"}}),
+        );
+
+        let state = view.state();
+        let pages: Vec<(u64, &str, &str)> = (state.requests.iter())
+            .map(|r| (r.number, r.page_machine.as_str(), r.page.as_str()))
+            .collect();
+        assert_eq!(
+            pages,
+            [
+                (1, "server", "s1"),
+                (2, "laptop", "b1"),
+                (3, "laptop", "b1"),
+                (4, "laptop", "b1"),
+                // No machine lists it: its own page, so that it is still somewhere.
+                (5, "server", "gone@ffff"),
+            ]
+        );
+        assert_eq!(
+            state.requests[3].says_who,
+            "The agent “Reads the code”, for “s2”, says"
+        );
+        let ask = &state.asks[0];
+        assert_eq!(
+            (&*ask.page_machine, &*ask.page, &*ask.asker),
+            ("laptop", "b1", "s2")
+        );
+        let bots: Vec<(&str, &str)> = (state.projects[0].sessions.iter())
+            .map(|session| (session.agent.as_str(), session.bot.as_str()))
+            .collect();
+        assert_eq!(bots, [("s2", "b1"), ("s3", "b1"), ("s1", "")]);
+    }
+
+    #[test]
+    fn a_bot_says_its_last_words_and_the_projects_it_covers() {
+        let mut view = linked_to(&["server"]);
+        let mut ada = bot("b1", "Ada", "at_rest", 10);
+        ada["last"] = serde_json::json!({"text": "The export is ready.", "at": 40});
+        ada["scope"] = serde_json::json!(["app", "site"]);
+        view.bots(
+            "server",
+            &serde_json::json!({"bots": [ada, bot("b2", "Bea", "at_rest", 20)]}),
+        );
+        let bots = view.state().bots;
+        assert_eq!(
+            (&*bots[0].last_said, bots[0].last_at),
+            ("The export is ready.", 40)
+        );
+        assert_eq!(bots[0].scope, ["app", "site"]);
+        assert_eq!((&*bots[1].last_said, bots[1].last_at), ("", 0));
+        assert!(bots[1].scope.is_empty());
+
+        let mut say = |last: Value| {
+            let mut data = serde_json::json!({"bot": "b1", "state": "working"});
+            if !last.is_null() {
+                data["last"] = last;
+            }
+            view.apply(
+                "server",
+                &serde_json::json!({"name": "bot.state", "at": 50, "data": data}),
+            );
+            view.state().bots[0].last_said.clone()
+        };
+        assert_eq!(
+            say(serde_json::json!({"text": "Merged.", "at": 50})),
+            "Merged."
+        );
+        assert_eq!(
+            say(Value::Null),
+            "Merged.",
+            "one of before says nothing of it"
+        );
     }
 
     #[test]

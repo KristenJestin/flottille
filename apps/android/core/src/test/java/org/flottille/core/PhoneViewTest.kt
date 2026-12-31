@@ -231,7 +231,7 @@ class PhoneViewTest {
                     call = "rm -rf build", base = true, says = listOf("Adds docs."), judgement = "The judge asks you: x",
                     why = "It deletes.", always = "It always asks.", source = "asked by Check · #4",
                     at = 1_700uL, session = "a1", child = "Check", sessionMachine = "laptop",
-                    arguments = listOf(ArgumentView("command", "rm -rf build")),
+                    arguments = listOf(ArgumentView("command", "rm -rf build")), page = "b1", pageMachine = "tower",
                 ),
             ),
             asks = listOf(
@@ -242,7 +242,7 @@ class PhoneViewTest {
                             question = "Push?", options = listOf(org.flottille.core.ffi.AskOption("Yes", "Squash first")), multiple = true,
                         ),
                     ),
-                    at = 1_800uL,
+                    at = 1_800uL, page = "b1", pageMachine = "tower", asker = "Fix the login",
                 ),
             ),
         ).toPhoneView()
@@ -264,13 +264,14 @@ class PhoneViewTest {
             Request(
                 "server", 4, "c1", "connections", "action", "rm -rf build", true, "The judge asks you: x", "It deletes.",
                 "It always asks.", "asked by Check · #4", listOf("Adds docs."), at = 1_700, session = "a1", child = "Check", sessionMachine = "laptop",
-                arguments = listOf(Argument("command", "rm -rf build")),
+                arguments = listOf(Argument("command", "rm -rf build")), page = "b1", pageMachine = "tower",
             ),
             view.requests.single(),
         )
         val ask = view.asks.single()
         assertEquals(12L, ask.asked)
         assertEquals(1_800L, ask.at)
+        assertEquals(Triple("tower", "b1", "Fix the login"), Triple(ask.pageMachine, ask.page, ask.asker))
         assertEquals(AskQuestion("Push?", listOf(AskOption("Yes", "Squash first")), multiple = true), ask.questions.single())
     }
 
@@ -293,7 +294,7 @@ class PhoneViewTest {
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b1", name = "Ada", colour = "#4f8cf7", icon = "", picture = false,
                     state = "working", default = true, waiting = 2u, face = null,
-                    showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL), limit = null,
+                    showWork = false, expression = "unread", unreadSince = 9uL, reaction = org.flottille.core.ffi.BotReactionView(error = true, nth = 2uL), limit = null, lastSaid = "Merged.", lastAt = 8uL, scope = listOf("app"),
                 ),
                 org.flottille.core.ffi.BotView(
                     machine = "server", bot = "b2", name = "Bea", colour = "", icon = "", picture = false,
@@ -330,7 +331,7 @@ class PhoneViewTest {
         ).toPhoneView()
         assertEquals(
             listOf(
-                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2)),
+                Bot("server", "b1", "Ada", colour = "#4f8cf7", state = "working", default = true, waiting = 2, expression = "unread", unreadSince = 9, reaction = BotReaction(error = true, nth = 2), lastSaid = "Merged.", lastAt = 8, scope = listOf("app")),
                 Bot("server", "b2", "Bea", face = FaceLook("dome", "teal", true, "lashes", "cat", "freckles", "shy"), showWork = true),
             ),
             view.bots,

@@ -105,7 +105,7 @@ class BotRailTest {
 
         tap("open-rail")
         rule.onNodeWithTag("bot-rail-sheet").assertIsDisplayed()
-        rule.onNodeWithText("Tasks and agents").assertIsDisplayed()
+        rule.onNodeWithText("Ada's work").assertIsDisplayed()
         // Tasks, then Agents, each saying its count: the done task and the ended agent are not counted.
         rule.onNodeWithTag("rail-tasks-count", useUnmergedTree = true).assertTextContains("2")
         rule.onNodeWithTag("rail-agents-count", useUnmergedTree = true).assertTextContains("1")

@@ -273,7 +273,8 @@ private fun MobileException.sentence(): String =
 
 /** What the core's view state says, in the module's own types. */
 internal fun ViewState.toPhoneView(): PhoneView {
-    val waiting = requests.map { it.machine to it.agent }.toSet() + asks.map { it.machine to it.agent }.toSet()
+    // Who asked, and the session it is of: a child's request marks its root's row.
+    val waiting = (requests.flatMap { listOf(it.machine to it.agent, it.sessionMachine to it.session) } + asks.map { it.machine to it.agent }).toSet()
     return PhoneView(
         role = role,
         name = name,
@@ -310,13 +311,15 @@ internal fun ViewState.toPhoneView(): PhoneView {
                         blocked = it.blocked?.let { wait -> Blocked(wait.by, wait.why, wait.since.toLong()) },
                         pinned = it.pinned,
                         limit = it.limit,
+                        bot = it.bot,
+                        botMachine = it.botMachine,
                     )
                 },
                 routines = project.routines,
             )
         },
         bots = bots.map {
-            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.face?.let(FaceLife::look), it.showWork, it.expression, it.unreadSince?.toLong(), it.reaction?.let { said -> BotReaction(said.error, said.nth.toLong()) }, it.limit)
+            Bot(it.machine, it.bot, it.name, it.colour, it.icon, it.picture, it.state, it.default, it.waiting.toInt(), it.face?.let(FaceLife::look), it.showWork, it.expression, it.unreadSince?.toLong(), it.reaction?.let { said -> BotReaction(said.error, said.nth.toLong()) }, it.limit, it.lastSaid, it.lastAt.toLong(), it.scope)
         },
         listed = listed.map { ListedProject(it.machine, it.name, it.last.toLong()) },
         workspaces = workspaces.map { WorkspaceState(it.machine, it.project, it.name, it.state) },
@@ -376,6 +379,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 missing = it.missing, words = it.words, losses = it.losses.map { l -> Loss(l.heading, l.cause, l.lines) },
                 allLosses = it.allLosses.map { l -> Loss(l.heading, l.cause, l.lines) }, cut = it.cut,
                 title = it.title, does = it.does, button = it.button, undone = it.undone, saysWho = it.saysWho, said = it.said,
+                page = it.page, pageMachine = it.pageMachine,
             )
         },
         tunnels = tunnels.map { it.toTunnel() },
@@ -395,6 +399,9 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 ask.question,
                 ask.questions.map { q -> AskQuestion(q.question, q.options.map { AskOption(it.label, it.description) }, q.multiple) },
                 at = ask.at.toLong(),
+                page = ask.page,
+                pageMachine = ask.pageMachine,
+                asker = ask.asker,
             )
         },
     )

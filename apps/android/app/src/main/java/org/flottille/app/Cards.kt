@@ -28,6 +28,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -49,14 +50,19 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.Field
+import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Height
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
@@ -66,6 +72,7 @@ import org.flottille.app.ui.Said
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Tag
 import org.flottille.app.ui.Type
+import org.flottille.app.ui.Unfolding
 import org.flottille.core.Argument
 import org.flottille.core.Ask
 import org.flottille.core.AskQuestion
@@ -93,6 +100,11 @@ fun RequestCard(
     whole: suspend () -> String,
     onRemove: () -> Unit,
     modifier: Modifier = Modifier,
+    /** Why it cannot be answered now, its machine being off; none while it can. */
+    off: String? = null,
+    onMachines: () -> Unit = {},
+    /** Opens who asks, when it is not whose page the card is on. */
+    onAsker: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
     val ring by animateColorAsState(if (request.base) palette.wait else palette.waitLine, Motion.spec(Motion.PANEL), label = "request ring")
@@ -117,7 +129,7 @@ fun RequestCard(
         }
         if (request.said.isNotEmpty()) {
             Column(Modifier.testTag("request-said:${request.number}")) {
-                Label(request.saysWho, style = Type.Small, color = palette.faint)
+                Asker(request.saysWho, "request-asker:${request.number}", onAsker)
                 Label(request.said, style = Type.Label, color = palette.mute)
             }
         }
@@ -131,7 +143,10 @@ fun RequestCard(
         // it, and who asked.
         if (request.judgement.isNotEmpty()) Label(request.judgement, style = Type.Label, color = palette.mute)
         if (request.why.isNotEmpty()) Label(request.why, style = Type.Small, color = palette.mute)
-        if (request.source.isNotEmpty()) Label(request.source, style = Type.Small, color = palette.faint)
+        if (request.source.isNotEmpty()) {
+            // With no reason of its own, who asked is said here alone.
+            Asker(request.source, "request-source:${request.number}", onAsker.takeIf { request.said.isEmpty() })
+        }
         if (request.base && request.always.isNotEmpty()) {
             Label(request.always, style = Type.Label.copy(fontWeight = FontWeight.SemiBold), color = palette.waitInk)
         }
@@ -144,14 +159,54 @@ fun RequestCard(
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm, Alignment.End)) {
                 // Where no Allow ever is: a removal that would lose something is confirmed.
                 if (request.loses) {
-                    FButton("Remove…", onRemove, kind = ButtonKind.Secondary, enabled = !answering, modifier = Modifier.testTag("remove:${request.number}"))
+                    FButton("Remove…", onRemove, kind = ButtonKind.Secondary, enabled = !answering && off == null, modifier = Modifier.testTag("remove:${request.number}"))
                 }
-                FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering, modifier = Modifier.testTag("deny:${request.number}"))
+                FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering && off == null, modifier = Modifier.testTag("deny:${request.number}"))
                 if (!request.proposesAConnection && !request.loses) {
                     // The action, never "Allow" but for a machine of before, which names none.
-                    FButton(request.button.ifEmpty { "Allow" }, { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
+                    FButton(request.button.ifEmpty { "Allow" }, { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering && off == null, modifier = Modifier.testTag("allow:${request.number}"))
                 }
             }
+        }
+        OffLine(off, "request-off:${request.number}", onMachines)
+    }
+}
+
+/** Whose words they are, or who asked: with [onOpen], a tap opens it, and what is quoted, its name, is underlined. */
+@Composable
+private fun Asker(said: String, tag: String, onOpen: (() -> Unit)?) {
+    val palette = LocalPalette.current
+    if (onOpen == null) return Label(said, Modifier.testTag(tag), Type.Small, palette.faint)
+    val source = remember { MutableInteractionSource() }
+    val name = Regex("“([^”]+)”").find(said)?.groups?.get(1)?.range ?: said.indices
+    Box(
+        Modifier
+            .background(pressedFill(source), RoundedCornerShape(Radius.Line))
+            .testTag(tag)
+            .clickable(source, indication = null, role = Role.Button, onClick = onOpen)
+            .heightIn(min = Height.Target),
+        contentAlignment = Alignment.CenterStart,
+    ) {
+        BasicText(
+            buildAnnotatedString {
+                append(said)
+                addStyle(SpanStyle(color = palette.text, textDecoration = TextDecoration.Underline), name.first, name.last + 1)
+            },
+            style = Type.Label.copy(color = palette.mute),
+        )
+    }
+}
+
+/** The line of a card whose machine is off, which unfolds under its buttons and folds away once it is back. */
+@Composable
+private fun OffLine(off: String?, tag: String, onMachines: () -> Unit) {
+    val palette = LocalPalette.current
+    Said(off, atOnce = false)
+    Unfolding(off) { why ->
+        Row(Modifier.fillMaxWidth().testTag(tag), horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+            Glyph(Icons.Machines, palette.mute, size = 18.dp)
+            Label(why, Modifier.weight(1f), Type.Label, palette.mute)
+            FButton("See Machines", onMachines, Modifier.testTag("$tag:machines"), kind = ButtonKind.Ghost, compact = true)
         }
     }
 }
@@ -366,6 +421,11 @@ fun AskCard(
     refusal: String?,
     onAnswer: (List<Reply>) -> Unit,
     modifier: Modifier = Modifier,
+    off: String? = null,
+    onMachines: () -> Unit = {},
+    /** The title of the session that asks, when it is not whose page the card is on; [onAsker] opens it. */
+    asker: String? = null,
+    onAsker: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
     // What was written of an answer is kept while it waits (`Drafts`).
@@ -402,7 +462,11 @@ fun AskCard(
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-            Label("Asks you", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
+            if (asker == null) {
+                Label("Asks you", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
+            } else {
+                Box(Modifier.weight(1f)) { Asker("The session “$asker” asks you", "ask-asker:${ask.asked}", onAsker) }
+            }
             Tag("$answered of ${ask.questions.size} answered")
         }
         if (ask.questions.size > 1) {
@@ -498,11 +562,12 @@ fun AskCard(
                     "Answer",
                     { onAnswer(ask.questions.indices.map { picks[it].reply(ask.questions[it]) }) },
                     kind = ButtonKind.Primary,
-                    enabled = complete && !answering,
+                    enabled = complete && !answering && off == null,
                     modifier = Modifier.testTag("ask-answer"),
                 )
             }
         }
+        OffLine(off, "ask-off:${ask.asked}", onMachines)
     }
 }
 

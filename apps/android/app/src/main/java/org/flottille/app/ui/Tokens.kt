@@ -180,6 +180,9 @@ object Height {
     val Target = 44.dp
     val Button = 46.dp
     val Line = 48.dp
+
+    /** What is under the thumb on the first page. */
+    val Thumb = 52.dp
 }
 
 /** The weight of a button's word, between a label's and a title's. */
@@ -208,6 +211,10 @@ object Type {
 
     /** The first heading of a message, the largest words of the app. */
     val Large = text(20, 26, FontWeight.SemiBold)
+
+    /** The app's name over the first page, and a bot's on its line. */
+    val Brand = text(22, 28, FontWeight.SemiBold)
+    val Name = text(17, 23, FontWeight.SemiBold)
     val Title = text(18, 23, FontWeight.SemiBold)
     val Heading = text(14, 20, FontWeight.SemiBold)
     val Body = text(16, 23)

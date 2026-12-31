@@ -21,6 +21,8 @@ pub enum Who<'a> {
     Bot(&'a str),
     /// Any other, by its title.
     Session(&'a str),
+    /// An agent within a session: its title, then the session's.
+    Helper(&'a str, &'a str),
 }
 
 /// Over the agent's own reason: whose words they are. A name that could pass for something else than
@@ -43,6 +45,11 @@ pub fn says(who: Who) -> String {
         Who::Session(title) => match named(title) {
             Some(title) => format!("The session “{title}” says"),
             None => "Another session says".to_owned(),
+        },
+        Who::Helper(title, of) => match (named(title), named(of)) {
+            (Some(title), Some(of)) => format!("The agent “{title}”, for “{of}”, says"),
+            (Some(title), None) => format!("The agent “{title}” says"),
+            _ => "An agent of a session says".to_owned(),
         },
     }
 }

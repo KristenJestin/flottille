@@ -40,6 +40,7 @@ import org.flottille.core.FaceLook
 import org.flottille.core.ListedProject
 import org.flottille.core.Machine
 import org.flottille.core.MachineState
+import org.flottille.core.Member
 import org.flottille.core.PhoneView
 import org.flottille.core.Project
 import org.flottille.core.Request
@@ -102,9 +103,16 @@ class LookTest {
                     Machine("laptop", MachineState.Offline, now),
                     Machine("tower", MachineState.NeedsUpdate, now, "It runs an older Flottille."),
                 ),
+                members = listOf(
+                    Member("server", "runner", "server", "teal", you = false, addedBy = "the hub"),
+                    Member("laptop", "runner", "laptop", "blue", you = false, addedBy = "the hub"),
+                    Member("tower", "runner", "desktop", "orange", you = false, addedBy = "server"),
+                    Member("pixel", "controller", "phone", "purple", you = true, addedBy = "the hub"),
+                ),
                 bots = listOf(
-                    Bot("server", "b1", "Ada", face = FaceLook("dome", "teal", mouth = true), state = "at_rest"),
-                    Bot("server", "b2", "Bo", colour = "#4f8cf7", state = "working", waiting = 1),
+                    Bot("server", "b1", "Ada", face = FaceLook("dome", "teal", mouth = true), state = "at_rest", scope = listOf("recipes", "shop"), lastSaid = "The export is ready to try.", lastAt = now - 3_600_000, unreadSince = now),
+                    Bot("server", "b2", "Bo", colour = "#4f8cf7", state = "working", waiting = 1, lastSaid = "One thing is yours to decide.", lastAt = now - 90_000_000),
+                    Bot("laptop", "b3", "Cleo", face = FaceLook("cloud", "purple", mouth = true), state = "offline", lastSaid = "Portions scale by weight too.", lastAt = now - 900_000_000),
                 ),
                 projects = listOf(
                     Project(
@@ -168,7 +176,7 @@ class LookTest {
 
     private fun looked(screen: String) {
         val least = with(rule.density) { 44.dp.roundToPx() }
-        val tapped = SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and SemanticsMatcher.keyNotDefined(SemanticsActions.SetText)
+        val tapped = SemanticsMatcher.keyIsDefined(SemanticsActions.OnClick) and SemanticsMatcher.keyNotDefined(SemanticsActions.SetText) and SemanticsMatcher.keyNotDefined(SemanticsProperties.EditableText)
         val small = rule.onAllNodes(tapped, useUnmergedTree = true).fetchSemanticsNodes().mapNotNull { node ->
             val tag = node.config.getOrNull(SemanticsProperties.TestTag).orEmpty()
             val name = tag.ifEmpty { "${node.config.getOrNull(SemanticsProperties.ContentDescription) ?: node.children.map { it.config.getOrNull(SemanticsProperties.Text) }}" }
@@ -192,13 +200,23 @@ class LookTest {
     @Test
     fun every_target_of_the_first_pages_is_44_dp() {
         start(phone(asks = true))
-        looked("needs-you")
-        tap("tab:sessions")
-        looked("sessions")
-        tap("tab:machines")
+        looked("home")
+        tap("open-machines")
         looked("machines")
+        tap("pile:bots:server")
+        looked("machines-pile")
+        tap("machine-more:laptop")
+        looked("machine-about")
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
         tap("open-settings")
-        looked("settings")
+        looked("this-phone")
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
+        tap("open-search")
+        looked("search")
     }
 
     @Test
@@ -210,7 +228,6 @@ class LookTest {
     @Test
     fun every_target_of_a_new_session_is_44_dp() {
         start(phone())
-        tap("tab:sessions")
         tap("new-session")
         looked("new-session")
         tap("listed:server:recipes")
@@ -228,7 +245,6 @@ class LookTest {
     @Test
     fun every_target_is_44_dp_with_the_finger_half_way_back() {
         start(phone())
-        tap("tab:sessions")
         tap("session:server:a1")
         half()
         looked("back-from-a-page")
@@ -243,7 +259,7 @@ class LookTest {
     @Config(qualifiers = "w320dp-h480dp-xhdpi")
     fun every_target_on_a_small_screen_is_44_dp() {
         start(phone())
-        tap("tab:sessions")
+        looked("small-home")
         tap("new-session")
         tap("listed:server:recipes")
         looked("small-new-session")
@@ -282,8 +298,26 @@ class LookTest {
 
     @Test
     fun every_target_of_a_bot_is_44_dp() {
-        start(phone(), at = "b1")
+        val phone = phone()
+        phone.state.value = phone.state.value.copy(
+            requests = listOf(
+                request.copy(
+                    agent = "a9", title = "Put this work online?", does = "It goes on the forge, where the others can see it.", undone = "Can be undone",
+                    button = "Put it online", saysWho = "The session “Remove the export” says", said = "The export is ready.", why = "", says = emptyList(), page = "b1", session = "a9",
+                ),
+            ),
+        )
+        start(phone, at = "b1")
         looked("bot")
+        rule.runOnIdle { phone.state.value = phone.state.value.copy(machines = phone.state.value.machines.map { it.copy(state = MachineState.Offline) }) }
+        rule.waitForIdle()
+        looked("bot-off")
+        rule.runOnIdle { phone.state.value = phone(asks = false).view.copy(conversation = phone.state.value.conversation) }
+        rule.waitForIdle()
+        tap("page-title")
+        looked("bot-places")
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
         tap("open-rail")
         looked("bot-rail")
     }
@@ -307,7 +341,7 @@ class LookTest {
         start(phone(), updates = updates)
         rule.runOnIdle { updates.inFront() }
         rule.waitForIdle()
-        looked("needs-you-update")
+        looked("home-update")
         tap("update-line")
         looked("update")
     }

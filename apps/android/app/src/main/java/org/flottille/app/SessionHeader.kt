@@ -44,6 +44,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import org.flottille.app.face.LocalInSight
+import org.flottille.app.ui.Back
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Height
 import org.flottille.app.ui.IconButton
@@ -122,26 +123,47 @@ internal fun Header(
     onRail: (() -> Unit)? = null,
     railTasks: Int = 0,
     railAgents: Int = 0,
+    /** How many other lines of the first page wait for the user. */
+    waiting: Int = 0,
+    /** Where a bot works, from its name; none for a session. */
+    onWhere: (() -> Unit)? = null,
 ) {
     val palette = LocalPalette.current
+    val named = remember { MutableInteractionSource() }
     Row(
         Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(start = Space.Xs, end = Space.Xs).testTag("top-bar"),
         horizontalArrangement = Arrangement.spacedBy(Space.Hair),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        IconButton(Icons.Back, "Back", onBack, modifier = Modifier.testTag("page-back"))
+        Back(onBack, "page-back", waiting)
         // A frame of its face draws the face again and nothing else of the page.
         if (bot != null) {
             CompositionLocalProvider(LocalInSight provides (LocalInSight.current && inSight)) {
-                BotAvatar(phone, bot, size = 30.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
+                BotAvatar(phone, bot, size = 46.dp, modifier = Modifier.padding(start = Space.Xs), listening = listening)
             }
         }
-        Column(Modifier.weight(1f).padding(start = Space.Xs)) {
+        Column(
+            Modifier
+                .weight(1f)
+                .padding(start = Space.Xs)
+                .then(
+                    if (onWhere == null) {
+                        Modifier
+                    } else {
+                        Modifier
+                            .background(pressedFill(named), RoundedCornerShape(Radius.Line))
+                            .clickable(named, indication = null, onClickLabel = "Where it works", role = Role.Button, onClick = onWhere)
+                            .heightIn(min = Height.Target)
+                            .testTag("page-title")
+                    },
+                ),
+            verticalArrangement = Arrangement.Center,
+        ) {
             // What it is about changes: the words fade to the new ones, as its row's do.
             Crossfade(title.ifEmpty { "Session" }, animationSpec = Motion.spec(Motion.HOVER), label = "header words") {
                 BasicText(
                     it,
-                    Modifier.testTag("page-title"),
+                    if (onWhere == null) Modifier.testTag("page-title") else Modifier,
                     style = Type.Title.copy(color = palette.text),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -149,14 +171,12 @@ internal fun Header(
             }
             // A bot's state is its face's or its row's to say (#2112); its machine being off is its
             // machine mark's badge (#2101), whose description keeps the words.
-            if (bot == null) {
-                BasicText(
-                    listOfNotNull(key.machine, project).joinToString(" · "),
-                    style = Type.Small.copy(color = palette.faint),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
+            BasicText(
+                bot?.where() ?: listOfNotNull(key.machine, project).joinToString(" · "),
+                style = (if (bot == null) Type.Small else Type.Label).copy(color = palette.faint),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
         if (botMachine != null) {
             val (member, badge, said) = botMachine
@@ -209,7 +229,7 @@ internal fun Header(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 // The prototype's: how many tasks, then the spinner and how many agents while some run.
-                Glyph(Icons.Panel, palette.mute, size = 18.dp)
+                Glyph(Icons.List, palette.mute, size = 20.dp)
                 Crossfade(railTasks, animationSpec = Motion.spec(Motion.HOVER), label = "rail tasks") {
                     Label("$it", Modifier.testTag("open-rail-tasks"), style = Type.Small, color = palette.mute)
                 }

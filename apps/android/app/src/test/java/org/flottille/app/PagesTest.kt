@@ -172,17 +172,15 @@ class PagesTest {
     private class Way(val name: String, val shown: String, val under: String, val rises: Boolean = false, val go: PagesTest.() -> Unit)
 
     private fun toBot() {
-        tap("tab:sessions")
         tap("bot:server:b1")
     }
 
     private val pages = listOf(
-        Way("a session", "page", "tab:sessions") {
-            tap("tab:sessions")
+        Way("a session", "page", "home") {
             tap("session:server:a1")
         },
-        Way("a bot", "page", "tab:sessions") { toBot() },
-        Way("Settings", "settings", "tab:sessions") { tap("open-settings") },
+        Way("a bot", "page", "home") { toBot() },
+        Way("Settings", "settings", "home") { tap("open-settings") },
         Way("the sounds", "sounds-back", "settings") {
             tap("open-settings")
             tap("sound-row")
@@ -191,8 +189,7 @@ class PagesTest {
             tap("open-settings")
             tap("update-row")
         },
-        Way("a new session", "new-session-sheet", "tab:sessions", rises = true) {
-            tap("tab:sessions")
+        Way("a new session", "new-session-sheet", "home", rises = true) {
             tap("new-session")
         },
     )
@@ -223,7 +220,7 @@ class PagesTest {
     private fun home() {
         val over = listOf("page", "settings", "new-session-sheet")
         repeat(4) { if (over.any(::there)) pressBack() }
-        assertTrue("home", over.none(::there) && there("tab:sessions"))
+        assertTrue("home", over.none(::there) && there("home"))
     }
 
     private fun updates() = FakeUpdate(ApplicationProvider.getApplicationContext<Context>()).model()
@@ -267,8 +264,7 @@ class PagesTest {
     @Test
     fun a_page_comes_from_the_right_and_the_one_under_it_steps_aside() {
         start()
-        tap("tab:sessions")
-        val rest = at("tab:sessions")
+        val rest = at("home")
         rule.mainClock.autoAdvance = false
         rule.onNodeWithTag("open-settings").performClick()
         rule.mainClock.advanceTimeByFrame()
@@ -276,10 +272,10 @@ class PagesTest {
         rule.mainClock.advanceTimeBy(48)
         val coming = at("settings")
         assertTrue("from the right: $coming", coming.x > 20f && coming.y == 0f)
-        assertTrue("the one under it goes to the left", at("tab:sessions").x < rest.x)
+        assertTrue("the one under it goes to the left", at("home").x < rest.x)
         rule.mainClock.advanceTimeBy(1_000)
         assertEquals(0f, at("settings").x)
-        assertTrue("hidden, it is read no more", !there("tab:sessions"))
+        assertTrue("hidden, it is read no more", !there("home"))
     }
 
     @Test
@@ -293,7 +289,7 @@ class PagesTest {
         pressBack()
         rule.onNodeWithTag("page-title").assertTextContains("Ada")
         pressBack()
-        rule.onNodeWithTag("tab:sessions").assertIsDisplayed()
+        rule.onNodeWithTag("home").assertIsDisplayed()
     }
 
     @Test
@@ -386,7 +382,6 @@ class PagesTest {
 
     private fun kept(again: () -> Unit) {
         start(phone(asks = listOf(ask)))
-        tap("tab:sessions")
         tap("new-session")
         tap("listed:server:shop")
         rule.onNodeWithTag("place:new").performScrollTo()
@@ -414,7 +409,7 @@ class PagesTest {
         rule.onNodeWithTag("composer").assertTextContains("Then the rest")
         // The way back is the same as before.
         pressBack()
-        rule.onNodeWithTag("tab:sessions").assertIsDisplayed()
+        rule.onNodeWithTag("home").assertIsDisplayed()
     }
 
     @Test
@@ -448,7 +443,6 @@ class PagesTest {
     @Test
     fun the_keyboard_covers_neither_what_is_written_nor_the_way_out() {
         start()
-        tap("tab:sessions")
         tap("new-session")
         tap("listed:server:shop")
         val high = rule.onNodeWithTag("new-session-sheet").fetchSemanticsNode().boundsInRoot.bottom
@@ -480,14 +474,13 @@ class PagesTest {
     @Test
     fun a_notification_opens_its_page_straight_and_its_way_back_leads_home() {
         start(updates = updates())
-        tap("tab:sessions")
         tap("open-settings")
         tap("sound-row")
         rule.runOnIdle { open = SessionKey("server", "a1") }
         rule.waitForIdle()
         rule.onNodeWithTag("page-title").assertTextContains("Fix the login")
         pressBack()
-        rule.onNodeWithTag("tab:sessions").assertIsDisplayed()
+        rule.onNodeWithTag("home").assertIsDisplayed()
         assertTrue(!there("settings") && !there("sounds-back"))
     }
 
@@ -498,7 +491,6 @@ class PagesTest {
             rule.runOnIdle { phone.state.value = phone.state.value.let { it.copy(said = it.said + words) } }
             rule.waitForIdle()
         }
-        tap("tab:sessions")
         tap("session:server:a1")
         says("Not read whole")
         rule.onNodeWithTag("toast").assertIsDisplayed()

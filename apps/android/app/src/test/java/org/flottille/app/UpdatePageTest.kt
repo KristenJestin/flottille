@@ -128,11 +128,6 @@ class UpdatePageTest {
     fun the_first_page_and_settings_say_it_on_a_row_that_leads_to_its_page() {
         start()
         assertEquals("Flottille 0.7.5-beta.2 is out See what's new", read("update-line"))
-        // On the first page only.
-        rule.onNodeWithTag("tab:machines").performClick()
-        rule.onNodeWithTag("update-line").assertDoesNotExist()
-        rule.onNodeWithTag("tab:needs-you").performClick()
-
         rule.onNodeWithTag("update-line").performClick()
         title("0.7.5-beta.2 is out")
         said("1 MB")
@@ -441,7 +436,6 @@ class UpdatePageTest {
     }
 
     private fun session() {
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.onNodeWithTag("session:laptop:a1").performClick()
     }
 
@@ -506,36 +500,39 @@ class UpdatePageTest {
         val going = CompletableDeferred<Unit>()
         phone.sending = going
         phone.state.value = phone.state.value.copy(asks = listOf(Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", listOf(AskOption("Shorter", "")), false)))))
+        session()
         rule.onNodeWithTag("option:0:Shorter").performClick()
         rule.onNodeWithTag("ask-answer").performClick()
+        // Its page left, the answer goes on.
+        rule.onNodeWithTag("page-back").performClick()
         update()
         said("Installs once your answer is sent")
         rule.runOnIdle { going.complete(Unit) }
         said("Flottille closes for a moment")
+        rule.runOnIdle { assertEquals(1, phone.askAnswers.size) }
     }
 
     @Test
     fun an_update_waits_for_what_is_being_written_and_for_what_is_not_kept() {
         val phone = start()
         phone.state.value = phone.state.value.copy(asks = listOf(Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", listOf(AskOption("Shorter", "")), false)))))
+        session()
         // Words that are kept: as long as they come.
         rule.onNodeWithTag("other:0").performClick()
         rule.onNodeWithTag("ask-words").performTextInput("It is")
-        update()
-        said("Installs once you have finished writing")
+        rule.runOnIdle { model.update() }
+        rule.runOnIdle { assertEquals(0, fake.installed.size) }
         rule.mainClock.advanceTimeBy(WRITING_MS)
-        said("Flottille closes for a moment")
+        rule.runOnIdle { assertEquals(1, fake.installed.size) }
         rule.runOnIdle { model.outcome(fake.session, Outcome.Cancelled) }
-        leave()
 
         // A note is not kept: as long as it is there.
         rule.onNodeWithTag("option:0:Shorter").performClick()
         rule.onNodeWithTag("ask-note-add").performClick()
         rule.onNodeWithTag("ask-note").performTextInput("and clearer")
-        update()
+        rule.runOnIdle { model.update() }
         rule.mainClock.advanceTimeBy(WRITING_MS)
-        said("Installs once you have finished writing")
-        leave()
+        rule.runOnIdle { assertEquals(1, fake.installed.size) }
         rule.onNodeWithTag("ask-note").performTextClearance()
         rule.runOnIdle { assertEquals(2, fake.installed.size) }
     }
@@ -607,6 +604,7 @@ class UpdatePageTest {
         val free = Ask("laptop", "a1", 8, "Why?", listOf(AskQuestion("Why?", emptyList(), false)))
         val phone = start(updates = null)
         phone.state.value = phone.state.value.copy(asks = listOf(named))
+        session()
         rule.onNodeWithTag("other:0").performClick()
         rule.onNodeWithTag("ask-words").performTextInput("Quay")
         assertEquals("Quay", Drafts(context)[Drafts.answer(named, 0)])
@@ -641,10 +639,11 @@ class UpdatePageTest {
         val ask = Ask("laptop", "a1", 7, "Which name?", listOf(AskQuestion("Which name?", emptyList(), false)))
         val phone = start(updates = null)
         phone.state.value = phone.state.value.copy(listed = listOf(atlas), asks = listOf(ask))
+        rule.onNodeWithTag("session:laptop:a1").performClick()
         rule.onNodeWithTag("ask-words").performTextInput("Harbour")
         assertEquals("Harbour", Drafts(context)[Drafts.answer(ask, 0)])
+        rule.onNodeWithTag("page-back").performClick()
 
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.onNodeWithTag("new-session").performClick()
         rule.onNodeWithTag("listed:laptop:atlas").performClick()
         rule.onNodeWithTag("new-session-message").performTextInput("Write the notes")
@@ -655,9 +654,9 @@ class UpdatePageTest {
         rule.waitForIdle()
         assertEquals("Write the notes", phone.started.single().message)
         assertEquals("", Drafts(context)[Drafts.start(atlas)])
-        // The answer is there still, on the first page.
+        // The answer is there still, on its page.
         rule.onNodeWithTag("page-back").performClick()
-        rule.onNodeWithTag("tab:needs-you").performClick()
+        rule.onNodeWithTag("session:laptop:a1").performClick()
         rule.onNodeWithTag("ask-words").assertTextContains("Harbour")
     }
 

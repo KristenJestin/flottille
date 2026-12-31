@@ -7,6 +7,7 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
 import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -121,7 +122,7 @@ class BotMenuTest {
             rule.onNodeWithTag("bot-menu:$tag", useUnmergedTree = false).assertIsDisplayed().assertTextContains(words)
         }
         // A tap outside closes it.
-        rule.onNodeWithTag("bot-menu-outside").performClick()
+        rule.onNode(hasContentDescription("Close") and hasAnyAncestor(hasTestTag("bot-menu"))).performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("bot-menu").assertDoesNotExist()
     }

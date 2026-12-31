@@ -98,7 +98,7 @@ class SaidTest {
         return phone
     }
 
-    /** The app on [open], or on Needs you, a screen reader on: what it is to say of [ours] is [heard]. */
+    /** The app on [open], or on the first page, a screen reader on: what it is to say of [ours] is [heard]. */
     private fun start(phone: FakePhone, vararg ours: String, open: String? = null, shared: List<Picture> = emptyList()) {
         readerOn()
         rule.setContent {
@@ -146,7 +146,7 @@ class SaidTest {
         start(phone, decided, answered)
         rule.assertSaid(null, LiveRegionMode.Polite)
 
-        // On Needs you.
+        tap("session:server:a1")
         tap("allow:4")
         rule.assertSaid(decided, LiveRegionMode.Assertive)
         assertEquals(listOf(decided), heard)
@@ -156,9 +156,6 @@ class SaidTest {
         rule.onNodeWithTag("request:4").assertDoesNotExist()
         assertEquals("nothing as it folds", listOf(decided), heard)
 
-        // On the session's page, over the list that has the same card.
-        tap("tab:sessions")
-        tap("session:server:a1")
         tap("option:0:Yes")
         tap("ask-answer")
         rule.assertSaid(answered, LiveRegionMode.Assertive)
@@ -172,7 +169,6 @@ class SaidTest {
         phone.refusals["answer"] = decided
         phone.gone += "answer"
         start(phone, decided)
-        tap("tab:sessions")
         tap("session:server:a1")
         tap("deny:4")
         rule.assertSaid(decided, LiveRegionMode.Assertive)
@@ -186,6 +182,7 @@ class SaidTest {
         phone.refusals["wholeRequest"] = "the link to server ended"
         val unread = "It could not be read whole: the link to server ended"
         start(phone, unread)
+        tap("session:server:a1")
         tap("request-all:4")
         rule.assertSaid(unread, LiveRegionMode.Assertive)
         later()
@@ -199,6 +196,7 @@ class SaidTest {
         val phone = phone(requests = listOf(removal))
         val reworded = "The request says something else now: read it before you answer."
         start(phone, reworded)
+        tap("session:server:a1")
         tap("remove:4")
         rule.assertSaid(null, LiveRegionMode.Polite)
         change(phone) { it.copy(requests = listOf(removal.copy(words = "4e44"))) }
@@ -215,7 +213,6 @@ class SaidTest {
         phone.refusals["start"] = unsigned
         phone.refusals["createWorkspace"] = taken
         start(phone, unsigned, taken, offline)
-        tap("tab:sessions")
         tap("new-session")
         tap("listed:server:atlas")
         rule.onNodeWithTag("new-session-message").performTextInput("Fix the login")
@@ -250,7 +247,6 @@ class SaidTest {
         val phone = phone()
         start(phone, offline)
         machine(phone, MachineState.Offline)
-        tap("tab:sessions")
         tap("new-session")
         tap("listed:server:atlas")
         assertEquals(listOf(offline), heard)

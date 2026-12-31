@@ -269,7 +269,7 @@ class Notices(private val context: Context) {
             .setContentText(text)
             // What is said whole is read whole, on as many lines as it takes.
             .setStyle(NotificationCompat.BigTextStyle().bigText(if (written.isEmpty()) text else "$text\nYou wrote: ${written.take(SAID_AGAIN)}"))
-            .setContentIntent(opening(notice))
+            .setContentIntent(opening(notice, view))
             .setAutoCancel(true)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
@@ -318,15 +318,17 @@ class Notices(private val context: Context) {
     private fun unlocked(title: String, answer: PendingIntent) =
         NotificationCompat.Action.Builder(0, title, answer).setAuthenticationRequired(true)
 
-    /** Its session's page, through the app's own entry point; the app, for what is no session's. */
-    private fun opening(notice: Notice): PendingIntent {
-        val intent = if (notice.session.isEmpty()) {
+    /** The page that has what it says, through the app's own entry point; the app, for what is no session's. */
+    private fun opening(notice: Notice, view: PhoneView): PendingIntent {
+        val request = view.requests.firstOrNull { notice.request != 0L && it.machine == notice.machine && it.number == notice.request }
+        val page = if (request != null) SessionKey(request.pageMachine, request.page) else view.pageOf(SessionKey(notice.machine, notice.session))
+        val intent = if (page.agent.isEmpty()) {
             Intent(context, MainActivity::class.java)
         } else {
             Intent()
                 .setComponent(ComponentName(context.packageName, OPEN_SESSION))
-                .putExtra(MainActivity.EXTRA_MACHINE, notice.machine)
-                .putExtra(MainActivity.EXTRA_AGENT, notice.session)
+                .putExtra(MainActivity.EXTRA_MACHINE, page.machine)
+                .putExtra(MainActivity.EXTRA_AGENT, page.agent)
         }
         return PendingIntent.getActivity(
             context,

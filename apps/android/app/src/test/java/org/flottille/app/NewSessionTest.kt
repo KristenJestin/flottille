@@ -76,7 +76,6 @@ class NewSessionTest {
             FlottilleApp(phone = phone, deviceName = "pixel", zone = ZoneOffset.UTC, now = { now })
         }
         rule.waitForIdle()
-        rule.onNodeWithTag("tab:sessions").performClick()
         rule.waitForIdle()
     }
 
@@ -209,7 +208,7 @@ class NewSessionTest {
     }
 
     @Test
-    fun the_new_session_opens_and_appears_under_its_project() {
+    fun the_new_session_opens_and_appears_with_its_project() {
         val phone = FakePhone(joined())
         start(phone)
         pick("server", "atlas")
@@ -221,13 +220,10 @@ class NewSessionTest {
         rule.onNodeWithTag("page").assertIsDisplayed()
         assertEquals(listOf("server" to "new1"), phone.follows)
         assertTrue(!exists("new-session-sheet"))
-        // Back on Sessions, it is under its project.
+        // Back on the first page, it is in the list, with its project.
         rule.onNodeWithTag("page-back").performClick()
         rule.waitForIdle()
-        rule.onNodeWithTag("project:atlas").assertIsDisplayed()
-        val header = rule.onNodeWithTag("project:atlas").fetchSemanticsNode().positionInRoot.y
-        val row = rule.onNodeWithTag("session:server:new1").fetchSemanticsNode().positionInRoot.y
-        assertTrue("the session is under its project: $header, then $row", row > header)
+        rule.onNodeWithTag("session:server:new1").assertIsDisplayed().assertTextContains("atlas")
     }
 
     @Test

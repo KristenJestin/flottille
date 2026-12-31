@@ -348,9 +348,7 @@ class ToastTest {
         val asked = Request(
             "server", 4, "a1", "run", "call", "rm -rf build", false, "", "It deletes files.", "", "asked by the conversation · #4", emptyList(),
         )
-        // Over Sessions: Needs you, under the page, has the same card.
         val phone = start(at = null, requests = listOf(asked))
-        tap("tab:sessions")
         rule.runOnIdle { open = session }
         rule.waitForIdle()
         phone.refuses("answer", true)

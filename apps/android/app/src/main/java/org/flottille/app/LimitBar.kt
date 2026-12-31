@@ -125,7 +125,7 @@ internal fun rememberNow(now: () -> Long, zone: ZoneId): Long {
 
 /** Whether the phone counts its hours by twelve. */
 @Composable
-private fun twelveHours(): Boolean = !DateFormat.is24HourFormat(LocalContext.current)
+internal fun twelveHours(): Boolean = !DateFormat.is24HourFormat(LocalContext.current)
 
 /**
  * What a usage limit says over the composer of the page [key], [limit] as the core holds it, [whom] the bot whose

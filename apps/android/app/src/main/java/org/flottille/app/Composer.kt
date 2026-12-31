@@ -1,5 +1,7 @@
 package org.flottille.app
 
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.ui.draw.alpha
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -15,7 +17,6 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -66,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.Height
@@ -146,6 +148,9 @@ internal fun SendingMessages(sending: List<Sending>, said: String) {
 /** Where a message is sent: leaving its page, or turning the phone, stops none on its way. */
 private val sends = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
+/** Does [work] to its end, as a message is sent, though the page that waits for it is left meanwhile. */
+internal suspend fun toItsEnd(work: suspend () -> Unit) = sends.async { work() }.await()
+
 /** What a message sent to a bot says until the bot read it, as the window's. */
 internal const val SENDING = "Sending…"
 
@@ -180,7 +185,9 @@ internal fun Composer(
     val kept = quotes.filter { !it.removed }
     val uncut = LocalUncut.current
     Writing(text)
-    val canSend = (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
+    // A bot's field waits for its machine: the card over it says so. A session's says why as one sends.
+    val waits = toBot && offline != null
+    val canSend = !waits && (text.isNotBlank() || attached.isNotEmpty() || kept.isNotEmpty()) && !sending
 
     fun attach(picked: Pictured) {
         picked.refused?.let(onToast)
@@ -241,10 +248,10 @@ internal fun Composer(
             horizontalArrangement = Arrangement.spacedBy(Space.Hair),
             verticalAlignment = Alignment.Bottom,
         ) {
-            IconButton(Icons.Folder, "Gallery", { pictures.gallery(::attach) })
-            IconButton(Icons.Eye, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } })
-            IconButton(Icons.Clip, "Attach files", { pictures.files(::attach) })
-            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder) }
+            IconButton(Icons.Folder, "Gallery", { pictures.gallery(::attach) }, enabled = !waits)
+            IconButton(Icons.Eye, "Camera", { pictures.camera { it?.let { picture -> attach(Pictured(listOf(picture))) } } }, enabled = !waits)
+            IconButton(Icons.Clip, "Attach files", { pictures.files(::attach) }, enabled = !waits)
+            Box(Modifier.weight(1f).padding(horizontal = Space.Xs)) { MessageField(text, write, quotes, placeholder, enabled = !waits) }
             // Stop takes Send's place while a turn runs and Send has nothing to send.
             Crossfade(targetState = page.working && !canSend, animationSpec = Motion.spec(Motion.PANEL), label = "send or stop") { stop ->
                 if (stop) {
@@ -316,15 +323,17 @@ internal fun Spinner() {
  * answer typed right after it.
  */
 @Composable
-private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>, placeholder: String) {
+private fun MessageField(text: String, onChange: (String) -> Unit, quotes: MutableList<Quoting>, placeholder: String, enabled: Boolean) {
     val palette = LocalPalette.current
     var focused by remember { mutableStateOf(false) }
     val words = remember { FocusRequester() }
     val ring by animateColorAsState(if (focused) palette.focus else palette.line2, Motion.spec(Motion.HOVER), label = "composer ring")
+    val shown by animateFloatAsState(if (enabled) 1f else 0.6f, Motion.spec(Motion.HOVER), label = "composer enabled")
     Column(
         Modifier
             .fillMaxWidth()
             .testTag("composer-field")
+            .alpha(shown)
             .background(palette.field, RoundedCornerShape(Radius.Dialog))
             .border(BorderStroke(1.dp, ring), RoundedCornerShape(Radius.Dialog))
             .onFocusChanged { focused = it.hasFocus }
@@ -335,6 +344,7 @@ private fun MessageField(text: String, onChange: (String) -> Unit, quotes: Mutab
         BasicTextField(
             value = text,
             onValueChange = onChange,
+            enabled = enabled,
             maxLines = 6,
             textStyle = Type.Body.copy(color = palette.text),
             cursorBrush = SolidColor(palette.accInk),
