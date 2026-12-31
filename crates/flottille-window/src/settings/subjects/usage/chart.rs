@@ -12,7 +12,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_design_system::motion::{COVER, HOVER, Motion, PANEL};
-use gpui_design_system::{Afloat, fade, palette, space};
+use gpui_design_system::{Afloat, Type as _, fade, palette, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Context, FocusHandle, InteractiveElement, IntoElement, KeyDownEvent,
