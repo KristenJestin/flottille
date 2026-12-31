@@ -238,6 +238,24 @@ fn an_allowed_request_whose_deed_changed_meanwhile_is_asked_again_and_does_nothi
     assert!(!workspace.join("kept").exists());
 }
 
+/// Fewer files are not known to be some of those the user read of: another may have come in place
+/// of two.
+#[test]
+fn an_allowed_deletion_that_takes_fewer_files_now_is_asked_again() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    files(&user, &workspace);
+    let number = held(mcp.call("run", json!({"line": "rm -r out"})));
+    assert_eq!(listed(&user, number)["deed"]["files"], 2);
+    std::fs::remove_file(workspace.join("out/c")).unwrap();
+
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+
+    let again = user.asked_again(number);
+    assert_eq!(again["deed"]["files"], 1, "{again}");
+    assert!(workspace.join("out/d").exists(), "nothing was deleted");
+}
+
 #[test]
 fn a_call_nobody_knows_says_so() {
     let user = User::with_fake_agent();

@@ -1246,11 +1246,13 @@ async fn performed(
         _ => scope,
     };
     // Its card states what is on the disk too, which changes while the request waits: the files it
-    // takes, whether git keeps them. Read again, it is what the user allowed or it is asked again.
+    // takes, whether git keeps them. Read again, it is what the user allowed or it is asked again. A
+    // service it no longer has to start is less of the same.
     let stated = match &request.deed {
         Some(read) => {
             let lasts = read["lasts"].as_str();
-            let now = mcp::deed(daemon, &grant, tool, &arguments, &first, lasts).await;
+            let starts = gate::deeds::allowed_first(read, &first);
+            let now = mcp::deed(daemon, &grant, tool, &arguments, &starts, lasts).await;
             mcp::whole_with(&now, &masks) == *read
         }
         None => true,
