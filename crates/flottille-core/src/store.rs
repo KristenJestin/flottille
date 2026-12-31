@@ -2297,6 +2297,19 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ) STRICT;
 "#,
     ),
+    (
+        "bot_models",
+        r#"
+    -- The models a bot may use for its sessions and for its helpers (#2795, `docs/bots.md`, "The
+    -- models it may use"): JSON, the usual one first. `session_model`, `session_provider` and
+    -- `session_effort` say that first one, and so do the helpers', which a former build reads and
+    -- writes: when they say another, they are right. NULL for a bot of before. The helpers' is
+    -- `{"as_sessions": [provider, model, effort]}` while they follow the sessions', with what
+    -- their former columns say then.
+    ALTER TABLE bots ADD COLUMN session_models TEXT;
+    ALTER TABLE bots ADD COLUMN helper_models TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

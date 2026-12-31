@@ -3647,7 +3647,8 @@ forgotten once its length has passed. `provider.limits_read` says they changed.
 program standing for the provider (`docs/agents.md`, "For tests and development"). `models` is
 `null` until the daemon read them from the provider's agent (as soon as it is enabled and ready, with
 no prompt) or a session said them, and `efforts` of a model `null` until a
-session had that model (Claude's say every model's: `[]` for one without); `name` is what the provider shows the model by; `default` is there, `true`,
+session had that model (Claude's say every model's: `[]` for one without); `name` is what the provider shows the model by; `description` is there
+when the provider says what the model is for (200 characters at most; never on its own `default`); `default` is there, `true`,
 on the model a new session takes when none is asked, once one said it: what the provider's
 `default` stands for, else its first model listed, the model Flottille sets (`docs/agents.md`,
 "The options"). A provider's own `default`
@@ -4160,6 +4161,13 @@ result:
   "bot_effort"?, "sessions_effort"?, "helpers_effort"?}` (`bot.create`). `bot_provider` is the
   provider it runs on, or goes to with its next turn; the two others are `null` for the bot's own. That
   the keys are there tells that a provider can be chosen here: an older machine says none.
+  `sessions_models` and `helpers_models` are the models it may use for each (`docs/bots.md`, "The models
+  it may use"), the usual one first, empty for any: `[{"provider", "model", "effort", "for"}]`, `provider`
+  `null` for the bot's own, `for` what the model is for (`null` while the user wrote nothing, but in
+  `bot.show`, which gives what its provider says of it when it says something). `helpers_as_sessions`: its helpers follow the list of its
+  sessions, theirs being empty. `sessions`, `sessions_provider` and `sessions_effort` are the first
+  line's, and so are the helpers', their sessions' while they follow them: all an older client knows. That `sessions_models` is there tells that a list
+  can be given here.
 - `look`: `{"colour": "#rrggbb"}`, `{"icon": {"name", "colour"}}` (an icon of the window's set on
   a colour of the palette below or any `#rrggbb`; `{"icon": "<name>"}`, with no colour, is still taken, on grey),
   `{"picture": true}`, the picture kept as a 128 px square PNG, read with `bot.show`, never given
@@ -4215,7 +4223,8 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 when none is given, its scope all projects, its mode the one new sessions start in. It has no
 project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
 now and removed with it. `models` is `{"bot"?, "sessions"?, "helpers"?, "bot_effort"?,
-"sessions_effort"?, "helpers_effort"?, "bot_provider"?, "sessions_provider"?, "helpers_provider"?}`: the model it runs on and the defaults of the sessions
+"sessions_effort"?, "helpers_effort"?, "bot_provider"?, "sessions_provider"?, "helpers_provider"?,
+"sessions_models"?, "helpers_models"?, "helpers_as_sessions"?}`: the model it runs on and the defaults of the sessions
 and helpers it launches, each its provider's default when left out, the effort of each, the
 model's own when left out, and the provider of each: `bot_provider` the one of new sessions when left
 out, the two others the bot's own when left out or `null`. A provider named that cannot run
@@ -4356,7 +4365,11 @@ message for `quotes` alone. The result has
 and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
 new role is taken by its next turn, on the same conversation, and so is another model of its own.
 Of `models`, a `bot_provider` left out or `null`, and a `sessions_provider` or a `helpers_provider`
-left out, changes none: a client of 0.7.8 or before names none of them. Another `bot_provider` has it
+left out, changes none: a client of 0.7.8 or before names none of them. A `sessions_models` or a
+`helpers_models` given is the whole list, and says the usual model in the place of `sessions` or `helpers`; left out, the list stays, but for its first line
+when `sessions` or `helpers` says another model (`null` empties it). `helpers_as_sessions` left out
+stays, unless a list or another model is given for the helpers. A list with the same line twice, or a `for` of
+more than one line or 200 characters, is `invalid-params`. Another `bot_provider` has it
 change place as a session does (`docs/bots.md`, "Its provider"), its `account` the active one there unless
 one is given. `scope` is `"all"` or a list of
 one or more projects registered on one of the user's machines (one that is not is `not-found`, an
