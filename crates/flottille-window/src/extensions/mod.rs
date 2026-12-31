@@ -574,13 +574,7 @@ impl Registry {
                         // asked, and none asked before it is taken.
                         self.read(cx);
                         self.listed_at = self.asked;
-                        if let Some(label) = setting {
-                            toast(
-                                Toast::success(format!("{title}: {label} saved"))
-                                    .detail("It applies from now on."),
-                                cx,
-                            );
-                        } else if let [only] = given.as_slice() {
+                        if let [only] = given.as_slice() {
                             toast(
                                 Toast::success(format!("Server {only} is given to agents"))
                                     .detail("Review it to change what each action does."),

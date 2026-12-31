@@ -38,11 +38,8 @@ pub const DETACH: &str = "Keep it for me";
 /// inactivity (`agent.pin`).
 pub const PIN_ENTRY: &str = "Stays open: never closed for inactivity";
 
-/// What the rail and the row's pin say of a pinned session, and the toast once it is pinned.
+/// What the rail and the row's pin say of a pinned session.
 pub const PINNED: &str = "Stays open: never closed for inactivity";
-
-/// The toast once a session is unpinned.
-pub const UNPINNED: &str = "May close for inactivity again";
 
 /// The entry of the session's menu that compacts its conversation now, or once its turn ends.
 pub const COMPACT: &str = "Compact conversation";

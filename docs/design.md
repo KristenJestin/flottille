@@ -1623,15 +1623,16 @@ English. Screens of the milestone "The window":
   heading has a menu of its own, opened with a right click on it (#1536): **Rename…**,
   the New group dialog holding the group's name (its own name, in another case, is its to take;
   another group's is refused as when making one), and **Remove**, which sends its projects back to
-  the list, at the end, none removed: no dialog asks, since nothing is lost but the group, which the
-  toast "Group removed" says with how many projects are back in the list. The heading folds away
+  the list, at the end, none removed: no dialog asks: a toast says it with **Undo**, which puts the group
+  back at its place with the projects no other group took since. The heading folds away
   with its gap, its menu and mark as they were drawn last. A group that is made unfolds
   and fades in, with its space; the rows that go into it from the list slide there, and when the
   stored arrangement reaches a window after its first rows they slide into their groups rather
   than jump. A project that is new, or newly seen on a machine, is at the end of the list, outside
   any group, and unfolds there. **A project can be hidden on one machine** (#1526): each project
   row has a menu of its own (a right click), with **Hide on this machine**; the row folds away
-  with its sessions and its gap, and unfolds again when it is shown. It is the user's view of
+  with its sessions and its gap, a toast says it with **Undo**, and it unfolds again when it is
+  shown. It is the user's view of
   this machine alone, kept by this machine's daemon (`project.hide`, `project.hidden`,
   `docs/protocol.md`), so it hides nothing on another machine's window, sends nothing to the
   machine that has the project, and leaves the project and its sessions as they are. It works on
@@ -1988,7 +1989,7 @@ English. Screens of the milestone "The window":
   Remove…. **Instructions** holds its **Rules** ("What this project's agents are told, after your
   rules for every project."): **Rules for every project** above, read-only and folded, with Edit in
   Settings; a switch, "Use only this project's rules"; the project's editor, Reset to default, and
-  Save once it changed, the toast "Rules saved · Agents started from now on follow them."; its
+  Save once it changed, which folds away once it is saved; its
   **Commands** (a count; added from a list of the templates and a blank one with New command,
   edited, removed); its **Skills** (a count; a path picked in the project folder, or a text; New
   skill, edited, removed); its **Commit and pull request checks** and its **Pull request template**
@@ -2064,12 +2065,12 @@ English. Screens of the milestone "The window":
   enters with the page's other sections and its fold of the line fades in and out. **Session
   titles** ("How sessions are titled, for every project unless it has its own rule…"): the user's
   title rule as a value row ("None" while there is none) whose Edit opens its dialog, one labelled
-  field and Save; a refusal is said under the field, a save in a toast, and the row's words fade
+  field and Save; a refusal is said under the field, and the row's words fade
   to the new ones (`provider.set_new_session_title_rule`, `docs/tools.md`, "The session's title").
   A project's Settings, Instructions, holds the same section for its own rule ("The global rule"
   while it follows it). **Rules for every project**
   ("What every agent is told, in every project. A project adds its own, or uses only its own."):
-  its editor, Reset to default and Save once it changed; saving says in a toast that the agents
+  its editor, Reset to default and Save once it changed; once saved, Save folds away: the agents
   started from now on follow them. **Long tool results** ("A longer result reaches the agent as
   its start and its end; the agent reads the rest when it needs it."): **Cut above**, a narrow
   select, 4,000 to 32,000 characters, 8,000 by default, or Off ("Every result goes to the agent
@@ -2108,7 +2109,8 @@ English. Screens of the milestone "The window":
   three fields, Name ("What agents call you."), How to refer to you ("One line: he/him, she/her,
   they.") and the notes (free text, at most 8,000 characters, its placeholder invented examples),
   each marked optional, and Save, enabled once a field changed, which closes the dialog. A save or
-  a reset is a toast ("About you saved · Agents started from now on read it."); the section enters
+  a reset is seen in the section, which the agents started from now on read, and is a toast only
+  when the other machines have it later; the section enters
   with the page. With a hub, About you is also Settings of **All machines**, whose
   values every machine uses unless it changes a field, each field saying which it shows, All machines
   or This machine (`remote.md`, "Settings for all machines"). Then **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
@@ -2139,7 +2141,7 @@ English. Screens of the milestone "The window":
   settings unfold, and back. Nothing listens and no address is given: every link goes through the
   hub (`remote.md`, decision 3). While this machine is in no hub,
   **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
-  machine proposes, the refusal under its fields, a toast when it is done); a device is added on
+  machine proposes, the refusal under its fields, the devices listed when it is done); a device is added on
   the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
   **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
   **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
@@ -2657,9 +2659,11 @@ window is closed.
   dies is no longer there; it is the presence the remote design uses (`remote.md`,
   "Notifications"), seen from this machine. It says that it is focused once it follows the events:
   what rings while it opens is the desktop's, never a toast nobody draws. **Window focused**: no system notification; the window
-  draws a toast of the kit at the corner, with the same title and text and the same buttons
+  draws a toast of the kit at the top, with the same title and text, the bot's face when it speaks for
+  one, and the same buttons
   (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
-  is written, is in the page: a click opens the session; it folds away after a few seconds unless hovered, and at once when the notification is
+  is written, is in the page: a click opens the session; it folds away after a few seconds unless the pointer or the keyboard is on
+  it (a request's and a question's stay until they are answered), and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
   for the session whose page is open: it is in sight, on whichever of the user's machines the

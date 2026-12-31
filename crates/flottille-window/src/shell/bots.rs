@@ -814,8 +814,8 @@ impl Shell {
         );
     }
 
-    /// Asks its machine to remove `bot`: its name and what opens after it (the next bot's page,
-    /// the one before it for the last) are taken now; with no other bot, the first project's opens.
+    /// Asks its machine to remove `bot`: what opens after it (the next bot's page, the one before
+    /// it for the last) is taken now; with no other bot, the first project's opens.
     /// `asked`: the confirmation it is asked from.
     pub fn remove_bot(
         &mut self,
@@ -825,8 +825,7 @@ impl Shell {
     ) {
         // Never a bot this machine hides: its page would open with no row in the sidebar.
         let then = self.next_shown_bot(&bot.id).map(Selection::Bot);
-        self.bot_removals
-            .insert(bot.id.clone(), (bot.name.clone(), then));
+        self.bot_removals.insert(bot.id.clone(), then);
         self.ask_bot(
             "bot.remove",
             serde_json::json!({"bot": bot.id}),
@@ -978,8 +977,6 @@ impl Shell {
                     if !self.new_bot.read(cx).is_open() {
                         self.bot_to_open = Some(id.to_owned());
                     }
-                    let name = made["bot"]["name"].as_str().unwrap_or("The bot");
-                    toast(Toast::success(format!("{name} created.")), cx);
                     crate::bots::say_left_out(&sent, made, machine.as_deref(), cx);
                     crate::bots::say_provider_left_out(
                         provider.as_deref(),
@@ -1001,13 +998,6 @@ impl Shell {
                 }
             }
             crate::bots::Then::Set(id, sent, asked) => {
-                // Its name as it was saved: a rename says the new one.
-                let name = answer
-                    .as_ref()
-                    .ok()
-                    .and_then(|set| set["bot"]["name"].as_str().map(str::to_owned))
-                    .or_else(|| self.snapshot.bot(&id).map(|bot| bot.name.clone()))
-                    .unwrap_or_else(|| "The bot".to_owned());
                 let open = self.bot_settings.update(cx, |settings, cx| {
                     settings.answered(&asked, refused.clone(), cx)
                 });
@@ -1017,7 +1007,6 @@ impl Shell {
                     }
                     Some(_) => {}
                     None => {
-                        toast(Toast::success(format!("{name} saved.")), cx);
                         let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
                         // Whether its settings are still open or not.
                         if let Ok(set) = &answer {
@@ -1036,14 +1025,9 @@ impl Shell {
                 let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
                     self.forget_bot_rail(&id);
-                    let (name, then) = asked.unwrap_or_else(|| ("The bot".to_owned(), None));
-                    toast(
-                        Toast::success(format!("{name} removed. Its sessions stay yours.")),
-                        cx,
-                    );
                     // Its page gives way to the next bot's, else to the first project's.
                     if self.selected == Some(Selection::Bot(id.clone())) {
-                        match then {
+                        match asked.flatten() {
                             Some(then) => self.open(then, window, cx),
                             None => {
                                 let next = self.first_shown();

@@ -425,31 +425,31 @@ impl AboutEditor {
             // A save that went through closes the dialog; a refusal keeps it, and what is typed.
             self.form.answered(&asked, said.is_ok());
             let Writing { all, reset } = asked.what;
-            toast(
-                match &said {
-                    Ok(_) if reset && all => Toast::success("About you reset for all machines")
-                        .detail("A machine that changed a field keeps its own."),
-                    Ok(_) if reset => Toast::success("About you reset")
-                        .detail("Agents started from now on are told nothing of you."),
-                    Ok(shown) if all && shown.hub.as_deref() == Some("later") => Toast::success(
-                        "About you saved on this machine",
-                    )
-                    .detail("The hub is out of reach: the other machines get it once it answers."),
-                    Ok(shown) if all && shown.hub.as_deref() == Some("old-hub") => {
+            // What was saved or reset is in the section: only what it does not show is said.
+            let said = match &said {
+                Ok(shown) if all && !reset => match shown.hub.as_deref() {
+                    Some("later") => {
+                        Some(Toast::success("About you saved on this machine").detail(
+                            "The hub is out of reach: the other machines get it once it answers.",
+                        ))
+                    }
+                    Some("old-hub") => Some(
                         Toast::failure("About you saved on this machine only").detail(
                             "The hub is of a version that keeps no settings for all machines: \
                              update it.",
-                        )
-                    }
-                    Ok(_) if all => Toast::success("About you saved for all machines")
-                        .detail("Agents started from now on read it, on every machine."),
-                    Ok(_) => Toast::success("About you saved")
-                        .detail("Agents started from now on read it."),
-                    Err(why) if reset => Toast::failure("About you not reset").detail(why.clone()),
-                    Err(why) => Toast::failure("About you not saved").detail(why.clone()),
+                        ),
+                    ),
+                    _ => None,
                 },
-                cx,
-            );
+                Ok(_) => None,
+                Err(why) if reset => {
+                    Some(Toast::failure("About you not reset").detail(why.clone()))
+                }
+                Err(why) => Some(Toast::failure("About you not saved").detail(why.clone())),
+            };
+            if let Some(said) = said {
+                toast(said, cx);
+            }
         }
         if let Ok(shown) = said {
             let keep = self.form.is_open() && self.is_edited(cx);

@@ -313,6 +313,7 @@ fn show_link_puts_a_toast_with_open_in_the_window(cx: &mut TestAppContext) {
         "nothing opens on its own"
     );
 
+    settle(cx);
     cx.update(|window, cx| window.click("toast-1-action", cx));
     settle(cx);
 
@@ -571,6 +572,7 @@ fn a_group_of_links_gives_one_toast(cx: &mut TestAppContext) {
     assert_eq!(toast_said(cx), ["The agent shares 3 links".to_owned()]);
     // Three links cannot be opened by one button: it goes to the conversation.
     assert_eq!(label("toast-1-action", cx).as_deref(), Some("Show"));
+    settle(cx);
     cx.update(|window, cx| window.click("toast-1-action", cx));
     settle(cx);
     assert!(

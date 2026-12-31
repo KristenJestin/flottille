@@ -9,6 +9,7 @@ common:
   is_on: "On"
   open_folder: "Open folder"
   more: "More"
+  undo: "Undo"
   change: "Change…"
   from_to: "from %{from} to %{to}"
 
@@ -27,6 +28,11 @@ mode:
   full: "Full"
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
+
+shell:
+  group_removed: "The group %{name} is removed"
+  hidden: "%{name} is hidden on this machine"
+  hidden_where: "It is in Settings, General."
 
 waiting:
   allow: "Allow"
@@ -58,7 +64,6 @@ coming:
   next: "%{often}, next on %{at}"
   next_there: "%{often}, next on %{at}, on %{machine}"
   remove: "Remove"
-  removed: "Removed"
   not_removed: "Not removed"
   days:
     every: "every day"
@@ -77,6 +82,9 @@ coming:
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
 
 connections:
+  signing_in: "Signing in to %{name}"
+  signing_in_on: "Signing in to %{name} on %{machine}"
+  signing_in_where: "Finish it in your browser."
   copy_to: "Copy to a machine…"
   setting_moved: "%{action}: from %{from} to %{to}"
 
@@ -109,8 +117,6 @@ settings:
   judge:
     none: "No judge"
     not_changed: "The judge was not changed"
-    saved: "Auto judge saved"
-    saved_when: "It decides the next judgement."
     switch: "Let a model decide in Auto"
     hint: "The rules let through what is known to be harmless; the model allows the rest or asks you. It never denies."
     usage: "Used by sessions in **Auto**, chosen in each session's composer. Base calls always come to you."
@@ -118,7 +124,6 @@ settings:
     title: "Auto judge"
     quota: "Each decision is a turn of this model, on your own quota."
   web:
-    key_saved: "The Brave Search key is saved"
     key:
       set: "Key: Set"
       missing: "Key: Missing"
@@ -134,8 +139,6 @@ settings:
     title: "Features"
   compaction:
     title: "Compaction"
-    saved: "Compaction saved"
-    saved_when: "It applies at the next end of a turn."
     not_changed: "The compaction was not changed"
     switch: "Compact long conversations"
     hint: "When an agent's context fills up, its conversation is summarised and it goes on from the summary. Off, each program compacts on its own."
@@ -240,7 +243,6 @@ settings:
     last: "Last: %{at}"
     mark_filed_menu: "Mark filed…"
     address_missing: "Say the address of the issue it became."
-    marked_filed: "Finding #%{id} is marked filed"
     address: "Address of its issue"
     address_hint: "It leaves the findings the agents search, and the list says where it went."
     mark_filed_title: "Mark finding #%{id} filed"
@@ -252,11 +254,7 @@ settings:
       other: "%{count} occurrences"
   new_sessions:
     not_changed: "New sessions were not changed"
-    saved: "New sessions saved"
-    saved_when: "They apply to the next session."
     mode_not_changed: "The mode of new sessions was not changed"
-    mode_saved: "New session mode saved"
-    mode_saved_when: "It applies to the next session you start."
     no_longer_offered: "%{provider} no longer offers %{gone}: new sessions start on what it proposes."
     start_on: "Start on"
     mode: "Mode"

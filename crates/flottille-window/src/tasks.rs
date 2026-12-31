@@ -1295,8 +1295,8 @@ impl TasksSection {
         self.write("task.copy", params, asked, cx);
     }
 
-    /// The daemon's answer to a write: a toast says it, and the list is read again; a refusal of
-    /// the dialog it was asked from stays in it, and another opened since is left as it is.
+    /// The daemon's answer to a write: the list, read again, shows it, a copy is said in a toast; a
+    /// refusal of the dialog it was asked from stays in it, and another opened since is left as it is.
     pub fn written(
         &mut self,
         asked: For<Writing>,
@@ -1318,17 +1318,7 @@ impl TasksSection {
         let its = self.form.answered(&asked, refused.is_none());
         self.read(cx);
         match refused {
-            None => {
-                let said = match asked.what {
-                    Writing::Added(name) => Toast::success(format!("Task {name} added"))
-                        .detail("Agents run it by its name; the project page has a Run for it."),
-                    Writing::Saved(name) => Toast::success(format!("Task {name} saved")),
-                    Writing::Removed(name) => Toast::success(format!("Task {name} removed")),
-                    // A copy is answered above.
-                    Writing::Copied(..) => Toast::success("Tasks saved"),
-                };
-                toast(said, cx);
-            }
+            None => {}
             Some(why) if !its => toast(Toast::failure(asked.what.refused()).detail(why), cx),
             Some(why) => self.form_error = Some(why.into()),
         }
@@ -2115,22 +2105,17 @@ impl Render for TasksSection {
 
 // ── The project page ───────────────────────────────────────────────────────────────────────────
 
-/// The toast of a task the user ran from the settings (`place` `None`) or a session's rail (its
-/// workspace, `Some(None)` for `main`): where it runs and where its output is, or why it did not
-/// start.
-pub fn ran(name: &str, place: Option<Option<&str>>, refused: Option<String>, cx: &mut App) {
-    let detail = match place {
-        None => "In main. It shows under main on the project page.".to_owned(),
-        Some(None) => "In main. Its output is under Runs.".to_owned(),
-        Some(Some(workspace)) => format!("In workspace {workspace}. Its output is under Runs."),
+/// The toast of a task the user ran: from the settings, where it runs, which they do not show; from
+/// a session's rail (`in_sight`), whose Runs show it, only why it did not start.
+pub fn ran(name: &str, in_sight: bool, refused: Option<String>, cx: &mut App) {
+    let said = match (refused, in_sight) {
+        (Some(why), _) => Toast::failure(format!("{name} did not start")).detail(why),
+        (None, false) => Toast::success(format!("{name} started"))
+            .detail("In main. It shows under main on the project page."),
+        // The Runs beside it show it.
+        (None, true) => return,
     };
-    toast(
-        match refused {
-            None => Toast::success(format!("{name} started")).detail(detail),
-            Some(why) => Toast::failure(format!("{name} did not start")).detail(why),
-        },
-        cx,
-    );
+    toast(said, cx);
 }
 
 /// The project page's tasks and runs: the tasks a place's ▶ offers, the task runs of the
@@ -2142,8 +2127,8 @@ pub struct ProjectTasks {
     listed: Option<Vec<TaskInfo>>,
     /// Why the list could not be read.
     problem: Option<SharedString>,
-    /// The task being started, and where.
-    starting: Option<(String, Option<String>)>,
+    /// The task being started.
+    starting: Option<String>,
     commands: Entity<CommandList>,
     panel: Entity<CommandPanel>,
     /// The drawer a run's detail slides in with, drawn by the page over all of it.
@@ -2288,7 +2273,7 @@ impl ProjectTasks {
         params: Map<String, Value>,
         cx: &mut Context<Self>,
     ) {
-        self.starting = Some((name.to_owned(), workspace.clone()));
+        self.starting = Some(name.to_owned());
         let command = Command::RunTask {
             project: self.project.clone(),
             name: name.to_owned(),
@@ -2299,20 +2284,15 @@ impl ProjectTasks {
         cx.notify();
     }
 
-    /// The daemon started the task, or refused with why: a toast says which.
+    /// The daemon started the task, which its place shows, or refused: a toast says why.
     pub fn started(&mut self, refused: Option<String>, cx: &mut Context<Self>) {
-        let (name, workspace) = self.starting.take().unwrap_or_default();
-        let detail = match workspace {
-            None => "In main. It shows under main on Work.".to_owned(),
-            Some(workspace) => format!("In {workspace}. It shows under {workspace} on Work."),
-        };
-        toast(
-            match refused {
-                None => Toast::success(format!("{name} started")).detail(detail),
-                Some(why) => Toast::failure(format!("{name} did not start")).detail(why),
-            },
-            cx,
-        );
+        let name = self.starting.take().unwrap_or_default();
+        if let Some(why) = refused {
+            toast(
+                Toast::failure(format!("{name} did not start")).detail(why),
+                cx,
+            );
+        }
         self.read_runs(cx);
         cx.notify();
     }

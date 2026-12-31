@@ -90,8 +90,8 @@ A click on a repository's row in the project's Settings opens its dialog: its ba
 in order of preference, moved, removed and added there), the other repositories it depends on (one
 switch each) and its forge. The remote is git's, shown read-only. Saving asks `project.set_settings`,
 which refuses, with its reason and nothing written, a base branch the remote does not have, a
-dependency on the repository itself or a cycle; the refusal stays in the dialog and a save is a
-toast. The workspaces created after a save take the new bases; the ones already made keep theirs.
+dependency on the repository itself or a cycle; the refusal stays in the dialog, and a save
+closes it: the page shows it. The workspaces created after a save take the new bases; the ones already made keep theirs.
 An agent does the same with the `project` tool's `set_settings` (`docs/tools.md`): the same daemon code
 checks it, so the same refusals come back to it, and the gate judges it like the other settings changes.
 
@@ -175,7 +175,7 @@ Before anything, `project.removal` says what the removal would do: the sessions 
 still running and each workspace's state (clean, uncommitted changes, commits not pushed). The
 window's confirmation (the project's Settings, "⋯", Remove project…) shows it in labelled lines,
 what runs first, then the workspaces each with its state and whether it is removed or kept, then
-the discard switch when a workspace holds unsaved work; what the removal did comes as a toast.
+the discard switch when a workspace holds unsaved work; what it stopped, removed or kept beside comes as a toast.
 
 ## Where the workspaces go
 

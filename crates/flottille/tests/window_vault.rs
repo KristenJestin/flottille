@@ -170,10 +170,6 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
         section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1))
     });
     assert_eq!(listed(&user)[0]["description"], "Logs time on Jira");
-    until(&shell, cx, "the toast says it is added", |cx| {
-        toasts(&shell, cx).contains(&"Entry jira added".to_owned())
-    });
-    assert!(toasts(&shell, cx).contains(&"Entry jira added".to_owned()));
     // The row unfolds into the list, and the empty line folds away.
     cx.executor().advance_clock(Duration::from_millis(60));
     cx.update(|window, cx| window.simulate_next_frame(cx));
@@ -216,7 +212,7 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
     // Left without a secret it keeps the one it has, and changes the metadata.
     click("save-vault-entry", cx);
     until(&shell, cx, "the entry is saved", |cx| {
-        toasts(&shell, cx).contains(&"Entry jira saved".to_owned())
+        !section.read_with(cx, |s, _| s.is_open())
     });
     settle(cx);
     click("vault-jira", cx);
@@ -252,10 +248,11 @@ fn the_vault_page_adds_replaces_and_removes_an_entry_and_never_shows_its_secret(
         section.read_with(cx, |s, _| s.entries().is_some_and(<[_]>::is_empty))
     });
     assert_eq!(listed(&user), json!([]));
-    until(&shell, cx, "the toast says it is removed", |cx| {
-        toasts(&shell, cx).contains(&"Entry jira removed".to_owned())
-    });
-    assert!(toasts(&shell, cx).contains(&"Entry jira removed".to_owned()));
+    assert_eq!(
+        toasts(&shell, cx),
+        Vec::<String>::new(),
+        "the list shows it"
+    );
     // The row folds away before it is gone.
     assert!(shown("vault-item-jira", cx), "still folding");
     settle(cx);
@@ -385,7 +382,7 @@ fn the_edit_form_says_it_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
     type_in(&section, VaultSection::description_field, "Logs time", cx);
     click("save-vault-entry", cx);
     until(&shell, cx, "the entry is saved", |cx| {
-        toasts(&shell, cx).contains(&"Entry jira saved".to_owned())
+        !section.read_with(cx, |s, _| s.is_open())
     });
     assert_eq!(listed(&user)[0]["description"], "Logs time");
     assert!(
@@ -530,7 +527,7 @@ fn assert_keeps_the_secret_left_empty(
         "an empty secret on an entry that exists is no error"
     );
     until(shell, cx, "the entry is saved", |cx| {
-        toasts(shell, cx).contains(&"Entry jira saved".to_owned())
+        !section.read_with(cx, |s, _| s.is_open())
     });
     let entries = listed(user);
     assert_eq!(entries.as_array().unwrap().len(), 1);
@@ -756,7 +753,7 @@ fn the_dialog_adds_and_removes_a_use(cx: &mut TestAppContext) {
     );
     click("save-vault-entry", cx);
     until(&shell, cx, "the entry is saved", |cx| {
-        toasts(&shell, cx).contains(&"Entry tracker saved".to_owned())
+        !section.read_with(cx, |s, _| s.is_open())
     });
     let entry = listed(&user)[0].clone();
     assert_eq!(
@@ -1476,7 +1473,7 @@ fn a_save_from_the_window_asks_the_keyring_to_unlock_and_goes_through_once_unloc
 
     add_shop_login(&section, cx);
     until(&shell, cx, "the entry is saved", |cx| {
-        toasts(&shell, cx).contains(&"Entry shop-login added".to_owned())
+        !section.read_with(cx, |s, _| s.is_open())
     });
     assert_eq!(listed(&user)[0]["name"], "shop-login");
     assert_eq!(
@@ -1575,8 +1572,9 @@ fn a_late_save_does_not_close_a_vault_entry_opened_since(cx: &mut TestAppContext
         ("not a name", "The entry not a name was not added"),
     ] {
         entry_over_a_save(&section, name, cx);
-        until(&shell, cx, said, |cx| {
-            toasts(&shell, cx).iter().any(|toast| toast == said)
+        until(&shell, cx, said, |cx| match said.contains(" not ") {
+            true => toasts(&shell, cx).iter().any(|toast| toast == said),
+            false => section.read_with(cx, |s, _| s.entries().is_some_and(|e| e.len() == 1)),
         });
         let kept = (true, "shop-login".to_owned(), SECRET.to_owned(), None);
         assert_eq!(entry_held(&section, cx), kept, "{said}");
@@ -1592,13 +1590,11 @@ fn a_secret_typed_never_comes_back_for_a_refusal_that_comes_later(cx: &mut TestA
     // Sent too: the refusal of the first is not for this one, whose secret stays out of the field.
     section.update_in(cx, |s, window, cx| s.save(window, cx));
     until(&shell, cx, "both are answered", |cx| {
-        let said = toasts(&shell, cx);
-        [
-            "The entry not a name was not added",
-            "Entry shop-login added",
-        ]
-        .iter()
-        .all(|toast| said.iter().any(|title| title == toast))
+        let refused = "The entry not a name was not added".to_owned();
+        toasts(&shell, cx).contains(&refused)
+            && section.read_with(cx, |s, _| {
+                !s.is_open() && s.entries().is_some_and(|entries| entries.len() == 1)
+            })
     });
     let (open, _, secret, error) = entry_held(&section, cx);
     assert_eq!((open, secret.as_str(), error), (false, "", None));
@@ -1638,8 +1634,7 @@ fn a_use_removed_does_not_come_back_when_the_entry_is_opened_again_before_the_an
         s.replace("tracker", window, cx);
     });
     until(&shell, cx, "the entry is opened again", |cx| {
-        let said = toasts(&shell, cx).contains(&"Entry tracker saved".to_owned());
-        said && section.read_with(cx, |s, _| s.is_open())
+        section.read_with(cx, |s, _| s.is_open())
     });
     settle(cx);
     assert!(!shown("vault-use-item-connection:notes", cx), "it is gone");
