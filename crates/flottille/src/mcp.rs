@@ -811,11 +811,10 @@ const SERVED: [Definition; 45] = [
     Definition {
         name: "agent_launch",
         title: "Launch a helper, or start a session",
-        description: "kind (required): helper, a part of your own task, in your place, that gives \
-            you its answer and goes; session, your child session: an autonomous job of its own \
-            that the user sees, which asks you its questions and wakes you at each end of its \
-            turns. session: a root only, in workspace or new_workspace (branch by the \
-            repository's convention). Never poll. brief: all it knows. {\"kind\": \"helper\", \
+        description: "kind (required): helper, a part of your own task, in your place, that gives its \
+            answer and goes; session, your child session: an autonomous job of its own that the \
+            user sees: it asks you its questions, wakes you at each end of its turns. session: a \
+            root only, in workspace or new_workspace (branch by the repository's convention). Never poll. brief: all it knows. {\"kind\": \"helper\", \
             \"title\": \"Write the tests\", \"brief\": \"...\"}; {\"kind\": \"session\", \
             \"title\": \"Fix login\", \"brief\": \"...\", \"workspace\": \"login\"}; {\"kind\": \
             \"session\", \"title\": \"Add API\", \"brief\": \"...\", \"new_workspace\": \"api\", \
@@ -823,7 +822,7 @@ const SERVED: [Definition; 45] = [
             \"base branch\" (fetched), \"as it is\" (a copy of your place with your uncommitted \
             changes) or a branch. machine: of project machines. account, provider, model, \
             effort: left out, the user's choice; only if they ask, model with provider. \
-            project: another, held for the user.",
+            project: another registered project, held for the user.",
         read_only: false,
         idempotent: false,
         destructive: false,
