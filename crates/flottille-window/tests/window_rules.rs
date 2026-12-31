@@ -1168,7 +1168,7 @@ fn no_internal_word_reaches_the_window() {
 /// account the user has with its program ("Add an account", `docs/agents.md`).
 const ADDS: [&str; 5] = [
     "Add a project",
-    "Add project",
+    "Add this project",
     "Add this folder",
     "Add a device",
     "Add an account",
@@ -1204,7 +1204,7 @@ fn a_creating_button_that_says_add_is_found() {
     );
     let right = "Button::secondary(\"add-task\", \"New task\")\n\
                  Button::primary(\"save-task\", \"Add\")\n\
-                 Button::primary(\"add-project-next\", \"Add project\")";
+                 Button::primary(\"add-project-next\", \"Add this project\")";
     assert!(adding_creators(right).is_empty());
 }
 

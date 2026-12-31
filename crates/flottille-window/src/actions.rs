@@ -565,7 +565,24 @@ pub enum Command {
         folder: String,
         name: Option<String>,
         repositories: Vec<String>,
+        /// It has none: one is started, which the user accepted.
+        start: bool,
+        author: Option<flottille_protocol::Author>,
         /// The Add a project it is asked from, with the name shown there.
+        asked: For<String>,
+    },
+    /// Where a project made from nothing would go (`project.place`).
+    PlaceProject {
+        name: String,
+        parent: Option<String>,
+        /// The form's generation: the answer carries it back.
+        seq: u64,
+    },
+    /// Makes a project from nothing (`project.create`); answered as one added.
+    CreateProject {
+        name: String,
+        parent: Option<String>,
+        author: Option<flottille_protocol::Author>,
         asked: For<String>,
     },
     /// A ticket of the project's tracker, read as the user types it.
@@ -1515,9 +1532,14 @@ pub enum Outcome {
         seq: u64,
         read: Result<Value, String>,
     },
-    /// A folder was registered (`project.add`'s answer), or why not.
+    /// Where a project made from nothing would go (`project.place`), or why it cannot.
+    ProjectPlaced {
+        /// The form's generation when it asked: an answer to an older one is dropped.
+        seq: u64,
+        read: Result<Value, String>,
+    },
+    /// A project was registered (`project.add`'s or `project.create`'s answer), or why not.
     ProjectAdded {
-        folder: String,
         read: Result<Value, String>,
         asked: For<String>,
     },
@@ -4278,16 +4300,42 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             folder,
             name,
             repositories,
+            start,
+            author,
             asked,
         } => Outcome::ProjectAdded {
             asked,
             read: answer(ask_alone(
                 connect,
                 "project.add",
-                json!({"folder": folder, "name": name, "repositories": repositories}),
+                json!({"folder": folder, "name": name, "repositories": repositories,
+                    "start": start, "author": author}),
+                // The first commit of a folder reads all it holds.
+                if start { bounds.slow } else { bounds.quick },
+            )),
+        },
+        Command::PlaceProject { name, parent, seq } => Outcome::ProjectPlaced {
+            seq,
+            read: answer(ask_alone(
+                connect,
+                "project.place",
+                json!({"name": name, "in": parent}),
                 bounds.quick,
             )),
-            folder,
+        },
+        Command::CreateProject {
+            name,
+            parent,
+            author,
+            asked,
+        } => Outcome::ProjectAdded {
+            asked,
+            read: answer(ask_alone(
+                connect,
+                "project.create",
+                json!({"name": name, "in": parent, "author": author}),
+                bounds.quick,
+            )),
         },
         Command::PreviewTicket { project, ticket } => Outcome::TicketPreview {
             read: answer(ask_alone(

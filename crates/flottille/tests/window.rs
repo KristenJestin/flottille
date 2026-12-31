@@ -10997,7 +10997,7 @@ fn add_project_is_disabled_until_a_usable_result(cx: &mut TestAppContext) {
     };
     assert_eq!(
         text_of("add-project-next", cx).as_deref(),
-        Some("Add project")
+        Some("Add this project")
     );
 
     // Nothing typed, then typed but not yet answered: a click does nothing.

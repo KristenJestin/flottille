@@ -3,8 +3,9 @@
 A project is a folder registered with Flottille. Flottille keeps its configuration in one TOML
 file per project, `$XDG_CONFIG_HOME/flottille/projects/<name>.toml` (`~/.config/flottille/projects/`
 by default). The file is the user's to edit; the daemon is the only program that writes it.
-**Nothing is ever written in the project's folder or its repositories**, and removing a project
-never touches them: it removes only what Flottille made for it ("Removing a project").
+**Nothing is ever written in the project's folder or its repositories**, but the history the user
+accepted ("Adding a project"), and removing a project never touches them: it removes only what
+Flottille made for it ("Removing a project").
 
 The daemon validates a file whenever it reads it and refuses one it cannot use with its file and
 its key, for example `projects/app.toml: repositories[2].depends_on: unknown repository "x"`.
@@ -15,6 +16,7 @@ Unknown keys are refused too, so a typo is never silently ignored.
 | Command | |
 |---|---|
 | `flottille project add <folder> [--name <name>] [--yes]` | Detects the repositories, shows them, asks for a yes on the standard input (`--yes` skips the question; no answer at all is a refusal) and registers the folder. |
+| `flottille project new <name> [--in <folder>]` | Makes a project from nothing: its folder, its repository and a first commit ("Adding a project"). |
 | `flottille project list` | The projects. Fails, naming the file and the key, when a file cannot be used. |
 | `flottille project show <name>` | One project's configuration, every default filled in. |
 | `flottille project remove <name> [--discard [--yes]]` | Stops the project's agents and command runs, removes its workspaces and forgets it, never its folder ("Removing a project"). A workspace holding unsaved work is kept unless `--discard`, which shows what would be lost and asks first. |
@@ -95,11 +97,45 @@ toast. The workspaces created after a save take the new bases; the ones already 
 An agent does the same with the `project` tool's `set_settings` (`docs/tools.md`): the same daemon code
 checks it, so the same refusals come back to it, and the gate judges it like the other settings changes.
 
-The window does the same from the sidebar's **+** beside "Projects" (or the empty window's "Add a
-project"): a folder, typed or picked, the repositories detected in it shown before anything is
-registered, then the new project's Settings, where it can be checked again or removed.
-
 All of them take `--json` and print what the daemon answered (`docs/protocol.md`).
+
+## Adding a project
+
+A project starts from a folder, or from nothing. What will be done is said first, and nothing is
+written before it is accepted.
+
+- **A folder** is registered with the repositories detected in it (`project.detect`,
+  `project.add`). One that holds none gets its history: a repository in the folder itself, and a
+  first commit of what it holds, what its `.gitignore` names left out. Its files are not touched.
+  It is refused in a folder that holds the user's home, in one that is part of a repository (that
+  repository is the one to add), and in one Flottille cannot write in.
+- **From nothing** (`project.place`, `project.create`), Flottille makes the folder, its repository
+  and a first, empty commit. The folder is named by a slug of the name given, and goes beside the
+  user's other projects (the folder that holds the most of them), else in `~/Flottille`, made the
+  first time, or where the user says. A name a project has, a folder that is there already and a
+  place that cannot be written are refused.
+
+A project needs no remote: its workspaces start from its own branch, and an agent that pushes there
+is told, before anyone is asked, that the work is saved by its commits on this machine, with no
+pull request to open.
+
+**The base of each repository is its main branch, read**: the one its remote calls its own
+(`refs/remotes/origin/HEAD`), else `main` or `master` when it has one, else the branch it is on. A
+repository added later to the project (`project.add_repository`) is read the same way. A
+repository Flottille starts has the branch the user's Git gives (`init.defaultBranch`).
+
+**The first commit is the user's**, with the name and address their Git has. When it has none,
+that is said, and what the user gives (`author`) is written in that repository's own settings,
+for this project alone. What was begun is taken back when it fails on the way: only ever what
+Flottille had just made.
+
+In the window it is one form, **New project**, opened from the sidebar's **+** beside "Projects",
+the empty window's "Add a project", Settings (General, Projects), a bot's scope (New bot and a
+bot's settings) and a new session's place ("New project…", or New session when there is no
+project). A form it is opened from waits under it as it was, and is given the project: a bot's
+scope takes it, a new session's text goes to the page of the project. Elsewhere the new project's
+Settings open. The project is made on the machine chosen, by the same methods, its places and its
+folders being that machine's (`docs/remote.md`, "Machines are one").
 
 ## Its picture
 

@@ -506,6 +506,9 @@ pub struct Shell {
     /// The daemon's last read as it gave it, before the sessions on other machines are added
     /// under their pilots.
     read: Option<Snapshot>,
+    /// A project made for a new session, its machine, and what was written for that session: its
+    /// page takes it once there is one, which waits for the project to be read.
+    awaited: Option<(Option<String>, String, crate::kept::Draft)>,
     /// The machine chosen while its key is read.
     choosing: Option<Task<()>>,
     /// The machine whose answer is being taken (`None`: this one's): what it answered goes to its
@@ -1035,6 +1038,7 @@ impl Shell {
             aside: false,
             closing: HashSet::new(),
             read: None,
+            awaited: None,
             choosing: None,
             answering: None,
             started_there: Vec::new(),

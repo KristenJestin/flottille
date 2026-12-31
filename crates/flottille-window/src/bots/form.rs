@@ -2,12 +2,13 @@
 //! models, its scope.
 
 use gpui_design_system::{
-    ChipOption, ChipPicker, ChoiceRow, Chosen, ModelChoice, Switch, Toast, palette, presence, space,
+    Button, ChipOption, ChipPicker, ChoiceRow, Chosen, Icon, ModelChoice, Switch, Toast, palette,
+    presence, space,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
-    Styled, Subscription, TestSupportExt as _, WeakEntity, div,
+    Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
 
@@ -17,6 +18,7 @@ use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed};
 use crate::design::Scale as _;
 use crate::model::Bot;
+use crate::sentences::say;
 use crate::shell::Shell;
 
 /// The hat a role suggests follows it as it is written.
@@ -292,7 +294,8 @@ pub(super) fn providers_of(shell: &WeakEntity<Shell>, cx: &App) -> crate::provid
 }
 
 /// The scope: "All projects", and under it, unfolding when it is off, the projects it may act in
-/// as chips, several at once, each of which can be removed: none is forced.
+/// as chips, several at once, each of which can be removed: none is forced. One that is missing is
+/// made from here.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn scope_fields<V: 'static>(
     scope: &str,
@@ -302,8 +305,20 @@ pub(super) fn scope_fields<V: 'static>(
     search: &Entity<InputState>,
     set_all: fn(&mut V, bool, &mut Context<V>),
     set: fn(&mut V, Vec<String>, &mut Context<V>),
+    new_project: fn(&mut V, &mut Window, &mut Context<V>),
     cx: &mut Context<V>,
 ) -> AnyElement {
+    let adds = cx.entity().downgrade();
+    // Over this form, which waits as it is: the project is given to its scope.
+    let adds = Button::quiet(
+        SharedString::from(format!("{scope}-scope-new-project")),
+        say!("new_project.from_form"),
+    )
+    .leading(Icon::Plus)
+    .on_click(move |_, window, cx| {
+        adds.update(cx, |this, cx| new_project(this, window, cx))
+            .ok();
+    });
     let flips = cx.entity().downgrade();
     let switch = Switch::new(
         SharedString::from(format!("{scope}-scope-all")),
@@ -342,6 +357,7 @@ pub(super) fn scope_fields<V: 'static>(
             )
             .space(space::MD),
         )
+        .child(div().flex().mt(space::SM).child(adds))
         .test_support()
         .into_any_element()
 }

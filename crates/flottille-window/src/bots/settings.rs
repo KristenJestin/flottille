@@ -247,6 +247,24 @@ impl BotSettings {
         cx.notify();
     }
 
+    /// A project that is missing, made over these settings, on the bot's machine.
+    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let added = move |name: String, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                this.offer_in_scope(vec![name.clone()]);
+                // While it covers them all, it covers this one.
+                if !this.scope_all && !this.scope.contains(&name) {
+                    this.scope.push(name);
+                }
+                cx.notify();
+            })
+            .ok();
+        };
+        let machine = self.bot.as_ref().and_then(|bot| bot.machine.clone());
+        crate::add_project::asked_from(self.shell.clone(), machine, added, window, cx);
+    }
+
     fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
         let Some(projects) = kept_scope(projects, cx) else {
             cx.notify();
@@ -871,6 +889,7 @@ impl Render for BotSettings {
             &self.scope_search,
             Self::set_all,
             Self::set_scope,
+            Self::new_project,
             cx,
         );
         let routines = routines_field(self, cx);

@@ -25,6 +25,9 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.folders", Drive),
     ("project.detect", Drive),
     ("project.add", Drive),
+    // It looks at any folder the client names, and serves only `project.create`.
+    ("project.place", Drive),
+    ("project.create", Drive),
     ("project.removal", Read),
     ("project.remove", Drive),
     ("project.check", Read),

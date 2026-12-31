@@ -118,7 +118,7 @@ pub struct WatchParams {
     pub forge: Option<[String; 2]>,
 }
 
-/// The parameters of `project.detect` and `project.add`.
+/// The parameters of `project.detect`, and the folder of `project.add`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectFolder {
     /// Absolute: the daemon does not know where the client stands.
@@ -130,6 +130,46 @@ pub struct ProjectFolder {
     /// The daemon refuses to register anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repositories: Option<Vec<String>>,
+}
+
+/// The parameters of `project.add`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectAdd {
+    #[serde(flatten)]
+    pub folder: ProjectFolder,
+    /// The user accepted that a folder with no repository gets one, and a first commit of what it
+    /// holds.
+    #[serde(default)]
+    pub start: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+}
+
+/// Who signs the commits of a project whose Git has no name: written for that project alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+/// The parameters of `project.place`: a project made from nothing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectPlace {
+    /// In the user's words: its folder and the project are named by a slug of it.
+    pub name: String,
+    /// The folder it goes in, absolute or from `~`; the first one offered when left out.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+/// The parameters of `project.create`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectCreate {
+    #[serde(flatten)]
+    pub place: ProjectPlace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
 }
 
 /// The parameters of `project.show`, `project.removal` and `project.check`.

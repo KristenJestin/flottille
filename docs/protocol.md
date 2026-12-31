@@ -191,6 +191,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `project.folders` | drive |
 | `project.detect` | drive |
 | `project.add` | drive |
+| `project.place` | drive |
+| `project.create` | drive |
 | `project.removal` | read |
 | `project.remove` | drive |
 | `project.check` | read |
@@ -644,7 +646,10 @@ absolute or cannot be read. It is `drive`: only what adds a project needs it.
 #### `project.detect`
 
 `{"folder", "name"?}`. What `project.add` would register, written nowhere: `{"name", "folder",
-"repositories"}`. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
+"shown", "repositories", "base", "start"}`. `shown` is the folder from `~`, `base` is the main branch of each repository, by path, as it is
+read (`docs/projects.md`, "Adding a project"). `start` is `null`, or for a folder that holds no
+repository `{"author"}`: one would be started there, its first commit signed by `author`
+(`Ada <ada@example.org>`), `null` when Git has no name. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
 daemon runs for, `HOME`), as the client's user typed it; the result's `folder` is its resolved
 form (the `~` expanded, links followed), the one the project file holds. `~other` is not
 expanded. `name` is a slug of the folder's name when left out. The repositories are the folder
@@ -653,7 +658,8 @@ that do, alphabetically; hidden folders and links are not looked into.
 
 `refused` when the folder is not absolute (once a `~` is expanded), does not exist or is not a
 folder; when no name can be made from it or the one given is not a name; when it holds no
-repository; when a project already has that name or that folder.
+repository and none can be started there (it holds the home, it is part of a repository, it cannot
+be written); when a project already has that name or that folder.
 
 #### `project.add`
 
@@ -663,8 +669,30 @@ differs, the request is `refused` with a sentence saying the repositories change
 shown and to run it again; nothing is written. A client that shows no list leaves it out.
 
 Registers the folder: writes `projects/<name>.toml` with the repositories detected, each with the
-remote `origin` and the base rule `["main"]`, and answers the project. Nothing is written in the
+remote `origin` and its main branch for base, and answers the project. Nothing is written in the
 folder or its repositories.
+
+A folder that holds no repository is `refused`, unless `start` is `true`: the user was told, and
+accepts, that one is started there, with a first commit of what it holds. `author`
+(`{"name", "email"}`) signs it when Git has no name, and is written in that repository's settings
+alone; without it, a Git with no name is `refused`, nothing written.
+
+#### `project.place`
+
+`{"name", "in"?}`. Where `project.create` would make a project from nothing, made nowhere:
+`{"name", "folder", "shown", "places": [{"path", "shown", "beside"}], "author"}`. `name` is the slug
+of the one given, `folder` its folder, `shown` that folder from `~`. `in` is the folder it goes in,
+absolute or from `~`: the first of `places` when left out. `places` are those offered: beside the
+user's other projects when there are some (`beside`), then `~/Flottille`. `author` is as in
+`project.detect`'s `start`. `refused` when no name can be made from the one given, when a project
+or a folder there has it, when there is no folder `in` (but `~/Flottille`, made the first time) or
+when it cannot be written.
+
+#### `project.create`
+
+The same parameters and refusals as `project.place`, and `author` as in `project.add`. Makes the
+folder, its repository and an empty first commit, registers it and answers the project. What it
+made is taken back when it fails on the way.
 
 #### `project.removal`
 

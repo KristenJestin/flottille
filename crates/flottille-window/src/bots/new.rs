@@ -36,6 +36,8 @@ pub struct NewBot {
     /// The projects its scope covers while it is not all.
     scope: Vec<String>,
     scope_search: Entity<InputState>,
+    /// The projects added from it, offered before the window reads them.
+    added: Vec<String>,
     /// Its mode, by its place in [`MODE_CHOICES`]; `None` until one is chosen, the mode of the
     /// sessions the user starts.
     mode: Option<usize>,
@@ -94,6 +96,7 @@ impl NewBot {
             maker: Maker::new(),
             scope_all: true,
             scope: Vec::new(),
+            added: Vec::new(),
             scope_search: line_field("Add a project…", window, cx),
             mode: None,
             bot_model: ModelPick::default(),
@@ -230,6 +233,24 @@ impl NewBot {
             self.scope = projects;
         }
         cx.notify();
+    }
+
+    /// A project that is missing, made over this form, on the machine the bot is made on.
+    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let added = move |name: String, cx: &mut App| {
+            this.update(cx, |this, cx| {
+                // While it covers them all, it covers this one.
+                if !this.scope_all && !this.scope.contains(&name) {
+                    this.scope.push(name.clone());
+                }
+                this.added.push(name);
+                cx.notify();
+            })
+            .ok();
+        };
+        let machine = self.machine.clone();
+        crate::add_project::asked_from(self.shell.clone(), machine, added, window, cx);
     }
 
     fn set_mode(&mut self, at: usize, cx: &mut Context<Self>) {
@@ -401,11 +422,16 @@ impl Render for NewBot {
             .and_then(|shell| shell.read(cx).machines().read(cx).machines().cloned())
             .map(|read| crate::machines::choices(&read))
             .unwrap_or_default();
-        let offered = self
+        let mut offered = self
             .shell
             .upgrade()
             .map(|shell| shell.read(cx).project_names())
             .unwrap_or_default();
+        for name in &self.added {
+            if !offered.contains(name) {
+                offered.push(name.clone());
+            }
+        }
         // Switched off before the projects were read: the first is ticked once they are.
         if !self.scope_all && self.scope.is_empty() {
             self.scope.extend(offered.first().cloned());
@@ -515,6 +541,7 @@ impl Render for NewBot {
                     &self.scope_search,
                     Self::set_all,
                     Self::set_scope,
+                    Self::new_project,
                     cx,
                 )],
                 cx,

@@ -84,9 +84,10 @@ const AGENTS_BLOCKS: [&str; 7] = [
 
 /// The blocks of the General tab, top to bottom: About you first, Developer mode last, under the
 /// version and the update (#1145).
-const GENERAL_BLOCKS: [&str; 8] = [
+const GENERAL_BLOCKS: [&str; 9] = [
     "about",
     "appearance",
+    "projects",
     "workspaces",
     "hidden",
     "travelled",
@@ -851,6 +852,7 @@ impl Render for SettingsPage {
             _ => vec![
                 ("about", self.about.clone().into_any_element()),
                 ("appearance", self.appearance_section(cx).into_any_element()),
+                ("projects", self.projects_section().into_any_element()),
                 ("workspaces", self.workspaces.clone().into_any_element()),
                 ("hidden", self.hidden.clone().into_any_element()),
                 ("travelled", self.travelled.clone().into_any_element()),

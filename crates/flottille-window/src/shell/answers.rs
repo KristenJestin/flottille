@@ -946,15 +946,21 @@ impl Shell {
                 self.add_project
                     .update(cx, |form, cx| form.detect_answered(seq, read, cx));
             }
-            Outcome::ProjectAdded { read, asked, .. } => {
+            Outcome::ProjectPlaced { seq, read } => {
+                self.add_project
+                    .update(cx, |form, cx| form.place_answered(seq, read, cx));
+            }
+            Outcome::ProjectAdded { read, asked } => {
                 let added = self
                     .add_project
                     .update(cx, |form, cx| form.add_answered(asked, read, window, cx));
-                // Its settings, on the machine it was added on.
-                if let Some(name) = added {
+                // Given to the form it was asked from; else its settings, on the machine it was
+                // added on.
+                if let Some((name, then)) = added {
                     let machine = self.answering.clone();
-                    cx.defer_in(window, move |shell, window, cx| {
-                        shell.reach(machine, Selection::ProjectSettings(name), window, cx)
+                    cx.defer_in(window, move |shell, window, cx| match then {
+                        Some(then) => then(shell, name, window, cx),
+                        None => shell.reach(machine, Selection::ProjectSettings(name), window, cx),
                     });
                 }
             }

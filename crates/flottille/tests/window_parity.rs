@@ -106,6 +106,8 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("review", Window(&["review.start", "review.stop"])),
     // ── Projects ─────────────────────────────────────────────────────────────────────────────
     ("project add", Window(&["project.add"])),
+    // The same form, From nothing.
+    ("project new", Window(&["project.create"])),
     ("project list", Window(&["project.list", "project.hidden"])),
     // The row's menu (Hide on this machine) and Settings, General, Hidden (Show).
     ("project hide", Window(&["project.hide"])),

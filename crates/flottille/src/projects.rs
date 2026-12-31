@@ -91,6 +91,16 @@ impl Projects {
         &self.registry
     }
 
+    /// The projects as last seen.
+    pub fn known(&self) -> impl Iterator<Item = &Project> {
+        self.known.values()
+    }
+
+    /// Flottille's data folder.
+    pub fn data(&self) -> &Path {
+        &self.data
+    }
+
     /// Takes the projects there are as the starting point: they are not news.
     pub fn open(paths: &Paths) -> Result<Projects> {
         let registry = Arc::new(Registry::new(paths));
@@ -134,61 +144,6 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             let asked: FoldersAsked = serde_json::from_value(params)?;
             folders(projects, asked.path.as_deref())
         }
-        "project.detect" => {
-            let plan = plan(projects, serde_json::from_value(params)?)?;
-            Ok(json!({
-                "name": plan.name,
-                "folder": plan.folder,
-                "repositories": plan.repositories,
-            }))
-        }
-        "project.add" => {
-            let asked: ProjectFolder = serde_json::from_value(params)?;
-            let confirmed = asked.repositories.clone();
-            let plan = crate::turn::outside(|| plan(projects, asked))?;
-            if let Some(confirmed) = confirmed
-                && confirmed != plan.repositories
-            {
-                return Err(Failure::refused(format!(
-                    "the repositories of {} changed since they were shown: run it again",
-                    plan.folder.display()
-                )));
-            }
-            let project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
-            // Looked at again, the lock kept until the project is known: one added meanwhile is
-            // there, and no other request sees this one's file before it is said. `FINDING` first,
-            // as everywhere (`pushed::FINDING`).
-            let finding = crate::pushed::finding();
-            let mut held = daemon.projects.lock().unwrap();
-            announce_edits(daemon, &mut held)?;
-            // Until the removal of one of its name is over, what that one had is being forgotten.
-            refuse_removing(daemon, &project.name)?;
-            if let Some(there) = held
-                .known
-                .values()
-                .find(|known| known.folder == project.folder)
-            {
-                return Err(Failure::refused(format!(
-                    "{} is already registered as {}",
-                    project.folder.display(),
-                    there.name
-                )));
-            }
-            crate::turn::still_asked()?;
-            projects.registry.create(&project)?;
-            // The file names no folder for the workspaces: the project is what reads back.
-            let project = load(projects, &project.name)?;
-            held.known.insert(project.name.clone(), project.clone());
-            // Before anything runs in it: the folder the user named is one runs write.
-            let added = std::slice::from_ref(&project.folder);
-            crate::pushed::work_changed_in(&finding, added, &[]);
-            emit(
-                daemon,
-                "project.added",
-                json!({"name": project.name, "folder": project.folder}),
-            )?;
-            Ok(serde_json::to_value(project)?)
-        }
         "project.check" => {
             let ProjectName { name } = serde_json::from_value(params)?;
             let project = load(projects, &name)?;
@@ -211,6 +166,90 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> std::result::Result
             format!("unknown method `{method}`"),
         )),
     }
+}
+
+/// The projects as their files say now, read with the lock let go after.
+pub fn now(daemon: &Daemon) -> std::result::Result<Projects, Failure> {
+    let mut held = daemon.projects.lock().unwrap();
+    announce_edits(daemon, &mut held)?;
+    Ok(held.clone())
+}
+
+/// What registering a folder would register, its repositories none when it holds none and one can
+/// be started there.
+pub fn planned(daemon: &Daemon, asked: ProjectFolder) -> std::result::Result<Value, Failure> {
+    let projects = now(daemon)?;
+    let plan = crate::turn::outside(|| plan(&projects, asked))?;
+    Ok(json!({
+        "name": plan.name,
+        "folder": plan.folder,
+        "repositories": plan.repositories,
+    }))
+}
+
+/// Registers a folder, the `base` of each repository the one read (`main` for one left out).
+pub fn register(
+    daemon: &Daemon,
+    asked: ProjectFolder,
+    base: &BTreeMap<String, String>,
+) -> std::result::Result<Value, Failure> {
+    let projects = now(daemon)?;
+    let confirmed = asked.repositories.clone();
+    let plan = crate::turn::outside(|| plan(&projects, asked))?;
+    if let Some(confirmed) = confirmed
+        && confirmed != plan.repositories
+    {
+        return Err(Failure::refused(format!(
+            "the repositories of {} changed since they were shown: run it again",
+            plan.folder.display()
+        )));
+    }
+    if plan.repositories.is_empty() {
+        return Err(Failure::refused(format!(
+            "no Git repository in {}: it is not one, and none of its folders one or two levels \
+             down holds a .git; Flottille starts one there once it is accepted",
+            plan.folder.display()
+        )));
+    }
+    let mut project = Project::new(&plan.name, plan.folder, plan.repositories, &projects.data);
+    for repository in &mut project.repositories {
+        if let Some(read) = base.get(&repository.path) {
+            repository.base = vec![read.clone()];
+        }
+    }
+    // Looked at again, the lock kept until the project is known: one added meanwhile is
+    // there, and no other request sees this one's file before it is said. `FINDING` first,
+    // as everywhere (`pushed::FINDING`).
+    let finding = crate::pushed::finding();
+    let mut held = daemon.projects.lock().unwrap();
+    announce_edits(daemon, &mut held)?;
+    // Until the removal of one of its name is over, what that one had is being forgotten.
+    refuse_removing(daemon, &project.name)?;
+    if let Some(there) = held
+        .known
+        .values()
+        .find(|known| known.folder == project.folder)
+    {
+        return Err(Failure::refused(format!(
+            "{} is already registered as {}",
+            project.folder.display(),
+            there.name
+        )));
+    }
+    crate::turn::still_asked()?;
+    projects.registry.create(&project)?;
+    // The file names no folder for the workspaces: the project is what reads back.
+    let project = load(&projects, &project.name)?;
+    held.known.insert(project.name.clone(), project.clone());
+    // Before anything runs in it: the folder the user named is one runs write.
+    let added = std::slice::from_ref(&project.folder);
+    crate::pushed::work_changed_in(&finding, added, &[]);
+    emit(
+        daemon,
+        "project.added",
+        json!({"name": project.name, "folder": project.folder}),
+    )?;
+    Ok(serde_json::to_value(project)?)
 }
 
 // Removal (`docs/projects.md`, "Removing a project").
@@ -1359,7 +1398,7 @@ fn repository_path(typed: &str) -> Option<String> {
 }
 
 /// `project.add_repository`: a repository of the project's folder, written in the file where it
-/// stands, its comments kept, with the defaults (`origin`, base `main`).
+/// stands, its comments kept, with the defaults, its base the main branch it has.
 pub async fn add_repository(
     daemon: Arc<Daemon>,
     params: Value,
@@ -1394,6 +1433,8 @@ pub async fn add_repository(
             "{path} leads outside the project folder"
         )));
     }
+    let remote = flottille_core::project::REMOTE;
+    let base = crate::project_start::main_branch(&project.folder.join(&path), remote).await;
     let saved = rewrite(&daemon, &asked.name, |_, document| {
         let entries = document
             .entry("repositories")
@@ -1410,6 +1451,11 @@ pub async fn add_repository(
             })?;
         let mut table = toml_edit::Table::new();
         table.insert("path", toml_edit::value(path.clone()));
+        // The default is left to the file's own.
+        if base != "main" {
+            let read = toml_edit::Array::from_iter([base.as_str()]);
+            table.insert("base", toml_edit::value(read));
+        }
         table.decor_mut().set_prefix("\n");
         entries.push(table);
         Ok(())
@@ -2336,6 +2382,16 @@ pub(crate) fn home_expanded(typed: &str) -> Option<PathBuf> {
     Some(home.join(rest.trim_start_matches('/')))
 }
 
+/// A path as the user reads it: from `~` in their home.
+pub fn shown(path: &Path) -> String {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    match home.as_deref().map(|home| path.strip_prefix(home)) {
+        Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_owned(),
+        Some(Ok(rest)) => Path::new("~").join(rest).display().to_string(),
+        _ => path.display().to_string(),
+    }
+}
+
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FoldersAsked {
@@ -2350,7 +2406,6 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
     let home = std::env::var_os("HOME").map(PathBuf::from);
     let folder = match path {
         None => home
-            .clone()
             .ok_or_else(|| Failure::refused("the daemon has no HOME to start from: give a path"))?,
         Some(typed) => home_expanded(typed).unwrap_or_else(|| PathBuf::from(typed)),
     };
@@ -2370,11 +2425,6 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
             .values()
             .find(|project| project.folder == path)
             .map(|project| project.name.clone())
-    };
-    let shown = |path: &Path| match home.as_deref().map(|home| path.strip_prefix(home)) {
-        Some(Ok(rest)) if rest.as_os_str().is_empty() => "~".to_owned(),
-        Some(Ok(rest)) => format!("~/{}", rest.display()),
-        _ => path.display().to_string(),
     };
     let listed: Vec<Value> = names
         .iter()
@@ -2396,6 +2446,23 @@ fn folders(projects: &Projects, path: Option<&str>) -> std::result::Result<Value
         "parent": folder.parent(),
         "folders": listed,
     }))
+}
+
+/// Refuses a name a project has.
+pub fn name_is_free(projects: &Projects, name: &str) -> std::result::Result<(), Failure> {
+    // A file that cannot be used is a project all the same: its name is taken. A file that cannot
+    // be read is another matter, said as it is.
+    let taken = match projects.registry.load(name) {
+        Ok(project) => project.is_some(),
+        Err(Error::Config(_)) => true,
+        Err(error) => return Err(error.into()),
+    };
+    match taken || projects.known.contains_key(name) {
+        true => Err(Failure::refused(format!(
+            "a project named {name} already exists"
+        ))),
+        false => Ok(()),
+    }
 }
 
 fn plan(projects: &Projects, asked: ProjectFolder) -> std::result::Result<Plan, Failure> {
@@ -2443,26 +2510,7 @@ fn plan(projects: &Projects, asked: ProjectFolder) -> std::result::Result<Plan, 
 
     let repositories = detect::repositories(&folder)
         .map_err(|error| Failure::refused(format!("cannot read {}: {error}", folder.display())))?;
-    if repositories.is_empty() {
-        return Err(Failure::refused(format!(
-            "no Git repository in {}: it is not one, and none of its folders one or two levels \
-             down holds a .git",
-            folder.display()
-        )));
-    }
-
-    // A file that cannot be used is a project all the same: its name is taken. A file that cannot
-    // be read is another matter, said as it is.
-    let taken = match projects.registry.load(&name) {
-        Ok(project) => project.is_some(),
-        Err(Error::Config(_)) => true,
-        Err(error) => return Err(error.into()),
-    };
-    if taken || projects.known.contains_key(&name) {
-        return Err(Failure::refused(format!(
-            "a project named {name} already exists"
-        )));
-    }
+    name_is_free(projects, &name)?;
     if let Some(project) = projects.known.values().find(|project| {
         project.folder == folder || project.folder.canonicalize().ok().as_ref() == Some(&folder)
     }) {
@@ -2471,6 +2519,11 @@ fn plan(projects: &Projects, asked: ProjectFolder) -> std::result::Result<Plan, 
             folder.display(),
             project.name
         )));
+    }
+    if repositories.is_empty()
+        && let Some(why) = crate::project_start::unstartable(&folder)
+    {
+        return Err(Failure::refused(why));
     }
     Ok(Plan {
         name,
@@ -2576,7 +2629,10 @@ mod tests {
         let daemon = crate::daemon::tests::a_daemon(dir.path(), false);
         let add = |name: &str| json!({"name": name, "folder": folder(name)});
         let said = |answer: std::result::Result<Value, Failure>| answer.map_err(|why| why.message);
-        said(call(&daemon, "project.add", add("former"))).unwrap();
+        let added = |daemon: &Daemon, params: Value| -> std::result::Result<Value, Failure> {
+            register(daemon, serde_json::from_value(params)?, &BTreeMap::new())
+        };
+        said(added(&daemon, add("former"))).unwrap();
 
         // As the daemon says them (`serve`), once the addition had the time to take what it can.
         let (between, reached) = mpsc::channel();
@@ -2606,6 +2662,7 @@ mod tests {
                         .unwrap()
                         .block_on(remove(daemon, params)),
                     "project.list" => list(&daemon, params),
+                    "project.add" => added(&daemon, params),
                     method => call(&daemon, method, params),
                 };
                 let _ = answers.send((method, answer.map_err(|why| why.message)));

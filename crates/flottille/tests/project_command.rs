@@ -129,20 +129,18 @@ fn add_takes_a_folder_relative_to_where_the_command_runs() {
 }
 
 #[test]
-fn add_refuses_a_folder_with_no_repository_in_a_sentence() {
+fn add_says_a_folder_has_no_repository_before_it_starts_one() {
     let user = User::new();
     let notes = user.path("work/notes");
     std::fs::create_dir_all(&notes).unwrap();
 
-    let output = user.run(&["project", "add", path(&notes), "--yes"]);
+    let output = user.run_with_input(&["project", "add", path(&notes)], "n\n");
 
     assert!(!output.status.success());
-    assert!(
-        stderr(&output).starts_with("flottille: no Git repository in "),
-        "{}",
-        stderr(&output)
-    );
+    let shown = stderr(&output);
+    assert!(shown.contains("There is no Git repository yet"), "{shown}");
     assert!(!user.project_file("notes").exists());
+    assert!(!notes.join(".git").exists());
 }
 
 #[test]

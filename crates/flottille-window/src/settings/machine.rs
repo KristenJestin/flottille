@@ -1,6 +1,6 @@
-//! Which machine the page is of, and what is that machine's alone.
+//! Which machine the page is of, what is that machine's alone, and the way to a new project.
 
-use gpui_design_system::{Section, palette, presence_of, space};
+use gpui_design_system::{Button, Icon, Section, palette, presence_of, space};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     Styled, TestSupportExt as _, Window, div,
@@ -46,6 +46,22 @@ impl SettingsPage {
             self.has_hub(cx),
             self.of.as_deref(),
         )
+    }
+
+    /// The projects, whose own settings are elsewhere: from here, one is added.
+    pub(super) fn projects_section(&self) -> impl IntoElement + use<> {
+        let shell = self.shell.clone();
+        Section::new("settings-projects", say!("settings.projects.title"))
+            .sentence(say!("settings.projects.sentence"))
+            .action(
+                Button::secondary("settings-new-project", say!("new_project.from_form"))
+                    .leading(Icon::Plus)
+                    .on_click(move |_, window, cx| {
+                        shell
+                            .update(cx, |shell, cx| shell.add_project(window, cx))
+                            .ok();
+                    }),
+            )
     }
 
     /// `section`, the section `part`, with its scope beside its heading and under it.

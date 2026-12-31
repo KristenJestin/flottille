@@ -20,7 +20,6 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("about.rs", 36),
     ("accounts.rs", 33),
     ("actions.rs", 52),
-    ("add_project.rs", 27),
     ("all_settings.rs", 87),
     ("ask_dock.rs", 4),
     ("attachments.rs", 30),

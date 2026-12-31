@@ -105,7 +105,71 @@ models:
   checking: "%{title} · being checked before it starts"
   open_settings: "Open Settings"
 
+new_project:
+  title: "New project"
+  title_there: "New project on %{machine}"
+  from_form: "New project"
+  menu: "New project…"
+  way: "What does it start from?"
+  folder:
+    title: "A folder"
+    hint: "One you already have. Its files stay as they are."
+    label: "The folder"
+    example: "/work/kitchen"
+    browse: "Browse…"
+    choose: "Choose this folder"
+    nearby: "Found on this computer, not added yet"
+    no_repository: "No history yet"
+    is_project: "Already a project"
+    there: "Folders of %{machine}. Paths are picked, never typed."
+    reading: "Reading its folders…"
+    not_read: "Its folders cannot be read: %{why}"
+    above: "The folder above"
+    empty: "%{folder} holds no folder."
+  nothing:
+    title: "From nothing"
+    hint: "Flottille makes a folder and keeps its history."
+    example: "Garden plans"
+  name:
+    label: "Its name"
+    example: "The folder's, when left empty"
+  place:
+    label: "It goes in"
+    beside: "%{folder}, beside your others"
+    another: "Another folder…"
+    example: "~/work"
+  machine:
+    which: "On which machine?"
+    lives: "The project lives in that machine's folders, and its sessions run there."
+    next: "Next: the project"
+  back: "Back"
+  looking: "Looking…"
+  will_be: "What it will be"
+  starts: "This folder has no history yet. Flottille starts one, with a first record of what is in it: every step of the work is then kept, and can be undone. Your files are not touched."
+  goes_in: "Flottille makes the folder %{folder}, empty, and keeps its history from the start. Your bot or your session does the rest."
+  repositories:
+    one: "Its repository, found in the folder:"
+    other: "Its %{count} repositories, found in the folder:"
+  repositories_there:
+    one: "1 repository"
+    other: "%{count} repositories"
+  starts_from: "Work starts from %{branch}"
+  defaults: "The rest has its defaults, in the project's settings."
+  author:
+    why: "Each step kept is signed with a name and an email address, and Git has none on this machine. What you write here is used for this project alone."
+    name: "Your name"
+    name_example: "Robin Martin"
+    email: "Your email address"
+    email_example: "robin@example.org"
+  add: "Add this project"
+  adding: "Adding…"
+  added: "Project %{project} added"
+  not_added: "The project %{project} was not added"
+
 settings:
+  projects:
+    title: "Projects"
+    sentence: "The folders your bots and your sessions work in."
   judge:
     none: "No judge"
     not_changed: "The judge was not changed"

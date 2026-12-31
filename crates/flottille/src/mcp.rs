@@ -4280,6 +4280,10 @@ async fn played_through(
                             crate::actions::read_before(daemon, grant, &args, &mut ask, &mut card);
                         (Box::pin(read).await.err(), gate::Verdict::Ask(ask))
                     }
+                    gate::Verdict::Ask(ask) if tool == "run" => {
+                        let read = runs::refused_before(&grant.place, &args);
+                        (Box::pin(read).await.err(), gate::Verdict::Ask(ask))
+                    }
                     decided => (None, decided),
                 };
                 match (refused, decided) {

@@ -746,6 +746,9 @@ impl Shell {
             if let Some(composer) = self.composer_of(&project).cloned() {
                 composer.update(cx, |composer, cx| composer.focus_end(window, cx));
             }
+        } else if self.read.is_some() {
+            // There is none to start it in: one is made on the way.
+            self.add_project_for_session(Default::default(), window, cx);
         }
     }
 }

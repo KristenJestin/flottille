@@ -697,8 +697,10 @@ every machine. **Add project** asks first on which machine (radios: this one fir
 each with its role and state; Next), then the folder there (Back returns to the machine): on
 another machine it is picked in that machine's folders, never typed, from its home, a folder opened
 after the other (`project.folders`, `..` going up), each saying whether it is a repository and how
-many it holds, or that it is already a project; a repository is picked, then detected and added
-there. On this machine it is typed or picked with the system's dialog, as before. A
+many it holds, or that it is already a project; a repository, or the folder open (**Choose this
+folder**), is picked, then detected and added there. A project made from nothing goes in one of
+that machine's places, or in the folder open. On this machine a folder is typed or picked with the
+system's dialog, as before. A
 project of another machine only opens that machine's page of it; its settings and every tab
 follow. A page of another machine says its machine once, where the page names what it shows
 (Settings: its machine picker; a session: its header), never in a path line above it (#1271).

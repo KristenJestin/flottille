@@ -743,15 +743,28 @@ A project is a folder registered with its configuration (`docs/projects.md`).
 
 Detects the repositories of the folder, shows them and asks you to confirm; `--yes` registers
 without asking, `--name <name>` names the project (a slug of the folder's name otherwise).
-Nothing is written in the folder.
+Nothing is written in the folder, but when it holds no repository: it says so, and once you
+confirm starts one there, with a first commit of what it holds. `--author-name` and
+`--author-email` sign it when your Git has no name, for this project alone.
 
 ```
 $ flottille project add /work/shop --name shop --yes
 Project shop, folder /work/shop
 1 repository:
-  .
-Each takes the remote origin and the base branch main; edit ~/.config/flottille/projects/shop.toml to change that.
+  ., base branch main
+Each takes the remote origin; edit ~/.config/flottille/projects/shop.toml to change that.
 Registered project shop. Its configuration is ~/.config/flottille/projects/shop.toml.
+```
+
+### `flottille project new <name>`
+
+Makes a project from nothing: a folder named by a slug of the name, its repository and a first
+commit. It goes beside your other projects, else in `~/Flottille`; `--in <folder>` says where.
+`--author-name` and `--author-email` as for `project add`.
+
+```
+$ flottille project new "Garden plans" --in /work
+Made project garden-plans in /work/garden-plans, with its repository and a first commit.
 ```
 
 ### `flottille project list`

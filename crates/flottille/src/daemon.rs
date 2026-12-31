@@ -1649,6 +1649,10 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
         .any(|prefix| request.method.starts_with(prefix))
             || [
                 "project.show",
+                "project.detect",
+                "project.add",
+                "project.place",
+                "project.create",
                 "project.remove",
                 "project.removal",
                 "project.repositories",
@@ -1717,6 +1721,14 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         sweep::call(daemon, &request.method, request.params).await
                     } else if request.method == "project.show" {
                         projects::show(daemon, request.params).await
+                    } else if request.method == "project.detect" {
+                        crate::project_start::detect(daemon, request.params).await
+                    } else if request.method == "project.add" {
+                        crate::project_start::add(daemon, request.params).await
+                    } else if request.method == "project.place" {
+                        crate::project_start::place(daemon, request.params).await
+                    } else if request.method == "project.create" {
+                        crate::project_start::create(daemon, request.params).await
                     } else if request.method == "project.remove" {
                         projects::remove(daemon, request.params).await
                     } else if request.method == "project.removal" {
@@ -1894,7 +1906,11 @@ fn only_reads(method: &str) -> bool {
     flottille_protocol::class(method) == Some(flottille_protocol::Class::Read)
         || matches!(
             method,
-            "project.folders" | "project.detect" | "project.hidden" | "window.get"
+            "project.folders"
+                | "project.detect"
+                | "project.place"
+                | "project.hidden"
+                | "window.get"
         )
 }
 

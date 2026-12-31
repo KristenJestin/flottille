@@ -89,8 +89,11 @@ impl CommitChecks {
     }
 }
 
+/// The remote of a repository whose file names none.
+pub const REMOTE: &str = "origin";
+
 fn default_remote() -> String {
-    "origin".into()
+    REMOTE.into()
 }
 
 fn default_base() -> Vec<String> {
