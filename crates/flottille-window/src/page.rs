@@ -12,6 +12,7 @@ use gpui_kit::{
 
 use crate::composer::Composer;
 use crate::model::Place;
+use crate::no_bot::NoBot;
 use crate::progress::ProgressPage;
 use crate::project::{NewWorkspace, ProjectPage};
 use crate::project_settings::ProjectSettingsPage;
@@ -83,6 +84,10 @@ pub struct MainArea {
     machine_silent: Option<String>,
     /// The machine of the page shown runs another build than this one: the page says so.
     machine_build: Option<String>,
+    /// There is no bot, on any machine, and no project to open: an empty page says so (`no_bot.rs`).
+    no_bot: bool,
+    /// That page, made each time it comes.
+    no_bot_page: Option<Entity<NoBot>>,
     /// Settings or a project's settings, open as a modal over the page, which stays (#1145).
     modal: Option<Page>,
     /// The last modal opened, drawn while it closes.
@@ -119,6 +124,8 @@ impl MainArea {
             reading: false,
             machine_silent: None,
             machine_build: None,
+            no_bot: false,
+            no_bot_page: None,
             modal: None,
             last_modal: None,
             last_project_settings: None,
@@ -159,6 +166,28 @@ impl MainArea {
             self.machine_build = said;
             cx.notify();
         }
+    }
+
+    /// Whether there is no bot, and no project to open.
+    pub fn set_no_bot(&mut self, no_bot: bool, cx: &mut Context<Self>) {
+        if self.no_bot != no_bot {
+            self.no_bot = no_bot;
+            cx.notify();
+        }
+    }
+
+    /// Whether the page shown says there is no bot.
+    pub fn says_no_bot(&self) -> bool {
+        self.no_bot
+            && self.page == Page::Empty
+            && self.modal.is_none()
+            && self.read
+            && !self.reading
+    }
+
+    /// The page that says there is no bot, while it is the one shown.
+    pub fn no_bot_page(&self) -> Option<&Entity<NoBot>> {
+        self.no_bot_page.as_ref()
     }
 
     pub fn set_not_answering(&mut self, since: Option<u64>, cx: &mut Context<Self>) {
@@ -406,6 +435,14 @@ impl Render for MainArea {
         if !waiting {
             crate::timings::shown_once_drawn("page", window, cx);
         }
+        match self.says_no_bot() {
+            true => {
+                let shell = self.shell.clone();
+                self.no_bot_page
+                    .get_or_insert_with(|| cx.new(|cx| NoBot::new(shell, window, cx)));
+            }
+            false => self.no_bot_page = None,
+        }
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
@@ -422,6 +459,7 @@ impl Render for MainArea {
             // Under a modal opened before any page, nothing is said of the projects: the modal is
             // what was asked.
             Page::Empty if self.modal.is_some() => page,
+            Page::Empty if self.no_bot => page.children(self.no_bot_page.clone()),
             Page::Empty => page.child(
                 div()
                     .size_full()

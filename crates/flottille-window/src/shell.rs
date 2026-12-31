@@ -802,6 +802,16 @@ impl Shell {
         };
         let bots_section =
             cx.new(|cx| crate::bots::BotsSection::new(this.clone(), slide.clone(), cx));
+        // A page that says there is no bot says it for the list too.
+        cx.observe(&main, |shell, main, cx| {
+            let said = main.read(cx).says_no_bot();
+            if shell.bots_section.read(cx).said_by_the_page() != said {
+                shell
+                    .bots_section
+                    .update(cx, |section, cx| section.set_said_by_the_page(said, cx));
+            }
+        })
+        .detach();
         let new_bot = {
             let this = this.clone();
             cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
