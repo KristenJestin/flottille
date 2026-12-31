@@ -16,6 +16,7 @@
 mod about;
 mod bot;
 mod browser;
+mod column;
 mod conversation;
 mod ending;
 mod follow;
@@ -39,7 +40,8 @@ mod timer;
 mod waiting;
 mod words;
 
-pub use bot::BotHead;
+pub use bot::{BotHead, Works, WorksIn};
+pub(crate) use column::{Column, face_place};
 pub use conversation::{ConversationView, group_line};
 pub use follow::{Follow, Opened};
 pub use launched::{LAUNCHED_BY, LAUNCHER_ANSWERS, LED_NOTE, Launch, NOT_STOPPED, STOP_SHOWN};
@@ -63,7 +65,7 @@ pub use rail::{
 pub(crate) use removal::removal_toast;
 pub use removal::{Removed, WorkspaceAction, WorkspaceActions, workspace_menu};
 pub use reply::{
-    NOT_SENT, REPLY_PLACEHOLDER, Reply, SEND, SENDING, STOP, bot_empty, bot_off, bot_placeholder,
+    NOT_SENT, REPLY_PLACEHOLDER, Reply, SEND, SENDING, STOP, bot_empty, bot_placeholder,
 };
 pub use row::parts::{HIDE_ITS_WORK, SEE_ITS_WORK};
 pub(crate) use row::thumbnails;
@@ -79,24 +81,24 @@ pub use words::{
 };
 
 use crate::a11y::Told as _;
-use crate::design::Scale as _;
+use crate::design::{self, Scale as _, step};
 use crate::state::{AgentState, Status};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Badge, Button, Drawer, Icon, Side, changing, enter, fade, icon, palette, presence, presence_of,
-    pressable, space, tipped_when_cut,
+    Badge, Button, Drawer, Icon, Popover, Side, changing, enter, icon, palette, presence,
+    presence_of, pressable, space, tipped_when_cut,
 };
 use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AppContext as _, Context, Entity, EventEmitter, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px,
+    IntoElement, ParentElement, Pixels, Render, SharedString, Size,
+    StatefulInteractiveElement as _, Styled, Subscription, Task, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::actions::Command;
@@ -113,6 +115,7 @@ use crate::picture_viewer::PictureViewer;
 use crate::providers::Providers;
 use crate::queued::QueuedMessages;
 use crate::runs::{CommandList, CommandPanel, CommandRow};
+use crate::sentences::say;
 use crate::session_link::{self, PlaceFacts, Request, SessionLink, SessionUpdate, TreeAgent};
 use crate::shell::{Layout, Shell};
 use crate::subscriptions::SubscriptionList;
@@ -316,8 +319,15 @@ pub struct SessionPage {
     _launched_reply: Option<Subscription>,
     /// It is being asked of the shell.
     asking_reply: bool,
-    /// The page is a bot's (`docs/bots.md`): its header is the bot's, and it has no rail.
+    /// The page is a bot's (`docs/bots.md`): its header is the bot's, and its rail the bot's work.
     bot: Option<BotHead>,
+    /// The room the page has, as it was last laid out.
+    sheet: Option<Size<Pixels>>,
+    /// A bot's: where it works, and its work when it stands in a bubble, each under its button.
+    bot_works: Option<Entity<Popover>>,
+    bot_work: Option<Entity<Popover>>,
+    /// The bubble of its work is to open, or to close.
+    bubble_wanted: std::cell::Cell<Option<bool>>,
     /// The message a quote clicked was written in, until it is shown (#1933).
     quoted_wanted: Option<QuoteSource>,
     /// Where in the conversation's text a selection ended, and what it selected in which row (its
@@ -424,7 +434,7 @@ impl SessionPage {
             behind: None,
             unread: None,
             checks: None,
-            narrow: layout == Layout::Narrow,
+            column: Column::Session,
         };
         let talk = cx.new(|_| crate::ask_dock::Talk::new(this, ask_dock.clone(), says));
         let coming = rail.read(cx).dates.clone();
@@ -514,6 +524,10 @@ impl SessionPage {
             _launched_reply: None,
             asking_reply: false,
             bot: None,
+            sheet: None,
+            bot_works: None,
+            bot_work: None,
+            bubble_wanted: std::cell::Cell::new(None),
             quoted_wanted: None,
             quote_at: None,
             quote_passage: None,
@@ -949,8 +963,15 @@ impl Render for SessionPage {
         }
         let p = palette(cx);
         let narrow = self.layout == Layout::Narrow;
+        self.sync_bubble(window, cx);
+        let column = self.column();
         // Narrower than the composer by a step on each side: it stands on it, apart.
-        let beside = if narrow { space::XL } else { space::XXXL };
+        let beside = match (column, narrow) {
+            (Column::Bot { .. }, true) => space::SM,
+            (_, true) => space::XL,
+            (Column::Bot { .. }, false) => space::XXL,
+            (_, false) => space::XXXL,
+        };
         self.ask_dock
             .update(cx, |dock, cx| dock.sync(asks, beside, window, cx));
         let says = self.says();
@@ -1059,42 +1080,31 @@ impl Render for SessionPage {
                 d.child(agents)
             })
             .test_support();
-        // A bot's rail opens and closes as a column, remembered for the bot, and is the drawer of
-        // a narrower window (#2124).
-        // Until the window read what the daemon keeps, the column is not drawn: its first value
-        // is then the one kept, with nothing that closes before the user's eyes.
-        let rail_known = self.bot_rail_open(cx);
-        let rail_open = rail_known.unwrap_or(false);
-        let rail_shown = match rail_known {
-            Some(open) => fade("bot-rail-open", open, PANEL, window, cx),
-            None => 0.,
-        };
-        let rail_toggle = self
+        // A bot's work opens and closes where it stands on its page, remembered for the bot
+        // (#2124). Until the window read what the daemon keeps, and the page was laid out, it is
+        // not drawn: its first value is then the one kept, with nothing that closes before the
+        // user's eyes.
+        let work = self
             .bot
-            .as_ref()
-            .map(|head| self.rail_toggle(&head.bot.id, rail_open, rail_shown, window, cx));
-        // A bot's page says its name and its avatar, its rail's toggle, Settings and its ⋯:
-        // nothing more.
+            .is_some()
+            .then(|| self.work_place().zip(self.bot_rail_open(cx)))
+            .flatten();
+        // A bot's page says its name, where it works, its work and its ⋯: nothing more.
         let header = match self.bot.clone() {
-            // It grows to hold the bot's avatar at 40 px.
             Some(head) => div()
                 .id("session-header")
                 .flex_none()
-                .py(space::SM)
-                .pl(if narrow { space::MD } else { space::XL })
-                .pr(space::MD)
+                .h(design::HEADER)
+                .pl(if narrow { space::LG } else { space::XXL })
+                .pr(step::WIDE)
                 .flex()
                 .items_center()
-                .border_b_1()
-                .border_color(p.line)
                 .child(crate::bots::header(
-                    self.shell.clone(),
                     &head.bot,
-                    head.picture,
-                    head.waiting,
                     head.home.as_ref(),
-                    Some(head.menu),
-                    rail_toggle,
+                    self.bot_works.clone().map(IntoElement::into_any_element),
+                    self.bot_work.clone().map(IntoElement::into_any_element),
+                    head.menu,
                     window,
                     cx,
                 ))
@@ -1113,13 +1123,16 @@ impl Render for SessionPage {
         let after_turn = (root && self.reloads_after_turn()).then_some(RELOADS_AFTER_TURN.into());
         let reloader = cx.entity().downgrade();
         let reloading = self.reloading;
-        let dock = div()
-            .flex_none()
-            .w_full()
-            .max_w(px(780.))
-            .mx_auto()
-            .px(if narrow { space::MD } else { space::XXL })
-            .pb(if narrow { space::MD } else { space::XL })
+        // The bot's living face, beside its field whatever stands over it.
+        let face = self.bot.clone().map(|head| {
+            crate::bots::beside_field(&head.bot, head.picture, head.waiting, column, window, cx)
+        });
+        let machines = self.shell.clone();
+        let dock = column
+            .frame(window)
+            .when(narrow && column == Column::Session, |d| d.px(space::MD))
+            .relative()
+            .children(face)
             // Built on every frame: the line unfolds when the session falls behind its role's
             // tools and folds away once it lists them again or restarts.
             .child(presence_of(
@@ -1176,24 +1189,11 @@ impl Render for SessionPage {
                 "bot-off-line",
                 self.bot.as_ref().and_then(|head| {
                     let machine = head.bot.machine.as_deref()?;
-                    (head.bot.state == "offline")
-                        .then(|| SharedString::from(bot_off(&head.bot.name, machine)))
+                    (head.bot.state == "offline").then(|| {
+                        say!("bot.off.title", machine = machine, bot = head.bot.name).into()
+                    })
                 }),
-                move |said| {
-                    div()
-                        .id("bot-off")
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .pb(space::SM)
-                        .mono_code()
-                        .text_color(p.faint)
-                        .reads(said.clone())
-                        .child(crate::bots::off_mark(p.faint))
-                        .child(div().min_w_0().child(said))
-                        .test_support()
-                        .into_any_element()
-                },
+                move |said| crate::bots::off_card(said, machines, p),
             ))
             // While a reload waits for the turn to end; it folds away once it ended.
             .child(presence_of(
@@ -1232,7 +1232,22 @@ impl Render for SessionPage {
                     )),
                 )
             }));
-        let column = div()
+        // Outside the column, whose foot the face stands on.
+        let dock = div()
+            .w_full()
+            .flex_none()
+            .pb(match (column, narrow) {
+                (Column::Bot { .. }, _) => space::LG,
+                (_, true) => space::MD,
+                (_, false) => space::XL,
+            })
+            .child(column.set(dock));
+        // A bot's header goes over its work too: the page lays it out.
+        let (over_all, header) = match self.bot.is_some() {
+            true => (Some(self.section(0, header)), None),
+            false => (None, Some(self.section(0, header))),
+        };
+        let talk = div()
             .id("session-column")
             .flex_1()
             .min_w_0()
@@ -1240,68 +1255,50 @@ impl Render for SessionPage {
             .relative()
             .flex()
             .flex_col()
-            .child(self.section(0, header))
+            .children(header)
             .child(div().flex_1().min_h_0().child(self.talk.clone()))
             .child(self.section(1, dock))
             .test_support();
+        let under = match (self.bot.is_some(), work) {
+            (true, work) => self.with_work(talk, work, window, cx),
+            (false, _) => div()
+                .size_full()
+                .flex()
+                .child(talk)
+                .when(wide, |d| {
+                    d.child(
+                        div()
+                            .id("session-rail")
+                            .flex_none()
+                            .w(px(RAIL))
+                            .h_full()
+                            .bg(p.side)
+                            .border_l_1()
+                            .border_color(p.line)
+                            .child(self.rail.clone())
+                            .test_support(),
+                    )
+                })
+                .into_any_element(),
+        };
         div()
             .id("session-page")
             .size_full()
             .relative()
-            .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .child(column)
-                    .when(wide && self.bot.is_none(), |d| {
-                        d.child(
-                            div()
-                                .id("session-rail")
-                                .flex_none()
-                                .w(px(RAIL))
-                                .h_full()
-                                .bg(p.side)
-                                .border_l_1()
-                                .border_color(p.line)
-                                .child(self.rail.clone())
-                                .test_support(),
-                        )
-                    })
-                    // A bot's: its width eases to nothing as it closes, what it holds sliding and
-                    // fading out at its own width, and back as it opens.
-                    .when(wide && self.bot.is_some(), |d| {
-                        d.child(
-                            div()
-                                .id("session-rail")
-                                .flex_none()
-                                .w(px(RAIL * rail_shown))
-                                .h_full()
-                                .overflow_hidden()
-                                .bg(p.side)
-                                .when(rail_shown > 0., |d| d.border_l_1())
-                                .border_color(p.line.opacity(rail_shown))
-                                // Closed, it is not drawn: nothing of it asks for a frame.
-                                .when(rail_shown > 0., |d| {
-                                    d.child(
-                                        div()
-                                            .w(px(RAIL))
-                                            .h_full()
-                                            .ml(px(16. * (1. - rail_shown)))
-                                            .opacity(rail_shown)
-                                            .child(self.rail.clone()),
-                                    )
-                                })
-                                .test_support(),
-                        )
-                    }),
-            )
-            .when(!wide, |d| d.child(self.drawer.clone()))
+            .flex()
+            .flex_col()
+            .children(over_all)
+            .child(div().flex_1().min_h_0().w_full().child(under))
+            .when(!wide && self.bot.is_none(), |d| {
+                d.child(self.drawer.clone())
+            })
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
             // Under the viewer Show all opens.
             .children(self.removal_dialog(cx))
             .child(self.viewer.clone())
             .child(self.text_viewer.clone())
+            .test_support()
     }
 }
 

@@ -149,6 +149,21 @@ mode:
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
 
+bot:
+  work: "Its work"
+  waits: "Waiting for you"
+  where:
+    label: "Where it works"
+    title: "Where %{name} works"
+    change: "Change"
+    none: "No project"
+    two: "%{one}, %{two}"
+    more: "%{first} and %{others} more"
+  off:
+    title: "%{machine} is off, and %{bot} lives there"
+    meanwhile: "You can read everything. What you write goes when it is on again."
+    machines: "See Machines"
+
 shell:
   group_removed: "The group %{name} is removed"
   hidden: "%{name} is hidden on this machine"

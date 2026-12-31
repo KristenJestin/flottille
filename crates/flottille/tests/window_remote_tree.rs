@@ -151,7 +151,7 @@ fn window<'a>(
     ));
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
-    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.simulate_resize(size(px(1400.), px(800.)));
     (shell, cx)
 }
 
@@ -1832,7 +1832,7 @@ fn open<'a>(
     ));
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
-    cx.simulate_resize(size(px(1280.), px(800.)));
+    cx.simulate_resize(size(px(1400.), px(800.)));
     (shell, cx)
 }
 

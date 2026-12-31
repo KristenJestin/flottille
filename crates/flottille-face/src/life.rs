@@ -1471,11 +1471,16 @@ impl Life {
         self.act_at = t + self.rand.within([0.1, 0.4]);
     }
 
-    /// Nothing comes to it by itself from here on, no blink nor act: it does what it is given
-    /// ([`Life::give`]), for a face that is told.
-    pub(crate) fn quieten(&mut self) {
+    /// Nothing comes to it by itself in the expression it has, no blink nor act: a picture, which
+    /// moves only as it changes. A new expression brings its own again.
+    pub fn rest(&mut self) {
         (self.act_at, self.glance_at) = (f64::INFINITY, f64::INFINITY);
         self.blink.next = f64::INFINITY;
+    }
+
+    /// It does what it is given ([`Life::give`]) and nothing by itself, for a face that is told.
+    pub(crate) fn quieten(&mut self) {
+        self.rest();
         self.start = None;
         self.told = true;
     }

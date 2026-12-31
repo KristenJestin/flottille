@@ -94,6 +94,7 @@ pub struct Face {
     reaction: Option<Reaction>,
     life: Option<SharedString>,
     eager: bool,
+    still: bool,
 }
 
 impl Face {
@@ -111,6 +112,7 @@ impl Face {
             reaction: None,
             life: None,
             eager: false,
+            still: false,
         }
     }
 
@@ -143,6 +145,13 @@ impl Face {
     /// Its first act comes as it is first drawn: it is looked at for its habits.
     pub fn eager(mut self) -> Self {
         self.eager = true;
+        self
+    }
+
+    /// A picture of what it shows: no blink and no act, but a change of its state eases in and what
+    /// went well or wrong plays, as on any face.
+    pub fn still(mut self) -> Self {
+        self.still = true;
         self
     }
 
@@ -358,7 +367,7 @@ impl RenderOnce for Face {
         };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let whose = self.life.clone();
-        let eager = self.eager;
+        let (eager, still) = (self.eager, self.still);
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
                 // A first look is simply there, its mouth and what it wears with it.
@@ -366,6 +375,9 @@ impl RenderOnce for Face {
                 let mut life = Life::of(seed, told.expression, of, told.mouth, told.style, size);
                 if eager {
                     life.hurry(0.0);
+                }
+                if still {
+                    life.rest();
                 }
                 Rc::new(RefCell::new(Lived {
                     epoch: now,
@@ -429,7 +441,7 @@ impl RenderOnce for Face {
             }
             lived.life.tune(size);
             // What it missed out of sight is not played at once when it is seen again.
-            if t > lived.due + AWAY {
+            if t > lived.due + AWAY && !still {
                 lived.life.wake(t);
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
@@ -470,6 +482,11 @@ impl RenderOnce for Face {
                 let faces = lived.faces.iter();
                 let faces = faces.filter(|(face, _)| face.entity_id() != itself);
                 others.extend(faces.map(|(_, view)| *view));
+            }
+
+            // Whatever it was told or came back from.
+            if still {
+                lived.life.rest();
             }
 
             // Every face of a list is drawn again whenever its view is (one face's blink, a

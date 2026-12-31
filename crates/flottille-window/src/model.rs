@@ -143,6 +143,12 @@ pub struct Bot {
     pub runs_on: Option<BotRunsOn>,
 }
 
+/// The scope the protocol says of a bot: `None` for every project.
+pub(crate) fn scope_of(said: &Value) -> Option<Vec<String>> {
+    let projects = said.as_array()?.iter().filter_map(Value::as_str);
+    Some(projects.map(str::to_owned).collect())
+}
+
 /// The last thing a bot said to the user: its first words, plain, and when, in ms after the epoch.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LastSaid {
@@ -235,17 +241,7 @@ impl Bot {
             unread_since: value["unread_since"].as_u64(),
             last: LastSaid::of(&value["last"]),
             mode: text("mode").unwrap_or_default(),
-            scope: match &value["scope"] {
-                Value::String(all) if all == "all" => None,
-                Value::Array(projects) => Some(
-                    projects
-                        .iter()
-                        .filter_map(Value::as_str)
-                        .map(str::to_owned)
-                        .collect(),
-                ),
-                _ => None,
-            },
+            scope: scope_of(&value["scope"]),
             machine: text("machine"),
             default: value["default"] == true,
             bot_model: value["models"]["bot"].as_str().map(str::to_owned),

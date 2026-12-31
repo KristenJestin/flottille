@@ -23,6 +23,7 @@ use gpui_kit::{
 };
 
 use crate::ask_dock::AskDock;
+use crate::session::Column;
 
 /// What the conversation keeps while an ask waits: past it, the questions of the card scroll.
 pub const CONVERSATION: Pixels = px(160.);
@@ -92,22 +93,22 @@ pub struct Stage {
     conversation: AnyElement,
     lines: AnyElement,
     dock: Entity<AskDock>,
-    /// The widest the dock gets, in the middle of the column.
-    widest: Pixels,
+    /// Where the dock stands in the width of the page.
+    column: Column,
 }
 
 impl Stage {
-    pub fn new(
+    pub(crate) fn new(
         conversation: impl IntoElement,
         lines: impl IntoElement,
         dock: Entity<AskDock>,
-        widest: Pixels,
+        column: Column,
     ) -> Self {
         Self {
             conversation: conversation.into_any_element(),
             lines: lines.into_any_element(),
             dock,
-            widest,
+            column,
         }
     }
 }
@@ -147,8 +148,9 @@ impl Element for Stage {
     ) -> AnyElement {
         let Size { width, height } = bounds.size;
         let whole = (height - natural(&mut self.lines, width, window, cx)).max(px(0.));
+        let (left_of_it, wide) = self.column.place(width);
         let room = Room {
-            width: width.min(self.widest),
+            width: wide,
             height: (whole - CONVERSATION).max(px(0.)),
             whole,
         };
@@ -166,10 +168,7 @@ impl Element for Stage {
             self.conversation.prepaint_at(bounds.origin, window, cx);
             let lines = point(bounds.left(), bounds.top() + left);
             self.lines.prepaint_at(lines, window, cx);
-            let at = point(
-                bounds.left() + (width - room.width) / 2.,
-                bounds.bottom() - docked,
-            );
+            let at = point(bounds.left() + left_of_it, bounds.bottom() - docked);
             dock.prepaint_at(at, window, cx);
         });
         dock

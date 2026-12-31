@@ -451,8 +451,8 @@ fn the_centred_time_stands_only_before_a_message_of_the_user(cx: &mut TestAppCon
     let centred = |cx: &mut VisualTestContext, seq: u64, at: usize| {
         let time = bounds(cx, format!("time-{id}-{seq}-0"));
         let row = bounds(cx, format!("row-{at}-said"));
-        // The column's middle, whose left is where the bot's messages start.
-        let column = bounds(cx, format!("conversation-{id}"));
+        // The column's middle, whose left is where the bot's messages start: the field's too.
+        let column = bounds(cx, "reply".to_owned());
         assert!(time.bottom() < row.top());
         f32::from(time.center().x - column.center().x).abs() < 1.
     };

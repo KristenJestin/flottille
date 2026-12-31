@@ -1,23 +1,29 @@
 //! The page of a session that is a bot's: its head, its rail and its sections, what it is told.
 
 use crate::a11y::Told as _;
-use crate::design::{self, Scale as _, radius};
+use crate::design::{self, Scale as _, radius, step};
 use std::rc::Rc;
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{Badge, Icon, enter, fade, icon, palette, selectable, space, tipped};
+use gpui_design_system::popover::Toggle;
+use gpui_design_system::{
+    Badge, Popover, changing, enter, fade, icon, palette, presence, selectable, space, tipped,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement, Styled, TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, InteractiveElement,
+    IntoElement, ParentElement, Pixels, SharedString, Size, Stateful, StatefulInteractiveElement,
+    Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 
 use super::SessionPage;
+use super::column::{Column, WorkPlace};
 use super::row::OfBot;
+use crate::bots::ALL_PROJECTS;
 use crate::listens::ListenList;
-use crate::shell::Layout;
+use crate::sentences::say;
 
 /// What a bot's page header draws.
 #[derive(Clone)]
@@ -31,8 +37,50 @@ pub struct BotHead {
     pub status: crate::model::BotStatus,
     /// The machine it runs on, marked after its name, when it is another (#2101).
     pub home: Option<crate::model::Home>,
+    /// Where it works; `None` until its machine said it.
+    pub works: Option<Works>,
     /// The sessions it launched, which its rail lists.
     pub sessions: Option<Entity<crate::bots::BotSessions>>,
+}
+
+/// Where a bot works, as its header says it.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Works {
+    Everywhere,
+    In(Vec<WorksIn>),
+}
+
+/// A project of a bot's: its name on the bot's machine, its folder when that machine is this one,
+/// and its row among the projects.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WorksIn {
+    pub name: String,
+    pub folder: Option<String>,
+    pub row: String,
+}
+
+impl Works {
+    pub fn projects(&self) -> &[WorksIn] {
+        match self {
+            Self::Everywhere => &[],
+            Self::In(projects) => projects,
+        }
+    }
+
+    /// `atlas, garden`; past two, the first and how many more.
+    pub fn said(&self) -> SharedString {
+        match self {
+            Self::Everywhere => ALL_PROJECTS.into(),
+            Self::In(projects) => match projects.as_slice() {
+                [] => say!("bot.where.none").into(),
+                [one] => one.name.clone().into(),
+                [one, two] => say!("bot.where.two", one = one.name, two = two.name).into(),
+                [first, more @ ..] => {
+                    say!("bot.where.more", first = first.name, others = more.len()).into()
+                }
+            },
+        }
+    }
 }
 
 impl SessionPage {
@@ -118,6 +166,7 @@ impl SessionPage {
         let at_once = head.is_some();
         // Its page left, nothing says when what it sent is read: its face is its daemon's alone.
         if at_once && self.bot.is_none() {
+            self.make_bubbles(cx);
             cx.on_release(|page, cx| crate::bots::say_listening(&page.opened.id, false, cx))
                 .detach();
         }
@@ -125,6 +174,7 @@ impl SessionPage {
             .update(cx, |queued, cx| queued.set_at_once(at_once, cx));
         self.bot = head;
         self.give_bot(cx);
+        self.place_talk(cx);
         cx.notify();
     }
 
@@ -215,113 +265,201 @@ impl SessionPage {
         }
     }
 
-    /// The toggle of a bot's rail in its header: it closes and opens the column, or opens the
-    /// drawer of a narrower window; while the column is closed, what it holds is said beside it.
-    pub(super) fn rail_toggle(
+    /// The two bubbles of its header: where it works, and its work when the page has room for it
+    /// nowhere else.
+    fn make_bubbles(&mut self, cx: &mut Context<Self>) {
+        let page = cx.entity();
+        let weak = page.downgrade();
+        self.bot_works = Some(cx.new(|cx| crate::bots::works(weak.clone(), cx)));
+        let (tasks, rail) = (self.bot_tasks.clone(), self.rail.clone());
+        self.bot_work = Some(cx.new(|cx| {
+            // Its button says what they hold.
+            cx.observe(&page, |_, _, cx| cx.notify()).detach();
+            cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
+            cx.observe(&rail, |_, _, cx| cx.notify()).detach();
+            let shown = weak.clone();
+            Popover::new(
+                "bot-work",
+                move |open, toggle, window, cx| work_button(&shown, open, toggle, window, cx),
+                move |_, cx| {
+                    let page = weak.upgrade();
+                    let rail = page
+                        .filter(|page| page.read(cx).work_place() == Some(WorkPlace::Bubble))
+                        .map(|page| page.read(cx).rail.clone());
+                    div().w(design::WORK).children(rail).into_any_element()
+                },
+                cx,
+            )
+            .label(say!("bot.work"))
+        }));
+    }
+
+    /// Where the bot works, once it is known.
+    pub fn works(&self) -> Option<&Works> {
+        self.bot.as_ref()?.works.as_ref()
+    }
+
+    /// Where the bot's work stands on its page; `None` until the page was laid out.
+    pub(super) fn work_place(&self) -> Option<WorkPlace> {
+        self.sheet.map(WorkPlace::of)
+    }
+
+    /// The column of its talk.
+    pub(super) fn column(&self) -> Column {
+        match (&self.bot, self.sheet) {
+            (None, _) => Column::Session,
+            (Some(_), sheet) => {
+                Column::of_bot(sheet.map_or(design::WORK_BESIDE, |sheet| sheet.width))
+            }
+        }
+    }
+
+    /// The room the page has, which the window's own size does not say: where its talk and the
+    /// bot's work stand follows it.
+    pub(crate) fn set_sheet(&mut self, sheet: Size<Pixels>, cx: &mut Context<Self>) {
+        if self.sheet == Some(sheet) {
+            return;
+        }
+        self.sheet = Some(sheet);
+        if self.bot.is_some() {
+            // There is room for the work on the page: it leaves its bubble.
+            if WorkPlace::of(sheet) != WorkPlace::Bubble {
+                self.bubble_wanted.set(Some(false));
+            }
+            self.place_talk(cx);
+            cx.notify();
+        }
+    }
+
+    /// The conversation shown stands in the page's column, and the bot's work where the page has
+    /// room for it.
+    pub(super) fn place_talk(&mut self, cx: &mut Context<Self>) {
+        let column = self.column();
+        self.conversation
+            .update(cx, |view, cx| view.set_column(column, cx));
+        if let Some(sheet) = self.sheet.filter(|_| self.bot.is_some()) {
+            self.rail
+                .update(cx, |rail, cx| rail.stand(WorkPlace::of(sheet), sheet, cx));
+        }
+    }
+
+    /// The bubble of its work opens at the next frame.
+    pub(super) fn open_bubble(&self, cx: &mut Context<Self>) {
+        crate::timings::opened("panel", cx);
+        self.bubble_wanted.set(Some(true));
+        cx.notify();
+    }
+
+    /// Opens what holds the details of the session over its page, where the page has no room for
+    /// them: a bot's work in its bubble, a session's rail in its drawer.
+    pub fn show_details(&self, cx: &mut Context<Self>) {
+        match self.bot.is_some() {
+            true => self.open_bubble(cx),
+            false => self.drawer.update(cx, |drawer, cx| drawer.open(cx)),
+        }
+    }
+
+    /// Another conversation is shown: what stood over the page leaves it.
+    pub(super) fn leave_panels(&self, cx: &mut Context<Self>) {
+        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.bubble_wanted.set(Some(false));
+    }
+
+    /// Opens or closes the bubble of its work as it was asked to.
+    pub(super) fn sync_bubble(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(place), Some(work)) = (self.work_place(), self.bot_work.clone()) else {
+            return;
+        };
+        if let Some(open) = self.bubble_wanted.take() {
+            let open = open && place == WorkPlace::Bubble;
+            cx.defer_in(window, move |_, window, cx| {
+                work.update(cx, |work, cx| match open {
+                    true => work.open(window, cx),
+                    false => work.close(window, cx),
+                });
+            });
+        }
+    }
+
+    /// `talk` with the bot's work at its right or over it: its room eases to nothing as it closes,
+    /// what it holds fading out at its own size, and back as it opens. `work` is where it stands
+    /// and whether it is open, once both are known.
+    pub(super) fn with_work(
         &self,
-        bot: &str,
-        open: bool,
-        shown: f32,
+        talk: impl IntoElement,
+        work: Option<(WorkPlace, bool)>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
-        let wide = self.layout == Layout::Wide;
-        // A drawer opens over the page: its toggle only opens it.
-        let open = open && wide;
-        let tip = if open {
-            "Hide the rail"
-        } else {
-            "Show the rail"
-        };
-        let (page, id) = (cx.entity().downgrade(), bot.to_owned());
-        let counts = SharedString::from(flottille_protocol::words::rail_counts(
-            self.bot_tasks.read(cx).tasks().open.len(),
-            self.rail.read(cx).bot_agents(cx).len(),
-        ));
-        // The counts unfold sideways and fade in, inside the toggle, as the column closes; in a
-        // narrower window, while its drawer is closed. A click on them opens the rail.
-        let drawer_open = self.drawer.read(cx).is_open();
-        let closed = match wide {
-            true => 1. - shown,
-            false => fade("bot-rail-drawer-closed", !drawer_open, PANEL, window, cx),
-        };
-        // While it is closed, the mark of a session's button says that something waits in it.
-        let waits = closed * fade("bot-rail-waits", self.rail_waits, PANEL, window, cx);
-        // The prototype's toggle: filled while the rail is open, its counts inside it.
-        let toggle = div()
-            .id(crate::bots::rail_toggle_id())
-            .flex()
-            .flex_none()
-            .items_center()
-            .h(design::BUTTON)
-            .px(space::SM)
-            .rounded(radius::CONTROL)
-            .cursor_pointer()
-            .aria_label(tip)
-            .aria_expanded(open)
-            .child(
-                div()
-                    .relative()
-                    .flex_none()
-                    .child(icon(Icon::PanelRight).size(px(15.)).text_color(p.mute))
-                    // Where the kit's icon button has its badge, from its icon.
-                    .when(waits > 0., |d| {
-                        d.child(
-                            div()
-                                .id(crate::bots::rail_toggle_waiting_id())
-                                .absolute()
-                                .top(px(-5.5))
-                                .right(px(-6.5))
-                                .opacity(waits)
-                                .reads("Waiting for you")
-                                .child(Badge::alert())
+        let card = |d: Stateful<Div>| d.rounded(radius::CARD).bg(design::work(&p));
+        let page = div().size_full().flex();
+        match work {
+            None | Some((WorkPlace::Bubble, _)) => page.child(talk),
+            Some((WorkPlace::Beside, open)) => {
+                let shown = fade("bot-rail-open", open, PANEL, window, cx);
+                let after = space::LG;
+                page.child(talk).child(
+                    div()
+                        .id("session-rail")
+                        .flex_none()
+                        .w((design::WORK + after) * shown)
+                        .h_full()
+                        .overflow_hidden()
+                        // Closed, it is not drawn: nothing of it asks for a frame.
+                        .when(shown > 0., |d| {
+                            d.child(
+                                div()
+                                    .w(design::WORK + after)
+                                    .h_full()
+                                    .pr(after)
+                                    .pb(after)
+                                    .opacity(shown)
+                                    .child(
+                                        card(div().id("bot-work-card"))
+                                            .size_full()
+                                            .overflow_hidden()
+                                            .child(self.rail.clone()),
+                                    ),
+                            )
+                        })
+                        .test_support(),
+                )
+            }
+            Some((WorkPlace::Over, open)) => page
+                .flex_col()
+                .child(
+                    div().w_full().flex_none().child(presence(
+                        "bot-work-over",
+                        open,
+                        div().px(space::LG).pb(step::SNUG).child(
+                            card(div().id("session-rail"))
+                                .w_full()
+                                .child(self.rail.clone())
                                 .test_support(),
-                        )
-                    }),
-            )
-            .child(
-                div()
-                    .id(crate::bots::rail_toggle_counts_id())
-                    .max_w(px(180. * closed))
-                    .ml(space::SM * closed)
-                    .overflow_hidden()
-                    .whitespace_nowrap()
-                    .opacity(closed)
-                    .mono_code()
-                    .reads(counts.clone())
-                    .child(counts)
-                    .test_support(),
-            )
-            .presses(move |_, _, cx| {
-                page.update(cx, |page, cx| page.toggle_rail(&id, cx)).ok();
-            });
-        let toggle = selectable(toggle, open, move |d, hover, chosen| {
-            d.bg(mix(p.hover.opacity(hover), p.sel, chosen))
-                .text_color(mix(mix(p.mute, p.text, hover), p.text, chosen))
-        });
-        // Its tooltip says what a click does, as the kit's icon buttons' do.
-        tipped(
-            div().id("bot-rail-toggle-tip").flex_none().child(toggle),
-            tip,
-            28.,
-            window,
-            cx,
-        )
+                        ),
+                    )),
+                )
+                .child(div().flex_1().min_h_0().w_full().flex().child(talk)),
+        }
         .into_any_element()
     }
 
-    /// A task's card was clicked: the rail opens (the column, or the drawer of a narrower
-    /// window) and its Tasks unfold, both by the shell, which keeps them for the bot, and the task
+    /// Whether the bot's work is in sight where it stands beside the talk or over it.
+    fn work_shown(&self, cx: &App) -> bool {
+        self.work_place() != Some(WorkPlace::Bubble) && self.bot_rail_open(cx).unwrap_or(false)
+    }
+
+    /// A task's card was clicked: the bot's work opens (on its page, or in its bubble) and its
+    /// Tasks unfold, both by the shell, which keeps them for the bot, and the task
     /// unfolds and rings there.
     pub fn reveal_task(&mut self, task: u64, cx: &mut Context<Self>) {
         if self.bot.is_none() {
             return;
         }
-        // The column is opened by the shell, which keeps it for the bot; a narrower window's
-        // drawer opens here.
-        if self.layout != Layout::Wide {
-            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
+        // On its page it is opened by the shell, which keeps it for the bot; its bubble opens here.
+        if self.work_place() == Some(WorkPlace::Bubble) {
+            self.open_bubble(cx);
         }
         self.bot_tasks
             .update(cx, |tasks, cx| tasks.reveal(task, cx));
@@ -351,24 +489,17 @@ impl SessionPage {
         }
     }
 
-    /// The bot whose page this is, when its rail is a column (a wide window), not a drawer.
+    /// The bot whose page this is, when its work stands on the page, not in a bubble.
     pub fn rail_column_of_bot(&self) -> Option<&str> {
-        (self.layout == Layout::Wide)
-            .then_some(())
-            .and(self.bot.as_ref())
-            .map(|head| head.bot.id.as_str())
+        self.bot_id()
+            .filter(|_| self.work_place() != Some(WorkPlace::Bubble))
     }
 
-    /// The bot's rail toggled from its header: the column closes or opens, kept for the bot; a
-    /// narrower window's drawer opens.
-    fn toggle_rail(&mut self, bot: &str, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide {
-            crate::timings::opened("panel", cx);
-            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
-            return;
-        }
+    /// The bot's work toggled from its header, where it stands on the page: it closes or opens,
+    /// kept for the bot.
+    fn toggle_rail(&mut self, cx: &mut Context<Self>) {
         let open = !self.bot_rail_open(cx).unwrap_or(true);
-        if let Some(shell) = self.shell.upgrade() {
+        if let (Some(bot), Some(shell)) = (self.bot_id(), self.shell.upgrade()) {
             shell.update(cx, |shell, cx| shell.set_bot_rail(bot, open, cx));
         }
         cx.notify();
@@ -386,5 +517,94 @@ impl SessionPage {
             .into_any_element(),
             false => section.into_any_element(),
         }
+    }
+}
+
+/// The button of a bot's work: how many tasks and agents it has, filled while the work is in
+/// sight; a click opens or closes it, on the page or in its bubble.
+fn work_button(
+    page: &WeakEntity<SessionPage>,
+    bubble_open: bool,
+    toggle: Toggle,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let Some(shown) = page.upgrade() else {
+        return div().into_any_element();
+    };
+    let p = palette(cx);
+    let shown = shown.read(cx);
+    let bubble = shown.work_place() == Some(WorkPlace::Bubble);
+    let open = bubble_open || shown.work_shown(cx);
+    let waits = shown.rail_waits && !open;
+    let counts = SharedString::from(flottille_protocol::words::rail_counts(
+        shown.bot_tasks.read(cx).tasks().open.len(),
+        shown.rail.read(cx).bot_agents(cx).len(),
+    ));
+    // While it is closed, the mark of a session's button says that something waits in it.
+    let waits = fade("bot-rail-waits", waits, PANEL, window, cx);
+    let page = page.clone();
+    let focus = toggle.focus().clone();
+    let button = div()
+        .id(crate::bots::rail_toggle_id())
+        .track_focus(&focus)
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(space::SM)
+        .h(design::BUTTON)
+        .px(step::SNUG)
+        .rounded(radius::CONTROL)
+        .cursor_pointer()
+        .aria_label(say!("bot.work"))
+        .aria_expanded(open)
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(icon(crate::glyphs::WORK).size(px(18.)).text_color(p.mute))
+                // Where the kit's icon button has its badge, from its icon.
+                .when(waits > 0., |d| {
+                    d.child(
+                        div()
+                            .id(crate::bots::rail_toggle_waiting_id())
+                            .absolute()
+                            .top(px(-5.5))
+                            .right(px(-6.5))
+                            .opacity(waits)
+                            .reads(say!("bot.waits"))
+                            .child(Badge::alert())
+                            .test_support(),
+                    )
+                }),
+        )
+        .child(
+            div()
+                .id(crate::bots::rail_toggle_counts_id())
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_interface()
+                .reads(counts.clone())
+                .child(changing("bot-rail-toggle-said", counts, |said| {
+                    div().child(said).into_any_element()
+                }))
+                .test_support(),
+        )
+        .presses(move |_, window, cx| match bubble {
+            true => toggle.call(window, cx),
+            false => {
+                page.update(cx, |page, cx| page.toggle_rail(cx)).ok();
+            }
+        });
+    let button = selectable(button, open, move |d, hover, chosen| {
+        d.bg(mix(p.hover.opacity(hover), p.card2, chosen))
+            .text_color(mix(mix(p.mute, p.text, hover), p.text, chosen))
+    });
+    // Its tooltip says what it is, as the kit's icon buttons' do.
+    let button = div().id("bot-rail-toggle-tip").flex_none().child(button);
+    match bubble_open {
+        true => button.into_any_element(),
+        false => tipped(button, say!("bot.work"), 32., window, cx).into_any_element(),
     }
 }

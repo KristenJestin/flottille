@@ -123,7 +123,7 @@ impl SessionPage {
     }
 
     pub fn show(&mut self, agent: &str, cx: &mut Context<Self>) {
-        self.drawer.update(cx, |drawer, cx| drawer.close(cx));
+        self.leave_panels(cx);
         let aside = self.aside.take().is_some();
         // An agent that left the tree has no conversation to show: the session's is. Before the
         // tree is read nothing is known, and `set_tree` looks again.
@@ -145,6 +145,7 @@ impl SessionPage {
         let project = self.opened.project.clone();
         self.conversation =
             cx.new(|cx| ConversationView::new(page, &shown, name, parent, project, cx));
+        self.place_talk(cx);
         self.rail
             .update(cx, |rail, cx| rail.set_selected(agent.to_owned(), cx));
         self.sync_pending(cx);

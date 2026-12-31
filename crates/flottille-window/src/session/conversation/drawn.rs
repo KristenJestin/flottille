@@ -19,7 +19,7 @@ use gpui_kit::{
     Transformation, Window, div, px, radians,
 };
 
-use super::{ConversationView, Load, Segment, TIME_LINE, UNMEASURED, column, group_line, row_gap};
+use super::{ConversationView, Load, Segment, TIME_LINE, UNMEASURED, group_line, row_gap};
 use crate::conversation::{Block, USER, is_hidden};
 use crate::session::row::parts::ItsWork;
 use crate::session::waiting::pending_part;
@@ -385,13 +385,9 @@ impl ConversationView {
                 div().child(said).into_any_element()
             }));
         // As wide as its words: its tooltip is centred under them.
-        let line = column(window).flex().pb(space::XS).child(tipped(
-            line,
-            said_at(when),
-            TIME_LINE,
-            window,
-            cx,
-        ));
+        let frame = self.column.frame(window).flex().pb(space::XS);
+        let line = tipped(line, said_at(when), TIME_LINE, window, cx);
+        let line = self.column.set(frame.child(line));
         Some(enter(entrance, 0, line).into_any_element())
     }
 
@@ -457,22 +453,25 @@ impl ConversationView {
         let p = palette(cx);
         let part = |part: &str| ElementId::NamedChild(Arc::new(id.clone()), part.to_owned().into());
         let (fold, entrance) = (part("fold"), part("enter"));
+        let set = self.column;
+        let frame = set.frame(window).flex().justify_center().pb(row_gap());
         let time = presence_of(fold, said.map(SharedString::from), move |said| {
-            let line = div().w_full().flex().justify_center().pb(row_gap()).child(
-                div()
-                    .id(id)
-                    .mono_small()
-                    .text_color(p.faint)
-                    .reads(said.clone())
-                    .child(said)
-                    .test_support(),
+            let line = set.set(
+                frame.child(
+                    div()
+                        .id(id)
+                        .mono_small()
+                        .text_color(p.faint)
+                        .reads(said.clone())
+                        .child(said)
+                        .test_support(),
+                ),
             );
             match enters {
                 true => enter(entrance, 0, line).into_any_element(),
                 false => line.into_any_element(),
             }
         });
-        // A list's item is not stretched to its width: the time is centred in a full one.
         div()
             .w_full()
             .flex()
@@ -577,7 +576,8 @@ impl ConversationView {
     ) -> AnyElement {
         let (segment, piece) = self.segment_at(ix).unwrap_or((usize::MAX, 0));
         let last = ix + 1 == self.pending_item() + self.pending.len();
-        let base = column(window);
+        let set = self.column;
+        let base = set.frame(window);
         let column = move |below: Pixels| base.pb(below);
         // In a bot's conversation the line under a message, unseen until the pointer is on it, is
         // the space under it already, with room for a focus ring; the same whether it is the last,
@@ -593,15 +593,15 @@ impl ConversationView {
             (false, true) => px(20.),
             (false, false) => row_gap(),
         };
-        // A list's item is not stretched to its width: the column is centred in a full one.
-        let centred = |column: Div| div().w_full().child(column).into_any_element();
+        // A list's item is not stretched to its width: the column is placed in a full one.
+        let centred = |column: Div| set.set(column).into_any_element();
         if self.head() == 1 && ix == 0 {
             let head = self.render_head(cx);
             self.room_drawn = self.room.unwrap_or_default();
             return div()
                 .w_full()
                 .children(self.room.map(|room| div().h(room)))
-                .child(column(gap).child(head))
+                .child(set.set(column(gap).child(head)))
                 .into_any_element();
         }
         match self.segments.get(segment) {

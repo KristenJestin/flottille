@@ -112,7 +112,7 @@ pub(crate) fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1200.)));
+    cx.simulate_resize(size(px(1400.), px(1200.)));
     (shell, cx)
 }
 
@@ -133,7 +133,7 @@ pub(crate) fn window_signing<'a>(
     ));
     let (shell, cx) =
         cx.add_window_view(|window, cx| Shell::new_polled_with(connect, device, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1200.)));
+    cx.simulate_resize(size(px(1400.), px(1200.)));
     let folder = machine.folder();
     let sign: flottille_window::link::Sign = Arc::new(move |target, request| {
         let key = flottille_link::DeviceKey::load(&NoKeyring, &folder)
