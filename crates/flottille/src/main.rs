@@ -108,6 +108,7 @@ mod messages;
 mod models;
 #[cfg(target_os = "linux")]
 mod mounts;
+mod named_models;
 mod nofollow;
 mod notification_settings;
 mod notifications;
@@ -189,6 +190,7 @@ mod turn;
 mod turn_failures;
 mod unanswered;
 mod update;
+mod update_there;
 mod updates;
 mod uploads;
 mod usage;
@@ -477,7 +479,8 @@ enum Command {
         /// A bot, by its name or its id, or an agent, by its id, of any of your machines
         id: String,
     },
-    /// Replace Flottille with the latest build of a channel, its sum checked first
+    /// Replace Flottille with the latest build of a channel, its sum checked first; with
+    /// `--machine`, have that machine take the next build of its own channel
     Update {
         /// stable, beta, alpha or next; the one last chosen, or this build's, by default
         #[arg(long, value_parser = ["stable", "beta", "alpha", "next"])]
@@ -509,6 +512,9 @@ enum Command {
             conflicts_with_all = ["channel", "branch", "version", "force", "stage", "when_idle"]
         )]
         auto: Option<String>,
+        /// With `--machine`: print what became of that machine's update
+        #[arg(long, conflicts_with = "auto")]
+        json: bool,
     },
     /// What changed since the version you last ran, or since one you name
     Changes {
@@ -710,7 +716,6 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
         Command::Daemon { action: None } => Some("daemon"),
         Command::Window { .. } => Some("window"),
         Command::Open { .. } => Some("open"),
-        Command::Update { .. } => Some("update"),
         Command::Mcp => Some("mcp"),
         Command::Bridge { .. } => Some("bridge"),
         Command::Remote { .. } => Some("remote"),
@@ -1048,10 +1053,27 @@ fn run(cli: Cli) -> Result<ExitCode, Box<dyn std::error::Error>> {
             stage,
             when_idle,
             auto,
+            json,
         } => {
-            return match auto {
-                Some(auto) => update::set_auto(&paths, &auto),
-                None => update::run(&paths, channel, branch, version, force, stage, when_idle),
+            return match (auto, client::aimed()) {
+                (Some(auto), _) => update::set_auto(&paths, &auto),
+                (None, Some(machine)) => {
+                    if channel.is_some() || branch.is_some() || version.is_some() || force || stage
+                    {
+                        return Err(format!(
+                            "{machine} takes the next build of its own channel: leave out \
+                             --channel, --branch, --version, --force and --stage"
+                        )
+                        .into());
+                    }
+                    update_there::run(&paths, machine, json)
+                }
+                (None, None) if json => {
+                    Err("--json says the update of another machine: name it with --machine".into())
+                }
+                (None, None) => {
+                    update::run(&paths, channel, branch, version, force, stage, when_idle)
+                }
             };
         }
         Command::Bridge {

@@ -34,6 +34,9 @@ shell:
   hidden: "%{name} is hidden on this machine"
   hidden_where: "It is in Settings, General."
 
+waiting:
+  allow: "Allow"
+
 list:
   sessions: "Your sessions"
   new_session: "New session"

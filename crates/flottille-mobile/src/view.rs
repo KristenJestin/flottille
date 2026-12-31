@@ -11,6 +11,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use flottille_link::{Members, PeerState, PublicKey, Role};
 use flottille_protocol::Quote;
 use flottille_protocol::attached;
+use flottille_protocol::deeds::{self, Stated, Who};
 use flottille_protocol::limit_bar::{Bar, Folding, Moved};
 use flottille_protocol::listens::{Listen, deaf_said};
 use flottille_protocol::memory_given;
@@ -709,6 +710,22 @@ pub struct RequestView {
     /// Its machine left something out of it: the lines above are not all.
     #[uniffi(default = false)]
     pub cut: bool,
+    /// What it does, as Flottille states it, never in the agent's words: its title, its effect, the
+    /// button that lets it be done, and that it can be undone when that is certain. All empty from a
+    /// machine of before.
+    #[uniffi(default = "")]
+    pub title: String,
+    #[uniffi(default = "")]
+    pub does: String,
+    #[uniffi(default = "")]
+    pub button: String,
+    #[uniffi(default = "")]
+    pub undone: String,
+    /// The agent's own reason, and whose words it is (`Otto says`); empty when it gave none.
+    #[uniffi(default = "")]
+    pub says_who: String,
+    #[uniffi(default = "")]
+    pub said: String,
 }
 
 /// What a removal loses or leaves of one cause: its heading, the cause (empty for what says its
@@ -983,6 +1000,10 @@ struct Held {
     judgement: Option<(String, String, String)>,
     reasons: Vec<String>,
     forwards: Vec<(String, String)>,
+    /// What it does, as Flottille states it: none from a machine of before.
+    stated: Option<Stated>,
+    /// The agent's own reason, given with its call.
+    said: String,
     /// The routine a run of a bot's asks it for, by its name.
     routine: Option<String>,
 }
@@ -2255,6 +2276,10 @@ impl View {
                     .flatten()
                     .map(|forward| (text(&forward["by"]), text(&forward["why"])))
                     .collect(),
+                stated: Stated::of(&request["deed"]),
+                said: deeds::reason(&request["call"])
+                    .unwrap_or_default()
+                    .to_owned(),
                 routine: request["routine"]["name"].as_str().map(str::to_owned),
             },
         );
@@ -2356,6 +2381,12 @@ impl View {
         );
         // A stand-in's id is no session: its card opens nothing, its answers are on the card.
         let unresolved = held.agent.contains('@') && caller == held.agent;
+        let stated = held.stated.clone().unwrap_or(Stated {
+            title: String::new(),
+            does: String::new(),
+            button: String::new(),
+            undone: false,
+        });
         RequestView {
             machine: machine.to_owned(),
             number: held.number,
@@ -2396,6 +2427,26 @@ impl View {
             losses: loss_views(&first),
             all_losses: loss_views(&groups),
             cut: !held.cut.is_null(),
+            title: stated.title,
+            does: stated.does,
+            button: stated.button,
+            undone: match stated.undone {
+                true => deeds::CAN_BE_UNDONE.to_owned(),
+                false => String::new(),
+            },
+            says_who: match held.said.is_empty() {
+                true => String::new(),
+                false => {
+                    let bot = self.bot_name(machine, &held.agent);
+                    let title = self.said_name(machine, &held.agent);
+                    deeds::says(match &bot {
+                        Some(bot) => Who::Bot(bot),
+                        None if title == THE_CONVERSATION => Who::Agent,
+                        None => Who::Session(&title),
+                    })
+                }
+            },
+            said: held.said.clone(),
         }
     }
 

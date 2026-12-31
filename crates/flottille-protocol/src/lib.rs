@@ -7,6 +7,7 @@ pub mod attached;
 pub mod came;
 mod catalogue;
 pub mod condition;
+pub mod deeds;
 pub mod hidden;
 pub mod limit_bar;
 pub mod listens;
@@ -32,7 +33,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-pub use catalogue::{Class, LAUNCHES, METHODS, class, gone, launches};
+pub use catalogue::{Class, LAUNCHES, METHODS, UPDATES, class, gone, launches, updates};
 
 /// The protocol's version, `protocol` in `daemon.status`. Raised by any change of a method, an
 /// answer or an event that an older client would misread (`docs/remote.md`, "The version"); one

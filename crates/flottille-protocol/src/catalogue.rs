@@ -70,10 +70,11 @@ pub const METHODS: &[(&str, Class)] = &[
     ("update.show", Read),
     ("update.set", Drive),
     ("update.check", Drive),
-    // They replace this machine's binary and restart its daemon: asked on the machine only.
-    ("update.download", Local),
-    ("update.cancel", Local),
-    ("update.restart", Local),
+    // They replace the machine's binary and restart its daemon: a runner's alone (`UPDATES`).
+    ("update.download", Drive),
+    ("update.cancel", Drive),
+    ("update.restart", Drive),
+    // A hold is of one connection: a window's of the machine itself.
     ("update.hold", Local),
     ("update.release", Local),
     ("whatsnew.show", Read),
@@ -401,6 +402,15 @@ pub const LAUNCHES: &[&str] = &[
 /// Whether `method` starts an agent's process.
 pub fn launches(method: &str) -> bool {
     LAUNCHES.contains(&method)
+}
+
+/// The methods that update a machine (`docs/remote.md`, "Roles"): a runner may ask them of another
+/// one, a controller (a phone) may not.
+pub const UPDATES: &[&str] = &["update.download", "update.cancel", "update.restart"];
+
+/// Whether `method` updates the machine it is asked of.
+pub fn updates(method: &str) -> bool {
+    UPDATES.contains(&method)
 }
 
 /// Why `method`, one of the specs' (removed, #2624) or of the settings of the automatic

@@ -1,6 +1,5 @@
 package org.flottille.app.ui
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
@@ -14,7 +13,6 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -28,7 +26,6 @@ import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -49,8 +46,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
@@ -320,7 +315,7 @@ fun Confirm(
     content: @Composable ColumnScope.() -> Unit = {},
 ) {
     val palette = LocalPalette.current
-    if (visible) BackHandler(onBack = onCancel)
+    if (visible) OnBack(onBack = onCancel)
     AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.MODAL)), exit = fadeOut(Motion.spec(Motion.MODAL))) {
         Box(
             Modifier
@@ -403,67 +398,6 @@ fun IconButton(
             contentAlignment = Alignment.Center,
         ) {
             Glyph(icon, ink, size = 20.dp)
-        }
-    }
-}
-
-/**
- * A panel that rises from the bottom over a scrim, over [Motion.PANEL], and goes down again: the
- * tree of a session, the choice of its mode. [onClose] is its Close button and the scrim's tap, and
- * Android's Back while nothing is open over it, unless [onBack] goes back within the panel;
- * [aside] a word said beside the title (`Read only`).
- * [tag] names the panel for the tests.
- */
-@Composable
-fun Sheet(
-    visible: Boolean,
-    title: String,
-    tag: String,
-    onClose: () -> Unit,
-    aside: String? = null,
-    onBack: () -> Unit = onClose,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    val palette = LocalPalette.current
-    if (visible) BackHandler(onBack = onBack)
-    AnimatedVisibility(visible, enter = fadeIn(Motion.spec(Motion.PANEL)), exit = fadeOut(Motion.spec(Motion.PANEL))) {
-        Box(
-            Modifier
-                .fillMaxSize()
-                .background(palette.scrim)
-                // A tap with no semantics: a clickable scrim would merge the panel into itself, and
-                // Close is the panel's way out for a screen reader.
-                .pointerInput(onClose) { detectTapGestures { onClose() } },
-            contentAlignment = Alignment.BottomCenter,
-        ) {
-            Column(
-                Modifier
-                    .animateEnterExit(
-                        enter = slideInVertically(Motion.spec(Motion.PANEL)) { it },
-                        exit = slideOutVertically(Motion.spec(Motion.PANEL)) { it },
-                    )
-                    .fillMaxWidth()
-                    .underToasts(tallest = 600.dp)
-                    .background(palette.bg, RoundedCornerShape(topStart = Radius.Sheet, topEnd = Radius.Sheet))
-                    // A tap on the panel is not one on the scrim; with no semantics, its rows stay their own.
-                    .pointerInput(Unit) { detectTapGestures { } }
-                    .testTag(tag)
-                    .navigationBarsPadding()
-                    .padding(bottom = Space.Lg),
-            ) {
-                Box(Modifier.fillMaxWidth().padding(top = Space.Sm), contentAlignment = Alignment.Center) {
-                    Box(Modifier.size(width = 32.dp, height = 4.dp).background(palette.line2, CircleShape))
-                }
-                Row(
-                    Modifier.fillMaxWidth().padding(start = Space.Xl, end = Space.Sm),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Label(title, style = Type.Title, modifier = Modifier.weight(1f))
-                    if (aside != null) Label(aside, style = Type.Small, color = palette.faint)
-                    IconButton(Icons.Close, "Close", onClose)
-                }
-                content()
-            }
         }
     }
 }

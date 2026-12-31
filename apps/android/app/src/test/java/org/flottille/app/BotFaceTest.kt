@@ -215,7 +215,7 @@ class BotFaceTest {
     }
 
     @Test
-    fun the_header_s_face_asks_for_nothing_behind_a_full_page() {
+    fun the_header_s_face_asks_for_nothing_behind_the_browser() {
         rule.mainClock.autoAdvance = false
         val phone = start(listOf(ada.copy(state = "working", expression = "busy", face = FaceLook("dome", "teal"))))
         phone.botSettings["b1"] = BotSettings("Ada", "", "ask", allProjects = true, scope = emptyList(), staleDays = 3, ceiling = 120_000, face = ada.face)
@@ -245,9 +245,7 @@ class BotFaceTest {
         rule.onNodeWithTag("face-row:top").performScrollTo()
         tap("face-row:top")
         rule.onNodeWithTag("face-page:top").assertExists()
-        assertEquals("behind a family's page", 0, asks())
-        tap("face-back")
-        assertTrue("and back", asks() > 30)
+        assertTrue("beside a family's sheet too", asks() > 60)
     }
 
     @Test

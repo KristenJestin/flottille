@@ -442,11 +442,11 @@ class BotsTest {
 
     private fun height(tag: String) = rule.onNodeWithTag(tag).getBoundsInRoot().let { it.bottom - it.top }
 
-    private fun titles() = rule.onAllNodesWithTag("page-title", useUnmergedTree = true).fetchSemanticsNodes()
+    private fun titles() = rule.onAllNodesWithTag("page-title").fetchSemanticsNodes()
         .map { node -> node.config.getOrNull(SemanticsProperties.Text).orEmpty().joinToString { it.text } }
 
     @Test
-    fun switching_pages_cross_fades_the_page_leaving_staying_drawn() {
+    fun a_page_comes_over_the_one_it_was_opened_from_which_stays_drawn() {
         val phone = phone(page = adaPage(tasks = listOf(export)))
         start(phone)
         // Its task in its rail, the sheet of its header (#2124).
@@ -455,13 +455,13 @@ class BotsTest {
         rule.onNodeWithTag("task:3").performClick()
         rule.waitForIdle()
 
-        // A session of its task opens in the bot's page's place.
+        // A session of its task opens over the bot's page.
         rule.mainClock.autoAdvance = false
         rule.onNodeWithTag("task-session:3:s1").performClick()
         rule.mainClock.advanceTimeByFrame()
         rule.mainClock.advanceTimeByFrame()
         rule.mainClock.advanceTimeBy(140)
-        // Midway both are drawn: the bot's page, still as it was, under the session's fading in.
+        // Midway both are drawn: the bot's page, still as it was, under the session's coming in.
         assertEquals(2, rule.onAllNodesWithTag("page").fetchSemanticsNodes().size)
         assertTrue("${titles()}", titles().any { it.contains("Ada") })
 

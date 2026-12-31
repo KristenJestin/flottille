@@ -3446,10 +3446,15 @@ fn only_done_takes(tool: &str, args: &Value) -> Result<(), Outcome> {
 async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Outcome> {
     if daemon.link().is_none() {
         let here = daemon.clone();
-        let accounts = crate::timings::spawn_blocking(move || crate::accounts::to_name(&here));
+        let own = crate::timings::spawn_blocking(move || {
+            let models = crate::named_models::here(&here);
+            (crate::accounts::to_name(&here), models)
+        });
+        let (accounts, models) = own.await.unwrap_or_default();
         return Ok(format!(
-            "This machine is linked to no other (remote is off): machine takes no name.{}",
-            accounts_lines(&accounts.await.unwrap_or_default())
+            "This machine is linked to no other (remote is off): machine takes no name.{}{}",
+            accounts_lines(&accounts),
+            crate::named_models::lines(&models)
         ));
     }
     let read = crate::link::call(daemon.clone(), "remote.machines", json!({}))
@@ -3458,18 +3463,20 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
     let mut text = "The user's machines. agent_launch and bot_create take as machine the name of \
                     another one that is a runner and online."
         .to_owned();
-    let (names, runners) = {
+    let (names, runners, models) = {
         let (daemon, caller) = (daemon.clone(), grant.agent.clone());
         let own = grant.place.project.clone();
         crate::timings::spawn_blocking(move || {
             (
                 crate::bots::launches_in(&daemon, &caller, &own),
                 crate::link::projects_elsewhere(&daemon),
+                crate::named_models::here(&daemon),
             )
         })
         .await
         .unwrap_or_default()
     };
+    let remote = crate::link::remote_of(daemon).ok();
     let here: Vec<Project> = names
         .iter()
         .filter_map(|name| projects::load_project(daemon, name).ok())
@@ -3480,12 +3487,16 @@ async fn machines_text(daemon: &Arc<Daemon>, grant: &Grant) -> Result<String, Ou
         text.push_str(&format!("; has {}", has.join(", ")));
     }
     text.push_str(&accounts_lines(&accounts_of(&read["this"])));
+    text.push_str(&crate::named_models::lines(&models));
     // What each project a launch would bring needs there, read once.
     let mut needs: BTreeMap<&str, String> = BTreeMap::new();
     let mut brings = false;
     for machine in read["machines"].as_array().into_iter().flatten() {
         text.push_str(&machine_line(machine, false));
-        let accounts = accounts_lines(&accounts_of(machine));
+        let mut accounts = accounts_lines(&accounts_of(machine));
+        if let (Some(remote), Some(name)) = (&remote, machine["name"].as_str()) {
+            accounts.push_str(&crate::named_models::lines(&remote.models_of(name)));
+        }
         let Some(runner) = runners.iter().find(|r| machine["name"] == r.name.as_str()) else {
             text.push_str(&accounts);
             continue;

@@ -2654,6 +2654,46 @@ pub fn without_bot_children(daemon: &Daemon, agents: &mut Vec<Agent>) {
     }
 }
 
+/// What the settings of the bot `caller` say its sessions, or its helpers, run on: the provider (its
+/// own when they name none), the model and the effort. `None` for one that is no bot of this machine.
+#[allow(clippy::type_complexity)]
+pub(crate) fn launches_on(
+    daemon: &Daemon,
+    caller: &Agent,
+    session: bool,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let models = of_record(daemon, &caller.id)?.models;
+    if session {
+        let effort = models.sessions_effort;
+        return Some((models.sessions_provider, models.sessions, effort));
+    }
+    let on = models.helpers_provider.as_ref().unwrap_or(&caller.provider);
+    let model = models.helpers.or_else(|| smallest(daemon, on));
+    Some((models.helpers_provider, model, models.helpers_effort))
+}
+
+/// What a launch of the bot `id` runs on when it names nothing, for its guide.
+pub(crate) fn chosen_said(daemon: &Daemon, id: &str) -> Option<String> {
+    let caller = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    let said = |session: bool| {
+        let (provider, model, effort) = launches_on(daemon, &caller, session)?;
+        let provider = provider.unwrap_or_else(|| caller.provider.clone());
+        Some(match model {
+            Some(model) => {
+                let effort = effort.as_deref();
+                crate::providers::named(daemon, &provider, Some(&model), effort).to_string()
+            }
+            None => format!("{provider}, its usual model"),
+        })
+    };
+    Some(format!(
+        "With provider, model and effort left out, the user's choice now: a session on {}; a \
+         helper on {}.",
+        said(true)?,
+        said(false)?
+    ))
+}
+
 /// The smallest model of `provider`, while this machine's provider offers it: what a bot's agent
 /// runs on when the bot has no helpers' model.
 pub fn smallest(daemon: &Daemon, provider: &str) -> Option<String> {
@@ -3034,6 +3074,11 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         Ok(asked) => asked,
         Err(refused) => return refused,
     };
+    let place = own_place(daemon, "");
+    let (provider, model) = (asked.provider.as_deref(), asked.model.as_deref());
+    if let Some(why) = crate::named_models::refusal_in(daemon, &place, provider, model) {
+        return Outcome::Refused(format!("refused: {why}"));
+    }
     let look = asked.look.unwrap_or(Look::Colour(CREATED_LOOK.into()));
     if matches!(look, Look::Picture(_)) {
         return Outcome::Invalid(
@@ -3128,10 +3173,11 @@ mod tests {
         // says of the dates the user gives took 1,100 more, some 270 cached tokens a call: a bot
         // that is not told to set a date leaves it in its notebook, and misses it. `follow` (#2780),
         // listed short, took 700 more: a bot that does not know of the user's calendar asks for it
-        // nowhere else. A change
+        // nowhere else. What a launch says of its model (#2786) took the last hundred, on the line of
+        // the version before this one. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 64_000;
+        const BOUND: usize = 64_100;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

@@ -36,8 +36,11 @@ import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshots.SnapshotStateList
+import androidx.compose.runtime.toMutableStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -104,8 +107,19 @@ fun RequestCard(
         verticalArrangement = Arrangement.spacedBy(Space.Sm),
     ) {
         Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
-            Label("Request #${request.number}", style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
+            Label(request.title.ifEmpty { "Request #${request.number}" }, style = Type.Heading, color = palette.waitInk, modifier = Modifier.weight(1f))
             if (request.base) Tag("Always asks")
+        }
+        // What Flottille states, then the agent's own reason under its name: two voices, never mixed.
+        if (request.does.isNotEmpty()) Label(request.does, modifier = Modifier.testTag("request-does:${request.number}"))
+        if (request.undone.isNotEmpty()) {
+            Label(request.undone, style = Type.Label, color = palette.mute, modifier = Modifier.testTag("request-undone:${request.number}"))
+        }
+        if (request.said.isNotEmpty()) {
+            Column(Modifier.testTag("request-said:${request.number}")) {
+                Label(request.saysWho, style = Type.Small, color = palette.faint)
+                Label(request.said, style = Type.Label, color = palette.mute)
+            }
         }
         // The daemon's sentence first, then the call it is about, laid out.
         request.says.forEach { Label(it) }
@@ -134,7 +148,8 @@ fun RequestCard(
                 }
                 FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering, modifier = Modifier.testTag("deny:${request.number}"))
                 if (!request.proposesAConnection && !request.loses) {
-                    FButton("Allow", { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
+                    // The action, never "Allow" but for a machine of before, which names none.
+                    FButton(request.button.ifEmpty { "Allow" }, { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering, modifier = Modifier.testTag("allow:${request.number}"))
                 }
             }
         }
@@ -319,6 +334,16 @@ private data class Pick(
     val noteOpen: Boolean = false,
 )
 
+/** What was picked and written, through a rotation and the end of the process. */
+private val PicksSaver = listSaver<SnapshotStateList<Pick>, Any>(
+    save = { picks -> picks.map { arrayListOf<Any>(ArrayList(it.choices), it.other, it.words, it.note, it.noteOpen) } },
+    restore = { saved ->
+        saved.map { it as List<*> }.map { (choices, other, words, note, open) ->
+            Pick((choices as List<*>).map { it as String }.toSet(), other as Boolean, words as String, note as String, open as Boolean)
+        }.toMutableStateList()
+    },
+)
+
 private fun Pick.answered(question: AskQuestion): Boolean =
     if (question.options.isEmpty() || other) words.isNotBlank() else choices.isNotEmpty()
 
@@ -346,13 +371,13 @@ fun AskCard(
     // What was written of an answer is kept while it waits (`Drafts`).
     val context = LocalContext.current
     val drafts = remember { Drafts(context) }
-    val picks = remember(ask.asked) {
+    val picks = rememberSaveable(ask.asked, saver = PicksSaver) {
         mutableStateListOf<Pick>().apply {
             ask.questions.indices.forEach { at -> drafts[Drafts.answer(ask, at)].let { add(Pick(other = it.isNotEmpty(), words = it)) } }
         }
     }
     Writing(picks.joinToString("\n") { it.words })
-    // A note is not kept.
+    // A note is not kept past the app's end.
     Holding(Until.Written) { picks.any { it.note.isNotEmpty() } }
     // The words of an answer that is an option's instead are not kept.
     fun put(at: Int, pick: Pick) {

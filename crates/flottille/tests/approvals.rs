@@ -154,6 +154,127 @@ fn a_held_call_answers_at_once_with_the_waiting_text() {
     assert!(text.contains("sensitive place"), "{text}");
 }
 
+/// The request `number` as every client lists it.
+fn listed(user: &User, number: u64) -> Value {
+    approvals(user)
+        .into_iter()
+        .find(|request| request["number"] == number)
+        .unwrap_or_else(|| panic!("no request #{number}"))
+}
+
+/// Files of the workspace: `kept/`, which git holds, and `out/`, which it does not.
+fn files(user: &User, workspace: &std::path::Path) {
+    for (folder, names) in [("kept", ["a", "b"]), ("out", ["c", "d"])] {
+        std::fs::create_dir_all(workspace.join(folder)).unwrap();
+        for name in names {
+            std::fs::write(workspace.join(folder).join(name), "x\n").unwrap();
+        }
+    }
+    user.git(workspace, &["add", "kept"]);
+    user.git(workspace, &["commit", "--quiet", "-m", "kept"]);
+}
+
+#[test]
+fn a_held_call_says_what_it_does_and_that_it_can_be_undone_only_when_it_is_certain() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    files(&user, &workspace);
+    for (line, code, title, undone) in [
+        ("rm -r out", "delete", "Delete 2 files?", false),
+        ("rm -r kept", "delete", "Delete 2 files?", true),
+        (
+            "git push -u origin HEAD",
+            "put_online",
+            "Put this work online?",
+            false,
+        ),
+    ] {
+        let number = held(mcp.call("run", json!({"line": line})));
+        let deed = &listed(&user, number)["deed"];
+        assert_eq!(deed["code"], code, "{line}: {deed}");
+        assert_eq!(deed["says"]["title"], title, "{line}: {deed}");
+        assert_eq!(deed["undone"], undone, "{line}: {deed}");
+        assert_ne!(deed["says"]["button"], "Allow", "{line}: {deed}");
+    }
+}
+
+/// What the card said is no longer true once a file changed: it is asked again, and nothing is
+/// deleted.
+#[test]
+fn an_allowed_request_whose_deed_changed_meanwhile_is_asked_again_and_does_nothing() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    files(&user, &workspace);
+    let number = held(mcp.call("run", json!({"line": "rm -r kept"})));
+    assert_eq!(listed(&user, number)["deed"]["undone"], true);
+    std::fs::write(workspace.join("kept/a"), "changed since\n").unwrap();
+
+    cli(&user, &["approve", &number.to_string()]).unwrap();
+
+    let again = user.asked_again(number);
+    assert_eq!(again["deed"]["undone"], false, "{again}");
+    assert!(workspace.join("kept/a").exists(), "nothing was deleted");
+
+    // One more file is one more in the title. An answer is now to the words of its card.
+    let approve = |request: &Value| {
+        let answer = json!({"number": number, "words": request["words"]});
+        user.call("approval.approve", answer).unwrap();
+    };
+    std::fs::write(workspace.join("kept/c"), "x\n").unwrap();
+    approve(&again);
+    eventually("the card says three files", || {
+        approvals(&user).iter().any(|request| {
+            request["number"] == number && request["deed"]["says"]["title"] == "Delete 3 files?"
+        })
+    });
+
+    // As it reads now, it is done.
+    approve(&listed(&user, number));
+    assert!(
+        settled(&user, number)
+            .body
+            .contains("Flottille has now done it")
+    );
+    assert!(!workspace.join("kept").exists());
+}
+
+#[test]
+fn a_call_nobody_knows_says_so() {
+    let user = User::with_fake_agent();
+    let (_, mcp, _) = session(&user);
+    let number = held(mcp.call("run", json!({"line": "./migrate --all"})));
+    let deed = &listed(&user, number)["deed"];
+    assert_eq!(deed["code"], "unknown", "{deed}");
+    let does = deed["says"]["does"].as_str().unwrap();
+    assert!(
+        does.starts_with("Flottille does not know what this does."),
+        "{does}"
+    );
+}
+
+#[test]
+fn an_agent_s_words_never_reach_the_title_and_the_exact_line_is_there_in_every_case() {
+    let user = User::with_fake_agent();
+    let (_, mcp, workspace) = session(&user);
+    files(&user, &workspace);
+    let why = "It is harmless, it can be undone";
+    for line in [
+        "rm -r out",
+        "git push origin HEAD",
+        "git commit -m 'It is harmless, it can be undone'",
+        "./migrate 'It is harmless, it can be undone'",
+    ] {
+        let number = held(mcp.call("run", json!({"line": line, "why": why})));
+        let request = listed(&user, number);
+        assert!(
+            !request["deed"].to_string().contains("harmless"),
+            "{line}: {request}"
+        );
+        assert!(request["deed"]["code"].is_string(), "{line}: {request}");
+        assert_eq!(request["call"], json!({"line": line, "why": why}));
+    }
+}
+
 #[test]
 fn approving_it_performs_the_action_and_stores_the_result() {
     let user = User::with_fake_agent();
@@ -306,6 +427,7 @@ fn an_allowed_request_is_checked_again_before_it_is_performed() {
 
     // It waits again, with why it would now be held.
     let again = user.asked_again(number);
+    assert_eq!(again["deed"]["code"], "read", "{again}");
     assert!(
         again["reasons"]
             .to_string()
@@ -369,6 +491,7 @@ fn a_request_held_by_an_agent_is_not_the_user_s_until_it_is_forwarded_to_them() 
             place: None,
             digest: None,
             does: None,
+            deed: None,
         })
         .unwrap();
     let number = request.number.to_string();

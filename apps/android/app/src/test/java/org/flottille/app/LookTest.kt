@@ -5,6 +5,9 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
+import androidx.activity.BackEventCompat
+import androidx.activity.OnBackPressedDispatcher
+import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -18,6 +21,7 @@ import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.unit.dp
 import androidx.test.core.app.ApplicationProvider
 import java.io.File
@@ -68,6 +72,7 @@ class LookTest {
     private var dark by mutableStateOf(false)
     private var open by mutableStateOf<SessionKey?>(null)
     private lateinit var view: View
+    private lateinit var back: OnBackPressedDispatcher
 
     private val request = Request(
         "server", 4, "a1", "run", "call", "git push origin login-fix", false, "It leaves this machine.", "", "",
@@ -143,6 +148,7 @@ class LookTest {
         open = at?.let { SessionKey("server", it) }
         rule.setContent {
             view = LocalView.current
+            back = LocalOnBackPressedDispatcherOwner.current!!.onBackPressedDispatcher
             val night = if (dark) Configuration.UI_MODE_NIGHT_YES else Configuration.UI_MODE_NIGHT_NO
             val themed = Configuration(LocalConfiguration.current).apply { uiMode = (uiMode and Configuration.UI_MODE_NIGHT_MASK.inv()) or night }
             CompositionLocalProvider(LocalConfiguration provides themed) {
@@ -207,6 +213,49 @@ class LookTest {
         tap("tab:sessions")
         tap("new-session")
         looked("new-session")
+        tap("listed:server:recipes")
+        looked("new-session-form")
+    }
+
+    /** The finger half way, on Android's own back. */
+    private fun half() {
+        rule.runOnUiThread { back.dispatchOnBackStarted(BackEventCompat(0f, 800f, 0f, BackEventCompat.EDGE_LEFT)) }
+        rule.waitForIdle()
+        rule.runOnUiThread { back.dispatchOnBackProgressed(BackEventCompat(390f, 800f, 0.5f, BackEventCompat.EDGE_LEFT)) }
+        rule.waitForIdle()
+    }
+
+    @Test
+    fun every_target_is_44_dp_with_the_finger_half_way_back() {
+        start(phone())
+        tap("tab:sessions")
+        tap("session:server:a1")
+        half()
+        looked("back-from-a-page")
+        rule.runOnUiThread { back.dispatchOnBackCancelled() }
+        rule.waitForIdle()
+        tap("open-tree")
+        half()
+        looked("back-from-a-sheet")
+    }
+
+    @Test
+    @Config(qualifiers = "w320dp-h480dp-xhdpi")
+    fun every_target_on_a_small_screen_is_44_dp() {
+        start(phone())
+        tap("tab:sessions")
+        tap("new-session")
+        tap("listed:server:recipes")
+        looked("small-new-session")
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
+        rule.runOnUiThread { back.onBackPressed() }
+        rule.waitForIdle()
+        tap("bot:server:b1")
+        looked("small-bot")
+        tap("open-bot-menu")
+        tap("bot-menu:settings")
+        looked("small-bot-settings")
     }
 
     @Test
@@ -246,6 +295,9 @@ class LookTest {
         looked("bot-menu")
         tap("bot-menu:settings")
         looked("bot-settings")
+        rule.onNodeWithTag("face-row:top").performScrollTo()
+        tap("face-row:top")
+        looked("bot-face")
     }
 
     @Test
