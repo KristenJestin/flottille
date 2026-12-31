@@ -23,6 +23,7 @@ use tokio::sync::broadcast::error::RecvError;
 
 use crate::agents::{self, DEPTH_LIMIT, New, Order};
 use crate::approvals;
+use crate::bot_models::Chosen;
 use crate::daemon::Daemon;
 use crate::deliveries;
 use crate::git::{self, Class};
@@ -433,6 +434,25 @@ impl Launch {
         // A bot's sessions run on the model its settings give them, on the provider they name, its
         // own when they name none, unless the launch names one. Its own agents on its helpers'
         // model, else the smallest of that provider when this machine's offers it.
+        // Once the user gave it a list, it runs on a line of it, or on the other they allowed.
+        let named = (
+            self.provider.as_deref(),
+            self.model.as_deref(),
+            self.effort.as_deref(),
+        );
+        match crate::bot_models::launched_on(daemon, &caller.id, self.session(), named) {
+            Chosen::Line(line) => {
+                self.provider = line.provider;
+                self.model = Some(line.model);
+                self.effort = line.effort;
+                return;
+            }
+            Chosen::Other(provider, _) => {
+                self.provider = Some(provider);
+                return;
+            }
+            Chosen::Any => {}
+        }
         if self.provider.is_some() {
             return;
         }
@@ -4476,6 +4496,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_tell::turn_ended(daemon, &agent.id, stop_reason);
+        crate::bot_talk::follow(daemon, &agent.id, crate::bot_talk::Now::Ended);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;

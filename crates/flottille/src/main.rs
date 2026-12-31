@@ -21,6 +21,7 @@ mod blocked;
 mod bot_command;
 mod bot_handoff;
 mod bot_history;
+mod bot_models;
 mod bot_past;
 mod bot_proofs;
 mod bot_sessions;

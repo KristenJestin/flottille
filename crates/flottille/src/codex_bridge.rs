@@ -1539,7 +1539,14 @@ fn options(models: &[Value], model: &str, effort: &str) -> Value {
         .filter_map(|model| {
             let value = model["model"].as_str()?;
             let name = model["displayName"].as_str().unwrap_or(value);
-            Some(json!({"value": value, "name": name}))
+            let mut row = json!({"value": value, "name": name});
+            if let Some(said) = model["description"]
+                .as_str()
+                .filter(|said| !said.is_empty())
+            {
+                row["description"] = said.into();
+            }
+            Some(row)
         })
         .collect();
     let levels: Vec<Value> = efforts(models, model)

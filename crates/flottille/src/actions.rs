@@ -430,6 +430,21 @@ pub async fn prepared(
     tool: &str,
     args: &Value,
 ) -> Result<Card, Outcome> {
+    let mut card = match crate::mcp::launches_there(daemon, grant, tool, args) {
+        // Said by the machine it is judged on.
+        Some(_) => Card::of_arguments(Vec::new()),
+        None => prepared_here(daemon, grant, tool, args).await?,
+    };
+    crate::bot_models::card(daemon, grant, tool, args, &mut card);
+    Ok(card)
+}
+
+async fn prepared_here(
+    daemon: &Arc<Daemon>,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Result<Card, Outcome> {
     if let Some(says) = crate::across::says(daemon, grant, tool, args) {
         return Ok(Card::of_arguments(says));
     }

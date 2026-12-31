@@ -643,6 +643,40 @@ pub fn launch_elsewhere(grant: &Grant, args: &Value) -> Verdict {
     found.verdict(Kind::Action)
 }
 
+/// Why what a bot launches on a model its user did not give it comes to them, every time.
+pub const OTHER_MODEL: &str = "it runs on a model that is not in the list the user gave this bot: \
+    the user decides, every time, in every mode, Full included";
+
+/// `verdict`, of a call that names such a model: base, never judged, and held in Full
+/// (`asks_other_model`), with what else it is held for.
+pub fn other_model(verdict: Verdict) -> Verdict {
+    let mut ask = match verdict {
+        Verdict::Deny(why) => return Verdict::Deny(why),
+        Verdict::Ask(ask) => ask,
+        Verdict::Allow => Ask {
+            reasons: Vec::new(),
+            base: 0,
+            class: Class::Base,
+            kind: Kind::Action,
+            pin: None,
+        },
+    };
+    ask.reasons.insert(0, OTHER_MODEL.into());
+    ask.base += 1;
+    ask.class = Class::Base;
+    Verdict::Ask(ask)
+}
+
+/// Whether `reasons` hold a call for its model.
+pub fn for_other_model(reasons: &[String]) -> bool {
+    reasons.iter().any(|reason| reason == OTHER_MODEL)
+}
+
+/// Whether a held call is held for its model: only the user answers it.
+pub fn asks_other_model(ask: &Ask) -> bool {
+    for_other_model(&ask.reasons)
+}
+
 /// Whether a held call starts a session in another project: only the user answers it.
 pub fn asks_launch_elsewhere(ask: &Ask) -> bool {
     ask.reasons.iter().any(|reason| reason == LAUNCH_ELSEWHERE)

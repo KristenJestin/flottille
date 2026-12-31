@@ -107,8 +107,6 @@ pub(super) struct ModelOffer<'a> {
     pub(super) providers: &'a crate::providers::Providers,
     /// The provider of a model that names none: the bot's own for what it launches, which follows it.
     pub(super) own: Option<String>,
-    /// What is left alone names no provider, so that it follows the bot's.
-    pub(super) follows: bool,
     /// A machine of before takes no provider for a bot: the models of this one alone.
     pub(super) only: Option<String>,
     /// Where a provider that cannot be used is set up.
@@ -119,7 +117,7 @@ pub(super) struct ModelOffer<'a> {
 /// one, and what naming one does.
 pub(super) type AccountOffer<V> = (Option<String>, fn(&mut V, Option<String>, &mut Context<V>));
 
-/// A model of a bot's, through the window's model choice: those of every provider enabled and ready,
+/// The model a bot runs on, through the window's model choice: those of every provider enabled and ready,
 /// as New session's. One left alone is its provider's recommended one, shown by its own name,
 /// selected and marked, as everywhere a model is chosen.
 pub(super) fn model_field<V: 'static>(
@@ -138,7 +136,7 @@ pub(super) fn model_field<V: 'static>(
         "" => Chosen::First,
         provider => offer.providers.chosen(provider, pick.model.as_deref()),
     };
-    let (follows, before) = (offer.follows, offer.only.is_some());
+    let before = offer.only.is_some();
     let this = cx.entity().downgrade();
     let see = offer.see;
     let providers = crate::model_choice::offered(offer.providers, offer.only.as_deref());
@@ -163,9 +161,8 @@ pub(super) fn model_field<V: 'static>(
             let Chosen::Model(provider, model) = chosen else {
                 return;
             };
-            let left_alone = follows && model.is_none() && provider == own;
             let pick = ModelPick {
-                provider: (!left_alone && !before).then(|| provider.to_string()),
+                provider: (!before).then(|| provider.to_string()),
                 model: model.map(|model| model.to_string()),
                 effort: effort.map(|effort| effort.to_string()),
             };

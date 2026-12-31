@@ -3401,7 +3401,7 @@ dependencies = [
 [[package]]
 name = "gpui-design-system"
 version = "0.1.0"
-source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.100#24d00926606bdd75aa5347998c4dd8c2c4ff3126"
+source = "git+https://github.com/KristenJestin/gpui-design-system?tag=v0.4.0-beta.101#abe79fc0d9f0215debfdd51c98f0b83f5c05fc27"
 dependencies = [
  "gpui-kit",
  "markdown",

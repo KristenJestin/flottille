@@ -715,6 +715,178 @@ pub struct Models {
     pub sessions_effort: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helpers_effort: Option<String>,
+    /// The models it may use for its sessions, and for its helpers, the usual one first
+    /// (`docs/bots.md`, "The models it may use"): empty while the user chose none. The model, the
+    /// provider and the effort above are the first line's, which is all a version before knows.
+    #[serde(default)]
+    pub sessions_models: Vec<ModelLine>,
+    #[serde(default)]
+    pub helpers_models: Vec<ModelLine>,
+    /// Its helpers follow the list of its sessions, whatever it becomes: theirs is empty, and their
+    /// former setting is its sessions'.
+    #[serde(default)]
+    pub helpers_as_sessions: bool,
+}
+
+/// The longest a model's "what it is for" is, in characters.
+pub const MODEL_FOR_MAX: usize = 200;
+
+/// A model a bot may use.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModelLine {
+    /// The bot's own when unsaid.
+    #[serde(default)]
+    pub provider: Option<String>,
+    pub model: String,
+    /// The one of a launch that names none; the model's own when unsaid.
+    #[serde(default)]
+    pub effort: Option<String>,
+    /// What it is for: what its provider says of it while the user said nothing, empty when they
+    /// took it away.
+    #[serde(default, rename = "for")]
+    pub what_for: Option<String>,
+}
+
+/// The former setting of what a bot launches: a provider, a model and an effort.
+type Former<'a> = (
+    &'a mut Option<String>,
+    &'a mut Option<String>,
+    &'a mut Option<String>,
+);
+
+impl Models {
+    /// Its two lists, that of its sessions first, each with the former setting beside it.
+    fn lists(&mut self) -> [(&mut Vec<ModelLine>, Former<'_>); 2] {
+        [
+            (
+                &mut self.sessions_models,
+                (
+                    &mut self.sessions_provider,
+                    &mut self.sessions,
+                    &mut self.sessions_effort,
+                ),
+            ),
+            (
+                &mut self.helpers_models,
+                (
+                    &mut self.helpers_provider,
+                    &mut self.helpers,
+                    &mut self.helpers_effort,
+                ),
+            ),
+        ]
+    }
+
+    /// Has the lists follow the former settings, which a version or a client of before changed
+    /// alone: the model it says is the usual one, in the place of the one that was unless the list
+    /// has it already, and none is no list.
+    pub fn follow_former(&mut self) {
+        self.mirror_sessions();
+        let own = !self.helpers_as_sessions;
+        for (lines, (provider, model, effort)) in
+            self.lists().into_iter().take(1 + usize::from(own))
+        {
+            let Some(model) = model.clone() else {
+                lines.clear();
+                continue;
+            };
+            let said = ModelLine {
+                provider: provider.clone(),
+                model,
+                effort: effort.clone(),
+                what_for: None,
+            };
+            let same =
+                |line: &ModelLine| line.provider == said.provider && line.model == said.model;
+            if lines
+                .first()
+                .is_some_and(|first| same(first) && first.effort == said.effort)
+            {
+                continue;
+            }
+            let known = lines
+                .iter()
+                .position(|line| same(line) && line.effort == said.effort)
+                .or_else(|| lines.iter().position(same));
+            let what_for = match known {
+                Some(at) => lines.remove(at).what_for,
+                None => {
+                    if !lines.is_empty() {
+                        lines.remove(0);
+                    }
+                    None
+                }
+            };
+            lines.insert(0, ModelLine { what_for, ..said });
+        }
+    }
+
+    /// Has the former settings say the first line of each list, for a version of before.
+    pub fn lead_former(&mut self) {
+        let own = !self.helpers_as_sessions;
+        for (lines, (provider, model, effort)) in
+            self.lists().into_iter().take(1 + usize::from(own))
+        {
+            match lines.first() {
+                Some(first) => {
+                    provider.clone_from(&first.provider);
+                    *model = Some(first.model.clone());
+                    effort.clone_from(&first.effort);
+                }
+                None => *model = None,
+            }
+        }
+        self.mirror_sessions();
+    }
+
+    /// The former setting of its helpers while they follow its sessions: theirs.
+    fn mirror_sessions(&mut self) {
+        if self.helpers_as_sessions {
+            self.helpers_models.clear();
+            self.helpers.clone_from(&self.sessions);
+            self.helpers_provider.clone_from(&self.sessions_provider);
+            self.helpers_effort.clone_from(&self.sessions_effort);
+        }
+    }
+
+    /// The models it may use for its sessions, or for its helpers.
+    pub fn list(&self, session: bool) -> &[ModelLine] {
+        match session || self.helpers_as_sessions {
+            true => &self.sessions_models,
+            false => &self.helpers_models,
+        }
+    }
+
+    /// Why its lists cannot be kept, when they cannot.
+    pub fn lines_refusal(&self) -> Option<String> {
+        let own = self.bot_provider.as_ref();
+        [&self.sessions_models, &self.helpers_models]
+            .into_iter()
+            .find_map(|lines| {
+                let said = |line: &ModelLine| {
+                    let provider = line.provider.as_ref().or(own).cloned();
+                    (provider, line.model.clone(), line.effort.clone())
+                };
+                lines.iter().enumerate().find_map(|(at, line)| {
+                    let what_for = line.what_for.as_deref().unwrap_or_default();
+                    if line.model.trim().is_empty() {
+                        return Some("a line of the models a bot may use names a model".to_owned());
+                    }
+                    if lines[..at].iter().any(|other| said(other) == said(line)) {
+                        return Some(format!("{} is in the list twice", line.model));
+                    }
+                    if what_for.contains(['\n', '\r']) {
+                        return Some(format!("what {} is for is one line", line.model));
+                    }
+                    (what_for.chars().count() > MODEL_FOR_MAX).then(|| {
+                        format!(
+                            "what {} is for is {MODEL_FOR_MAX} characters at most",
+                            line.model
+                        )
+                    })
+                })
+            })
+    }
 }
 
 /// What a bot is doing, as its row and its page say.
@@ -1026,6 +1198,102 @@ mod tests {
             .appearance(),
             json!({"kind": "icon", "icon": "key", "colour": "blue"})
         );
+    }
+
+    fn line(model: &str, what_for: &str) -> ModelLine {
+        ModelLine {
+            provider: Some("claude".into()),
+            model: model.into(),
+            effort: None,
+            what_for: Some(what_for.into()),
+        }
+    }
+
+    #[test]
+    fn a_client_of_before_changes_the_usual_model_and_the_rest_of_the_list_is_kept() {
+        let listed = || {
+            let mut models = Models {
+                sessions_models: vec![line("opus", "hard work"), line("haiku", "small tasks")],
+                ..Models::default()
+            };
+            models.lead_former();
+            models
+        };
+        let names = |models: &Models| -> Vec<String> {
+            let lines = models.sessions_models.iter();
+            lines.map(|line| line.model.clone()).collect()
+        };
+        let mut kept = listed();
+        assert_eq!(kept.sessions.as_deref(), Some("opus"));
+        kept.follow_former();
+        assert_eq!(kept, listed(), "nothing said, nothing changed");
+
+        let mut another = listed();
+        another.sessions = Some("sonnet".into());
+        another.follow_former();
+        assert_eq!(names(&another), ["sonnet", "haiku"]);
+        assert_eq!(another.sessions_models[0].what_for, None);
+
+        let mut one_of_it = listed();
+        one_of_it.sessions = Some("haiku".into());
+        one_of_it.follow_former();
+        assert_eq!(names(&one_of_it), ["haiku", "opus"]);
+        let first = &one_of_it.sessions_models[0];
+        assert_eq!(first.what_for.as_deref(), Some("small tasks"));
+
+        let mut none = listed();
+        none.sessions = None;
+        none.follow_former();
+        assert!(none.sessions_models.is_empty());
+    }
+
+    #[test]
+    fn helpers_as_its_sessions_follow_the_list_and_keep_no_copy() {
+        let mut models = Models {
+            sessions_models: vec![line("opus", "hard work"), line("haiku", "small tasks")],
+            helpers_models: vec![line("sonnet", "reads")],
+            helpers_as_sessions: true,
+            ..Models::default()
+        };
+        models.lead_former();
+        assert_eq!(models.list(false), models.sessions_models);
+        assert!(models.helpers_models.is_empty());
+        // What a version before launches a helper on.
+        assert_eq!(models.helpers.as_deref(), Some("opus"));
+
+        models.sessions = Some("sonnet".into());
+        models.follow_former();
+        assert_eq!(models.list(false)[0].model, "sonnet");
+        assert_eq!(models.helpers.as_deref(), Some("sonnet"));
+    }
+
+    #[test]
+    fn a_list_names_each_model_once_with_words_of_one_line() {
+        let refusal = |lines: Vec<ModelLine>| {
+            Models {
+                bot_provider: Some("claude".into()),
+                helpers_models: lines,
+                ..Models::default()
+            }
+            .lines_refusal()
+        };
+        let high = ModelLine {
+            effort: Some("high".into()),
+            ..line("opus", "")
+        };
+        assert_eq!(refusal(vec![line("opus", "hard work"), high]), None);
+        let own = ModelLine {
+            provider: None,
+            ..line("opus", "")
+        };
+        for lines in [
+            vec![line("opus", "hard work"), own],
+            vec![line("opus", "two\nlines")],
+            vec![line("opus", &"a".repeat(MODEL_FOR_MAX + 1))],
+            vec![line(" ", "")],
+        ] {
+            assert!(refusal(lines.clone()).is_some(), "{lines:?}");
+        }
     }
 
     #[test]
