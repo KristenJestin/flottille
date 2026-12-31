@@ -10552,10 +10552,10 @@ fn a_project_is_added_from_the_window_detected_again_and_removed(cx: &mut TestAp
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     until(&shell, cx, "the window is read", |cx| {
-        cx.update(|window, _| window.try_find("add-first-project").is_some())
+        cx.update(|window, _| window.try_find("first-bot").is_some())
     });
 
-    cx.update(|window, cx| window.click("add-first-project", cx));
+    cx.update(|window, cx| window.click("add-project", cx));
     settle(cx);
     let form = shell.read_with(cx, |s, _| s.add_project_form().clone());
     assert!(form.read_with(cx, |f, _| f.is_open()));
@@ -10852,10 +10852,10 @@ fn the_project_at_the_root_of_the_picked_folder_is_named_after_its_folder(cx: &m
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     until(&shell, cx, "the window is read", |cx| {
-        cx.update(|window, _| window.try_find("add-first-project").is_some())
+        cx.update(|window, _| window.try_find("first-bot").is_some())
     });
 
-    cx.update(|window, cx| window.click("add-first-project", cx));
+    cx.update(|window, cx| window.click("add-project", cx));
     settle(cx);
     let form = shell.read_with(cx, |s, _| s.add_project_form().clone());
     cx.simulate_input(folder.to_str().unwrap());
@@ -10898,9 +10898,9 @@ fn add_project_open<'a>(
 ) {
     let (shell, cx) = window(user, Arc::new(user.connector()), 1280., cx);
     until(&shell, cx, "the window is read", |cx| {
-        cx.update(|window, _| window.try_find("add-first-project").is_some())
+        cx.update(|window, _| window.try_find("first-bot").is_some())
     });
-    cx.update(|window, cx| window.click("add-first-project", cx));
+    cx.update(|window, cx| window.click("add-project", cx));
     settle(cx);
     let form = shell.read_with(cx, |s, _| s.add_project_form().clone());
     assert!(form.read_with(cx, |f, _| f.is_open()));
@@ -14599,7 +14599,7 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
         || asked.elapsed() < limit + Duration::from_secs(20),
         |cx| {
             assert!(
-                text_of("add-first-project", cx).is_none(),
+                text_of("first-bot", cx).is_none(),
                 "an empty store is said of a Flottille that never answered"
             );
             text_of("not-answering-title", cx).is_some()
@@ -14612,7 +14612,7 @@ fn the_window_says_the_daemon_does_not_answer(cx: &mut TestAppContext) {
     );
     let since = text_of("not-answering-since", cx).unwrap();
     assert!(since.starts_with("It has not answered since "), "{since}");
-    assert!(cx.update(|window, _| window.try_find("add-first-project").is_none()));
+    assert!(cx.update(|window, _| window.try_find("first-bot").is_none()));
 
     // The banner unfolds before its button can be clicked.
     until_time_passes(&shell, cx, "the banner unfolded", |cx| {

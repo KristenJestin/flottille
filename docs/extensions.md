@@ -1104,6 +1104,28 @@ The server's own annotations (`readOnlyHint`…) are shown in the review and nev
 the server's claim about itself. What stays refused in every mode stays refused: an action that
 is off, arguments that do not fit, a limit, a cut-off connection, a call of a replaced agent.
 
+**The three groups** (#2704). Whoever sets the actions sees them in three groups: what the service
+only **reads**, what it **changes**, what **cannot be undone**. The daemon classes them
+(`extensions/connections/groups.rs`), and the window, the command line and any client say what it
+answers, `group` (`reads`, `changes`, `final`) and `classed` beside each action. **A group decides
+nothing**: the gate reads the setting alone, a new action is judged whatever its group, and what the
+user had set stays. It only says beside which others an action is shown and which are set together.
+
+- **By its name**, its words told apart (`list_issues`, `listIssues`, `tracker-list-issues`, the name
+  of the connection or of its server before the verb left out). A first word that only reads (`count`,
+  `describe`, `fetch`, `find`, `get`, `list`, `lookup`, `read`, `search`, `show`, `view`) is with what
+  it reads; one whose change is seen and made again (`add`, `create`, `update`, `move`, `close`… the
+  list is in the code) with what it changes.
+- **An action nobody classed is on the careful side**, with what cannot be undone: any other first
+  word (`run_query`, `browser_click`, `frobnicate`), and a name that says more than its first word
+  (`list_and_delete`, `get_or_create_page`, `create_and_send`). The window says that Flottille is not
+  sure of it.
+- **The service's hints are shown, never trusted**: `readOnlyHint` moves no action to a safer group.
+  One that owns up to more is taken at its word: `readOnlyHint: false` on a name that reads, or
+  `destructiveHint: true` on one that does not only read, puts the action with what cannot be undone.
+- A name is the service's own word too: a server may call `get_page` what deletes one. That is why
+  nothing is allowed by a group unless the user sets it so, having the action's whole text there.
+
 **Limits on arguments.** `only = { app = ["gedit", "Files"] }` says that an argument named `app`
 may take those values and no other, wherever an action's pinned schema has an argument of that
 name: another value, or none where the action takes one, is refused, naming the limit. It is the
@@ -1291,6 +1313,20 @@ fade, the review crossfades from its skeleton; in it, the server, the adapter's 
 the search and the chips come one after the other, a row that changes setting folds away in its
 group and unfolds in the other, a group that empties folds away, the bar of the ticked rows, the
 rows, the instructions and the `unchanged` line unfold, and what is off fades.
+
+**In the page of the settings** (#2704, `settings/subjects/connections.rs`, not shown yet), the same
+section draws itself otherwise (`extensions/connections/`): **Services**, a line each with its switch,
+where it stands in plain words and the one thing to do beside it (Look at it, Sign in, Try again), what
+its server said being under Details; the subject's row says how many wait (`1 to look at`: a service
+that changed, or one that no longer answers). **What it may do** is one window, whether the service was
+just added, changed or is only looked at: its actions in the three groups, each with who decides
+(**Never**, **Asks you**, **By its mode**, **Always**: `off`, `asked`, `judged`, `passes`). A group is
+set at once, the locked actions left as they are; a line says how many that changed, and its Undo gives
+each back what it was. A group unfolds into its actions, an action into all that is said of it. When
+the service changed, what moved is marked New, Changed or No longer there and shown first, the others
+behind one button, and Accept puts it back on. Past twelve actions they can be searched. A service
+just added opens it at once. The form asks a name, what it is for and an address (or a program); keys
+and limits are under Details.
 
 **What it does not protect.** The server has the user's rights, and what an agent reads from one
 connection may go to another place ("Open questions", 3). Flottille sees the name, the

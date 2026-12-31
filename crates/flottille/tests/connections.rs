@@ -961,6 +961,89 @@ fn an_action_marked_passes_passes_in_every_mode() {
 }
 
 #[test]
+fn what_the_user_had_allowed_stays_as_it_was_whatever_group_it_is_in() {
+    let user = user().with_judge(allowing("ask"));
+    project(&user, "app");
+    let mut script = almanac();
+    for name in ["purge", "frobnicate"] {
+        script["tools"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"name": name,
+            "description": "Nobody knows.", "inputSchema": {"type": "object"}}));
+    }
+    connect(&user, "almanac", &script, json!({}));
+    // As a version of before the groups wrote them.
+    let settings = json!({"frobnicate": "passes", "open": "asked", "purge": "passes",
+        "search": "judged", "write": "off"});
+    let db = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    db.execute(
+        "UPDATE ext_connections_connections SET settings = ?1 WHERE name = 'almanac'",
+        rusqlite::params![settings.to_string()],
+    )
+    .unwrap();
+    drop(db);
+    let kept = |when: &str| {
+        for (action, setting) in settings.as_object().unwrap() {
+            assert_eq!(
+                setting_of(&user, "almanac", action),
+                *setting,
+                "{when}: {action}"
+            );
+        }
+    };
+    kept("read");
+    let review = user
+        .call("connection.review", json!({"name": "almanac"}))
+        .unwrap();
+    let grouped: Vec<(&str, &str, bool)> = review["actions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|action| {
+            let word = |key: &str| action[key].as_str().unwrap();
+            assert_eq!(action["setting"], settings[word("name")], "{action}");
+            (word("name"), word("group"), action["classed"] == true)
+        })
+        .collect();
+    assert_eq!(
+        grouped,
+        [
+            ("frobnicate", "final", false),
+            ("open", "final", false),
+            ("purge", "final", true),
+            ("search", "reads", true),
+            ("write", "changes", true),
+        ]
+    );
+    user.call("connection.accept", json!({"name": "almanac"}))
+        .unwrap();
+    kept("accepted again");
+
+    // The gate looks at the setting alone: what is with what cannot be undone still passes when the
+    // user said so, and what only reads is still judged.
+    let (id, mcp) = session(&user, "app");
+    set_mode(&user, &id, "ask");
+    for action in ["frobnicate", "purge"] {
+        done(mcp.call("conn_almanac", json!({"action": action})));
+    }
+    let answer = mcp.call(
+        "conn_almanac",
+        json!({"action": "search", "arguments": {"query": "x"}}),
+    );
+    assert!(held(&answer), "{}", answer.text);
+    let output = user.run(&["connection", "review", "almanac"]);
+    let text = String::from_utf8(output.stdout).unwrap();
+    let at = |line: &str| {
+        text.find(line)
+            .unwrap_or_else(|| panic!("{line:?} in {text}"))
+    };
+    assert!(at("What it only reads:") < at("search (unchanged, judged)"));
+    assert!(at("search (") < at("What it changes:"));
+    assert!(at("What cannot be undone, or nobody knows:") < at("frobnicate (unchanged, passes)"));
+}
+
+#[test]
 fn an_action_marked_asked_comes_to_the_user_in_ask_and_auto_and_never_to_the_judge() {
     let user = user().with_judge(allowing("allow"));
     project(&user, "app");

@@ -889,6 +889,7 @@ impl Shell {
 
     /// What was open is shown as it is now; the first project opens when nothing is.
     pub(super) fn reshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.say_no_bot(cx);
         match self.selected.clone() {
             None => {
                 if let Some(first) = self.first_shown() {

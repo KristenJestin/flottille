@@ -145,6 +145,50 @@ pub mod switcher {
     pub const BESIDE: Pixels = px(240.);
 }
 
+/// The sea and its boat, where there is no bot yet (`sea.rs`), and the words over them.
+pub mod sea {
+    use gpui_design_system::Palette;
+    use gpui_design_system::color::mix;
+    use gpui_kit::Hsla;
+
+    /// Where the water is and where the words start, as shares of the page's height.
+    pub const LEVEL: f32 = 0.74;
+    pub const WORDS: f32 = 0.2;
+    /// How wide the boat's drawing is, in px, and at most which share of the page's width.
+    pub const BOAT: f32 = 150.;
+    pub const BOAT_SHARE: f32 = 0.24;
+
+    /// The boat, its small sail and the water, each opaque.
+    #[derive(Clone, Copy, PartialEq)]
+    pub struct Inks {
+        pub boat: Hsla,
+        pub small: Hsla,
+        pub water: Hsla,
+    }
+
+    impl Inks {
+        pub fn map(self, f: impl Fn(Hsla) -> Hsla) -> Self {
+            Self {
+                boat: f(self.boat),
+                small: f(self.small),
+                water: f(self.water),
+            }
+        }
+    }
+
+    /// Quiet, tones of the ground and no colour: by day the water is a step darker than by night,
+    /// or it would not be seen. How light the ground is says which, so that a theme that changes
+    /// goes from one to the other.
+    pub fn inks(p: &Palette) -> Inks {
+        let boat = mix(p.text, p.bg, 0.68);
+        Inks {
+            boat,
+            small: mix(boat, p.bg, 0.42),
+            water: mix(p.card, p.card2, ((p.bg.l - 0.2) / 0.6).clamp(0., 1.)),
+        }
+    }
+}
+
 /// The space on each side of what a dialog holds.
 const DIALOG_SIDE: Pixels = px(28.);
 /// What a dialog puts around its body in width, both sides together, its edges of 1 px included.
