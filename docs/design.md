@@ -1560,7 +1560,7 @@ English. Screens of the milestone "The window":
   the daemon changes what the results say (a state, how long ago) but not their order: nothing
   moves under the pointer until something is typed. The arrows go from line to line, from the last
   to the first too, Enter
-  chooses, and the pointer marks the row it is on and a click chooses it. The chosen line has one
+  chooses, and the pointer, once it moves, marks the row it is on and a click chooses it. The chosen line has one
   light for the whole list, which slides from line to line over `HOVER`, from where it is when the
   keys go faster than it does, and is there at once when what is typed lists others; its face is the
   only one that lives. Ctrl K waits while

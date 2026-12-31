@@ -551,6 +551,33 @@ fn the_arrows_move_the_mark_and_the_pointer_marks_the_row_it_is_on(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_pointer_at_rest_chooses_no_line(cx: &mut TestAppContext) {
+    let world = world();
+    let (shell, cx) = ready(&world, cx);
+    // Where the second line comes once the switcher is open.
+    open_with_keys(&shell, cx);
+    let row = row_id(&session_key(&world.login));
+    let at = cx.update(|window, _| window.find(row.clone()).bounds().center());
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    cx.simulate_mouse_move(at, None, gpui_kit::Modifiers::default());
+    settle(cx);
+
+    open_with_keys(&shell, cx);
+    let notes = Some(session_key(&world.notes));
+    assert_eq!(marked(&shell, cx), notes, "the first, not the one under it");
+    cx.simulate_keystrokes("down down");
+    settle(cx);
+    assert_eq!(marked(&shell, cx), Some(project_key("app")));
+
+    // It moves on the same line: that one is chosen.
+    let near = at + gpui_kit::point(px(3.), px(0.));
+    cx.simulate_mouse_move(near, None, gpui_kit::Modifiers::default());
+    settle(cx);
+    assert_eq!(marked(&shell, cx), Some(session_key(&world.login)));
+}
+
+#[gpui_kit::test]
 fn nothing_matching_says_so_and_nothing_is_redrawn_at_rest(cx: &mut TestAppContext) {
     let world = world();
     let (shell, cx) = ready(&world, cx);

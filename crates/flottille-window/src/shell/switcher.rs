@@ -29,7 +29,7 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Point, Render, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     TestSupportExt as _, WeakEntity, Window, canvas, div, fill, point, px, size, transparent_black,
 };
@@ -531,6 +531,8 @@ pub struct Switcher {
     /// The result Enter chooses.
     marked: Option<String>,
     light: Light,
+    /// Where the pointer was last seen: at rest, it chooses no line that comes under it.
+    pointer: Point<Pixels>,
     marks: HashMap<String, Mark>,
     /// Lets the marks go once it has faded out: a running one ticks while it lives.
     forget: Option<Task<()>>,
@@ -574,6 +576,7 @@ impl Switcher {
             list: Listing::default(),
             marked: None,
             light: Light::default(),
+            pointer: Point::default(),
             marks: HashMap::new(),
             forget: None,
             scroll: ScrollHandle::new(),
@@ -713,6 +716,7 @@ impl Switcher {
         self.field
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.query.clear();
+        self.pointer = window.mouse_position();
         // The dialog comes in whole, its lines with it.
         self.list = Listing::default().at_rest();
         self.search(cx);
@@ -742,7 +746,15 @@ impl Switcher {
         }
     }
 
-    /// Marks that result (the pointer is on it).
+    /// The pointer is at `position`, on that result: it marks it once it moves.
+    fn pointed(&mut self, key: &str, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if self.pointer != position {
+            self.pointer = position;
+            self.mark(key, cx);
+        }
+    }
+
+    /// Marks that result.
     pub fn mark(&mut self, key: &str, cx: &mut Context<Self>) {
         if self.marked.as_deref() != Some(key) && self.results().any(|found| found.key == key) {
             self.marked = Some(key.to_owned());
@@ -1269,8 +1281,8 @@ impl Switcher {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let this = cx.entity().downgrade();
-        let (on_click, on_enter) = (this.clone(), this);
-        let (key, enter_key) = (found.key.clone(), found.key.clone());
+        let (on_click, on_move) = (this.clone(), this);
+        let (key, moved_key) = (found.key.clone(), found.key.clone());
         let height = match found.is_bot() {
             true => design::switcher::BOT,
             false => design::list::LINE,
@@ -1285,15 +1297,15 @@ impl Switcher {
                     .min_h(height)
                     .py(step::TIGHT)
                     .gap(space::MD)
+                    .on_mouse_move(move |event, _, cx| {
+                        on_move
+                            .update(cx, |this, cx| this.pointed(&moved_key, event.position, cx))
+                            .ok();
+                    })
             })
             .on_click(move |_, window, cx| {
                 on_click
                     .update(cx, |this, cx| this.choose(&key, window, cx))
-                    .ok();
-            })
-            .on_enter(move |cx| {
-                on_enter
-                    .update(cx, |this, cx| this.mark(&enter_key, cx))
                     .ok();
             })
     }
