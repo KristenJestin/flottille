@@ -1012,10 +1012,9 @@ fn a_message_to_a_bot_in_a_turn_waits_to_be_read_then_is_read() {
     says(&user, &both, "Ada → Grace · 2 messages · 2 wait to be read");
 
     // Each is read in a turn of its own.
-    let release = user.path("fake/release");
-    std::fs::write(&release, "").unwrap();
-    eventually("the user's turn over", || {
-        events(&user, &grace, "agent.turn_ended").len() == 2
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("both read and over", || {
+        events(&user, &ada, "bot.talk_settled").len() == 4
     });
     says(&user, &both, "Ada → Grace · 2 messages · read, no answer");
     let mut said: Vec<String> = events(&user, &ada, "bot.talk_settled")
