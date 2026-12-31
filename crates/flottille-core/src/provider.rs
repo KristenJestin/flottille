@@ -55,6 +55,21 @@ pub fn default_model<'a>(
 /// smallest model is not known for sure.
 pub const SMALLEST: [(&str, &str); 1] = [("claude", "haiku")];
 
+/// The family of each program's own small, quick model, by its name and never by a version: what is
+/// proposed to a bot for small, clear tasks, while the program offers one (`docs/bots.md`, "The models
+/// proposed for it"). Not [`SMALLEST`], what Flottille runs by itself with nobody choosing. OpenCode
+/// has none: it offers the models of many makers, none of them its own.
+pub const SMALL_FAMILIES: [(&str, &str); 2] = [("claude", "haiku"), ("codex", "luna")];
+
+/// The small model of `provider` among those it `offered`: the newest of its family.
+pub fn small_model<'a>(
+    provider: &str,
+    offered: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let (_, family) = SMALL_FAMILIES.iter().find(|(name, _)| *name == provider)?;
+    resolved_model(offered, family)
+}
+
 /// The name of a provider's first account: the folder its program keeps its sign-in in by default
 /// (`docs/agents.md`, "Accounts").
 pub const DEFAULT_ACCOUNT: &str = "Default";

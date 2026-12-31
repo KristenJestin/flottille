@@ -203,6 +203,10 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot create", Window(&["bot.create"])),
     ("bot send", Window(&["bot.send"])),
     ("bot set", Window(&["bot.set"])),
+    (
+        "bot suggest-models",
+        Script("the bot's form, whose \"Choose them\" asks for it, comes with #2696"),
+    ),
     ("bot remove", Window(&["bot.remove"])),
     // The section Tasks of its page's rail.
     ("bot tasks", Window(&["bot.tasks"])),
@@ -402,7 +406,7 @@ fn every_cli_command_has_its_place_in_the_window() {
         .filter(|(_, place)| matches!(place, Place::Script(_)))
         .count();
     assert!(
-        scripts <= 14,
+        scripts <= 15,
         "{scripts} commands are for scripts only: is each one not a user's act?"
     );
 }

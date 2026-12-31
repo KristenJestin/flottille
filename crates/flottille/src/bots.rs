@@ -81,6 +81,14 @@ struct Named {
 
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Suggest {
+    /// None for a bot that is not made yet.
+    #[serde(default)]
+    bot: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Set {
     bot: String,
     #[serde(default)]
@@ -210,6 +218,19 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?).await,
+        // Proposed, and nothing written: `bot.set` takes what the user keeps of it.
+        "bot.suggest_models" => {
+            let asked: Suggest = serde_json::from_value(params)?;
+            let own = match asked.bot {
+                Some(bot) => {
+                    let bot = find(daemon, &bot)?;
+                    let record = crate::agents::find(daemon, &bot.id)?;
+                    Some((provider_of(&bot, &record).to_owned(), bot.account))
+                }
+                None => None,
+            };
+            crate::bot_models::suggested(daemon, own)
+        }
         // This machine's view of the bots, kept beside the hidden projects (#2101): the bot is left
         // as it is, and nothing is asked of its machine.
         "bot.hide" | "bot.unhide" | "bot.hidden" => crate::drafts::call(daemon, method, params),
