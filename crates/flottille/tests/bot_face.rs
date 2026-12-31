@@ -1369,19 +1369,31 @@ fn a_bot_whose_look_is_a_picture_a_colour_or_an_icon_has_the_picture_or_no_file(
 }
 
 #[test]
-fn a_bot_in_auto_reads_its_face_file_with_a_command() {
+fn a_session_in_auto_reads_a_bots_face_file_with_a_command_and_with_a_tool() {
     let user = user();
     project(&user);
-    let (id, mcp) = face_bot_in(&user, "auto");
-    let size = std::fs::metadata(face_file(&user, &id)).unwrap().len();
+    let (id, _) = face_bot_in(&user, "auto");
+    let file = face_file(&user, &id);
+    let size = std::fs::metadata(&file).unwrap().len();
 
-    let read = mcp.call("run", json!({"line": "wc -c face.png"}));
+    let opened = user.received_requests("session/new").len();
+    user.call(
+        "agent.run",
+        json!({"project": "app", "message": "start", "gate_mode": "auto"}),
+    )
+    .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let session = Mcp::initialize(&url, &authorization);
+
+    let counted = session.call("run", json!({"line": format!("wc -c {}", file.display())}));
+    assert!(!counted.error, "{}", counted.text);
+    assert!(counted.text.contains(&size.to_string()), "{}", counted.text);
+    let read = session.call("fs_read", json!({"path": file}));
     assert!(!read.error, "{}", read.text);
     assert!(
-        !read.text.starts_with("Waiting for"),
-        "{} {}",
-        read.text,
-        user.call("approval.list", json!({})).unwrap()
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
     );
-    assert!(read.text.contains(&size.to_string()), "{}", read.text);
 }

@@ -553,6 +553,10 @@ pub fn given(own: &[PathBuf], path: &Resolved, reads: impl Fn(&str) -> bool) -> 
     if path.unfollowed.is_some() {
         return false;
     }
+    // A bot's face is no secret: any agent reads it, for the program it gives it to (#2800).
+    if face_of_a_bot(data, path) {
+        return true;
+    }
     let images = data.join("images");
     let Ok(real) = place::real_path(&images) else {
         return false;
@@ -570,6 +574,26 @@ pub fn given(own: &[PathBuf], path: &Resolved, reads: impl Fn(&str) -> bool) -> 
         .iter()
         .any(|images| kept(images, &path.written) == Some(found))
         && reads(found.0)
+}
+
+/// Whether `path` is the face file right in a bot's folder of the data folder, both as written and
+/// where it leads (no link, no `..` out of it).
+fn face_of_a_bot(data: &Path, path: &Resolved) -> bool {
+    let bots = data.join("bots");
+    let Ok(real) = place::real_path(&bots) else {
+        return false;
+    };
+    let kept = |bots: &Path, file: &Path| -> bool {
+        let Ok(rest) = file.strip_prefix(bots) else {
+            return false;
+        };
+        let mut parts = rest.iter();
+        matches!(
+            (parts.next(), parts.next(), parts.next()),
+            (Some(id), Some(name), None) if id != ".." && name == crate::bot_face::FILE
+        )
+    };
+    kept(&real, &path.path) && [&bots, &real].iter().any(|bots| kept(bots, &path.written))
 }
 
 /// Why the gate holds `agent_launch` with `root`.
