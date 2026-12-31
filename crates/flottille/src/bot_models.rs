@@ -4,13 +4,17 @@
 //! in another project is: held by the gate on the bot's machine, before it leaves.
 
 use flottille_core::bot::{Bot, ModelLine};
+use flottille_core::provider::{self, DEFAULT_ACCOUNT, Settings};
 use flottille_protocol::deeds::{Deed, plain};
+use flottille_protocol::words;
 use serde_json::{Value, json};
 
 use crate::daemon::Daemon;
 use crate::gate::{self, Verdict};
 use crate::mcp::Grant;
-use crate::{bots, named_models, providers};
+use crate::projects::Failure;
+use crate::providers::{Check, Provider, Version};
+use crate::{accounts, bots, named_models, providers};
 
 /// What a call of a bot names to run on, and for which of its two lists.
 struct Named<'a> {
@@ -389,11 +393,15 @@ fn said_of(daemon: &Daemon, line: &ModelLine) -> String {
 }
 
 /// Fills, in the lists of a bot as it is `shown`, what each model is for with what its provider says
-/// of it, while the user said nothing.
+/// of it, while the user said nothing, and why one cannot run here any more, which is why it cannot be
+/// made the usual one either (`bot.set`).
 pub(crate) fn fill(daemon: &Daemon, bot: &Bot, own: &str, shown: &mut Value) {
     let helpers = (!bot.models.helpers_as_sessions).then_some(("helpers_models", false));
     for (key, session) in std::iter::once(("sessions_models", true)).chain(helpers) {
         for (at, line) in lines(bot, own, session).iter().enumerate() {
+            if let Some(why) = named_models::lacking(daemon, provider_of(line), None) {
+                shown["models"][key][at]["cannot_run"] = why.into();
+            }
             if line.what_for.is_none() {
                 let said = said_of(daemon, line);
                 shown["models"][key][at]["for"] = match said.is_empty() {
@@ -403,6 +411,102 @@ pub(crate) fn fill(daemon: &Daemon, bot: &Bot, own: &str, shown: &mut Value) {
             }
         }
     }
+}
+
+/// Why a program gives no model to propose.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Without {
+    NotReady,
+    SignedOut,
+    NotSaid,
+}
+
+/// The model `provider` recommends on `account` and all those it offers there, by their ids: what it
+/// said itself for that account, and nothing else.
+fn offered_on(
+    daemon: &Daemon,
+    settings: &Settings,
+    provider: &'static Provider,
+    account: &str,
+) -> Result<(String, Vec<String>), Without> {
+    let check = Check::on(provider, &daemon.paths, settings, Version::Known, account);
+    if !check.ready() {
+        return Err(Without::NotReady);
+    }
+    // Claude's own login is in the Keychain on macOS, where nothing is looked at.
+    let unseen = cfg!(target_os = "macos")
+        && provider.name == crate::claude::PROVIDER.name
+        && account == DEFAULT_ACCOUNT;
+    if !unseen && !accounts::shows_sign_in(&daemon.paths, provider, account) {
+        return Err(Without::SignedOut);
+    }
+    let models = providers::known_models(daemon, &check).ok_or(Without::NotSaid)?;
+    let id = |model: &Value| model["id"].as_str().map(str::to_owned);
+    let usual = providers::default_among(&models).and_then(id);
+    let usual = usual.ok_or(Without::NotSaid)?;
+    Ok((usual, models.iter().filter_map(id).collect()))
+}
+
+/// `bot.suggest_models`: the lines proposed for the list of a bot, `own` its provider and the account
+/// it names, or for a bot that is not made yet; and the programs that give none, with why. Nothing is
+/// written.
+pub(crate) fn suggested(
+    daemon: &Daemon,
+    own: Option<(String, Option<String>)>,
+) -> Result<Value, Failure> {
+    let settings =
+        Settings::load(&daemon.paths).map_err(|error| Failure::new("invalid-config", error))?;
+    let (own, own_account) = own.unzip();
+    let chosen = settings.new_session.as_ref().map(|new| &new.provider);
+    let first = own.as_ref().or(chosen).map(String::as_str);
+    let mut programs: Vec<_> = providers::PROVIDERS
+        .iter()
+        .copied()
+        .filter(|of| settings.enabled(of.name) || own.as_deref() == Some(of.name))
+        .map(|of| {
+            let its = own_account.clone().flatten();
+            let its = its.filter(|_| own.as_deref() == Some(of.name));
+            let account = its.unwrap_or_else(|| settings.active_account(of.name).to_owned());
+            (of.name, offered_on(daemon, &settings, of, &account))
+        })
+        .collect();
+    programs.sort_by_key(|(name, _)| Some(*name) != first);
+    // A bot's own is the main one whatever it gives; with none, the first that can run.
+    let runs = |said: &Result<_, Without>| matches!(said, Ok(_) | Err(Without::NotSaid));
+    let main = programs
+        .iter()
+        .find(|(_, said)| own.is_some() || runs(said));
+    let mut models = Vec::new();
+    if let Some((main, Ok((usual, offered)))) = main {
+        let mut propose = |provider: &str, model: &str, what_for: &str| {
+            models.push(ModelLine {
+                provider: Some(provider.to_owned()),
+                model: model.to_owned(),
+                effort: None,
+                what_for: Some(what_for.to_owned()),
+            });
+        };
+        propose(main, usual, words::FOR_MOST);
+        let small = provider::small_model(main, offered.iter().map(String::as_str));
+        if let Some(small) = small.filter(|small| small != usual) {
+            propose(main, small, words::FOR_SMALL);
+        }
+        let mut others = programs.iter().filter(|(name, _)| name != main);
+        if let Some((name, usual)) =
+            others.find_map(|(name, said)| Some((name, &said.as_ref().ok()?.0)))
+        {
+            propose(name, usual, words::FOR_SECOND_LOOK);
+        }
+    }
+    let without: Vec<Value> = programs
+        .iter()
+        .filter_map(|(name, said)| {
+            let why = said.as_ref().err()?;
+            Some(json!({"provider": name, "why": why}))
+        })
+        .collect();
+    Ok(json!({"models": models, "without": without}))
 }
 
 /// What the bot `caller` reads of its models before it launches: its sessions', then its helpers'.

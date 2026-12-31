@@ -3,11 +3,11 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
-//! repositories detected in a folder, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
+//! repositories detected in a folder, `--new-project` the same for one made from nothing, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
 //! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
 //! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--menu` one of the project page composer's
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
@@ -33,6 +33,7 @@ use std::time::Duration;
 
 use flottille_core::paths::Paths;
 use flottille_window::Shell;
+use flottille_window::add_project::Way;
 use flottille_window::composer::Menu;
 use flottille_window::glyphs::Assets;
 use flottille_window::settings::frame::SettingsAsPage;
@@ -47,7 +48,8 @@ fn main() {
     let (mut closed, mut rail, mut new_workspace, mut settings) = (false, false, false, false);
     let mut panel = None::<Part>;
     let (mut menu, mut project_settings) = (None, None);
-    let (mut project, mut add_project) = (None, None);
+    let (mut project, mut add_project, mut new_project) = (None, None, None);
+    let mut new_in = None;
     let (mut add_command, mut add_skill) = (false, false);
     let (mut edit_command, mut edit_skill, mut slash, mut attach) = (None, None, None, None);
     let (mut end, mut ended) = (false, false);
@@ -71,6 +73,8 @@ fn main() {
             "--session" => session = Some(args.next().expect("a session id")),
             "--project" => project = Some(args.next().expect("a project")),
             "--add-project" => add_project = Some(args.next().expect("a folder")),
+            "--new-project" => new_project = Some(args.next().expect("a name")),
+            "--in" => new_in = Some(args.next().expect("a folder")),
             "--agent" => agent = Some(args.next().expect("an agent id")),
             "--closed" => closed = true,
             "--panel" => {
@@ -184,7 +188,38 @@ fn main() {
                         if let Some(folder) = add_project.clone() {
                             shell.add_project(window, cx);
                             let form = shell.add_project_form().clone();
-                            form.update(cx, |form, cx| form.set_folder(folder.into(), window, cx));
+                            // Once the shell is no longer updated: the form asks it.
+                            window.defer(cx, move |window, cx| {
+                                form.update(cx, |form, cx| {
+                                    form.set_folder(folder.into(), window, cx)
+                                })
+                            });
+                        }
+                        if let Some(name) = new_project.clone() {
+                            shell.add_project(window, cx);
+                            let form = shell.add_project_form().clone();
+                            window.defer(cx, move |window, cx| {
+                                form.update(cx, |form, cx| {
+                                    form.new_name_field()
+                                        .update(cx, |field, cx| field.set_value(name, window, cx));
+                                    form.choose_way(Way::Nothing, window, cx);
+                                });
+                                let Some(folder) = new_in.clone() else {
+                                    return;
+                                };
+                                // Another folder than those offered, once they are.
+                                window
+                                    .spawn(cx, async move |cx| {
+                                        cx.background_executor()
+                                            .timer(Duration::from_millis(1500))
+                                            .await;
+                                        form.update_in(cx, |form, window, cx| {
+                                            form.choose_place(2, window, cx);
+                                            form.set_another(folder.into(), window, cx);
+                                        })
+                                    })
+                                    .detach();
+                            });
                         }
                         if settings {
                             shell.open(Selection::Settings, window, cx);

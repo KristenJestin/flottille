@@ -157,8 +157,8 @@ fn in_dialog(subject: &'static str, place: &'static str) -> Option<(&'static str
         "notifications-phone" => ("machines", View::Top),
         "providers" | "accounts" | "forges" | "new-sessions" | "title-rule" | "rules"
         | "tool-results" | "sessions" => ("agents", View::Block(place)),
-        "about" | "appearance" | "workspaces" | "hidden" | "travelled" | "check" | "version"
-        | "developer" => ("general", View::Block(place)),
+        "about" | "appearance" | "projects" | "workspaces" | "hidden" | "travelled" | "check"
+        | "version" | "developer" => ("general", View::Block(place)),
         "notifications-dnd"
         | "notifications-kinds"
         | "notifications-sound"
@@ -979,6 +979,7 @@ impl Render for SettingsPage {
             _ => vec![
                 ("about", self.about.clone().into_any_element()),
                 ("appearance", self.appearance_section(cx).into_any_element()),
+                ("projects", self.projects_section().into_any_element()),
                 ("workspaces", self.workspaces.clone().into_any_element()),
                 ("hidden", self.hidden.clone().into_any_element()),
                 ("travelled", self.travelled.clone().into_any_element()),

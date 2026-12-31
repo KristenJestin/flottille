@@ -25,6 +25,9 @@ pub const METHODS: &[(&str, Class)] = &[
     ("project.folders", Drive),
     ("project.detect", Drive),
     ("project.add", Drive),
+    // It looks at any folder the client names, and serves only `project.create`.
+    ("project.place", Drive),
+    ("project.create", Drive),
     ("project.removal", Read),
     ("project.remove", Drive),
     ("project.check", Read),
@@ -301,6 +304,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.listen_resume", Drive),
     ("bot.listen_remove", Drive),
     ("bot.set", Drive),
+    // The models it could be given: proposed, never set.
+    ("bot.suggest_models", Read),
     ("bot.send", Drive),
     ("bot.remove", Drive),
     ("approval.list", Read),

@@ -853,7 +853,7 @@ pub(crate) fn models_of(daemon: &Daemon, provider: &str) -> Vec<Value> {
 }
 
 /// The model a provider takes when none is named, among those it listed.
-fn default_among(models: &[Value]) -> Option<&Value> {
+pub(crate) fn default_among(models: &[Value]) -> Option<&Value> {
     models
         .iter()
         .find(|m| m["default"] == true && m["stands_for"].is_null())
@@ -1058,7 +1058,7 @@ pub fn offered_model(daemon: &Daemon, provider: &'static Provider, asked: &str) 
     provider::listed_model(offered.iter().copied(), asked).map(str::to_owned)
 }
 
-fn known_models(daemon: &Daemon, check: &Check) -> Option<Vec<Value>> {
+pub(crate) fn known_models(daemon: &Daemon, check: &Check) -> Option<Vec<Value>> {
     last_models(daemon, check).and_then(|(models, current)| current.then_some(models))
 }
 

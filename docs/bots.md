@@ -1169,6 +1169,8 @@ and OpenCode, here and for a launch on another machine.
   offer is refused before anything is asked.
 - **A model of the list its provider no longer offers** is said, and the launch refused: no other of the
   list is taken in its place.
+- **A line whose program cannot run on the machine any more** (taken away, turned off) says so and why, in the bot's settings
+  (`cannot_run`), and cannot be made the usual one. It stays in the list, where the user leaves it.
 - **On another machine**, it is asked on the bot's, before the launch leaves. There, the launch is
   judged as any (in Ask, that machine's own request comes after).
 - **A routine the bot makes with a model named** follows the same rule, on the list of its sessions, and keeps
@@ -1176,6 +1178,27 @@ and OpenCode, here and for a launch on another machine.
 - **For a version before**, the model, the provider and the effort of `models` are the first line's
   (of the sessions, for helpers that follow them). A bot that had one model set has a list of that
   one; a client of before that changes the model changes the usual one, and leaves the rest of the list.
+
+### The models proposed for it
+
+Flottille proposes the lines of a list (`bot.suggest_models`, `flottille bot suggest-models`), for a bot or
+for one that is not made yet (#2797). One to three, by one rule for Claude, Codex and OpenCode:
+
+1. the main program's recommended model, "Most of the work": the usual one;
+2. its small, quick one, when it has one, "Small, clear tasks";
+3. the recommended model of a second program, "A second look at hard work".
+
+- **The main program** is the bot's own, on the bot's account. With no bot, it is the one chosen for new sessions, else
+  the first one turned on, as long as it is ready and signed in. The second one is the first of the others, in the order of
+  "Providers" (`docs/agents.md`), that gives a model.
+- **Only what a program said it offers**, for the account that is signed in: no table by plan, no version of a
+  model. Which one it recommends, and what that says of the plan, is in `docs/agents.md` ("What a program recommends").
+- **The small one** is known by the name of its family (`SMALL_FAMILIES`: Claude's `haiku`, Codex's `luna`), the
+  newest one offered. OpenCode has none: it offers the models of many makers.
+- **A program that is not ready, not signed in, or never said what it offers gives nothing**, and it is said
+  (`without`). When it is the bot's own, nothing is proposed: another is never put in its place as the usual one.
+- **It proposes, and writes nothing.** What the user chose is never changed later.
+- **A bot of another machine** has what that machine proposes, by the same method.
 
 ## Its provider
 

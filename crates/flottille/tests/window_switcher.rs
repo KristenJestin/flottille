@@ -320,7 +320,7 @@ fn the_results_are_bots_sessions_projects_settings_then_the_actions(cx: &mut Tes
     let said = listed(&shell, cx, "new");
     assert_eq!(
         titles(&said, "Actions"),
-        ["New session", "New bot", "What's new"]
+        ["New session", "New bot", "What's new", "Add a project"]
     );
 }
 
@@ -485,6 +485,7 @@ fn with_nothing_typed_each_group_lists_what_is_there(cx: &mut TestAppContext) {
         [
             "Settings",
             "General",
+            "Projects",
             "Notifications",
             "Sessions",
             "Reviews",

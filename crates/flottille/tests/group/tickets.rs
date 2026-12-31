@@ -11,6 +11,8 @@
 #[path = "../common/mod.rs"]
 mod common;
 
+#[path = "../add_a_project.rs"]
+mod add_a_project;
 #[path = "../done.rs"]
 mod done;
 #[path = "../extensions.rs"]

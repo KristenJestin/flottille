@@ -191,6 +191,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `project.folders` | drive |
 | `project.detect` | drive |
 | `project.add` | drive |
+| `project.place` | drive |
+| `project.create` | drive |
 | `project.removal` | read |
 | `project.remove` | drive |
 | `project.check` | read |
@@ -428,6 +430,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.listen_resume` | drive |
 | `bot.listen_remove` | drive |
 | `bot.set` | drive |
+| `bot.suggest_models` | read |
 | `bot.send` | drive |
 | `bot.remove` | drive |
 | `bot.hide` | local |
@@ -645,16 +648,22 @@ absolute or cannot be read. It is `drive`: only what adds a project needs it.
 #### `project.detect`
 
 `{"folder", "name"?}`. What `project.add` would register, written nowhere: `{"name", "folder",
-"repositories"}`. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
+"shown", "repositories", "base", "branches", "forges", "start"}`. `shown` is the folder from `~`, `base` is the main branch of each repository, by path, as it is
+read (`docs/projects.md`, "Adding a project"). `start` is `null`, or for a folder that holds no
+repository `{"author", "left_out"}`: one would be started there, its first commit signed by `author`
+(`Ada <ada@example.org>`), `null` when Git has no name, without what `left_out` names. `branches`
+are those of each repository, its main one first, and `forges` the forge its remote's address names,
+declared nowhere yet. `folder` is absolute, or `~` or starting with `~/` (the home of the user the
 daemon runs for, `HOME`), as the client's user typed it; the result's `folder` is its resolved
 form (the `~` expanded, links followed), the one the project file holds. `~other` is not
-expanded. `name` is a slug of the folder's name when left out. The repositories are the folder
+expanded. `name` is a slug of the folder's name when left out, numbered when a project has it (`app-2`). The repositories are the folder
 itself (`.`) if it holds a `.git` (a folder or a file), then the folders one or two levels down
 that do, alphabetically; hidden folders and links are not looked into.
 
 `refused` when the folder is not absolute (once a `~` is expanded), does not exist or is not a
 folder; when no name can be made from it or the one given is not a name; when it holds no
-repository; when a project already has that name or that folder.
+repository and none can be started there (it holds the home, it is part of a repository, it cannot
+be written); when a project already has that name or that folder.
 
 #### `project.add`
 
@@ -664,8 +673,35 @@ differs, the request is `refused` with a sentence saying the repositories change
 shown and to run it again; nothing is written. A client that shows no list leaves it out.
 
 Registers the folder: writes `projects/<name>.toml` with the repositories detected, each with the
-remote `origin` and the base rule `["main"]`, and answers the project. Nothing is written in the
+remote `origin` and its main branch for base, and answers the project. Nothing is written in the
 folder or its repositories.
+
+`base` (`{"<path>": "<branch>"}`) is the branch the work starts from where it is not the main one,
+`forges: true` declares the forges `project.detect` read, and `issues` is the path of the repository
+whose GitHub issues are the project's tickets. A branch that is not there, or issues of a repository
+that is not on GitHub, is `refused`.
+
+A folder that holds no repository is `refused`, unless `start` is `true`: the user was told, and
+accepts, that one is started there, with a first commit of what it holds. `author`
+(`{"name", "email"}`) signs it when Git has no name, and is written in that repository's settings
+alone; without it, a Git with no name is `refused`, nothing written.
+
+#### `project.place`
+
+`{"name", "in"?}`. Where `project.create` would make a project from nothing, made nowhere:
+`{"name", "folder", "shown", "places": [{"path", "shown", "beside"}], "author"}`. `name` is the slug
+of the one given, `folder` its folder, `shown` that folder from `~`. `in` is the folder it goes in,
+absolute or from `~`: the first of `places` when left out. `places` are those offered: beside the
+user's other projects when there are some (`beside`), then `~/Flottille`. `author` is as in
+`project.detect`'s `start`. `refused` when no name can be made from the one given, when a project
+or a folder there has it, when there is no folder `in` (but `~/Flottille`, made the first time) or
+when it cannot be written.
+
+#### `project.create`
+
+The same parameters and refusals as `project.place`, and `author` as in `project.add`. Makes the
+folder, its repository and an empty first commit, registers it and answers the project. What it
+made is taken back when it fails on the way.
 
 #### `project.removal`
 
@@ -4307,7 +4343,9 @@ result:
   `sessions_models` and `helpers_models` are the models it may use for each (`docs/bots.md`, "The models
   it may use"), the usual one first, empty for any: `[{"provider", "model", "effort", "for"}]`, `provider`
   `null` for the bot's own, `for` what the model is for (`null` while the user wrote nothing, but in
-  `bot.show`, which gives what its provider says of it when it says something). `helpers_as_sessions`: its helpers follow the list of its
+  `bot.show`, which gives what its provider says of it when it says something). `bot.show` alone adds
+  `cannot_run` to a line whose provider cannot run on its machine any more, why, as a clause: `bot.set` refuses to
+  make it the usual one, and leaves it where it is. `helpers_as_sessions`: its helpers follow the list of its
   sessions, theirs being empty. `sessions`, `sessions_provider` and `sessions_effort` are the first
   line's, and so are the helpers', their sessions' while they follow them: all an older client knows. That `sessions_models` is there tells that a list
   can be given here.
@@ -4576,6 +4614,24 @@ covers) are given to its live process at once. `account` is the name of an accou
 provider, or `null` for the active one: its agent goes on there in a new session, with its next turn,
 at once when something waits (`docs/agents.md`, "A change of account"); `refused` for one its machine has not or
 that is not signed in, and for a provider without accounts.
+
+#### `bot.suggest_models`
+
+`{"bot"?}` → `{"models": […], "without": […]}`: the models proposed for a list of the bot, or of one that is
+not made yet when none is named (`docs/bots.md`, "The models proposed for it"). It changes nothing: `bot.set`
+takes what the user keeps.
+
+```json
+{"models": [
+   {"provider": "claude", "model": "opus", "effort": null, "for": "Most of the work"},
+   {"provider": "claude", "model": "haiku", "effort": null, "for": "Small, clear tasks"}],
+ "without": [{"provider": "codex", "why": "signed_out"}]}
+```
+
+- `models`: three at most, the usual one first, each as a line of `sessions_models`. Empty when the main
+  program gives none.
+- `without`: the programs turned on, and the bot's own, that give none, with `why`: `not_ready` (`why` of `provider.list`
+  says more), `signed_out`, or `not_said`, one that never said what it offers on that account.
 
 #### `bot.remove`
 

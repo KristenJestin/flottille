@@ -124,20 +124,19 @@ fn a_git_file_counts_as_a_repository() {
 }
 
 #[test]
-fn a_folder_with_no_repository_is_refused_with_a_clear_message() {
+fn a_folder_with_no_repository_is_refused_until_its_history_is_accepted() {
     let user = User::new();
     let empty = user.path("work/notes");
     std::fs::create_dir_all(empty.join("a/b")).unwrap();
 
-    for method in ["project.detect", "project.add"] {
-        let (code, message) = user.call(method, folder(&empty)).unwrap_err();
+    let (code, message) = user.call("project.add", folder(&empty)).unwrap_err();
 
-        assert_eq!(code, "refused", "{method}");
-        assert!(
-            message.contains("no Git repository") && message.contains("one or two levels down"),
-            "{method}: {message}"
-        );
-    }
+    assert_eq!(code, "refused");
+    assert!(
+        message.contains("no Git repository") && message.contains("one or two levels down"),
+        "{message}"
+    );
+    assert!(!empty.join(".git").exists());
     assert!(!user.project_file("notes").exists());
     assert_eq!(
         user.call("project.list", json!({})).unwrap()["projects"],

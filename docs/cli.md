@@ -745,15 +745,28 @@ A project is a folder registered with its configuration (`docs/projects.md`).
 
 Detects the repositories of the folder, shows them and asks you to confirm; `--yes` registers
 without asking, `--name <name>` names the project (a slug of the folder's name otherwise).
-Nothing is written in the folder.
+Nothing is written in the folder, but when it holds no repository: it says so, and once you
+confirm starts one there, with a first commit of what it holds. `--author-name` and
+`--author-email` sign it when your Git has no name, for this project alone.
 
 ```
 $ flottille project add /work/shop --name shop --yes
 Project shop, folder /work/shop
 1 repository:
-  .
-Each takes the remote origin and the base branch main; edit ~/.config/flottille/projects/shop.toml to change that.
+  ., base branch main
+Each takes the remote origin; edit ~/.config/flottille/projects/shop.toml to change that.
 Registered project shop. Its configuration is ~/.config/flottille/projects/shop.toml.
+```
+
+### `flottille project new <name>`
+
+Makes a project from nothing: a folder named by a slug of the name, its repository and a first
+commit. It goes beside your other projects, else in `~/Flottille`; `--in <folder>` says where.
+`--author-name` and `--author-email` as for `project add`.
+
+```
+$ flottille project new "Garden plans" --in /work
+Made project garden-plans in /work/garden-plans, with its repository and a first commit.
 ```
 
 ### `flottille project list`
@@ -1722,7 +1735,7 @@ Showing Ada again on this machine.
 
 Its line, then its mode, its scope (the projects it covers, or `all projects`), the model it runs
 on (with its effort), the models it may use for what it launches, the usual one first, each after its
-provider's name (`Codex · …`) and before what it is for, or `as its sessions` for its helpers, and
+provider's name (`Codex · …`) and before what it is for, and why when it cannot run there any more, or `as its sessions` for its helpers, and
 its role (`(empty)` until written).
 
 ### `flottille bot create <name> [--colour #rrggbb | --icon <name> | --picture <file> | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--role <text>] [--provider P] [--model M] [--effort E] [--sessions-model M]… [--helpers-model M]…`
@@ -1789,6 +1802,20 @@ none and takes no message of theirs, until `--apart off` (`docs/bots.md`, "Bots 
 `--account` has it run on that account of its provider, one signed in, from its next
 turn on, at once when something waits, and `--active-account` on the active one, whichever it is (`docs/bots.md`, "Its account");
 `flottille bot show` lists them, each with how much of it is used, `*` before the one chosen.
+
+### `flottille bot suggest-models [<bot>]`
+
+The models the bot could be given, from what the programs of its machine say they offer (`docs/bots.md`, "The
+models proposed for it"); with no bot named, those of one that is not made yet. Three lines at most, the
+usual one first, each as `bot set --sessions-model` takes it, then the programs that give none, with why.
+It changes nothing. `--json` prints `bot.suggest_models`' answer.
+
+```
+$ flottille bot suggest-models Ada
+claude/opus=Most of the work
+claude/haiku=Small, clear tasks
+Codex gives none: it is not signed in.
+```
 
 ### `flottille bot tasks <bot>`
 

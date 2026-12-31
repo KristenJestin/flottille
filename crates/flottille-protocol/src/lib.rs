@@ -119,7 +119,7 @@ pub struct WatchParams {
     pub forge: Option<[String; 2]>,
 }
 
-/// The parameters of `project.detect` and `project.add`.
+/// The parameters of `project.detect`, and the folder of `project.add`.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ProjectFolder {
     /// Absolute: the daemon does not know where the client stands.
@@ -131,6 +131,56 @@ pub struct ProjectFolder {
     /// The daemon refuses to register anything else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub repositories: Option<Vec<String>>,
+}
+
+/// The parameters of `project.add`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectAdd {
+    #[serde(flatten)]
+    pub folder: ProjectFolder,
+    /// The user accepted that a folder with no repository gets one, and a first commit of what it
+    /// holds.
+    #[serde(default)]
+    pub start: bool,
+    /// The branch the work starts from in each repository, by path, where the user chose another
+    /// than the main one.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub base: BTreeMap<String, String>,
+    /// The user accepted the forges `project.detect` read from the addresses.
+    #[serde(default)]
+    pub forges: bool,
+    /// The repository whose GitHub issues are the project's tickets, by path; none for none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issues: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
+}
+
+/// Who signs the commits of a project whose Git has no name: written for that project alone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Author {
+    pub name: String,
+    pub email: String,
+}
+
+/// The parameters of `project.place`: a project made from nothing.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectPlace {
+    /// In the user's words: its folder and the project are named by a slug of it.
+    pub name: String,
+    /// The folder it goes in, absolute or from `~`; the first one offered when left out.
+    #[serde(default, rename = "in", skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
+}
+
+/// The parameters of `project.create`.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ProjectCreate {
+    #[serde(flatten)]
+    pub place: ProjectPlace,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub author: Option<Author>,
 }
 
 /// The parameters of `project.show`, `project.removal` and `project.check`.

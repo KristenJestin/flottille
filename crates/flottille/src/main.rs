@@ -132,6 +132,7 @@ mod programs;
 mod project_command;
 mod project_map;
 mod project_rules;
+mod project_start;
 mod project_work;
 mod projects;
 mod providers;

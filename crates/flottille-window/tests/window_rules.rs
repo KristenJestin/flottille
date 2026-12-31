@@ -342,7 +342,11 @@ fn a_removal_is_asked_before_or_undone_after_never_both() {
     );
 }
 
-// ── 4. Every control has a visible label: no segmented control in a dialog ─────────────────────
+// ── 4. Every control has a visible label: no segmented control in a dialog's form ──────────────
+
+/// The segmented controls that choose between the ways of one dialog, two to four short words at
+/// its top, what is under them being the way's: each named here on purpose.
+const WAYS: [&str; 1] = ["\"add-project-way\""];
 
 /// The functions that build a dialog and put a segmented control in it.
 fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
@@ -371,7 +375,7 @@ fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
         {
             dialog = true;
         }
-        if line.contains("Segmented::new") {
+        if line.contains("Segmented::new") && !WAYS.iter().any(|way| line.contains(way)) {
             segmented.get_or_insert(at);
         }
     }
@@ -385,6 +389,9 @@ fn a_segmented_control_in_a_dialog_is_found() {
                   .child(Segmented::new(\"skill-kind\", \"Kind\", [], 0))\n}\n\
                   fn bar(&self) {\n    Segmented::new(\"mode\", \"Mode\", [], 0)\n}";
     assert_eq!(segmented_in_a_dialog(sample).len(), 1);
+    let ways = "fn modal(&self) -> Modal {\n    Modal::new(\"add-project-modal\", title)\n\
+                .child(Segmented::new(\"add-project-way\", \"From\", [], 0))\n}";
+    assert!(segmented_in_a_dialog(ways).is_empty());
 }
 
 #[test]
@@ -392,7 +399,8 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
     let found = offenders(segmented_in_a_dialog);
     assert!(
         found.is_empty(),
-        "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`:\n{}",
+        "a form's choice of a kind is `RadioChoices` or a `Select`, never `Segmented`, which only \
+         chooses between the ways of one dialog (`WAYS`):\n{}",
         found.join("\n")
     );
 }
@@ -1372,7 +1380,7 @@ fn no_internal_word_reaches_the_window() {
 /// offers, which joins those a bot may use ("Add a model", `docs/bots.md`).
 const ADDS: [&str; 6] = [
     "Add a project",
-    "Add project",
+    "Add this project",
     "Add this folder",
     "Add a device",
     "Add an account",
@@ -1409,7 +1417,7 @@ fn a_creating_button_that_says_add_is_found() {
     );
     let right = "Button::secondary(\"add-task\", \"New task\")\n\
                  Button::primary(\"save-task\", \"Add\")\n\
-                 Button::primary(\"add-project-next\", \"Add project\")";
+                 Button::primary(\"add-project-next\", \"Add this project\")";
     assert!(adding_creators(right).is_empty());
 }
 

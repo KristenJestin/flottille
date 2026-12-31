@@ -454,6 +454,19 @@ efforts are read; the tree, the deliveries, the gate and the store know nothing 
   (`models_learning` of `provider.list`, `provider.models_learning`). An effort asked without a model is checked against the default model's
   efforts, when they are known; until then it is taken, and a session that does not offer it
   lets it go at its start, said (`agent.options_replaced`).
+- **What a program recommends** is what is proposed for a bot's list (`docs/bots.md`, "The models proposed
+  for it"): the model marked `"default": true`, else the one a new session takes. None of the three programs says,
+  beside it, whether the account's plan can use it. Read from what their bridges receive:
+
+  | | What it says | What it says of the plan |
+  |---|---|---|
+  | Claude | `default`, in the `models` of the answer to `initialize`, and the model it resolves to (`resolvedModel`), or its description names ("The Claude bridge") | Nothing in words. The list and `default` are those Claude Code gives the account it runs on. When nothing says which model `default` is, the first one listed is taken. |
+  | Codex | `isDefault` in `model/list`, which it puts on the first model of its catalogue that is not hidden | Nothing: `account/read` says the plan, `model/list` never says which model it holds. The catalogue is the one the server gave the account; with no answer of the server it is the one Codex ships, the same for every plan. |
+  | OpenCode | No recommendation: the model a new session has (`currentValue`), the last one used in Flottille's own state, else its own choice among the makers signed in to | Nothing: a maker's models are its catalogue's, whatever its plan. |
+
+  So a model is proposed only from the list read on the account it is for: one read on another account, with other keys or
+  by another version of the program proposes nothing. Flottille adds no table by plan. One the plan refuses all
+  the same is said when a session starts on it, as for any model the user picks, and no other is taken in its place.
 - **Refusals** name what is available: `there is no provider gemini: the providers are claude,
   opencode, codex`; `provider opencode is not enabled (…); the ready providers are claude`; `provider
   opencode is not ready: `opencode` is not on PATH (…); no provider is ready: see `flottille

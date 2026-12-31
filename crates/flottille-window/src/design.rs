@@ -72,6 +72,14 @@ pub mod step {
 
 /// The height of a field of one line.
 pub const FIELD: Pixels = px(36.);
+/// The height of the field a dialog starts from.
+pub const LARGE_FIELD: Pixels = px(44.);
+/// The height of a line of a plain list, and of a setting in a dialog.
+pub const LINE: Pixels = px(34.);
+pub const SETTING: Pixels = px(46.);
+/// The width of a select at the end of a setting: of one word, of a few.
+pub const SELECT: Pixels = px(152.);
+pub const WIDE_SELECT: Pixels = px(224.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
