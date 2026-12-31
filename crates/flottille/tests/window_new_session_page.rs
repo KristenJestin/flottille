@@ -669,7 +669,7 @@ fn hiding_every_project_ends_on_the_empty_page_not_a_loading_one(cx: &mut TestAp
         &shell,
         cx,
         "the page says there is none, not loading",
-        |cx| present(cx, EMPTY_PAGE) && !present(cx, VEIL),
+        |cx| present(cx, "first-bot") && !present(cx, VEIL),
     );
 }
 

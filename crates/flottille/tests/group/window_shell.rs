@@ -107,6 +107,8 @@ mod window_menus;
 mod window_modal_width;
 #[path = "../window_new_project.rs"]
 mod window_new_project;
+#[path = "../window_no_bot.rs"]
+mod window_no_bot;
 #[path = "../window_not_ready.rs"]
 mod window_not_ready;
 #[path = "../window_notification_settings.rs"]
@@ -169,6 +171,8 @@ mod window_selection;
 mod window_services;
 #[path = "../window_settings.rs"]
 mod window_settings;
+#[path = "../window_settings_connections.rs"]
+mod window_settings_connections;
 #[path = "../window_settings_drawn_again.rs"]
 mod window_settings_drawn_again;
 #[path = "../window_settings_page.rs"]

@@ -1357,6 +1357,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `extensions.toml` cannot be used, and each connection: those this machine declares, then all
   machines' of the names it declares none of (`all` true for a name all machines share,
   `from_all` true for one all machines declare and this machine does not).
+  Each of its `actions` is `{"name", "setting", "group", "classed"}`, as `connection.review` says them.
   `connection.edit` of one of all machines declares it here, as this machine's own;
   `connection.remove` of a `from_all` one is `refused`.
 - `connection.add {name, about, command | url, env?, headers?, only?, except?, client_id?,
@@ -1482,8 +1483,11 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
 - `connection.review {name}` starts its server as declared and answers what it announces against
   what was accepted: `{"name", "first", "declaration_changed", "cut_off", "changes", "server":
   {"pinned", "now"}, "instructions": {"pinned", "now"}, "actions": [{"name", "change" (added,
-  removed, changed, unchanged), "pinned", "now", "setting"}], "refused", "limits": [{"argument",
-  "values", "covers", "not"}]}`. `unavailable` when the server does not start.
+  removed, changed, unchanged), "pinned", "now", "setting", "group", "classed"}], "refused",
+  "limits": [{"argument", "values", "covers", "not"}]}`. `group` is `reads`, `changes` or `final`
+  (what cannot be undone, or nobody knows), and `classed` false for one nobody classed
+  (`docs/extensions.md`, "The three groups"): they decide nothing. `unavailable` when the server
+  does not start.
 - `connection.accept {name, actions?}` pins what the last review showed under the declaration as
   it is, keeping the settings of the actions that did not change and putting each new or changed
   one to `judged`; `actions` sets some by name. On a connection already ready, it sets them alone.

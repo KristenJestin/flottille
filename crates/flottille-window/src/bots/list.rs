@@ -76,6 +76,8 @@ pub struct BotsSection {
     shown: HashMap<String, Shown>,
     /// The bots were read once: until then, an empty list says nothing.
     read: bool,
+    /// The page beside the list says there is no bot.
+    said_by_the_page: bool,
     /// The bots this machine hides, by their ids (#2101): their rows fold away.
     hidden: Vec<String>,
     /// The machines, this one first, as the sidebar marks them: a bot of another machine says its
@@ -101,6 +103,7 @@ impl BotsSection {
             questions: HashMap::new(),
             shown: HashMap::new(),
             read: false,
+            said_by_the_page: false,
             hidden: Vec::new(),
             homes: Vec::new(),
             grouped: false,
@@ -145,6 +148,16 @@ impl BotsSection {
             self.pictures = pictures;
             cx.notify();
         }
+    }
+
+    /// Whether the page beside the list says there is no bot: the list does not say it again.
+    pub fn said_by_the_page(&self) -> bool {
+        self.said_by_the_page
+    }
+
+    pub fn set_said_by_the_page(&mut self, said: bool, cx: &mut Context<Self>) {
+        self.said_by_the_page = said;
+        cx.notify();
     }
 
     /// What this machine hides, the machines and whether the bots are grouped by machine.
@@ -749,7 +762,7 @@ impl Render for BotsSection {
             .flex_col()
             .child(presence(
                 "bots-none-block",
-                empty && !at.shut,
+                empty && !self.said_by_the_page && !at.shut,
                 words(at, none),
             ))
             .child(presence(

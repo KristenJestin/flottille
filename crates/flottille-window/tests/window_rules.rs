@@ -1968,6 +1968,8 @@ fn no_answer_closes_a_form_without_saying_its_opening() {
         .into_iter()
         // The form's own state, which `answered` closes.
         .filter(|line| !line.contains("/src/opening.rs:"))
+        // Paths that are drawn, no form.
+        .filter(|line| !line.contains("/src/sea.rs:"))
         .filter(|line| {
             let known = CLOSED_BY_HAND.iter().find(|(file, name, code, _)| {
                 line.contains(&format!("/src/{file}:"))
