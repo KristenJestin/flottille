@@ -2041,3 +2041,143 @@ fn quote_comes_back_after_its_passage_was_out_of_sight_for_more_than_ten_seconds
     assert_eq!(quotes.len(), 1, "a chip in the composer");
     assert_eq!(quotes[0].text, selected.trim_matches('\n'));
 }
+
+/// An address of 200 characters with no space: the passage of a quote that is one long word.
+fn address() -> String {
+    format!("https://example.test/{}", "a".repeat(178))
+}
+
+/// A message quoting the address, sent to the lead through the daemon, the chip where its marker
+/// stands.
+fn send_address(user: &User, lead: &str) {
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "open [Quote 1] please", "quotes": [{"text": address()}]}),
+    )
+    .unwrap();
+}
+
+#[track_caller]
+fn ends_inside(chip: (f32, f32), bubble: (f32, f32)) {
+    assert!(
+        chip.1 <= bubble.1 + 1. && chip.0 >= bubble.0 - 1.,
+        "the chip {chip:?} goes past its bubble {bubble:?}"
+    );
+}
+
+fn a_sent_address_stays_inside_its_message_at(width: f32, cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    cx.simulate_resize(size(px(width), px(800.)));
+    settle(cx);
+    send_address(&user, &lead);
+    until(&shell, cx, "the message is recorded with its quote", |cx| {
+        quoting(&page, cx).is_some()
+    });
+    settle(cx);
+    let (at, _) = quoting(&page, cx).unwrap();
+    cx.update(|window, _| {
+        let chip = window.find(message_chip(at, 0)).bounds();
+        let bubble = window.find(format!("row-{at}-bubble")).bounds();
+        ends_inside(
+            (f32::from(chip.left()), f32::from(chip.right())),
+            (f32::from(bubble.left()), f32::from(bubble.right())),
+        );
+        assert_eq!(
+            window.find(message_chip(at, 0)).label(),
+            Some("Quote 1"),
+            "still the chip of the quote"
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn a_sent_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble_at_1440(
+    cx: &mut TestAppContext,
+) {
+    a_sent_address_stays_inside_its_message_at(1440., cx);
+}
+
+#[gpui_kit::test]
+fn a_sent_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble_at_700(
+    cx: &mut TestAppContext,
+) {
+    a_sent_address_stays_inside_its_message_at(700., cx);
+}
+
+#[gpui_kit::test]
+fn a_waiting_message_that_quotes_an_address_keeps_its_chip_inside_its_bubble(
+    cx: &mut TestAppContext,
+) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    cx.simulate_resize(size(px(700.), px(800.)));
+    user.call("agent.send", json!({"agent": lead, "message": "hold on"}))
+        .unwrap();
+    let reply = reply_of(&shell, &lead, cx);
+    until(&shell, cx, "the turn runs", |cx| {
+        reply.read_with(cx, |r, _| r.is_running())
+    });
+    let sent = user
+        .call(
+            "agent.send",
+            json!({"agent": lead, "message": "open [Quote 1] please", "quotes": [{"text": address()}]}),
+        )
+        .unwrap();
+    let delivery = sent["delivery"].as_str().unwrap().to_owned();
+    until(&shell, cx, "the waiting message shows its chip", |cx| {
+        has(
+            gpui_kit::ElementId::NamedInteger(format!("queued-{delivery}-tokens-token").into(), 0),
+            cx,
+        )
+    });
+    settle(cx);
+    cx.update(|window, _| {
+        let chip = window
+            .find(gpui_kit::ElementId::NamedInteger(
+                format!("queued-{delivery}-tokens-token").into(),
+                0,
+            ))
+            .bounds();
+        let bubble = window
+            .find(format!("queued-{delivery}").to_string())
+            .bounds();
+        ends_inside(
+            (f32::from(chip.left()), f32::from(chip.right())),
+            (f32::from(bubble.left()), f32::from(bubble.right())),
+        );
+    });
+    let _ = page;
+    std::fs::write(user.path("fake/release"), "").unwrap();
+}
+
+#[gpui_kit::test]
+fn a_quote_of_ordinary_words_is_cut_as_before(cx: &mut TestAppContext) {
+    let user = user();
+    let lead = lead(&user);
+    let (shell, page, cx) = open_session(&user, &lead, cx);
+    user.call(
+        "agent.send",
+        json!({"agent": lead, "message": "see [Quote 1]", "quotes": [{"text": REPLY}]}),
+    )
+    .unwrap();
+    until(&shell, cx, "the message is recorded with its quote", |cx| {
+        quoting(&page, cx).is_some()
+    });
+    settle(cx);
+    let (at, _) = quoting(&page, cx).unwrap();
+    cx.update(|window, _| {
+        assert_eq!(
+            window.find(message_chip(at, 0)).label(),
+            Some("Quote 1"),
+            "the chip says its number"
+        );
+    });
+    assert_eq!(
+        flottille_window::quotes::look(1, REPLY).detail.as_deref(),
+        Some("«Which port should…»"),
+        "the first three words, an ellipsis after them"
+    );
+}

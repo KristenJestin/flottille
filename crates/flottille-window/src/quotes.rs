@@ -310,6 +310,25 @@ mod tests {
     }
 
     #[test]
+    fn a_passage_of_one_long_word_is_cut_by_its_characters() {
+        let address = format!("https://example.test/{}", "a".repeat(200));
+        let detail = look(1, &address).detail.unwrap();
+        let shown: String = detail.trim_matches(|c| c == '«' || c == '»').to_owned();
+        assert_eq!(shown.chars().count(), 41);
+        assert!(shown.starts_with("https://example.test/aaa"));
+        assert!(shown.ends_with('…'), "{shown}");
+        // Three words that together are too long are cut the same way, once.
+        let long = format!(
+            "{} {} {} more",
+            "x".repeat(20),
+            "y".repeat(20),
+            "z".repeat(20)
+        );
+        let detail = look(1, &long).detail.unwrap();
+        assert_eq!(detail.matches('…').count(), 1);
+    }
+
+    #[test]
     fn a_message_shown_makes_its_placed_markers_chips_and_leaves_the_rest() {
         let quotes = vec![
             Quote {
