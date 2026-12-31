@@ -227,14 +227,14 @@ reference for a "normal" cost: the user judges it against their own history.
 The ten tasks that cost the most in the period, each with what explains it: its turns (a turn is
 one, whatever the models it used), the calls of its agents refused, its compactions (the
 compactor's turns in it), the share of its weighted tokens that files read and tool outputs filled,
-how it ended, what filled its context, and the session that cost it the most, which the window
-opens.
+how it ended, what filled its context, when its last turn started, and the session that cost it the
+most, with its title and the bot it was for, which the window opens.
 
 ## Reading them
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
 **Usage** tab of Settings read the same numbers, over a period, of every project or of one, split
-by day, hour, model, provider, role, tuning, effort, purpose, account, bot or session. The bots come the
+by day, hour, model, provider, role, tuning, effort, purpose, account, bot, project or session. The bots come the
 costliest first, by their names. A split by session lists the
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
 part. Two splits joined (`purpose,effort`, `purpose,model`) split each part of the first by the
@@ -247,6 +247,14 @@ of one of its calls, so that the rule or the tool that wastes turns is named. Ab
 trend, with the curve of the cost per merged task, where the tokens go, and the costliest tasks. A reason is found by
 the call's key, which only Claude gives today: the refusals of another provider's agents, and
 those whose answer the agent never reported, are counted under **No reason recorded**.
+
+**The page of the settings** (#2707, not shown yet) says less at once and lets one go in: how much
+over today, 7, 30 or 90 days, against the period before; a chart by hour, day or week, whose week
+opens on its days, whose day on its hours, and whose hour says who worked in it; one list, by bot,
+project, purpose, model or account, that adds up to the total, what cannot be given being a line of
+its own; the costliest tasks; what filled the context; and, folded, week by week with why calls were
+refused. A period is of whole days of the machine whose usage it is. What the cache did, the split by
+tuning and the costliest sessions are left to `flottille usage`.
 
 ## Defaults taken, to confirm
 

@@ -82,6 +82,11 @@ impl Client {
     /// The window of `user`'s daemon with an accessibility client attached, as `flottille window`
     /// opens it: its shell takes what the links sent on each [`turn`](Self::turn).
     pub fn attached(user: &User) -> Self {
+        Self::attached_with(user, |_| {})
+    }
+
+    /// The same, `set` done before the window is made.
+    pub fn attached_with(user: &User, set: impl FnOnce(&mut App)) -> Self {
         let wire = Rc::<Wire>::default();
         let clock = TestDispatcher::new(0);
         let foreground = ForegroundExecutor::new(Arc::new(clock.clone()));
@@ -100,6 +105,7 @@ impl Client {
         let made = shell.clone();
         let opening = app.update(|cx| {
             flottille_window::init_with(env, cx);
+            set(cx);
             cx.open_window(WindowOptions::default(), move |window, cx| {
                 let shell = cx.new(|cx| Shell::new_polled(connect, window, cx));
                 *made.borrow_mut() = Some(shell.clone());
