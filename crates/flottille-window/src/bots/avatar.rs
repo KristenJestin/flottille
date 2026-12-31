@@ -273,7 +273,7 @@ pub(crate) fn speaks(
     move |window, cx| {
         let id = ElementId::Name(format!("bot-toast-face-{n}").into());
         let size = FaceSize::of_side(TOAST_AVATAR);
-        match face(&bot, id, size, waiting, window, cx) {
+        match face(&bot, id, size, TOAST_AVATAR, waiting, window, cx) {
             Some(face) => face,
             None => avatar(&bot, TOAST_AVATAR, picture.clone(), waiting, window, cx),
         }
