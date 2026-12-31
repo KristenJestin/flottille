@@ -499,6 +499,9 @@ In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::
 brings it into sight and lights it. It works in a view of its own too, and is a place that is always
 drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A
 project's settings are the same page: `Framed` for their view, and their own list of subjects.
+The quick switcher (Ctrl K) finds the same lines, and opens what they lead to: the page, or, until
+it is shown, the dialog where the setting is today (`in_dialog` of `settings.rs`; a new place is
+added there while the dialog lasts, which `settings/tests.rs` holds).
 **[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
 search must still find.
 
@@ -516,6 +519,7 @@ them; what the window draws itself takes the same ones by their name:
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
+| the quick switcher | `design::switcher`: its field, a bot's line, the seat, the faces and the picture its lines lead with |
 | a project's picture | `project_picture::drawn(name, side, cx)`: its shapes are assets made from the paths of `flottille_protocol::project_pictures` |
 | a colour | a role of `palette(cx)`. A word in the primary is `p.acc_ink()`, a word of what waits for the user `p.wait_ink()`: by day the orange is a fill, never a word. The faintest ink over `card2` or `sel` is `p.faint_over(1.)` |
 

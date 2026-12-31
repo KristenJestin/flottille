@@ -1,43 +1,54 @@
-//! The quick switcher (Ctrl K, or a click on the top bar's search): sessions, bots, projects with
-//! their workspaces, and the window's own actions, found by the words typed. What the window
-//! already holds from the daemon is searched (the tree, the bots, the projects); the content of
-//! conversations is not.
+//! The quick switcher (Ctrl K, or a click on the search of the list): bots, sessions, projects with
+//! their workspaces, settings, and the window's own actions, found by the words typed. What the
+//! window already holds from the daemon is searched (the tree, the bots, the projects), and the
+//! settings by the lines of their subjects (`settings/subjects/`); the content of conversations is
+//! not.
 //!
-//! This is the data and the logic: what matches, in which order, which result is marked and what
-//! choosing it does. The look is `gpui_design_system::Modal::search` over `ListRow`s.
+//! This is the data and the logic (what matches, in which order, which result is marked and what
+//! choosing it does), and its look: a `Modal::search` over `ListRow`s, with one light for the
+//! list, which slides from the chosen line to the next ([`Light`]).
 
 use crate::a11y::Told as _;
-use crate::design::Scale as _;
+use crate::design::{self, Scale as _, radius, step};
 use crate::glyphs;
+use crate::sentences::say;
 use crate::state::{AgentState, StateIcon, Status};
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use gpui_design_system::fuzzy::{self, Match};
-use gpui_design_system::motion::MODAL;
+use gpui_design_system::motion::{HOVER, MODAL, Motion};
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
-    EmptyLine, Field, Icon, Item, ListRow, Listing, MarkSize, icon, meta, palette, presence,
-    section_label, space,
+    Icon, Item, ListRow, Listing, MarkSize, fade, icon, meta, palette, presence, space,
+    tipped_when_cut,
 };
-use gpui_kit::base::input::{InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    KeyDownEvent, ParentElement, Render, ScrollHandle, SharedString, Styled, Subscription, Task,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, AppContext as _, Bounds, Context, ElementId, Entity, Focusable as _, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    TestSupportExt as _, WeakEntity, Window, canvas, div, fill, point, px, size, transparent_black,
 };
 
 use super::{Selection, Shell, now_ms};
 use crate::model::{Bot, Home, Snapshot, ago};
-use crate::project_settings::{field_frame, styled_input};
-use crate::settings::{COMPACTION, Reveal, SECTIONS};
+use crate::project_settings::styled_input;
+use crate::settings::subject::{Subject, find_all, path_of};
+use crate::settings::subjects::{SUBJECTS, all_machines};
+use crate::settings::{Reveal, SettingsPage, frame};
 use crate::tree::{machine_mark, place_name};
+use crate::workspaces_folder::relative_to_home;
 
-/// The most results of each group while something is typed, and the recent sessions, and the bots
-/// visited, shown while nothing is.
+/// The most results of each group while something is typed, and the sessions shown while nothing
+/// is. The lines of the settings are counted alone: what is named a setting besides is always there.
 const SESSIONS: usize = 8;
 const BOTS: usize = 6;
 const PROJECTS: usize = 6;
+const LINES: usize = 6;
 const RECENT: usize = 6;
 
 /// How many words of a bot's role find it: what it is for is said first.
@@ -46,9 +57,6 @@ const ROLE_WORDS: usize = 12;
 /// What a name typed whole adds to a result: more than any number of words found.
 const EXACT: u32 = 100_000;
 
-/// A bot's look on its row, the side of its square.
-const AVATAR: f32 = 16.;
-
 /// What the window offers to do, besides opening something. One list: a new screen adds its entry
 /// in [`actions`] (and its arm in [`Do::run`]).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -56,10 +64,9 @@ pub enum Do {
     NewSession,
     AddProject,
     Settings,
-    /// Settings, on the tab of that section of [`SECTIONS`].
-    SettingsTab(usize),
-    /// Settings, opened as a link to that place does.
-    SettingsAt(Reveal),
+    /// A line of a subject of the settings, by the subject's key and the line's place; the subject
+    /// itself with no place.
+    Setting(&'static str, &'static str),
     /// That project's own settings.
     ProjectSettings(String),
     /// The dialog that makes a bot.
@@ -75,6 +82,8 @@ pub enum Do {
 /// An entry of the list of actions.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Action {
+    /// Its result's key, the same in every language.
+    pub key: String,
     pub title: String,
     /// More words that find it (`new session` is also `start`, `create`).
     pub words: &'static str,
@@ -82,91 +91,72 @@ pub struct Action {
     pub then: Do,
 }
 
-impl Action {
-    /// Its result's key: a bot's settings by the bot's id, as a bot may have the name of another
-    /// machine's, or of a project.
-    fn key(&self) -> String {
-        match &self.then {
-            Do::BotSettings(id) => bot_settings_key(id),
-            _ => action_key(&self.title),
-        }
-    }
-}
-
 /// Every action the switcher offers, in the order it lists them, for the projects and the bots
 /// there are.
-pub fn actions(projects: &[String], features: &[(String, String)], bots: &[Bot]) -> Vec<Action> {
+pub fn actions(projects: &[String], bots: &[Bot]) -> Vec<Action> {
+    let action = |key: &str, title: &str, words, icon, then| Action {
+        key: action_key(key),
+        title: title.to_owned(),
+        words,
+        icon,
+        then,
+    };
     let mut found = vec![
-        Action {
-            title: "New session".into(),
-            words: "start create agent",
-            icon: Icon::Plus,
-            then: Do::NewSession,
-        },
-        Action {
-            title: "Add a project".into(),
-            words: "register folder repository",
-            icon: Icon::Folder,
-            then: Do::AddProject,
-        },
-        Action {
-            title: "New bot".into(),
-            words: "create",
-            icon: glyphs::BOT,
-            then: Do::NewBot,
-        },
-        Action {
-            title: "Settings".into(),
-            words: "preferences options",
-            icon: Icon::Settings,
-            then: Do::Settings,
-        },
-        Action {
-            title: "Services".into(),
-            words: "machine database cache server start stop",
-            icon: glyphs::SERVICE,
-            then: Do::Services,
-        },
-        Action {
-            title: "What's new".into(),
-            words: "changes release notes update version changelog",
-            icon: glyphs::BLANK,
-            then: Do::WhatsNew,
-        },
+        action(
+            "settings",
+            say!("switcher.settings.title"),
+            say!("switcher.settings.words"),
+            Icon::Settings,
+            Do::Settings,
+        ),
+        action(
+            "new-session",
+            say!("switcher.new_session.title"),
+            say!("switcher.new_session.words"),
+            Icon::Plus,
+            Do::NewSession,
+        ),
+        action(
+            "add-a-project",
+            say!("switcher.add_project.title"),
+            say!("switcher.add_project.words"),
+            Icon::Folder,
+            Do::AddProject,
+        ),
+        action(
+            "new-bot",
+            say!("switcher.new_bot.title"),
+            say!("switcher.new_bot.words"),
+            glyphs::BOT,
+            Do::NewBot,
+        ),
+        action(
+            "services",
+            say!("switcher.services.title"),
+            say!("switcher.services.words"),
+            glyphs::SERVICE,
+            Do::Services,
+        ),
+        action(
+            "what's-new",
+            say!("switcher.whats_new.title"),
+            say!("switcher.whats_new.words"),
+            glyphs::BLANK,
+            Do::WhatsNew,
+        ),
     ];
-    found.extend(SECTIONS.iter().enumerate().map(|(at, (_, label))| Action {
-        title: format!("Settings: {label}"),
-        words: "preferences options tab",
-        icon: Icon::Settings,
-        then: Do::SettingsTab(at),
-    }));
-    // The judge's guidance is no tab: it is the second block of Approvals.
-    found.push(Action {
-        title: "Settings: Judge guidance".into(),
-        words: "preferences options auto judge told",
-        icon: Icon::Settings,
-        then: Do::SettingsAt(Reveal::Guidance),
-    });
-    // A feature's page is an action too: it opens in Features with its switch in view.
-    found.extend(features.iter().map(|(key, title)| Action {
-        title: format!("Settings: {title}"),
-        words: "preferences options feature",
-        icon: Icon::Settings,
-        then: Do::SettingsAt(if key == COMPACTION {
-            Reveal::Compaction
-        } else {
-            Reveal::Feature(key.clone())
-        }),
-    }));
     found.extend(projects.iter().map(|project| Action {
-        title: format!("Settings of {project}"),
-        words: "project preferences options",
+        key: action_key(&format!("settings-of-{project}")),
+        title: say!("switcher.settings.of", name = project),
+        words: say!("switcher.settings.of_project_words"),
         icon: glyphs::SLIDERS,
         then: Do::ProjectSettings(project.clone()),
     }));
+    // By the bot's id: it may have the name of another machine's, or of a project.
     found.extend(bots.iter().map(|bot| Action {
-        title: format!("Settings of {}", bot.name),
-        words: "bot preferences options",
+        key: bot_settings_key(&bot.id),
+        title: say!("switcher.settings.of", name = bot.name),
+        words: say!("switcher.settings.of_bot_words"),
         icon: glyphs::SLIDERS,
         then: Do::BotSettings(bot.id.clone()),
     }));
@@ -183,13 +173,37 @@ impl Do {
             Do::Settings => shell.open(Selection::Settings, window, cx),
             Do::Services => shell.open(Selection::Services, window, cx),
             Do::WhatsNew => shell.open(Selection::WhatsNew, window, cx),
-            Do::SettingsTab(tab) => shell.open_settings_tab(*tab, window, cx),
-            Do::SettingsAt(at) => shell.open_settings_at(at.clone(), window, cx),
+            &Do::Setting(subject, place) => {
+                shell.open_settings_at(Reveal::Line(subject, place), window, cx)
+            }
             Do::ProjectSettings(project) => {
                 shell.open(Selection::ProjectSettings(project.clone()), window, cx)
             }
         }
     }
+
+    /// The group it is listed in: what opens settings is a setting.
+    fn group(&self) -> Group {
+        match self {
+            Do::Settings | Do::Setting(..) | Do::ProjectSettings(_) | Do::BotSettings(_) => {
+                Group::Settings
+            }
+            _ => Group::Actions,
+        }
+    }
+}
+
+/// The subjects of the settings that can be opened: while the settings are the dialog of before,
+/// those whose settings it has; once they are a page, those it lists.
+fn subjects(as_page: bool) -> Vec<&'static Subject<SettingsPage>> {
+    SUBJECTS
+        .iter()
+        .copied()
+        .filter(|subject| match as_page {
+            true => subject.draw.is_some() && subject.key != all_machines::SUBJECT.key,
+            false => !subject.lines.is_empty(),
+        })
+        .collect()
 }
 
 /// What can be found, with what the window knows of it. Built from the daemon's last read.
@@ -200,11 +214,15 @@ enum Target {
         title: String,
         project: String,
         place: String,
+        /// The bot that launched it, whose session it is; the user's own otherwise.
+        bot: Option<String>,
         mark: Option<AgentState>,
         active_at: u64,
     },
     Project {
         name: String,
+        /// Where it is, from the user's home.
+        folder: String,
     },
     Workspace {
         project: String,
@@ -216,7 +234,7 @@ impl Target {
     fn key(&self) -> String {
         match self {
             Target::Session { id, .. } => session_key(id),
-            Target::Project { name } => project_key(name),
+            Target::Project { name, .. } => project_key(name),
             Target::Workspace { project, name } => workspace_key(project, name),
         }
     }
@@ -236,6 +254,9 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
             title: session.title.clone(),
             project: session.project.clone(),
             place: place_name(&session.place).to_owned(),
+            bot: snapshot
+                .bot_that_launched(session)
+                .map(|bot| bot.id.clone()),
             mark: session.mark,
             active_at: session.active_at,
         })
@@ -247,6 +268,7 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
     {
         found.push(Target::Project {
             name: project.name.clone(),
+            folder: relative_to_home(&project.folder),
         });
         found.extend(project.workspaces.iter().map(|name| Target::Workspace {
             project: project.name.clone(),
@@ -258,27 +280,30 @@ fn corpus(snapshot: &Snapshot, hidden: &[String]) -> Vec<Target> {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Group {
-    Sessions,
     Bots,
+    Sessions,
     Projects,
+    Settings,
     Actions,
 }
 
 impl Group {
     fn heading(self) -> &'static str {
         match self {
-            Group::Sessions => "Sessions",
-            Group::Bots => "Bots",
-            Group::Projects => "Projects",
-            Group::Actions => "Actions",
+            Group::Bots => say!("switcher.groups.bots"),
+            Group::Sessions => say!("switcher.groups.sessions"),
+            Group::Projects => say!("switcher.groups.projects"),
+            Group::Settings => say!("switcher.groups.settings"),
+            Group::Actions => say!("switcher.groups.actions"),
         }
     }
 
     fn key(self) -> &'static str {
         match self {
-            Group::Sessions => "sessions",
             Group::Bots => "bots",
+            Group::Sessions => "sessions",
             Group::Projects => "projects",
+            Group::Settings => "settings",
             Group::Actions => "actions",
         }
     }
@@ -291,6 +316,17 @@ enum Then {
     Do(Do),
 }
 
+/// What a result leads with.
+#[derive(Clone, Debug, PartialEq)]
+enum Lead {
+    /// A session of the user's: nothing, its title says it.
+    Nothing,
+    Icon(Icon),
+    Project(String),
+    /// The bot it is, or the one it is of.
+    Bot(Box<Bot>),
+}
+
 /// One result, as it is drawn.
 #[derive(Clone, Debug, PartialEq)]
 struct Found {
@@ -298,12 +334,11 @@ struct Found {
     score: u32,
     title: String,
     pieces: Vec<(String, bool)>,
+    /// What it is said with, at its right.
     line: String,
-    icon: Icon,
+    lead: Lead,
     /// A session's: its state when it has one, how long ago it was active.
     session: Option<(Option<AgentState>, String)>,
-    /// The bot it is, whose look it leads with.
-    bot: Option<Bot>,
     then: Then,
 }
 
@@ -332,7 +367,7 @@ pub fn row_id(key: &str) -> ElementId {
 }
 
 /// The key of the session result `session`, of a bot, of its settings, of a project, of a
-/// workspace, of an action.
+/// workspace, of an action by its English title.
 pub fn session_key(session: &str) -> String {
     format!("session-{session}")
 }
@@ -358,12 +393,117 @@ pub fn action_key(title: &str) -> String {
     format!("action-{}", title.to_lowercase().replace(' ', "-"))
 }
 
+/// The key of a setting, by its subject's key and its name; of the subject itself with no name.
+pub fn setting_key(subject: &str, name: &str) -> String {
+    match name {
+        "" => format!("setting-{subject}"),
+        name => format!("setting-{subject}-{name}"),
+    }
+}
+
 /// A session's state mark, held as the tree holds its own: the icon swaps from one state to
 /// another, and folds in and away as it comes and goes.
 struct Mark {
     status: Entity<Status>,
     icon: Entity<StateIcon>,
 }
+
+/// The light of the chosen line: one for the list, under the lines. It slides from a line to the
+/// next over [`HOVER`], from where it is when the keys go faster than it does, and is there at
+/// once when what is typed lists others.
+struct Light {
+    /// The line it is on, or goes to.
+    on: Option<String>,
+    /// How far it is from where it left (0) to its line (1), and where it left: a top in the list
+    /// and a height.
+    way: Motion,
+    from: (Pixels, Pixels),
+    /// Whether it is seen: not while nothing is found.
+    seen: Motion,
+    /// The next line is another list's: it does not slide there.
+    jumps: bool,
+    /// Where its line is laid out in this frame, which is known before anything is painted.
+    line: Rc<Cell<Option<Bounds<Pixels>>>>,
+    /// Where it was last painted.
+    at: Rc<Cell<(Pixels, Pixels)>>,
+}
+
+impl Default for Light {
+    fn default() -> Self {
+        Self {
+            on: None,
+            way: Motion::settled(1.),
+            from: (px(0.), px(0.)),
+            seen: Motion::settled(0.),
+            jumps: true,
+            line: Rc::default(),
+            at: Rc::new(Cell::new((px(0.), px(0.)))),
+        }
+    }
+}
+
+impl Light {
+    /// Goes to the line `marked`; whether it still moves.
+    fn follow(&mut self, marked: Option<&str>, now: Instant, reduce: bool) -> bool {
+        if self.on.as_deref() != marked {
+            let slides = !self.jumps && self.on.is_some() && marked.is_some();
+            self.from = self.at.get();
+            self.way = Motion::settled(1.);
+            if slides {
+                self.way.play(0., 1., Duration::ZERO, HOVER, now, reduce);
+            }
+            let seen = f32::from(u8::from(marked.is_some()));
+            if self.seen.target() != seen {
+                self.seen.animate(seen, HOVER, now, reduce);
+            }
+            self.on = marked.map(str::to_owned);
+        }
+        self.jumps = false;
+        self.line.set(None);
+        self.way.is_running(now) || self.seen.is_running(now)
+    }
+
+    /// Its paint, at the top of the list, before the lines.
+    fn drawn(&self, ink: Hsla, now: Instant) -> impl IntoElement + use<> {
+        let (line, at) = (self.line.clone(), self.at.clone());
+        let (from, way) = (self.from, self.way.value(now));
+        let ink = ink.opacity(self.seen.value(now));
+        canvas(
+            |_, _, _| {},
+            move |list, (), window, _| {
+                // With no line, it fades out where it was.
+                let to = line.get().map_or(at.get(), |line| {
+                    (line.top() - list.top(), line.size.height.max(px(0.)))
+                });
+                let between = |from: Pixels, to: Pixels| from + (to - from) * way;
+                let (top, height) = (between(from.0, to.0), between(from.1, to.1));
+                at.set((top, height));
+                let origin = point(list.left(), list.top() + top);
+                let bounds = Bounds::new(origin, size(list.size.width, height));
+                window.paint_quad(fill(bounds, ink).corner_radii(radius::CONTROL));
+            },
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .w_full()
+        .h_0()
+    }
+
+    /// What measures its line, laid over it: under the space it keeps from the one above.
+    fn measure(&self) -> impl IntoElement + use<> {
+        let line = self.line.clone();
+        canvas(move |bounds, _, _| line.set(Some(bounds)), |_, _, _, _| {})
+            .absolute()
+            .top(design::list::BETWEEN)
+            .bottom_0()
+            .left_0()
+            .right_0()
+    }
+}
+
+/// Where the lines start among what the list scrolls: after its light.
+const LEADING: usize = 1;
 
 pub struct Switcher {
     shell: WeakEntity<Shell>,
@@ -381,13 +521,15 @@ pub struct Switcher {
     /// When the page of each bot was last opened in this window.
     visited: HashMap<String, u64>,
     actions: Vec<Action>,
-    /// The projects and the features the actions are made for.
+    /// The projects the actions are made for.
     projects: Vec<String>,
-    features: Vec<(String, String)>,
+    /// The bots this machine hides, listed only once something is typed or their page was opened.
+    hidden: Vec<String>,
     entries: Vec<Entry>,
     list: Listing<Entry>,
     /// The result Enter chooses.
     marked: Option<String>,
+    light: Light,
     marks: HashMap<String, Mark>,
     /// Lets the marks go once it has faded out: a running one ticks while it lives.
     forget: Option<Task<()>>,
@@ -399,13 +541,7 @@ pub struct Switcher {
 
 impl Switcher {
     pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let field = cx.new(|cx| {
-            styled_input(
-                "a session's title, a bot, a project, an action…",
-                window,
-                cx,
-            )
-        });
+        let field = cx.new(|cx| styled_input(say!("switcher.placeholder"), window, cx));
         let subscription =
             cx.subscribe_in(
                 &field,
@@ -431,11 +567,12 @@ impl Switcher {
             homes: Vec::new(),
             visited: HashMap::new(),
             projects: Vec::new(),
-            features: Vec::new(),
-            actions: actions(&[], &[], &[]),
+            hidden: Vec::new(),
+            actions: actions(&[], &[]),
             entries: Vec::new(),
             list: Listing::default(),
             marked: None,
+            light: Light::default(),
             marks: HashMap::new(),
             forget: None,
             scroll: ScrollHandle::new(),
@@ -497,20 +634,23 @@ impl Switcher {
         })
     }
 
-    /// The features whose page an action opens (their key and title), as Settings lists them.
-    pub fn set_features(&mut self, features: Vec<(String, String)>, cx: &mut Context<Self>) {
-        if self.features != features {
-            self.features = features;
-            self.actions = actions(&self.projects, &self.features, &self.bots);
-            if self.open {
-                self.refresh(cx);
-            }
-        }
+    /// Where the light of the marked result was last painted: its top in the list, and its height.
+    pub fn light(&self) -> (Pixels, Pixels) {
+        self.light.at.get()
     }
 
     /// The daemon's last read, when it changed what can be found. While it is open the results
     /// keep their places, under the pointer and the mark: only what they say is read again.
-    pub fn set_snapshot(&mut self, snapshot: &Snapshot, hidden: &[String], cx: &mut Context<Self>) {
+    pub fn set_snapshot(
+        &mut self,
+        snapshot: &Snapshot,
+        hidden: &[String],
+        hidden_bots: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.hidden != hidden_bots {
+            self.hidden = hidden_bots.to_vec();
+        }
         let projects: Vec<String> = snapshot
             .projects
             .iter()
@@ -518,7 +658,7 @@ impl Switcher {
             .filter(|name| !hidden.contains(name))
             .collect();
         self.projects = projects;
-        self.actions = actions(&self.projects, &self.features, &self.bots);
+        self.actions = actions(&self.projects, &self.bots);
         let corpus = corpus(snapshot, hidden);
         if self.corpus != corpus {
             self.corpus = corpus;
@@ -546,7 +686,7 @@ impl Switcher {
             self.waiting = waiting;
             self.pictures = pictures;
             self.homes = homes;
-            self.actions = actions(&self.projects, &self.features, &self.bots);
+            self.actions = actions(&self.projects, &self.bots);
             if self.open {
                 self.refresh(cx);
             }
@@ -572,6 +712,8 @@ impl Switcher {
         self.field
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.query.clear();
+        // The dialog comes in whole, its lines with it.
+        self.list = Listing::default().at_rest();
         self.search(cx);
         let focus = self.field.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
@@ -607,7 +749,7 @@ impl Switcher {
         }
     }
 
-    /// The arrows: the mark moves by `by` results, and stops at the first and the last.
+    /// The arrows: the mark moves by `by` results, from the last to the first and back.
     pub fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let keys: Vec<&str> = self.results().map(|found| found.key.as_str()).collect();
         if keys.is_empty() {
@@ -618,7 +760,7 @@ impl Switcher {
             .as_deref()
             .and_then(|key| keys.iter().position(|k| *k == key))
             .map_or(0, |at| {
-                (at as isize + by).clamp(0, keys.len() as isize - 1) as usize
+                (at as isize + by).rem_euclid(keys.len() as isize) as usize
             });
         let key = keys[at].to_owned();
         self.scroll_to(&key);
@@ -644,7 +786,7 @@ impl Switcher {
             .iter()
             .rposition(|row| !row.placement.is_gone())
             .filter(|above| matches!(rows[*above].value, Entry::Heading(_)));
-        self.scroll.scroll_to_item(above.unwrap_or(at));
+        self.scroll.scroll_to_item(above.unwrap_or(at) + LEADING);
     }
 
     /// Enter: chooses the marked result.
@@ -675,7 +817,7 @@ impl Switcher {
 
     /// Looks for what is typed again, and marks the best match, whatever its group.
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.entries = self.find();
+        self.entries = self.find(frame::as_page(cx));
         let mut best: Option<&Found> = None;
         for found in self.results() {
             if best.is_none_or(|best| found.score > best.score) {
@@ -683,6 +825,7 @@ impl Switcher {
             }
         }
         self.marked = best.map(|found| found.key.clone());
+        self.light.jumps = true;
         if let Some(key) = self.marked.clone() {
             self.scroll_to(&key);
         }
@@ -701,23 +844,25 @@ impl Switcher {
             .iter()
             .map(|target| (target.key(), target))
             .collect();
-        let projects: Vec<Do> = self.actions.iter().map(|a| a.then.clone()).collect();
         let entries = std::mem::take(&mut self.entries);
         let mut kept: Vec<Entry> = Vec::new();
         for entry in entries {
             match entry {
                 Entry::Heading(group) => kept.push(Entry::Heading(group)),
                 Entry::Result(mut found) => {
-                    let bot = found.bot.as_ref().map(|bot| bot.id.clone());
+                    // Its bot as it is now; one that is gone keeps the look its session had.
+                    if let Lead::Bot(bot) = &mut found.lead
+                        && let Some(now) = self.bots.iter().find(|known| known.id == bot.id)
+                    {
+                        **bot = now.clone();
+                    }
                     let alive = match (&found.then, known.get(&found.key)) {
-                        (Then::Do(action), _) => projects.contains(action),
-                        _ if bot.is_some() => {
-                            found.bot = self
-                                .bots
-                                .iter()
-                                .find(|known| Some(&known.id) == bot.as_ref())
-                                .cloned();
-                            found.bot.is_some()
+                        (Then::Do(Do::Setting(..)), _) => true,
+                        (Then::Do(action), _) => {
+                            self.actions.iter().any(|known| known.then == *action)
+                        }
+                        (Then::Open(Selection::Bot(id)), _) => {
+                            self.bots.iter().any(|bot| bot.id == *id)
                         }
                         (
                             _,
@@ -728,8 +873,7 @@ impl Switcher {
                             found.session = Some((*mark, ago(now, *active_at)));
                             true
                         }
-                        (_, Some(_)) => true,
-                        (_, None) => false,
+                        (_, known) => known.is_some(),
                     };
                     if alive {
                         kept.push(Entry::Result(found));
@@ -786,7 +930,7 @@ impl Switcher {
         }
     }
 
-    fn find(&self) -> Vec<Entry> {
+    fn find(&self, as_page: bool) -> Vec<Entry> {
         let now = now_ms();
         let query = self.query.trim();
         // Scored first, the best kept, and only those built.
@@ -795,20 +939,16 @@ impl Switcher {
         for target in &self.corpus {
             let found = match target {
                 Target::Session {
-                    title,
-                    project,
-                    place,
-                    active_at,
-                    ..
-                } => matched(query, title, &format!("{project} {place}"))
+                    title, active_at, ..
+                } => matched(query, title, &self.line_of(target))
                     .map(|found| (&mut sessions, *active_at, found)),
-                Target::Project { name } if !query.is_empty() => {
-                    matched(query, name, "").map(|found| (&mut projects, 0, found))
+                Target::Project { name, folder } => {
+                    matched(query, name, folder).map(|found| (&mut projects, 0, found))
                 }
                 Target::Workspace { project, name } if !query.is_empty() => {
                     matched(query, name, project).map(|found| (&mut projects, 0, found))
                 }
-                _ => None,
+                Target::Workspace { .. } => None,
             };
             if let Some((group, active_at, found)) = found {
                 group.push((found.score, active_at, target, found));
@@ -819,62 +959,54 @@ impl Switcher {
             list.sort_by(|a, b| b.0.cmp(&a.0).then(b.1.cmp(&a.1)));
             list.truncate(most);
             list.into_iter()
-                .map(|(_, _, target, found)| built(target, &found, now))
+                .map(|(_, _, target, found)| self.built(target, &found, now))
                 .collect::<Vec<Found>>()
         };
         let sessions = best(sessions, if query.is_empty() { RECENT } else { SESSIONS });
         let projects = best(projects, PROJECTS);
-        // With nothing typed, the bots visited are among the recent pages, the last one first.
+        // The one whose page was opened last comes first, then the others in their order.
         let mut bots: Vec<(u64, Found)> = self
             .bots
             .iter()
             .filter_map(|bot| {
                 let visited = self.visited.get(&bot.id).copied();
-                if query.is_empty() && visited.is_none() {
+                if query.is_empty() && visited.is_none() && self.hidden.contains(&bot.id) {
                     return None;
                 }
                 let role: Vec<&str> = bot.role.split_whitespace().take(ROLE_WORDS).collect();
-                let found = matched(query, &bot.name, &role.join(" "))?;
-                Some((visited.unwrap_or(0), built_bot(bot, &found)))
+                let line = bot_line(bot);
+                let found = matched(query, &bot.name, &format!("{line} {}", role.join(" ")))?;
+                Some((visited.unwrap_or(0), built_bot(bot, line, &found)))
             })
             .collect();
         bots.sort_by(|(a_at, a), (b_at, b)| b.score.cmp(&a.score).then(b_at.cmp(a_at)));
-        bots.truncate(if query.is_empty() { RECENT } else { BOTS });
+        bots.truncate(BOTS);
         let bots = bots.into_iter().map(|(_, found)| found).collect();
-        let mut actions: Vec<Found> = self
-            .actions
-            .iter()
-            .filter_map(|action| {
-                let found = matched(query, &action.title, action.words)?;
-                Some(Found {
-                    key: action.key(),
-                    score: found.score,
-                    title: action.title.clone(),
-                    pieces: found.pieces(&action.title),
-                    line: match &action.then {
-                        Do::BotSettings(id) => self
-                            .bots
-                            .iter()
-                            .find(|bot| &bot.id == id)
-                            .map(bot_line)
-                            .unwrap_or_default(),
-                        _ => String::new(),
-                    },
-                    icon: action.icon,
-                    session: None,
-                    bot: None,
-                    then: Then::Do(action.then.clone()),
-                })
-            })
-            .collect();
-        // Actions keep the order they are listed in among equal matches.
+        let (mut settings, mut actions) = (Vec::new(), Vec::new());
+        for action in &self.actions {
+            // A project's and a bot's settings are found by what is typed alone.
+            let own = matches!(action.then, Do::ProjectSettings(_) | Do::BotSettings(_));
+            if own && query.is_empty() {
+                continue;
+            }
+            if let Some(found) = matched(query, &action.title, action.words) {
+                match action.then.group() {
+                    Group::Settings => settings.push(self.built_action(action, &found)),
+                    _ => actions.push(self.built_action(action, &found)),
+                }
+            }
+        }
+        settings.extend(found_settings(query, as_page));
+        // Equal ones keep the order they are listed in.
+        settings.sort_by_key(|found| std::cmp::Reverse(found.score));
         actions.sort_by_key(|found| std::cmp::Reverse(found.score));
 
         let mut entries = Vec::new();
         for (group, found) in [
-            (Group::Sessions, sessions),
             (Group::Bots, bots),
+            (Group::Sessions, sessions),
             (Group::Projects, projects),
+            (Group::Settings, settings),
             (Group::Actions, actions),
         ] {
             if found.is_empty() {
@@ -889,86 +1021,382 @@ impl Switcher {
         }
         entries
     }
+
+    fn bot(&self, id: &str) -> Option<&Bot> {
+        self.bots.iter().find(|bot| bot.id == id)
+    }
+
+    /// What is said of a session, a project or a workspace at its right.
+    fn line_of(&self, target: &Target) -> String {
+        match target {
+            Target::Session {
+                project,
+                place,
+                bot,
+                ..
+            } => {
+                let bot = bot.as_deref().and_then(|id| self.bot(id));
+                let who = bot.map_or(say!("switcher.you"), |bot| bot.name.as_str());
+                match place == place_name(&None) {
+                    true => say!("switcher.session", who = who, project = project),
+                    false => say!(
+                        "switcher.session_in",
+                        who = who,
+                        project = project,
+                        workspace = place
+                    ),
+                }
+            }
+            Target::Project { folder, .. } => folder.clone(),
+            Target::Workspace { project, .. } => {
+                say!("switcher.workspace_of", project = project)
+            }
+        }
+    }
+
+    /// The result of a session, a project or a workspace that matched.
+    fn built(&self, target: &Target, found: &Match, now: u64) -> Found {
+        let (title, lead, session, then) = match target {
+            Target::Session {
+                id,
+                title,
+                bot,
+                mark,
+                active_at,
+                ..
+            } => (
+                title,
+                match bot.as_deref().and_then(|id| self.bot(id)) {
+                    Some(bot) => Lead::Bot(Box::new(bot.clone())),
+                    None => Lead::Nothing,
+                },
+                Some((*mark, ago(now, *active_at))),
+                Then::Open(Selection::Session(id.clone())),
+            ),
+            Target::Project { name, .. } => (
+                name,
+                Lead::Project(name.clone()),
+                None,
+                Then::Open(Selection::Project(name.clone())),
+            ),
+            Target::Workspace { project, name } => (
+                name,
+                Lead::Icon(Icon::Branch),
+                None,
+                Then::Open(Selection::Project(project.clone())),
+            ),
+        };
+        Found {
+            key: target.key(),
+            score: found.score,
+            title: title.clone(),
+            pieces: found.pieces(title),
+            line: self.line_of(target),
+            lead,
+            session,
+            then,
+        }
+    }
+
+    /// The result of an action that matched: the settings of a project or of a bot lead with its
+    /// picture.
+    fn built_action(&self, action: &Action, found: &Match) -> Found {
+        let (lead, line) = match &action.then {
+            Do::ProjectSettings(project) => (Lead::Project(project.clone()), String::new()),
+            Do::BotSettings(id) => match self.bot(id) {
+                Some(bot) => (Lead::Bot(Box::new(bot.clone())), bot_line(bot)),
+                None => (Lead::Icon(action.icon), String::new()),
+            },
+            _ => (Lead::Icon(action.icon), String::new()),
+        };
+        Found {
+            key: action.key.clone(),
+            score: found.score,
+            title: action.title.clone(),
+            pieces: found.pieces(&action.title),
+            line,
+            lead,
+            session: None,
+            then: Then::Do(action.then.clone()),
+        }
+    }
+
+    /// What the result `key` leads with, in the seat all have.
+    fn seat(
+        &self,
+        found: &Found,
+        chosen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = &found.key;
+        let named = |name: String| ElementId::Name(name.into());
+        let drawn = match &found.lead {
+            Lead::Nothing => None,
+            Lead::Icon(shown) => Some(
+                icon(*shown)
+                    .size(space::LG)
+                    .text_color(palette(cx).mute)
+                    .into_any_element(),
+            ),
+            Lead::Project(name) => Some(
+                div()
+                    .id(named(format!("switcher-picture-{key}")))
+                    .child(crate::project_picture::drawn(
+                        name,
+                        design::switcher::PICTURE,
+                        cx,
+                    ))
+                    .test_support()
+                    .into_any_element(),
+            ),
+            Lead::Bot(bot) => {
+                // The bot itself is larger than what is its own.
+                let (id, face, side) = match found.is_bot() {
+                    true => (
+                        format!("switcher-bot-{}", bot.id),
+                        crate::bots::avatar_face_id(&bot.id),
+                        design::switcher::FACE,
+                    ),
+                    false => (
+                        format!("switcher-face-{key}"),
+                        named(format!("bot-face-{key}")),
+                        design::switcher::SMALL_FACE,
+                    ),
+                };
+                let picture = self.pictures.get(&bot.id).cloned();
+                let waiting = self.waiting.contains(&bot.id);
+                let face =
+                    crate::bots::one_of_many(bot, face, side, picture, waiting, chosen, window, cx);
+                Some(
+                    div()
+                        .id(named(id))
+                        .child(face)
+                        .test_support()
+                        .into_any_element(),
+                )
+            }
+        };
+        div()
+            .w(design::switcher::SEAT)
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(drawn)
+            .into_any_element()
+    }
+
+    /// What ends the line of a result: what it is said with, then a session's state, as the tree
+    /// says it, or how long ago it was active, and the mark of a bot's other machine.
+    fn end(
+        &self,
+        found: &Found,
+        chosen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let key = &found.key;
+        let named = |name: String| ElementId::Name(name.into());
+        let lit = fade(
+            named(format!("switcher-lit-{key}")),
+            chosen,
+            HOVER,
+            window,
+            cx,
+        );
+        let line = (!found.line.is_empty()).then(|| {
+            let line = SharedString::from(found.line.clone());
+            tipped_when_cut(
+                div()
+                    .id(named(format!("switcher-row-{key}-line")))
+                    .reads(line.clone())
+                    .min_w_0()
+                    .max_w(design::switcher::BESIDE)
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .text_detail()
+                    .text_color(palette(cx).faint_over(lit))
+                    .child(line.clone()),
+                line,
+                window,
+                cx,
+            )
+        });
+        // One folds away as the other comes.
+        let session = found.session.as_ref().map(|(state, ago)| {
+            let mark = self.marks.get(key).map(|mark| mark.icon.clone());
+            div()
+                .flex()
+                .items_center()
+                .child(presence(
+                    named(format!("switcher-mark-{key}")),
+                    state.is_some() && mark.is_some(),
+                    div().flex().items_center().children(mark),
+                ))
+                .child(presence(
+                    named(format!("switcher-ago-{key}")),
+                    state.is_none(),
+                    meta(SharedString::from(ago.clone()), cx),
+                ))
+        });
+        // A bot of another machine carries that machine's mark, as its row of the list does.
+        let machine = match &found.lead {
+            Lead::Bot(bot) if found.is_bot() => bot.machine.as_ref().and_then(|machine| {
+                let home = self.homes.iter().find(|home| &home.machine == machine)?;
+                let id = named(format!("switcher-machine-{}", bot.id));
+                Some(machine_mark(id, home, MarkSize::Small, None))
+            }),
+            _ => None,
+        };
+        div()
+            .flex()
+            .items_center()
+            .gap(space::SM)
+            .children(line)
+            .children(session)
+            .children(machine)
+            .into_any_element()
+    }
+
+    /// The line of a result. It has no fill of its own: the light of the list goes under it.
+    fn row(
+        &self,
+        found: &Found,
+        chosen: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let this = cx.entity().downgrade();
+        let (on_click, on_enter) = (this.clone(), this);
+        let (key, enter_key) = (found.key.clone(), found.key.clone());
+        let height = match found.is_bot() {
+            true => design::switcher::BOT,
+            false => design::list::LINE,
+        };
+        ListRow::new(row_id(&key), found.title.clone())
+            .pieces(found.pieces.clone())
+            .leading_wide(self.seat(found, chosen, window, cx))
+            .trailing(self.end(found, chosen, window, cx))
+            .decorate(move |row| {
+                row.bg(transparent_black())
+                    .aria_selected(chosen)
+                    .min_h(height)
+                    .py(step::TIGHT)
+                    .gap(space::MD)
+            })
+            .on_click(move |_, window, cx| {
+                on_click
+                    .update(cx, |this, cx| this.choose(&key, window, cx))
+                    .ok();
+            })
+            .on_enter(move |cx| {
+                on_enter
+                    .update(cx, |this, cx| this.mark(&enter_key, cx))
+                    .ok();
+            })
+    }
+}
+
+impl Found {
+    /// Whether it is a bot, not what is one's own.
+    fn is_bot(&self) -> bool {
+        matches!(self.then, Then::Open(Selection::Bot(_)))
+    }
 }
 
 /// What `query` makes of a result: the kit's matching, and a name typed whole before any other,
 /// whatever its group (`ada` is the bot Ada before the session "Ada's notes").
 fn matched(query: &str, title: &str, context: &str) -> Option<Match> {
     let mut found = fuzzy::find(query, title, context)?;
-    let whole = found
-        .pieces(title)
-        .iter()
-        .all(|(piece, typed)| *typed || piece.trim().is_empty());
-    if whole && !found.marks.is_empty() {
-        found.score += EXACT;
-    }
+    found.score += whole(&found.pieces(title));
     Some(found)
 }
 
-/// The result of a session, a project or a workspace that matched.
-fn built(target: &Target, found: &Match, now: u64) -> Found {
-    let (title, line, icon, session, then) = match target {
-        Target::Session {
-            id,
-            title,
-            project,
-            place,
-            mark,
-            active_at,
-        } => (
-            title,
-            format!("{project} · {place}"),
-            glyphs::SESSION,
-            Some((*mark, ago(now, *active_at))),
-            Then::Open(Selection::Session(id.clone())),
-        ),
-        Target::Project { name } => (
-            name,
-            "project".to_owned(),
-            Icon::Folder,
-            None,
-            Then::Open(Selection::Project(name.clone())),
-        ),
-        Target::Workspace { project, name } => (
-            name,
-            format!("workspace of {project}"),
-            Icon::Branch,
-            None,
-            Then::Open(Selection::Project(project.clone())),
-        ),
-    };
-    Found {
-        key: target.key(),
-        score: found.score,
-        title: title.clone(),
-        pieces: found.pieces(title),
-        line,
-        icon,
-        session,
-        bot: None,
-        then,
-    }
+/// What a title adds to its score when all of it was typed.
+fn whole(pieces: &[(String, bool)]) -> u32 {
+    let typed = pieces.iter().any(|(_, typed)| *typed)
+        && pieces
+            .iter()
+            .all(|(piece, typed)| *typed || piece.trim().is_empty());
+    if typed { EXACT } else { 0 }
 }
 
-/// What a bot's row says under its name: the machine it runs on, when it is another.
+/// The settings `query` finds, by the names their subjects hold: the subjects, all of them while
+/// nothing is typed, then their lines.
+fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
+    let subjects = subjects(as_page);
+    let words = say!("switcher.settings.words");
+    let named = |subject: &Subject<SettingsPage>, name: &str| (subject.name)() == name;
+    let mut found: Vec<Found> = subjects
+        .iter()
+        .copied()
+        .filter_map(|subject| {
+            let name = (subject.name)();
+            // A line of its own name is this very result: it is found by that one's words too.
+            let its = subject
+                .lines
+                .iter()
+                .find(|line| named(subject, (line.name)()));
+            let also = its.map_or("", |line| (line.also)());
+            let outer = subject.within.map(|_| path_of(subject, &subjects));
+            let found = matched(query, name, &format!("{also} {words}"))?;
+            Some(Found {
+                key: setting_key(subject.key, ""),
+                score: found.score,
+                title: name.to_owned(),
+                pieces: found.pieces(name),
+                line: outer.map(|outer| outer.to_string()).unwrap_or_default(),
+                lead: Lead::Icon(subject.icon),
+                session: None,
+                then: Then::Do(Do::Setting(subject.key, "")),
+            })
+        })
+        .collect();
+    let lines = find_all(&subjects, query, words).into_iter();
+    let lines = lines.filter(|hit| !named(hit.subject, (hit.line.name)()));
+    found.extend(lines.take(LINES).map(|hit| {
+        let name = (hit.line.name)();
+        Found {
+            key: setting_key(hit.subject.key, name),
+            score: hit.score + whole(&hit.pieces),
+            title: name.to_owned(),
+            pieces: hit.pieces,
+            line: path_of(hit.subject, &subjects).to_string(),
+            lead: Lead::Icon(hit.subject.icon),
+            session: None,
+            then: Then::Do(Do::Setting(hit.subject.key, hit.line.place)),
+        }
+    }));
+    found
+}
+
+/// What is said of a bot at its right: the projects it works in, and its machine when it is
+/// another, whose light list does not say its projects.
 fn bot_line(bot: &Bot) -> String {
-    match &bot.machine {
-        Some(machine) => format!("bot on {machine}"),
-        None => "bot".to_owned(),
+    let projects = bot.scope.as_ref().map(|projects| projects.join(", "));
+    match (&bot.machine, projects) {
+        (None, Some(projects)) => projects,
+        (None, None) => say!("switcher.bot.everywhere").to_owned(),
+        (Some(machine), None) => say!("switcher.bot.on", machine = machine),
+        (Some(machine), Some(projects)) => say!(
+            "switcher.bot.in_and_on",
+            projects = projects,
+            machine = machine
+        ),
     }
 }
 
 /// The result of a bot that matched.
-fn built_bot(bot: &Bot, found: &Match) -> Found {
+fn built_bot(bot: &Bot, line: String, found: &Match) -> Found {
     Found {
         key: bot_key(&bot.id),
         score: found.score,
         title: bot.name.clone(),
         pieces: found.pieces(&bot.name),
-        line: bot_line(bot),
-        icon: glyphs::BOT,
+        line,
+        lead: Lead::Bot(Box::new(bot.clone())),
         session: None,
-        bot: Some(bot.clone()),
         then: Then::Open(Selection::Bot(bot.id.clone())),
     }
 }
@@ -996,143 +1424,113 @@ impl Render for Switcher {
         }
         let this = cx.entity().downgrade();
         let marked = self.marked.clone();
-        let rows: Vec<_> = self
-            .list
-            .rows()
-            .map(|row| {
-                let id = ElementId::Name(format!("switcher-entry-{}", row.key).into());
-                let content = match row.value {
-                    Entry::Heading(group) => div()
-                        .id(ElementId::Name(
-                            format!("switcher-heading-{}", group.key()).into(),
-                        ))
-                        .reads(group.heading())
-                        .child(section_label(group.heading(), cx))
-                        .test_support()
-                        .into_any_element(),
-                    Entry::Result(found) => {
-                        let key = found.key.clone();
-                        let (on_click, on_enter) = (this.clone(), this.clone());
-                        let enter_key = key.clone();
-                        // As the tree says it: the state when there is one, else how long ago,
-                        // one folding away as the other comes.
-                        let trailing = found.session.as_ref().map(|(state, ago)| {
-                            let mark = self.marks.get(&key).map(|mark| mark.icon.clone());
-                            div()
-                                .flex()
-                                .items_center()
-                                .child(presence(
-                                    ElementId::Name(format!("switcher-mark-{key}").into()),
-                                    state.is_some() && mark.is_some(),
-                                    div().flex().items_center().children(mark),
-                                ))
-                                .child(presence(
-                                    ElementId::Name(format!("switcher-ago-{key}").into()),
-                                    state.is_none(),
-                                    meta(SharedString::from(ago.clone()), cx),
-                                ))
-                        });
-                        let leading = match &found.bot {
-                            Some(bot) => {
-                                let picture = self.pictures.get(&bot.id).cloned();
-                                let waiting = self.waiting.contains(&bot.id);
-                                div()
-                                    .id(ElementId::Name(format!("switcher-bot-{}", bot.id).into()))
-                                    .child(crate::bots::avatar(
-                                        bot, AVATAR, picture, waiting, window, cx,
-                                    ))
-                                    .test_support()
-                                    .into_any_element()
-                            }
-                            None => icon(found.icon)
-                                .size(px(14.))
-                                .text_color(p.mute)
-                                .into_any_element(),
-                        };
-                        // A bot of another machine carries that machine's mark, as a session's row
-                        // of the sidebar does.
-                        let machine = found.bot.as_ref().and_then(|bot| {
-                            let machine = bot.machine.as_ref()?;
-                            let home = self.homes.iter().find(|home| &home.machine == machine)?;
-                            let id = format!("switcher-machine-{}", bot.id);
-                            let id = ElementId::Name(id.into());
-                            Some(machine_mark(id, home, MarkSize::Small, None))
-                        });
-                        ListRow::new(row_id(&key), found.title.clone())
-                            .pieces(found.pieces.clone())
-                            .leading(leading)
-                            .when_some(
-                                (!found.line.is_empty()).then(|| found.line.clone()),
-                                |row, line| row.line(line),
-                            )
-                            .when_some(trailing, |row, trailing| row.trailing(trailing))
-                            .when_some(machine, |row, machine| row.trailing(machine))
-                            .marked(marked.as_deref() == Some(found.key.as_str()))
-                            .on_click(move |_, window, cx| {
-                                on_click
-                                    .update(cx, |this, cx| this.choose(&key, window, cx))
-                                    .ok();
-                            })
-                            .on_enter(move |cx| {
-                                on_enter
-                                    .update(cx, |this, cx| this.mark(&enter_key, cx))
-                                    .ok();
-                            })
-                            .into_any_element()
-                    }
-                };
-                Item::new(id, row.placement, content).into_any_element()
-            })
-            .collect();
+        if self.light.follow(marked.as_deref(), at, reduce) {
+            window.request_animation_frame();
+        }
+        let mut rows = vec![self.light.drawn(p.card2, at).into_any_element()];
+        for row in self.list.rows() {
+            let id = ElementId::Name(format!("switcher-entry-{}", row.key).into());
+            // One that left is no longer the chosen one, whatever its key.
+            let chosen = !row.placement.is_gone() && marked.as_deref() == Some(row.key);
+            let content = match row.value {
+                Entry::Heading(group) => div()
+                    .id(ElementId::Name(
+                        format!("switcher-heading-{}", group.key()).into(),
+                    ))
+                    .reads(group.heading())
+                    .h(design::list::HEADING)
+                    .px(step::SNUG)
+                    .flex()
+                    .items_center()
+                    .text_detail()
+                    .text_color(p.faint)
+                    .child(group.heading())
+                    .test_support()
+                    .into_any_element(),
+                Entry::Result(found) => div()
+                    .pt(design::list::BETWEEN)
+                    .child(self.row(found, chosen, window, cx))
+                    .into_any_element(),
+            };
+            rows.push(
+                div()
+                    .relative()
+                    .child(Item::new(id, row.placement, content))
+                    .children(chosen.then(|| self.light.measure()))
+                    .into_any_element(),
+            );
+        }
         let nothing = self.open && self.entries.is_empty();
         let close_with = this.clone();
         let key_with = this.clone();
-        crate::dialogs::modal(
-            SWITCHER,
-            "Go to a session, a bot, a project or an action",
-            self.open,
-            cx,
-        )
-        .search()
-        .on_close(move |_, cx| {
-            close_with.update(cx, |this, cx| this.close(cx)).ok();
-        })
-        .on_key(move |event: &KeyDownEvent, _, cx| {
-            let by = match event.keystroke.key.as_str() {
-                "down" => 1,
-                "up" => -1,
-                _ => return,
-            };
-            cx.stop_propagation();
-            key_with.update(cx, |this, cx| this.step(by, cx)).ok();
-        })
-        .scroll(&self.scroll)
-        .above(Field::new(
-            SWITCHER_FIELD,
-            "Go to a session, a bot, a project or an action",
-            field_frame("switcher-input", &self.field, cx),
-        ))
-        .children(rows)
-        .child(presence(
-            "switcher-nothing",
-            nothing,
-            EmptyLine::new(
-                "switcher-none",
-                Icon::Search,
-                "Nothing matches what is typed.",
-            ),
-        ))
-        .kept(
-            div()
-                .id("switcher-keys")
-                .flex_none()
-                .px(space::MD)
-                .py(space::SM)
-                .border_t_1()
-                .border_color(p.line)
-                .mono_small()
-                .text_color(p.faint)
-                .child("Up and Down move · Enter choose · Esc close"),
-        )
+        let label = say!("switcher.label");
+        crate::dialogs::modal(SWITCHER, label, self.open, cx)
+            .search()
+            .on_close(move |_, cx| {
+                close_with.update(cx, |this, cx| this.close(cx)).ok();
+            })
+            .on_key(move |event: &KeyDownEvent, _, cx| {
+                let by = match event.keystroke.key.as_str() {
+                    "down" => 1,
+                    "up" => -1,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                key_with.update(cx, |this, cx| this.step(by, cx)).ok();
+            })
+            .scroll(&self.scroll)
+            .above(
+                div()
+                    .id(SWITCHER_FIELD)
+                    .role(Role::Group)
+                    .aria_label(label)
+                    .child(
+                        div()
+                            .id("switcher-input")
+                            .h(design::switcher::FIELD)
+                            .flex()
+                            .items_center()
+                            .gap(space::MD)
+                            .text_reading()
+                            .text_color(p.text)
+                            .child(
+                                div()
+                                    .w(design::switcher::SEAT)
+                                    .flex()
+                                    .flex_none()
+                                    .justify_center()
+                                    .child(icon(Icon::Search).size(space::LG).text_color(p.mute)),
+                            )
+                            .child(div().flex_1().min_w_0().child(Input::new(&self.field)))
+                            .child(uncovered("uncovered"))
+                            .test_support(),
+                    ),
+            )
+            .children(rows)
+            .child(presence(
+                "switcher-nothing",
+                nothing,
+                div()
+                    .id("switcher-none")
+                    .reads(say!("switcher.nothing"))
+                    .px(step::SNUG)
+                    .py(space::SM)
+                    .text_detail()
+                    .text_color(p.faint)
+                    .child(say!("switcher.nothing"))
+                    .test_support(),
+            ))
+            .kept(
+                div()
+                    .id("switcher-keys")
+                    .flex_none()
+                    .px(space::MD)
+                    .py(space::SM)
+                    .border_t_1()
+                    .border_color(p.line)
+                    .text_small()
+                    .text_color(p.faint)
+                    .child(say!("switcher.keys")),
+            )
     }
 }

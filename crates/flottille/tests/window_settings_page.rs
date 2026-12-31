@@ -215,6 +215,32 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn a_setting_found_by_ctrl_k_opens_the_page_and_lights_its_line(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, WIDE, cx);
+    cx.simulate_keystrokes("ctrl-k");
+    settle(&shell, cx);
+    cx.simulate_input("given");
+    settle(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    settle(&shell, cx);
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
+    assert_eq!(subject(cx).as_deref(), Some("Memory"));
+    assert!(present(cx, "settings-place-memory-given-lit"));
+    assert!(in_sight(cx, "settings-place-memory-given"));
+
+    // A subject alone lights nothing.
+    cx.simulate_keystrokes("ctrl-k");
+    settle(&shell, cx);
+    cx.simulate_input("approvals");
+    settle(&shell, cx);
+    cx.simulate_keystrokes("enter");
+    settle(&shell, cx);
+    assert_eq!(subject(cx).as_deref(), Some("Approvals"));
+    assert!(!present(cx, "settings-place-judge-lit"));
+}
+
+#[gpui_kit::test]
 fn the_arrows_go_through_what_the_search_found_and_through_the_subjects(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, WIDE, cx);

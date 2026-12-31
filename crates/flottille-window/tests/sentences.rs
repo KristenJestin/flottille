@@ -154,7 +154,6 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("shell/sessions.rs", 1),
     ("shell/settings.rs", 7),
     ("shell/snapshot.rs", 9),
-    ("shell/switcher.rs", 32),
     ("shell/top_bar.rs", 3),
     ("shown_files.rs", 11),
     ("sign_in.rs", 34),

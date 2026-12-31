@@ -688,7 +688,7 @@ impl Render for WorkspacesFolder {
 }
 
 /// A folder as the window says it: relative to the user's home, with `~`.
-fn relative_to_home(folder: &str) -> String {
+pub(crate) fn relative_to_home(folder: &str) -> String {
     relative_to(folder, std::env::var("HOME").ok().as_deref())
 }
 

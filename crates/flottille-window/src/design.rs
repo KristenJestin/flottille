@@ -103,6 +103,25 @@ pub mod list {
     pub const LOGO: Pixels = px(24.);
 }
 
+/// The quick switcher (Ctrl K): its lines are the list's own but a bot's.
+pub mod switcher {
+    use gpui_kit::{Pixels, px};
+
+    /// Its field, which has no ground of its own.
+    pub const FIELD: Pixels = px(44.);
+    /// The seat of what a line leads with, the same for all, so that their titles are in line.
+    pub const SEAT: Pixels = px(32.);
+    /// A bot's line and its face, and the face of a bot beside what is its own.
+    pub const BOT: Pixels = px(46.);
+    pub const FACE: f32 = 32.;
+    pub const SMALL_FACE: f32 = 22.;
+    /// A project's picture.
+    pub const PICTURE: Pixels = px(15.);
+    /// The most what is said at the right of a line takes, before it is cut: the title is read
+    /// first.
+    pub const BESIDE: Pixels = px(240.);
+}
+
 /// The space on each side of what a dialog holds.
 const DIALOG_SIDE: Pixels = px(28.);
 /// What a dialog puts around its body in width, both sides together, its edges of 1 px included.

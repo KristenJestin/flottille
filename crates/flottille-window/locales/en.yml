@@ -228,6 +228,47 @@ vault_ask:
 place_menu:
   leave_ticket: "Leave the ticket"
 
+switcher:
+  label: "Go to a bot, a session, a project or a setting"
+  placeholder: "A bot, a session, a setting…"
+  nothing: "Nothing by that name."
+  keys: "Up and Down move · Enter choose · Esc close"
+  you: "You"
+  session: "%{who} · %{project}"
+  session_in: "%{who} · %{project} · %{workspace}"
+  workspace_of: "workspace of %{project}"
+  groups:
+    bots: "Bots"
+    sessions: "Sessions"
+    projects: "Projects"
+    settings: "Settings"
+    actions: "Actions"
+  bot:
+    everywhere: "Every project"
+    on: "on %{machine}"
+    in_and_on: "%{projects} · on %{machine}"
+  settings:
+    title: "Settings"
+    words: "settings preferences options tab"
+    of: "Settings of %{name}"
+    of_project_words: "project preferences options"
+    of_bot_words: "bot preferences options"
+  new_session:
+    title: "New session"
+    words: "start create agent"
+  add_project:
+    title: "Add a project"
+    words: "register folder repository"
+  new_bot:
+    title: "New bot"
+    words: "create"
+  services:
+    title: "Services"
+    words: "machine database cache server start stop"
+  whats_new:
+    title: "What's new"
+    words: "changes release notes update version changelog"
+
 models:
   not_ready: "%{title} · not ready: %{why}"
   checking: "%{title} · being checked before it starts"
