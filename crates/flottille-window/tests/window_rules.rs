@@ -1501,7 +1501,7 @@ fn every_form_of_the_window_that_writes_a_vault_entry_is_listed() {
          actions; another place that builds `VaultWrite::Set` has a form of its own, whose rule \
          for an empty secret is its own: {writers:?}"
     );
-    let (_, vault) = of("vault.rs");
+    let (_, vault) = of("src/vault.rs");
     assert_eq!(
         functions_holding(vault, "VaultWrite::Set {"),
         ["save"],

@@ -167,6 +167,8 @@ mod window_services;
 mod window_settings;
 #[path = "../window_settings_drawn_again.rs"]
 mod window_settings_drawn_again;
+#[path = "../window_settings_page.rs"]
+mod window_settings_page;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]

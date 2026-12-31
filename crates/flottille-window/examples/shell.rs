@@ -3,13 +3,13 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--session <id> [--agent <id>]] [--tree] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
 //! repositories detected in a folder, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--tree` the
 //! left drawer (in a narrow window), `--rail` the session page's drawer (in a window narrower than
-//! three columns), `--settings` the settings page, `--menu` one of the project page composer's
+//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--menu` one of the project page composer's
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
 //! `--edit-command`, `--add-skill` and `--edit-skill` the modals of the Commands and Skills
 //! sections, `--edit-task` and `--edit-setup` those of the Tasks and Setup sections, `--run-task`
@@ -34,6 +34,7 @@ use flottille_core::paths::Paths;
 use flottille_window::Shell;
 use flottille_window::composer::Menu;
 use flottille_window::glyphs::Assets;
+use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use gpui_kit::{AppContext as _, Bounds, Focusable as _, WindowBounds, WindowOptions, px, size};
 
@@ -56,6 +57,7 @@ fn main() {
     let (mut card_menu, mut remove) = (None::<String>, None::<String>);
     let (mut repository, mut tracker, mut section, mut use_forge) = (None, false, None, None);
     let (mut remove_repository, mut remove_project) = (None, false);
+    let mut subject = None::<String>;
     let mut dimensions = (1280., 800.);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -68,6 +70,10 @@ fn main() {
             "--rail" => rail = true,
             "--new-workspace" => new_workspace = true,
             "--settings" => settings = true,
+            "--settings-page" => {
+                settings = true;
+                subject = Some(args.next().expect("a subject"));
+            }
             "--project-settings" => project_settings = Some(args.next().expect("a project")),
             "--add-command" => add_command = true,
             "--add-skill" => add_skill = true,
@@ -135,6 +141,7 @@ fn main() {
     let socket = paths.socket();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         flottille_window::init(cx);
+        cx.set_global(SettingsAsPage(subject.is_some()));
         let bounds = Bounds::centered(None, size(px(dimensions.0), px(dimensions.1)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -167,6 +174,11 @@ fn main() {
                         }
                         if settings {
                             shell.open(Selection::Settings, window, cx);
+                            let frame = shell.main().read(cx).settings_frame().cloned();
+                            if let (Some(frame), Some(subject)) = (frame, &subject) {
+                                frame
+                                    .update(cx, |frame, cx| frame.lead_to(subject, "", window, cx));
+                            }
                         }
                         if let Some(name) = project_settings.clone() {
                             shell.open(Selection::ProjectSettings(name), window, cx);
