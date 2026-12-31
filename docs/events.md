@@ -1478,6 +1478,7 @@ then: nothing was done, and it waits for them again as this event says it.
 | `judgement` | The judge's verdict when one was asked in Auto (it asked, or failed); else `null`. |
 | `held_by` | `user`, or the id of the agent that holds it. |
 | `forwards`, `state`, `decision`, `created_at`, `decided_at` | As in `approval.list` (`docs/protocol.md`). |
+| `routine` | Present on a request of a run a bot leads: the routine it is asked for, `{"id", "name"}`. |
 
 #### `approval.forwarded`
 
@@ -1780,6 +1781,7 @@ closed by it.
 | `pilot` | With `to` `pilot`: the pilot's id; `null` otherwise. |
 | `moved_from` | Present on a question to the pilot moved to the user: the pilot's id. |
 | `unread`, `words_of` | As in `agent.reported`: a question whose words wait for its place to answer, and the one asked again with them, which closes the first (`agent.answered`, `why` `shown`). |
+| `routine` | Present on a question of a run a bot leads, and on one a bot asks the user for such a run (`ask`'s `run`): the routine, `{"id", "name"}`, which a client says over the question. |
 | `offline` | Present on a question that went to the user because the machine of the agent of another machine that started the session (its parent or its pilot) was not linked: that machine's name (`docs/remote.md`, "Where a question goes when the parent is off"). |
 
 #### `agent.pilot_told`

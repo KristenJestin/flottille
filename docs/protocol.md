@@ -3180,7 +3180,7 @@ a reload of its tools waits for its next process, `agent.reload_tools`; `compact
 led session whose question waits for its pilot, `user` for a root whose own does, `subscription` for an agent between turns that has an open subscription (`doing` then
 says `waiting for #12: checks`, `#12 of api` when the project has several repositories, `waiting for its wake in 20 min`), else `null`; `needs_user`, for the root, whether a request of its tree or its
 own question waits for the user; `questions`, for a root, its questions to the user that wait for
-the answer, the oldest first, each `{"seq", "at", "question", "questions"}` (the number of its
+the answer, the oldest first, each `{"seq", "at", "question", "questions", "routine"?}` (the number of its
 `agent.asked` event, when it was asked, the ask as one text and each of its questions with their
 options, masked, as `agent.asked` has them): each asked while the root waits that no message of
 the user written after it, and taken by the root, answered (an answer from an ask's card,
@@ -5025,7 +5025,8 @@ held by an agent is not there. Each is bounded, whatever it holds and whoever wr
 500 (8,000 for a `set_about`, which the window signs) (`‹+N chars›` says how many more), a list up to
 100 items (`‹+N more›`, its last line when it is one of sentences), and each field within 64 KiB, its
 keys counted. `cut` is `null`, or `{"chars", "items"}`: how
-much of it is left out (#2217). `words` names all it says, whole, by a hash: an answer gives it back
+much of it is left out (#2217). `routine`, `{"id", "name"}`, is there on a request a run of a bot's
+routine asks: the routine it is for (`docs/bots.md`, "Its routines"). `words` names all it says, whole, by a hash: an answer gives it back
 (`approval.approve`). With `tree`, an agent's id: every request an agent of its root's
 tree asked that reached the user: those that wait first, oldest first, then the decided and the
 cancelled ones, the latest that fit after them, oldest first (`not-found` when there is no such

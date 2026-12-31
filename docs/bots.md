@@ -657,16 +657,44 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   `forge` takes it ("Its scope"); the bot names it with `project` to read or change it there. A routine never gets more than its mode, and one left in
   `ask` or `auto` is the user's to decide (`docs/tools.md`, "Routines"). A routine it makes is **owned by it** (`bot`
   on the routine, `docs/protocol.md`, "The routine methods"); one it only edits stays its owner's.
-- **A run of one runs as every run does**: a new root session of its project, the routine's own,
-  in the routine's mode, never the bot's child. Its notification rings as the routine's `rings`
-  says, as today: nothing to say rings nothing.
-- **Its end wakes the bot** (`routine-ran`): the routine's name, its outcome (something, nothing,
+- **A run of one is led by the bot** (#2767), by the code of the sessions it launches ("The sessions
+  it launches", below): a new root session of the routine's project, in the routine's mode, on the
+  routine's agent and the active account, never one of the bot's helpers. It never speaks to the
+  user:
+  - **Its question goes to the bot** (`ask`), which it wakes: the bot answers it with
+    `session_send` when it knows, else asks the user in its own talk, `ask` naming the run
+    (`run`), so that the card says for which routine over the bot's words.
+  - **A request for leave is the user's**, never the bot's to allow. Its card is Flottille's: it is
+    on the bot's page as soon as the run asks, whatever the bot does (in a turn, at its limit, its
+    program down), and names the routine (`routine` on the request). The bot is told with what wakes it
+    next (`session-request-answered`, as it is of the answer): it costs it no turn. Unanswered, the
+    run is reminded once, as any agent that asked.
+  - **It is no line of the user's list**, even when it needs them: its notifications are the bot's,
+    and open its page. It is a line of the bot's **Sessions**, on its page, while no card there shows
+    what it asks (its own question, or the bot's machine is off), and once they write to it.
+  - **Its turns wake nobody**, and it has no `report` while it runs: its result is
+    `routine_result`. One whose work goes on after its result (`goes_on`), or that failed without
+    one, is from then on as any session the bot leads.
+  - **The bot's machine may be another one**: the run is led through a launch made for it, which
+    that machine is told of as the run starts (`run-led`, `docs/remote.md`). While it is off, the
+    run's question goes to the user, as a led session's does. **A machine of before**, or one that
+    never said it leads runs (`takes`, `docs/remote.md`), is told of none: the run is the user's, as
+    before, and its result wakes the bot.
+  - **It gives the bot no more than its mode** ("Bots between them"): the user may have
+    given the run a wider one. A turn of the run that holds a message of the bot, given with its
+    prompt or in its middle, is judged in the stricter of the two, the bot's as it wrote it, on every
+    machine, and the card says why (`asked by Ada, in Auto`). The bound ends with that turn, and
+    stays on the helpers the run starts or writes to in it.
+  - **A run going on when Flottille was updated to this** ends as it began, the user's: its questions
+    go to them, its result wakes the bot. The next run is led.
+- **Its end wakes the bot**, once, the end of its session saying nothing more (`routine-ran`): the routine's name, its outcome (something, nothing,
   its work going on, or failed with why), its summary, the items new, how many are still listed,
   what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
   makes a task of it when it leaves work to do, and tells the user (`tell`) only what needs them
   (the bot role's fixed part).
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
-  agent any more, running as before, their runs waking nobody.
+  agent any more, running as before, their runs waking nobody. A run under way is released as a
+  session it leads is: what it waits for the user stands on its own, its notification opening it.
 
 ## What is coming
 

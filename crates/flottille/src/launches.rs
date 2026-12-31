@@ -1701,6 +1701,7 @@ async fn with_agent(
             gate_mode: Some(mode),
             launched_by: pilot,
             led,
+            routine: None,
             launched: None,
             account: Some(runs.tree()),
         },

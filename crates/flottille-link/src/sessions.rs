@@ -1188,6 +1188,20 @@ mod tests {
     }
 
     #[test]
+    fn a_machine_of_before_refuses_what_another_takes_alone() {
+        use crate::link::{MachineMessage, Message};
+        let takes = crate::Takes::ours();
+        assert_eq!(takes.check(), Ok(()));
+        let said = Message::Machine(MachineMessage::Takes(takes));
+        let machine = serde_json::to_value(&said).unwrap()["machine"].clone();
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message = serde_json::from_value(serde_json::to_value(&said).unwrap()).unwrap();
+        assert_eq!(back, said);
+        let names = vec!["a word?".to_owned()];
+        assert!(crate::Takes { names }.check().is_err());
+    }
+
+    #[test]
     fn a_machine_of_before_refuses_what_is_in_front_alone() {
         use crate::link::{MachineMessage, Message};
         let front = Message::Machine(MachineMessage::InFront(InFront {

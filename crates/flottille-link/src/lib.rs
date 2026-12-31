@@ -63,6 +63,7 @@ pub use memory::{
 };
 pub use offers::{
     AccountList, Capabilities, MOST_ACCOUNTS, MOST_AGENTS, MOST_PROJECTS, Offered, OfferedAccount,
+    RUN_LED, Takes,
 };
 pub use pairing::{PairCode, PairCodeError, PairSecret, Proposed};
 pub use request::{

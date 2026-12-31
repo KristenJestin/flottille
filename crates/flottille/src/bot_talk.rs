@@ -493,8 +493,9 @@ pub struct Bound {
 /// The mode the calls of the agent `id`, of the tree of `root`, are judged in: `root`'s own, never
 /// above the agent's bound, so that no right travels with a message.
 pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
-    // A bot alone has no project.
-    if root.gate_mode == GateMode::Ask || !root.project.is_empty() {
+    // A bot has no project; a run of a routine may have a wider mode than the bot that writes to it.
+    let bound = root.project.is_empty() || root.led || root.routine.is_some();
+    if root.gate_mode == GateMode::Ask || !bound {
         return root.gate_mode;
     }
     match bound_in(daemon, id) {
@@ -508,8 +509,9 @@ pub fn mode(daemon: &Daemon, id: &str, root: &Agent) -> GateMode {
     }
 }
 
-/// The bound of the agent `id`: a bot's while it is in the turn another bot's request started, and
-/// one of its agents' since it was started or written to in such a turn.
+/// The bound of the agent `id`: a bot's while it is in the turn another bot's request started, a
+/// run's of a routine while it is in a turn that holds a message of its bot, and one of their
+/// agents' since it was started or written to in such a turn.
 pub fn bound(daemon: &Daemon, id: &str) -> Option<Bound> {
     bound_in(daemon, id).ok().flatten()
 }
@@ -574,9 +576,55 @@ fn bound_in(daemon: &Daemon, id: &str) -> flottille_core::Result<Option<Bound>> 
     })
 }
 
+/// `id`, of a message a bot writes to a session, with the mode the bot writes it in: what a run of
+/// a routine does of it is judged in that mode at most ([`in_run`]).
+pub fn written_in(id: &str, mode: GateMode) -> String {
+    format!("{id}_{}", mode.as_str())
+}
+
+/// The bound of the turn the session `run` is in, when it is the run of a routine and that turn
+/// holds a message of a bot, given with its prompt or in the middle of it: the bot gets nothing done
+/// by the run that its own mode holds.
+fn in_run(store: &Store, run: &Agent) -> flottille_core::Result<Option<Bound>> {
+    if run.state != AgentState::Working || store.routine_run_of(&run.id)?.is_none() {
+        return Ok(None);
+    }
+    let mut given = crate::cut_turn::gone_on_with(store, &run.id)?;
+    let Some(began) = given.last().map(|prompt| prompt.seq) else {
+        return Ok(None);
+    };
+    given.extend(
+        store
+            .last_agent_events(&run.id, "delivery.sent", LOOKED_AT)?
+            .into_iter()
+            .filter(|sent| sent.seq > began),
+    );
+    let strictest = given
+        .iter()
+        .filter_map(|event| event.data["deliveries"].as_array())
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter_map(|id| {
+            let (writer, message) = id.strip_prefix("session-")?.rsplit_once('-')?;
+            Some((writer, GateMode::parse(message.rsplit_once('_')?.1)?))
+        })
+        .min_by_key(|(_, mode)| crate::bots::rank(*mode));
+    let Some((writer, mode)) = strictest else {
+        return Ok(None);
+    };
+    let by = match store.bot(writer)? {
+        Some(bot) => bot.name,
+        None => "its bot".to_owned(),
+    };
+    Ok(Some(Bound { by, mode }))
+}
+
 /// The bound of the turn the bot `bot` is in, when another bot's request started it.
 fn in_turn(store: &Store, bot: &Agent) -> flottille_core::Result<Option<Bound>> {
-    if !bot.project.is_empty() || bot.state != AgentState::Working {
+    if !bot.project.is_empty() {
+        return in_run(store, bot);
+    }
+    if bot.state != AgentState::Working {
         return Ok(None);
     }
     // A request binds every turn that goes on with it, until one ended well or the user wrote.
