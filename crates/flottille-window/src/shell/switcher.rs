@@ -101,7 +101,8 @@ pub fn actions(projects: &[String], bots: &[Bot]) -> Vec<Action> {
         icon,
         then,
     };
-    let mut found = vec![
+    // No `vec!`: the scan of the sentences does not read a `say!` inside another macro.
+    let mut found = Vec::from([
         action(
             "settings",
             say!("switcher.settings.title"),
@@ -144,7 +145,7 @@ pub fn actions(projects: &[String], bots: &[Bot]) -> Vec<Action> {
             glyphs::BLANK,
             Do::WhatsNew,
         ),
-    ];
+    ]);
     found.extend(projects.iter().map(|project| Action {
         key: action_key(&format!("settings-of-{project}")),
         title: say!("switcher.settings.of", name = project),
