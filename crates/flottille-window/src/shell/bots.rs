@@ -106,6 +106,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
+        self.say_no_bot(cx);
         // The default bot opens at start; with no bot, the window opens as it did, and so it does
         // when this machine hides it. A window started again on a page (an update) opens on that
         // page, never on the default bot (#2143).
@@ -124,6 +125,12 @@ impl Shell {
             self.open(Selection::Bot(made), window, cx);
         }
         self.reopen_now(window, cx);
+    }
+
+    /// The main area says there is no bot while no machine has one and no project can be opened.
+    pub(super) fn say_no_bot(&self, cx: &mut Context<Self>) {
+        let no_bot = self.snapshot.bots.is_empty() && self.first_shown().is_none();
+        self.main.update(cx, |main, cx| main.set_no_bot(no_bot, cx));
     }
 
     /// The bot whose line shows the page open: its own page, or that of a session it launched, which

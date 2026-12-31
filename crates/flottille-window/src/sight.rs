@@ -122,6 +122,8 @@ struct Kept {
     out: Cell<Option<Pixels>>,
     /// Since when it is cut whole: what unfolds is too, for a frame, and stays built.
     cut: Cell<Option<Instant>>,
+    /// Whether it was built once: one whose height is known before starts as a blank.
+    built: Cell<bool>,
     /// At which of the user's scrolls it was last built again.
     came: Cell<Option<u64>>,
     /// Around the row: one that holds the focus is built wherever it is, or it would lose it.
@@ -199,6 +201,7 @@ impl RenderOnce for InSight {
                 Rc::new(Kept {
                     out: Cell::new(tall),
                     cut: Cell::new(None),
+                    built: Cell::new(tall.is_none()),
                     came: Cell::new(None),
                     focus: cx.focus_handle(),
                 })
@@ -216,6 +219,7 @@ impl RenderOnce for InSight {
         let returns = self.returns;
         match kept.out.get().filter(|_| !asks(&asked)) {
             None => {
+                kept.built.set(true);
                 if kept.out.take().is_some()
                     && let Some(returns) = returns
                 {
@@ -250,7 +254,10 @@ impl RenderOnce for InSight {
                 move |bounds, window, cx| {
                     place(bounds);
                     near(bounds, BUILT, window).then(|| {
-                        kept.came.set(Some(cx.global::<Scrolls>().0.get()));
+                        // The first time is no return: it is let go as any row built.
+                        if kept.built.replace(true) {
+                            kept.came.set(Some(cx.global::<Scrolls>().0.get()));
+                        }
                         turn(&kept, None, window, cx);
                         if let Some(returns) = returns {
                             returns(cx);

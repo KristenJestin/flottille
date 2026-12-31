@@ -17,16 +17,18 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
   components, tokens and motion of the window, shared with other GPUI applications. It is a git
   dependency of `flottille-window` (and of `flottille`'s window tests) pinned to one of its tags,
   never a path: Flottille holds no component of its own beside the window's few (`state.rs`,
-  `steps.rs`, `tree.rs`) and the one that is Flottille's alone, the bot's face (`face/`, its
+  `steps.rs`, `tree.rs`) and the two that are Flottille's alone: the bot's face (`face/`, its
   expressions on the prototype's own curves and the window's clock, its head and colour
-  changes on the kit's motion; `AGENTS.md`, "The components live in the kit"). **Adding or changing a component** is a pull request in the kit, with
+  changes on the kit's motion; `AGENTS.md`, "The components live in the kit"), and the boat on the
+  water of the page with no bot (`sea.rs`, on the prototype's own springs and the window's clock,
+  settled 8.5 s after the last thing that woke it). **Adding or changing a component** is a pull request in the kit, with
   its scenarios in the kit's `tests/` and its rules (its `AGENTS.md`); each push of its branch
   publishes an alpha tag (`vX.Y.Z-alpha.<branch>.N`), its merge into the kit's `main` a beta
   (`vX.Y.Z-beta.N`). Flottille then bumps the `tag` of `gpui-design-system` in both
   `Cargo.toml` files to that tag, in the pull request of the issue that needs it: one line each,
   and `Cargo.lock`. An alpha tag may be pinned while both pull requests are open, never on `dev`:
   the kit deletes a branch's alphas once it is merged, so `dev` pins a beta or a stable only. A screen that needs a component the kit lacks waits for it, never draws its
-  own, unless the component is Flottille's alone (the face, above).
+  own, unless the component is Flottille's alone (the face and the sea, above).
 - Results: at rest about 4 draws per second and under 1% of a core; lists of 7,200 rows and grids
   of 720 covers scroll with no frame over the 6 ms budget; animations at full refresh rate.
 - Build cost: a release build from scratch takes 8 to 14 minutes at `nice -n 19` with 6 jobs and

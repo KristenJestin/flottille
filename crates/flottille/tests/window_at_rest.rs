@@ -105,7 +105,12 @@ fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
             began.elapsed() < Duration::from_secs(60),
             "the window never stopped asking for animation frames"
         );
-        if step(shell, STEP, cx) == 0 {
+        // The sea of a window with no bot moves for a while on the window's clock, by design.
+        let sea = shell.read_with(cx, |shell, cx| {
+            let page = shell.main().read(cx).no_bot_page();
+            page.is_some_and(|page| page.read(cx).sea().read(cx).moves())
+        });
+        if step(shell, STEP, cx) == 0 && !sea {
             quiet += STEP;
         } else {
             quiet = Duration::ZERO;
@@ -242,6 +247,28 @@ fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
 }
 
 /// #2679: 200 sessions and 40 projects, scrolled, then at rest.
+/// The sea moves for eight seconds and a half as the page comes, by design.
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_page_with_no_bot_once_the_sea_is_flat(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the page with no bot", |cx| {
+        cx.update(|window, _| window.try_find("first-bot").is_some())
+    });
+    let (drawn, _) = frames_at_rest(&shell, cx);
+    assert!(drawn > 100, "the sea moves as the page comes: {drawn}");
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_with_a_list_of_200_sessions_scrolled(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
