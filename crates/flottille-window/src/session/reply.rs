@@ -55,13 +55,6 @@ pub fn bot_empty(name: &str) -> String {
     )
 }
 
-/// What a bot's page says over its composer while `machine`, the one it runs on, is off: what is
-/// written to it waits on this machine until that one is back (`docs/remote.md`, "Machines are
-/// one").
-pub fn bot_off(name: &str, machine: &str) -> String {
-    format!("{name} runs on {machine}, which is off: what you write waits for it there.")
-}
-
 pub const SEND: &str = "Send";
 
 /// What a chip takes once it gave its words up for its icon (12 px each side and the icon).

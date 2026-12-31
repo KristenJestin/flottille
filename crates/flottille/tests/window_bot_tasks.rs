@@ -135,7 +135,7 @@ fn window<'a>(
     cx.update(|cx| flottille_window::init_with(env, cx));
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
-    cx.simulate_resize(size(px(1280.), px(1600.)));
+    cx.simulate_resize(size(px(1400.), px(1600.)));
     (shell, cx)
 }
 
@@ -945,7 +945,7 @@ fn the_bot_s_settings_set_after_how_many_days_a_task_counts_as_not_moving(cx: &m
     let (bot, _) = bot(&user);
     let (shell, cx) = window(&user, cx);
     // The settings whole in the window: their body does not have to scroll to the setting.
-    cx.simulate_resize(size(px(1280.), px(2400.)));
+    cx.simulate_resize(size(px(1400.), px(2400.)));
     on_its_page(&shell, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&bot, window, cx)
@@ -1000,6 +1000,8 @@ fn a_long_title_wraps_on_words_at_the_card_s_width(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let (shell, cx) = window(&user, cx);
+    // Its talk as wide as it gets, its work at the right.
+    cx.simulate_resize(size(px(1600.), px(1600.)));
     on_its_page(&shell, cx);
     let long = add(&mcp, LONG_TITLE);
     let short = add(&mcp, "Fix the login");

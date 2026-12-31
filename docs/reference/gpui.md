@@ -502,6 +502,13 @@ nothing of what it holds: writing one changes neither the page nor the list. It 
 - `.shown(f)`, when it is not there for every machine. The settings drawn are the chosen machine's,
   read and written by the same methods; on All machines, `all_machines.rs` is the one subject.
 
+A subject is drawn in cards (`settings/card.rs`): `SettingsCard`, its name, a sentence and its own
+button over it, and a line for each setting in it (`setting(id, name, hint, control)`), parted by a
+thin rule; `line_while` is a line that unfolds as it comes and folds away as it goes. An address, a
+file or a command is in a `Disclosure`, "Details", as the last line. Machines, Projects and Version
+are drawn so (#2708, **[test]** `window_settings_machines.rs`): who works on each machine is
+`src/fleet.rs`, read of the window's list, and the two piles are the page's own.
+
 In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::place`) or the search
 brings it into sight and lights it. It works in a view of its own too, and is a place that is always
 drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A
@@ -524,6 +531,8 @@ them; what the window draws itself takes the same ones by their name:
 | a text | `.text_title()` 20, `.text_heading()` 14 and heavier, `.text_reading()` 15 (a message, what is written), `.text_interface()` 14, `.text_detail()` 13, `.text_small()` 12; `.mono_code()` 13 and `.mono_small()` 12 in DM Mono (`design::Scale`): the size, its line and its weight together. A step with a weight of its own (heading, small, title) is said before a `.semibold()` that must win |
 | a radius | `design::radius::{SMALL, CONTROL, CARD, DIALOG}`, `BUBBLE` and `TAIL` for a message; what is round is `.rounded_full()` |
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
+| a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
+| where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
 | the quick switcher | `design::switcher`: its field, a bot's line, the seat, the faces and the picture its lines lead with |

@@ -116,13 +116,6 @@ impl Face {
         }
     }
 
-    /// It does not live: its expression at rest, as with reduced motion, and no frame asked. The
-    /// other faces of its life go on, and it joins them once it is no longer still.
-    pub fn still(mut self, still: bool) -> Self {
-        self.still = still;
-        self
-    }
-
     /// With a mouth or without (the default). Turning it on or off morphs: it grows in and fades
     /// in, the eyes rising to make room.
     pub fn mouth(mut self, mouth: bool) -> Self {
@@ -152,6 +145,13 @@ impl Face {
     /// Its first act comes as it is first drawn: it is looked at for its habits.
     pub fn eager(mut self) -> Self {
         self.eager = true;
+        self
+    }
+
+    /// A picture of what it shows: no blink and no act, but a change of its state eases in and what
+    /// went well or wrong plays, as on any face.
+    pub fn still(mut self) -> Self {
+        self.still = true;
         self
     }
 
@@ -367,8 +367,7 @@ impl RenderOnce for Face {
         };
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let whose = self.life.clone();
-        let eager = self.eager;
-        let still = self.still && !reduce;
+        let (eager, still) = (self.eager, self.still);
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
                 // A first look is simply there, its mouth and what it wears with it.
@@ -376,6 +375,9 @@ impl RenderOnce for Face {
                 let mut life = Life::of(seed, told.expression, of, told.mouth, told.style, size);
                 if eager {
                     life.hurry(0.0);
+                }
+                if still {
+                    life.rest();
                 }
                 Rc::new(RefCell::new(Lived {
                     epoch: now,
@@ -439,7 +441,7 @@ impl RenderOnce for Face {
             }
             lived.life.tune(size);
             // What it missed out of sight is not played at once when it is seen again.
-            if t > lived.due + AWAY {
+            if t > lived.due + AWAY && !still {
                 lived.life.wake(t);
             }
             // With reduced motion, what changes jumps: the new expression, head or colour is a
@@ -482,14 +484,15 @@ impl RenderOnce for Face {
                 others.extend(faces.map(|(_, view)| *view));
             }
 
+            // Whatever it was told or came back from.
+            if still {
+                lived.life.rest();
+            }
+
             // Every face of a list is drawn again whenever its view is (one face's blink, a
             // row's hover): its outlines are built again only when what they are built from
             // moved.
-            let sketch = match still {
-                // Asked of a copy: the life itself is the one of the faces that live.
-                true => lived.life.clone().sketch(t, true),
-                false => lived.life.sketch(t, reduce),
-            };
+            let sketch = lived.life.sketch(t, reduce);
             let drawn = match &face.drawn {
                 Some((from, drawn)) if *from == sketch => drawn.clone(),
                 _ => {
@@ -526,14 +529,12 @@ impl RenderOnce for Face {
                         .unwrap_or(0),
                 },
             );
-            let moving = !reduce && !still && lived.life.moving(t);
+            let moving = !reduce && lived.life.moving(t);
             let next = match moving {
                 true => Some(t),
-                false => lived.life.next_event(t, reduce || still),
+                false => lived.life.next_event(t, reduce),
             };
-            if !still {
-                lived.due = next.unwrap_or(f64::INFINITY);
-            }
+            lived.due = next.unwrap_or(f64::INFINITY);
             let pace = match lived.life.at_ease(t) {
                 true => AT_EASE,
                 false => clock::EACH,

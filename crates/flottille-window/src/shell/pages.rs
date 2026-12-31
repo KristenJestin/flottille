@@ -375,6 +375,10 @@ impl Shell {
         if let Some(copy) = self.copies.get_mut(&machine) {
             copy.read = Some(read);
         }
+        // Its Projects lists them.
+        if let Some(page) = self.settings_on(&Some(machine.clone())) {
+            page.update(cx, |_, cx| cx.notify());
+        }
         if self.front.as_deref() == Some(machine.as_str()) {
             self.reshow(window, cx);
         }

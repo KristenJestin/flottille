@@ -39,7 +39,7 @@ use crate::model::{Bot, Home, Snapshot, ago};
 use crate::project_settings::styled_input;
 use crate::settings::subject::{Subject, find_all, path_of};
 use crate::settings::subjects::{SUBJECTS, all_machines};
-use crate::settings::{Reveal, SettingsPage, frame};
+use crate::settings::{Reveal, SettingsPage, frame, is_in_dialog};
 use crate::tree::{machine_mark, place_name};
 use crate::workspaces_folder::relative_to_home;
 
@@ -202,7 +202,10 @@ fn subjects(as_page: bool) -> Vec<&'static Subject<SettingsPage>> {
         .copied()
         .filter(|subject| match as_page {
             true => subject.draw.is_some() && subject.key != all_machines::SUBJECT.key,
-            false => !subject.lines.is_empty(),
+            false => subject
+                .lines
+                .iter()
+                .any(|line| is_in_dialog(subject.key, line.place)),
         })
         .collect()
 }
@@ -1370,7 +1373,10 @@ fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
         })
         .collect();
     let lines = find_all(&subjects, query, words).into_iter();
-    let lines = lines.filter(|hit| !named(hit.subject, (hit.line.name)()));
+    let lines = lines.filter(|hit| {
+        let there = as_page || is_in_dialog(hit.subject.key, hit.line.place);
+        there && !named(hit.subject, (hit.line.name)())
+    });
     found.extend(lines.take(LINES).map(|hit| {
         let name = (hit.line.name)();
         Found {

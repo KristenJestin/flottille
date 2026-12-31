@@ -1788,15 +1788,23 @@ fn only_the_face_of_the_chosen_line_lives(cx: &mut TestAppContext) {
         bot_listed(&shell, cx, id);
     }
     open_with_keys(&shell, cx);
-    // How many frames each face was drawn with its eyes closing, over a minute.
+    // How many frames each face was drawn with its eyes closing, over a minute: the living one of
+    // the chosen line, the picture of the other.
     let blinks = |cx: &mut VisualTestContext| {
+        let on = marked(&shell, cx);
         let mut closing = [0; 2];
         for _ in 0..1200 {
             cx.executor().advance_clock(Duration::from_millis(50));
             cx.update(|window, cx| window.simulate_next_frame(cx));
             cx.run_until_parked();
             for (id, closing) in bots.iter().zip(&mut closing) {
-                let blink = seen(format!("bot-face-{id}-blink")).expect("its face is drawn");
+                let still = if Some(bot_key(id)) == on {
+                    ""
+                } else {
+                    "-still"
+                };
+                let blink = seen(format!("bot-face-{id}{still}-blink"));
+                let blink = blink.expect("its face is drawn");
                 *closing += usize::from(blink > 0.);
             }
         }

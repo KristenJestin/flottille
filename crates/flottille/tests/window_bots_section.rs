@@ -275,7 +275,7 @@ fn new_bot_is_beside_the_window_s_name_over_the_bots_which_have_no_heading(
 }
 
 #[gpui_kit::test]
-fn a_bots_avatar_is_42_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestAppContext) {
+fn a_bots_avatar_is_42_px_on_its_row_and_84_px_by_its_field(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
@@ -284,11 +284,8 @@ fn a_bots_avatar_is_42_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestA
 
     let row = bounds(cx, row_avatar(&id)).expect("the row's avatar");
     assert_eq!((row.2, row.3), (42., 42.));
-    let page = bounds(cx, page_avatar(&id)).expect("the header's avatar");
-    assert_eq!((page.2, page.3), (40., 40.));
-    // The header grows to hold it.
-    let header = bounds(cx, "session-header").unwrap();
-    assert!(header.3 >= 40. + 16., "{header:?}");
+    let page = bounds(cx, page_avatar(&id)).expect("the avatar of its page");
+    assert_eq!((page.2, page.3), (84., 84.));
     // The row holds two lines and its avatar inside.
     let line = bounds(cx, bot_row_id(&id)).unwrap();
     assert!(
@@ -315,24 +312,16 @@ fn a_bot_at_rest_says_no_state_on_its_row_or_its_header(cx: &mut TestAppContext)
 }
 
 #[gpui_kit::test]
-fn the_bots_page_header_has_a_settings_button_before_its_menu(cx: &mut TestAppContext) {
+fn its_settings_open_from_the_menu_of_its_page(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
 
-    let gear = bounds(cx, "bot-settings").expect("the Settings button");
-    let more = bounds(cx, flottille_window::bots::bot_menu_id()).unwrap();
-    assert_eq!(label(cx, "bot-settings").as_deref(), Some("Settings"));
-    assert!(gear.0 + gear.2 <= more.0, "before the ⋯");
-    assert_eq!(
-        (gear.2, gear.3),
-        (more.2, more.3),
-        "an icon button as the ⋯"
-    );
-
-    click(&shell, cx, "bot-settings");
+    // Its header has no button of its own for them (#2681): where it works leads there too.
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    click(&shell, cx, flottille_window::bots::bot_settings_entry_id());
     until(&shell, cx, "its settings", |cx| {
         present(cx, "bot-settings-name")
     });
@@ -728,18 +717,13 @@ fn a_bot_whose_machine_is_off_says_it_once_by_its_header_s_mark(cx: &mut TestApp
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     pc.wait_for("server", "offline");
-    // The mark's badge says it, its words in its tooltip (#2101): no words in the header.
-    let mark = flottille_window::bots::bot_page_machine_id(&id);
-    until(
-        &shell,
-        cx,
-        "the header's mark says the machine is off",
-        |cx| {
-            label_in(cx, "bot-header", mark.clone())
-                .is_some_and(|said| said.starts_with("server · offline"))
-        },
-    );
+    // The card over its field says it, once (#2681): its header names the machine alone.
+    until(&shell, cx, "the card over the field", |cx| {
+        present(cx, "bot-off")
+    });
     settle(&shell, cx);
+    let mark = flottille_window::bots::bot_page_machine_id(&id);
+    assert_eq!(label_in(cx, "bot-header", mark).as_deref(), Some("server"));
     assert_eq!(label_in(cx, "bot-header", state.clone()), None, "no word");
     assert_eq!(
         label_in(cx, "bots-section", state.clone()),
@@ -789,37 +773,6 @@ fn window_signing<'a>(
     });
     shell.update(cx, |shell, _| shell.sign_with(sign));
     (shell, cx)
-}
-
-#[gpui_kit::test]
-fn the_page_avatar_stands_from_the_name_as_the_prototype_s(cx: &mut TestAppContext) {
-    let user = user();
-    let id = made(&user, "Ada", true);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "its page", |cx| present(cx, page_avatar(&id)));
-    settle(&shell, cx);
-    let avatar = bounds(cx, page_avatar(&id)).unwrap();
-    let title = bounds(cx, "bot-title").unwrap();
-    assert_eq!(
-        title.0 - (avatar.0 + avatar.2),
-        12.,
-        "a colour's square, 12 px away"
-    );
-
-    // A face's head stands inside its square: its frame comes 4 px closer.
-    let set = user.run(&["bot", "set", "Ada", "--look", "face:dome:teal"]);
-    assert!(set.status.success());
-    until(&shell, cx, "its face", |cx| {
-        present(cx, flottille_window::bots::page_face_id(&id))
-    });
-    settle(&shell, cx);
-    let avatar = bounds(cx, page_avatar(&id)).unwrap();
-    let title = bounds(cx, "bot-title").unwrap();
-    assert_eq!(
-        title.0 - (avatar.0 + avatar.2),
-        8.,
-        "a face's frame, 8 px away"
-    );
 }
 
 /// The faces of the bot `id` on its row and on its page's header, and the one the

@@ -1,26 +1,33 @@
-//! The top of a bot's page: its picture, its name, its "⋯".
+//! The top of a bot's page: its name, where it works, its "⋯"; and its face, beside its field.
 
 use std::sync::Arc;
 
-use gpui_design_system::{Button, Icon, Menu, changed, space};
+use gpui_design_system::color::mix;
+use gpui_design_system::popover::Toggle;
+use gpui_design_system::{
+    Align, Button, Icon, ListRow, Menu, Palette, Popover, Type as _, changed, enter, icon, palette,
+    selectable, space, tipped,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::Value;
 
-use super::avatar::{avatar, face, page_face_id};
+use super::avatar::living;
 use super::{
-    BOT_MENU, MARK_DEFAULT, MEMORY_ENTRY, NOTEBOOK_ENTRY, PAGE_AVATAR, REMOVE_BOT, SETTINGS_ENTRY,
-    SHOW_HERE, SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id,
-    bot_settings_button_id, routines_entry,
+    BOT_MENU, MARK_DEFAULT, MEMORY_ENTRY, NOTEBOOK_ENTRY, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE,
+    SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id, routines_entry,
 };
 use crate::a11y::Told as _;
-use crate::design::Scale as _;
-use crate::face::FaceSize;
+use crate::design::{self, Scale as _, radius, step};
 use crate::model::Bot;
-use crate::shell::Shell;
+use crate::sentences::say;
+use crate::session::{Column, SessionPage, Works, face_place};
+use crate::settings::Reveal;
+use crate::shell::{Selection, Shell};
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
 /// true), the same entries from this one code: its settings, its notebook (read only), its
@@ -163,85 +170,45 @@ pub fn picture_of(shown: &Value) -> Option<Arc<gpui_kit::Image>> {
     )))
 }
 
-/// The bot's page header, as the prototype draws it: its avatar at 40 px, its name and, for a bot
-/// of another machine, that machine's mark, whose badge alone says it is off (its state is its
-/// face's or its row's to say, #2112; the mark's tooltip keeps the words), then Settings and its ⋯. A face is still there, with its events
-/// (blinks, glances, changes), not alive: a face's frames redraw it alone only where GPUI can draw
-/// the view around it again from its last frame, and a page with a composer cannot be (its slash
-/// menu is a deferred draw, which `gpui-fast` will not splice around), so an alive face would
-/// build the whole page on every frame.
-#[allow(clippy::too_many_arguments)]
-pub fn header(
-    shell: WeakEntity<Shell>,
+/// The header of a bot's page: its name, its machine when it is another (its icon and its name; that
+/// it is off is said over the field), where it works, then its work and its "⋯" at the right. Its
+/// face is beside the field ([`beside_field`]).
+pub(crate) fn header(
     bot: &Bot,
-    picture: Option<Arc<gpui_kit::Image>>,
-    waiting: bool,
     home: Option<&crate::model::Home>,
-    menu: Option<Entity<Menu>>,
-    rail: Option<AnyElement>,
+    works: Option<AnyElement>,
+    work: Option<AnyElement>,
+    menu: Entity<Menu>,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
     let name = SharedString::from(bot.name.clone());
-    // Another machine's bot says which after its name, as its row does (#2101).
     let machine = home.map(|home| {
-        div()
+        let mark = crate::machines::mark(
+            ElementId::Name(format!("bot-page-machine-icon-{}", bot.id).into()),
+            &home.icon,
+            &home.colour,
+            MACHINE,
+            window,
+            cx,
+        );
+        let mark = div()
             .id(bot_page_machine_id(&bot.id))
             .flex_none()
-            // The mark says it to a client.
-            .noted(SharedString::from(home.said()))
-            .child(crate::tree::machine_mark(
-                ElementId::Name(format!("bot-page-machine-icon-{}", bot.id).into()),
-                home,
-                gpui_design_system::MarkSize::Medium,
-                None,
-            ))
-            .test_support()
+            .reads(SharedString::from(home.machine.clone()))
+            .child(mark)
+            .test_support();
+        let mark = div().id("bot-page-machine-tip").flex_none().child(mark);
+        tipped(mark, home.machine.clone(), MACHINE, window, cx).into_any_element()
     });
-    let face = face(
-        bot,
-        page_face_id(&bot.id),
-        FaceSize::Medium,
-        PAGE_AVATAR,
-        waiting,
-        window,
-        cx,
-    );
-    // A face's head is drawn inside its square with room around it for its moves: its frame
-    // comes a step closer to the name, so that the head stands 12 px from it, as the prototype's
-    // avatar does.
-    let inset = match face.is_some() {
-        true => -space::XS,
-        false => gpui_kit::Pixels::ZERO,
-    };
-    let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, waiting, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
-    let id = bot.id.clone();
-    let settings = Button::icon(bot_settings_button_id(), crate::glyphs::SLIDERS, "Settings")
-        .on_click(move |_, window, cx| {
-            shell
-                .update(cx, |shell, cx| shell.open_bot_settings(&id, window, cx))
-                .ok();
-        });
     div()
         .id("bot-header")
         .flex()
         .items_center()
-        .gap(space::MD)
+        .gap(step::WIDE)
         .min_w_0()
         .flex_1()
-        .child(
-            div()
-                .id(bot_page_avatar_id(&bot.id))
-                .flex_none()
-                .mr(inset)
-                .size(px(PAGE_AVATAR))
-                .flex()
-                .items_center()
-                .justify_center()
-                .child(avatar)
-                .test_support(),
-        )
         .child(
             div()
                 .id("bot-title")
@@ -249,23 +216,245 @@ pub fn header(
                 .overflow_hidden()
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .text_heading()
+                .text_title()
                 .opacity(fade)
                 .reads(name.clone())
                 .child(name)
                 .test_support(),
         )
         .children(machine)
+        .children(works)
         .child(div().flex_1())
         .child(
             div()
                 .flex_none()
                 .flex()
                 .items_center()
-                .gap(space::XS)
-                .children(rail)
-                .child(settings)
-                .when_some(menu, |d, menu| d.child(menu)),
+                .gap(step::HAIR)
+                .children(work)
+                .child(menu),
         )
         .test_support()
+}
+
+/// The side of the icon of its machine in its header.
+const MACHINE: f32 = 16.;
+
+/// The face of the open bot, at the left of its field, its foot by the field's: the one that lives
+/// (its avatar, when its look is no face).
+pub(crate) fn beside_field(
+    bot: &Bot,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    column: Column,
+    window: &mut Window,
+    cx: &mut App,
+) -> impl IntoElement + use<> {
+    let (side, left) = face_place(column);
+    let face = living(bot, f32::from(side), picture, waiting, window, cx);
+    div()
+        .id(bot_page_avatar_id(&bot.id))
+        .absolute()
+        .left(left)
+        .bottom(step::HAIR)
+        .size(side)
+        .child(enter(
+            ElementId::Name(format!("bot-face-enter-{}", bot.id).into()),
+            1,
+            face,
+        ))
+        .test_support()
+}
+
+/// The card over the field while the machine of the bot is off: which one, what one can do meanwhile
+/// and the way to the machines.
+pub(crate) fn off_card(said: SharedString, shell: WeakEntity<Shell>, p: Palette) -> AnyElement {
+    let card = div()
+        .id("bot-off")
+        .flex()
+        .items_center()
+        .gap(space::MD)
+        .p(step::WIDE)
+        .rounded(radius::CARD)
+        .bg(p.card)
+        .reads(said.clone())
+        .child(
+            icon(crate::glyphs::MACHINES)
+                .size(px(20.))
+                .flex_none()
+                .text_color(p.mute),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(div().medium().child(said))
+                .child(
+                    div()
+                        .text_detail()
+                        .text_color(p.mute)
+                        .child(say!("bot_page.off.meanwhile")),
+                ),
+        )
+        .child(
+            Button::quiet("bot-off-machines", say!("bot_page.off.machines")).on_click(
+                move |_, window, cx| {
+                    shell
+                        .update(cx, |shell, cx| {
+                            shell.open_settings_at(Reveal::Machines, window, cx)
+                        })
+                        .ok();
+                },
+            ),
+        )
+        .test_support();
+    div().pb(step::SNUG).child(card).into_any_element()
+}
+
+/// Where the bot of `page` works, in its header: its projects, and under them, once it is clicked,
+/// each of them, which opens its page, and the way to change them.
+pub(crate) fn works(page: WeakEntity<SessionPage>, cx: &mut Context<Popover>) -> Popover {
+    let (shown, listed) = (page.clone(), page.clone());
+    if let Some(page) = page.upgrade() {
+        cx.observe(&page, |_, _, cx| cx.notify()).detach();
+    }
+    let popover = cx.entity().downgrade();
+    Popover::new(
+        "bot-where",
+        move |open, toggle, _, cx| {
+            let works = shown
+                .upgrade()
+                .and_then(|page| page.read(cx).works().cloned());
+            let Some(works) = works else {
+                return div().into_any_element();
+            };
+            works_button(&works, open, toggle, cx)
+        },
+        move |_, cx| {
+            let Some(page) = listed.upgrade() else {
+                return div().into_any_element();
+            };
+            let page = page.read(cx);
+            let (Some(name), Some(works)) = (page.bot_name(), page.works()) else {
+                return div().into_any_element();
+            };
+            let (title, faint) = (say!("bot_page.where.title", name = name), palette(cx).faint);
+            let shell = page.shell();
+            let rows: Vec<_> = works
+                .projects()
+                .iter()
+                .map(|place| {
+                    let (opens, row, closes) = (shell.clone(), place.row.clone(), popover.clone());
+                    let line = ListRow::new(
+                        ElementId::Name(format!("bot-where-project-{}", place.name).into()),
+                        place.name.clone(),
+                    )
+                    .leading(crate::project_picture::drawn(&place.row, PICTURE, cx));
+                    let line = match &place.folder {
+                        Some(folder) => line.line(folder.clone()),
+                        None => line,
+                    };
+                    line.on_click(move |_, window, cx| {
+                        close(&closes, window, cx);
+                        let to = Selection::Project(row.clone());
+                        opens
+                            .update(cx, |shell, cx| shell.open(to, window, cx))
+                            .ok();
+                    })
+                })
+                .collect();
+            let (shell, bot, closes) = (
+                shell.clone(),
+                page.bot_id().unwrap_or_default().to_owned(),
+                popover.clone(),
+            );
+            let change = ListRow::new("bot-where-change", say!("bot_page.where.change"))
+                .leading(icon(crate::glyphs::SLIDERS).size(PICTURE).text_color(faint))
+                .on_click(move |_, window, cx| {
+                    close(&closes, window, cx);
+                    shell
+                        .update(cx, |shell, cx| shell.open_bot_settings(&bot, window, cx))
+                        .ok();
+                });
+            div()
+                .w(WHERE)
+                .flex()
+                .flex_col()
+                .gap(step::HAIR)
+                .child(
+                    div()
+                        .id("bot-where-title")
+                        .px(space::SM)
+                        .py(step::TIGHT)
+                        .text_detail()
+                        .text_color(faint)
+                        .reads(title.clone())
+                        .child(title)
+                        .test_support(),
+                )
+                .children(rows)
+                .child(change)
+                .into_any_element()
+        },
+        cx,
+    )
+    .align(Align::Start)
+    .label(say!("bot_page.where.label"))
+}
+
+/// The side of a project's picture, and of what stands in its place.
+const PICTURE: Pixels = px(18.);
+
+/// The pictures of the first projects it works in and their names; a folder when it works in all.
+fn works_button(works: &Works, open: bool, toggle: Toggle, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let pictures: Vec<_> = works
+        .projects()
+        .iter()
+        .take(2)
+        .map(|place| crate::project_picture::drawn(&place.row, PICTURE, cx).into_any_element())
+        .collect();
+    let said = works.said();
+    let focus = toggle.focus().clone();
+    let button = div()
+        .id("bot-where")
+        .track_focus(&focus)
+        .flex()
+        .min_w_0()
+        .items_center()
+        .gap(step::TIGHT)
+        .h(design::BUTTON)
+        .px(space::SM)
+        .rounded(radius::CONTROL)
+        .cursor_pointer()
+        .aria_expanded(open)
+        .aria_label(said.clone())
+        .when(pictures.is_empty(), |d| {
+            d.child(icon(Icon::Folder).size(PICTURE).flex_none())
+        })
+        .children(pictures)
+        .child(
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .whitespace_nowrap()
+                .text_ellipsis()
+                .text_interface()
+                .child(said),
+        )
+        .presses(move |_, window, cx| toggle.call(window, cx));
+    selectable(button, open, move |d, hover, chosen| {
+        d.bg(mix(p.hover.opacity(hover), p.card2, chosen))
+            .text_color(mix(mix(p.faint, p.text, hover), p.text, chosen))
+    })
+    .into_any_element()
+}
+
+/// How wide the list of the projects of a bot is.
+const WHERE: Pixels = px(300.);
+
+fn close(popover: &WeakEntity<Popover>, window: &mut Window, cx: &mut App) {
+    popover
+        .update(cx, |popover, cx| popover.close(window, cx))
+        .ok();
 }

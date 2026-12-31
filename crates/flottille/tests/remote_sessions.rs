@@ -195,6 +195,7 @@ fn a_runner_s_sessions_are_kept_by_the_other_machine_without_their_conversation(
             said,
             [
                 "blocked",
+                "bot",
                 "browsers",
                 "id",
                 "pinned",

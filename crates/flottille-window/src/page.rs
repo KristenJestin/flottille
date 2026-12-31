@@ -4,10 +4,13 @@
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
 use crate::state::Status;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Size, Styled, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
 };
 
 use crate::composer::Composer;
@@ -96,6 +99,8 @@ pub struct MainArea {
     last_project_settings: Option<Entity<ProjectSettingsPage>>,
     /// The modal another one replaced, drawn while it folds out, with its project's settings.
     leaving: Option<(Page, Option<Entity<ProjectSettingsPage>>)>,
+    /// The room the page shown has, as it was last laid out.
+    sheet: Rc<Cell<Option<Size<Pixels>>>>,
 }
 
 impl MainArea {
@@ -130,6 +135,14 @@ impl MainArea {
             last_modal: None,
             last_project_settings: None,
             leaving: None,
+            sheet: Rc::default(),
+        }
+    }
+
+    /// What the page shown has for itself: a session's page places its parts by it.
+    fn set_sheet(&mut self, sheet: Size<Pixels>, cx: &mut Context<Self>) {
+        if let Some(page) = &self.session {
+            page.update(cx, |page, cx| page.set_sheet(sheet, cx));
         }
     }
 
@@ -384,8 +397,13 @@ impl MainArea {
             _ => None,
         };
         if let Some(session) = &self.session {
-            let layout = self.layout;
-            session.update(cx, |page, cx| page.set_layout(layout, cx));
+            let (layout, sheet) = (self.layout, self.sheet.get());
+            session.update(cx, |page, cx| {
+                page.set_layout(layout, cx);
+                if let Some(sheet) = sheet {
+                    page.set_sheet(sheet, cx);
+                }
+            });
         }
         self.page = page;
         cx.notify();
@@ -435,6 +453,19 @@ impl Render for MainArea {
         if !waiting {
             crate::timings::shown_once_drawn("page", window, cx);
         }
+        let (main, sheet) = (cx.entity().downgrade(), self.sheet.clone());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if sheet.replace(Some(bounds.size)) != Some(bounds.size) {
+                    let main = main.clone();
+                    cx.defer(move |cx| {
+                        main.update(cx, |main, cx| main.set_sheet(bounds.size, cx))
+                            .ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
         match self.says_no_bot() {
             true => {
                 let shell = self.shell.clone();
@@ -452,7 +483,11 @@ impl Render for MainArea {
             .bg(p.bg)
             .ui_text()
             .text_color(p.text);
-        let page = div().flex_1().min_h_0().relative();
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(measure.absolute().size_full());
         let page = match &self.page {
             // Nothing read yet of the page's machine: what there is is not known (#1579).
             Page::Empty if !self.read || self.reading => page,

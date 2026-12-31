@@ -236,8 +236,7 @@ fn main() {
                             reply.update(cx, |r, cx| r.attach_file(std::path::Path::new(file), cx));
                         }
                         if rail && let Some(page) = page {
-                            let drawer = page.read(cx).drawer().clone();
-                            drawer.update(cx, |d, cx| d.open(cx));
+                            page.update(cx, |page, cx| page.show_details(cx));
                         }
                     })
                 })

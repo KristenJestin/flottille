@@ -412,8 +412,9 @@ enum Command {
         /// without
         #[arg(long, value_name = "D")]
         since: Option<String>,
-        /// Split by day, hour, model, provider, role, tuning, effort, purpose, account, bot or
-        /// session; two joined by a comma (purpose,effort) split each part of the first by the second
+        /// Split by day, hour, model, provider, role, tuning, effort, purpose, account, bot, project
+        /// or session; two joined by a comma (purpose,effort) split each part of the first by the
+        /// second
         #[arg(long, value_name = "B", default_value = "day")]
         by: String,
         #[arg(long)]

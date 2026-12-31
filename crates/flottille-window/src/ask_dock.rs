@@ -21,7 +21,7 @@ use crate::design::Scale as _;
 use crate::dock_layout::{Dock, Fitted, Room, Stage};
 use crate::loading::SessionStarting;
 use crate::question_card::QuestionCard;
-use crate::session::{ConversationView, SessionPage};
+use crate::session::{Column, ConversationView, SessionPage};
 
 /// An ask that waits, as the conversation holds it.
 pub struct Waiting {
@@ -400,7 +400,8 @@ pub struct Says {
     pub unread: Option<SharedString>,
     /// What a review waits for.
     pub checks: Option<SharedString>,
-    pub narrow: bool,
+    /// Where they all stand in the width of the page.
+    pub(crate) column: Column,
 }
 
 impl Talk {
@@ -423,16 +424,13 @@ impl Talk {
         id: &'static str,
         said: Option<SharedString>,
         ink: Hsla,
+        window: &Window,
     ) -> impl IntoElement + use<> {
-        let beside = self.beside();
+        let column = self.says.column;
+        let frame = column.frame(window);
         presence_of(format!("{id}-line"), said, move |said| {
-            div()
+            let line = frame
                 .id(id)
-                .flex_none()
-                .w_full()
-                .max_w(WIDEST)
-                .mx_auto()
-                .px(beside)
                 .pb(space::SM)
                 .text_detail()
                 .text_color(ink)
@@ -441,8 +439,8 @@ impl Talk {
                 .child(changing(format!("{id}-said"), said, |said| {
                     div().child(said).into_any_element()
                 }))
-                .test_support()
-                .into_any_element()
+                .test_support();
+            column.set(line).flex_none().into_any_element()
         })
     }
 }
@@ -450,19 +448,15 @@ impl Talk {
 impl Talk {
     /// What could not be read is said once, the rest of the page there, and is asked again from
     /// here (#2217).
-    fn unread(&self, ink: Hsla) -> impl IntoElement + use<> {
+    fn unread(&self, ink: Hsla, window: &Window) -> impl IntoElement + use<> {
         let page = self.page.clone();
-        let beside = self.beside();
+        let column = self.says.column;
+        let frame = column.frame(window);
         presence_of(
             "session-unread-line",
             self.says.unread.clone(),
             move |said| {
-                div()
-                    .flex_none()
-                    .w_full()
-                    .max_w(WIDEST)
-                    .mx_auto()
-                    .px(beside)
+                let line = frame
                     .pb(space::SM)
                     .flex()
                     .items_center()
@@ -484,27 +478,15 @@ impl Talk {
                         move |_, _, cx| {
                             page.update(cx, |page, _| page.read_parts_again()).ok();
                         },
-                    ))
-                    .into_any_element()
+                    ));
+                column.set(line).flex_none().into_any_element()
             },
         )
     }
-
-    /// The space on each side of a line, as the composer's.
-    fn beside(&self) -> Pixels {
-        if self.says.narrow {
-            space::LG
-        } else {
-            space::XXL
-        }
-    }
 }
 
-/// The widest the dock and the lines get, as the composer.
-const WIDEST: Pixels = px(780.);
-
 impl Render for Talk {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
         let page = self.page.clone();
         let conversation = SessionPage::over_conversation(
@@ -519,14 +501,20 @@ impl Render for Talk {
             .w_full()
             // A follow that cannot start again says so once, and the line folds away when it
             // follows again (#2143).
-            .child(self.line("session-behind", self.says.behind.clone(), p.fail))
-            .child(self.unread(p.fail))
+            .child(self.line("session-behind", self.says.behind.clone(), p.fail, window))
+            .child(self.unread(p.fail, window))
             // A review says what it waits for under its steps, and the line folds away with it.
-            .child(self.line("session-waiting-checks", self.says.checks.clone(), p.faint));
+            .child(self.line(
+                "session-waiting-checks",
+                self.says.checks.clone(),
+                p.faint,
+                window,
+            ));
         // The conversation gives up its room to the dock first, down to what it keeps: past that
         // the questions of the card scroll.
         match self.dock.read(cx).is_open(cx) {
-            true => Stage::new(conversation, lines, self.dock.clone(), WIDEST).into_any_element(),
+            true => Stage::new(conversation, lines, self.dock.clone(), self.says.column)
+                .into_any_element(),
             false => div()
                 .size_full()
                 .flex()

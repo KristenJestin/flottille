@@ -228,7 +228,11 @@ fn a_line_of_a_subject_has_its_place_in_the_dialog() {
     let mut reached = Vec::new();
     for subject in SUBJECTS {
         for line in subject.lines {
-            let (tab, view) = in_dialog(subject.key, line.place);
+            let Some((tab, view)) = in_dialog(subject.key, line.place) else {
+                // The list of the projects, which came with the page.
+                assert_eq!((subject.key, line.place), ("projects", "projects"));
+                continue;
+            };
             let own = !matches!(view, View::Top) || tab == subject.key;
             assert!(
                 own || line.place == "notifications-phone",
@@ -245,6 +249,6 @@ fn a_line_of_a_subject_has_its_place_in_the_dialog() {
     // A subject alone is where its first setting is.
     assert_eq!(
         in_dialog("sessions", ""),
-        ("agents", View::Block("new-sessions"))
+        Some(("agents", View::Block("new-sessions")))
     );
 }

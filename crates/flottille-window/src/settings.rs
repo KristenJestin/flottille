@@ -14,6 +14,7 @@
 //! (`appearance.set`). The vault's entries are added, replaced and removed (`vault.*`,
 //! `crate::vault`). The developer mode is switched (`developer.set`).
 
+mod card;
 mod compaction;
 mod desktop;
 mod developer;
@@ -135,8 +136,9 @@ enum View {
 }
 
 /// Where the dialog has the setting that is at `place` of `subject` on the page: its tab, by its
-/// key, and what of it comes into view. A subject alone is where its first setting is.
-fn in_dialog(subject: &'static str, place: &'static str) -> (&'static str, View) {
+/// key, and what of it comes into view; nowhere for what the page alone has. A subject alone is where
+/// its first setting is.
+fn in_dialog(subject: &'static str, place: &'static str) -> Option<(&'static str, View)> {
     let place = match place {
         "" => subjects::SUBJECTS
             .iter()
@@ -145,7 +147,7 @@ fn in_dialog(subject: &'static str, place: &'static str) -> (&'static str, View)
             .map_or("", |line| line.place),
         place => place,
     };
-    match place {
+    Some(match place {
         "compaction" => ("features", View::Feature(COMPACTION)),
         "review" => ("features", View::Feature("review")),
         "connections" => ("features", View::Feature(connections::NAME)),
@@ -161,10 +163,15 @@ fn in_dialog(subject: &'static str, place: &'static str) -> (&'static str, View)
         | "notifications-kinds"
         | "notifications-sound"
         | "notifications-quiet" => ("notifications", View::Block(place)),
-        // The others have a tab of their subject's name; what the dialog has not, its first.
+        // The others have a tab of their subject's name.
         _ if SECTIONS.iter().any(|(tab, _)| *tab == subject) => (subject, View::Top),
-        _ => (SECTIONS[0].0, View::Top),
-    }
+        _ => return None,
+    })
+}
+
+/// Whether the dialog has the setting that is at `place` of `subject` on the page.
+pub(crate) fn is_in_dialog(subject: &'static str, place: &'static str) -> bool {
+    in_dialog(subject, place).is_some()
 }
 
 impl Reveal {
@@ -206,7 +213,9 @@ impl Reveal {
             Reveal::Vault => "vault",
             Reveal::Version => "general",
             Reveal::Machines => "machines",
-            &Reveal::Line(subject, place) => in_dialog(subject, place).0,
+            &Reveal::Line(subject, place) => {
+                in_dialog(subject, place).map_or(SECTIONS[0].0, |(tab, _)| tab)
+            }
         };
         SECTIONS
             .iter()
@@ -543,14 +552,16 @@ impl SettingsPage {
             Reveal::Judge | Reveal::Providers => self.scroll.set_offset(Point::default()),
             Reveal::Vault | Reveal::Machines => {}
             Reveal::Version => self.seek = Some("version"),
-            &Reveal::Line(subject, place) => match in_dialog(subject, place).1 {
-                View::Top => self.scroll.set_offset(Point::default()),
-                View::Block(block) => self.seek = Some(block),
-                View::Feature(name) => {
-                    self.feature = Some(name.to_owned());
-                    self.scroll.set_offset(Point::default());
+            &Reveal::Line(subject, place) => {
+                match in_dialog(subject, place).map(|(_, view)| view) {
+                    None | Some(View::Top) => self.scroll.set_offset(Point::default()),
+                    Some(View::Block(block)) => self.seek = Some(block),
+                    Some(View::Feature(name)) => {
+                        self.feature = Some(name.to_owned());
+                        self.scroll.set_offset(Point::default());
+                    }
                 }
-            },
+            }
         }
         cx.notify();
     }

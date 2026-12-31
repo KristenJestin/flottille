@@ -376,6 +376,8 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_session(cx: &mut TestAppContext) 
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
     let (shell, cx) = window(&user, cx);
+    // Its work at the right of its talk.
+    cx.simulate_resize(size(px(1400.), px(800.)));
     // Its row is in its bot's page.
     let line = flottille_window::bots::bot_row_id(&bot);
     until(&shell, cx, "the bot's line", |cx| {
@@ -449,6 +451,8 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
     user.call("test.advance", json!({"ms": 3 * 24 * 60 * 60 * 1000}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
+    // Its work at the right of its talk.
+    cx.simulate_resize(size(px(1400.), px(800.)));
     // Its rail's sections are unfolded (#2251).
     until(&shell, cx, "its tasks, the card and how long", |cx| {
         cx.update(|window, _| {
@@ -513,6 +517,8 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_what_it_listens_to(
     let woken = mcp.call("wake", json!({"minutes": 2880, "why": "call Maya"}));
     assert!(!woken.error, "{}", woken.text);
     let (shell, cx) = window(&user, cx);
+    // Its work at the right of its talk.
+    cx.simulate_resize(size(px(1400.), px(800.)));
     until(&shell, cx, "its row", |cx| {
         let coming = flottille_window::coming::HEADING;
         cx.update(|window, _| {
@@ -1196,6 +1202,59 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
     until(&shell, cx, "the hidden project is listed", |cx| {
         cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
     });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_usage_of_a_year(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let path = user.path("state/flottille/flottille.db");
+    let mut store = rusqlite::Connection::open(path).unwrap();
+    store.busy_timeout(Duration::from_secs(10)).unwrap();
+    let now = jiff::Timestamp::now().as_millisecond();
+    let writing = store.transaction().unwrap();
+    for n in 0..2_000 {
+        let at = now - n * 365 * 24 * 3_600_000 / 2_000;
+        writing
+            .prepare_cached(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason, input) \
+                 VALUES ('s1', 's1', 'app', 'claude', 'lead', ?1, ?1, 'end_turn', 900)",
+            )
+            .unwrap()
+            .execute([at])
+            .unwrap();
+    }
+    writing.commit().unwrap();
+    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
+    let (shell, cx) = window(&user, cx);
+    let shown = |cx: &mut VisualTestContext, id: &'static str| {
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    until(&shell, cx, "the settings may be opened", |cx| {
+        shown(cx, "settings")
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the subjects are listed", |cx| {
+        shown(cx, "settings-subject-usage")
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-subject-usage", cx));
+    until(&shell, cx, "the usage is read", |cx| {
+        shown(cx, "used-total")
+    });
+    // By the hour over ninety days, the most the chart ever holds.
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("used-period-90", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("used-grain-hour", cx));
     settle(&shell, cx);
 
     assert_eq!(
@@ -4400,9 +4459,7 @@ fn only_the_faces_frames(shell: &Entity<Shell>, faces: &[String], cx: &mut Visua
 }
 
 #[gpui_kit::test]
-fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_rests(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_on_a_face_bots_session_once_its_bot_rests(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = face_bot(&user, false);
@@ -4438,6 +4495,8 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
         .unwrap()
         .to_owned();
     let (shell, cx) = window(&user, cx);
+    // Its work at the right of its talk.
+    cx.simulate_resize(size(px(1400.), px(800.)));
     // Its row is in the page of its bot.
     let row = flottille_window::bots::bot_row_id(&bot);
     until(&shell, cx, "its bot's line", |cx| {
@@ -4474,9 +4533,13 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
     cx.update(|window, _| window.activate_window());
     the_page_comes(&shell, false, cx);
 
-    // Its face in the sidebar's Bots, none on the session's row; the session's page shows its
+    // Its face in the sidebar's Bots is a picture (#2681); the session's page shows its
     // conversation.
-    only_the_faces_frames(&shell, &[format!("bot-row-face-{bot}")], cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
 }
 
 #[gpui_kit::test]
@@ -4495,15 +4558,8 @@ fn a_face_bots_page_at_rest_renders_neither_shell_nor_page_across_its_blinks(
     cx.update(|window, _| window.activate_window());
     the_page_comes(&shell, true, cx);
 
-    // Its face in the sidebar's row and on its page's header, both awake.
-    only_the_faces_frames(
-        &shell,
-        &[
-            format!("bot-row-face-{bot}"),
-            format!("bot-page-face-{bot}"),
-        ],
-        cx,
-    );
+    // Its face beside its field, awake; the one of its row is a picture (#2681).
+    only_the_faces_frames(&shell, &[format!("bot-page-face-{bot}")], cx);
 }
 
 #[gpui_kit::test]
@@ -4554,14 +4610,7 @@ fn a_face_s_frame_renders_neither_the_shell_nor_the_dialog_while_one_is_open(
     };
     let before = draws(cx);
     assert!(before > 0, "the dialog is counted");
-    only_the_faces_frames(
-        &shell,
-        &[
-            format!("bot-row-face-{bot}"),
-            format!("bot-page-face-{bot}"),
-        ],
-        cx,
-    );
+    only_the_faces_frames(&shell, &[format!("bot-page-face-{bot}")], cx);
     assert_eq!(draws(cx), before, "nor the dialog");
 }
 
@@ -4621,4 +4670,41 @@ fn a_face_bots_page_is_drawn_again_only_for_its_faces_moves(cx: &mut TestAppCont
         "the page only for the face's frames: {} renders for {drawn} frames",
         after.1 - before.1
     );
+}
+
+#[gpui_kit::test]
+fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    user.call(
+        "bot.create",
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| {
+        cx.update(|window, _| window.try_find("bot-header").is_some())
+    });
+    // At the right of its talk, over it, and in its bubble, open.
+    for (place, wide, high) in [
+        ("beside", 1440., 900.),
+        ("over", 1240., 1300.),
+        ("bubble", 1240., 900.),
+    ] {
+        cx.simulate_resize(size(px(wide), px(high)));
+        settle(&shell, cx);
+        if place == "bubble" {
+            cx.update(|window, cx| {
+                window.click(flottille_window::bots::rail_toggle_id(), cx);
+            });
+            settle(&shell, cx);
+        }
+        let shown = cx.update(|window, _| window.try_find("rail-tasks-heading").is_some());
+        assert!(shown, "its work is in sight, {place}");
+        assert_eq!(
+            frames_at_rest(&shell, cx),
+            (0, 0),
+            "(frames drawn, frames asked) {place}"
+        );
+    }
 }

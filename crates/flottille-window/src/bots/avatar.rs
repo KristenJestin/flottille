@@ -25,7 +25,7 @@ use crate::state::StateIcon;
 pub fn row_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-face-{id}").into())
 }
-/// The face drawn on a bot's page header.
+/// The face that lives on a bot's page, beside its field.
 pub fn page_face_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-face-{id}").into())
 }
@@ -113,10 +113,11 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 }
 
 /// The bot's face, when its look is one, tuned as `size` and drawn `side` px: `id` its element
-/// (`docs/bots.md`, "Its face"); a view of
-/// its own, so that what it moves redraws it alone where GPUI can ([`Face::view`]). Its expression
-/// is the one its daemon says, wherever it is ([`face_of`], `waiting` whether something of a bot of
-/// a machine of before waits), or busy while it listens at rest ([`say_listening`]).
+/// (`docs/bots.md`, "Its face"); a picture, which changes with its state and moves no more: only
+/// the open bot's face lives, on its page ([`living`]). A view of its own, so that what it moves
+/// redraws it alone where GPUI can ([`Face::view`]). Its expression is the one its daemon says,
+/// wherever it is ([`face_of`], `waiting` whether something of a bot of a machine of before waits),
+/// or busy while it listens at rest ([`say_listening`]).
 pub fn face(
     bot: &Bot,
     id: ElementId,
@@ -126,18 +127,54 @@ pub fn face(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
-    Some(face_made(bot, id, size, side, waiting, cx)?.view(window, cx))
+    let face = face_shown(bot, id, waiting, cx)?.side(side).size(size);
+    // Its pictures change together.
+    let whose = format!("{}/{}", bot.machine.as_deref().unwrap_or_default(), bot.id);
+    Some(face.still().life(whose).view(window, cx))
 }
 
-/// [`face`], before it is placed.
-fn face_made(
+/// What stands for the bot on its page, `side` px: its living face, or its avatar when its look is
+/// none.
+pub(super) fn living(
+    bot: &Bot,
+    side: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match face_shown(bot, page_face_id(&bot.id), waiting, cx) {
+        Some(face) => face.side(side).view(window, cx),
+        None => avatar(bot, side, picture, waiting, window, cx),
+    }
+}
+
+/// The bot in a list of many, `side` px, whatever its look, its face under `id`: a picture as
+/// everywhere, under `<id>-still`, but for the one looked at (`alive`), whose face lives. The two are
+/// two faces, so that the pictures of the bot, which share a life, do not put it to rest.
+#[allow(clippy::too_many_arguments)]
+pub fn one_of_many(
     bot: &Bot,
     id: ElementId,
-    size: FaceSize,
     side: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
     waiting: bool,
-    cx: &App,
-) -> Option<Face> {
+    alive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let drawn = match alive {
+        true => face_shown(bot, id, waiting, cx).map(|face| face.side(side).view(window, cx)),
+        false => {
+            let id = ElementId::Name(format!("{id}-still").into());
+            face(bot, id, FaceSize::of_side(side), side, waiting, window, cx)
+        }
+    };
+    drawn.unwrap_or_else(|| avatar(bot, side, picture, waiting, window, cx))
+}
+
+/// The bot's face in the expression of the moment.
+fn face_shown(bot: &Bot, id: ElementId, waiting: bool, cx: &App) -> Option<Face> {
     let BotLook::Face {
         head,
         colour,
@@ -156,37 +193,11 @@ fn face_made(
         said => said,
     };
     let face = Face::new(id, face_head(head), face_shade(colour), expression)
-        .side(side)
-        .size(size)
         .mouth(*mouth)
         .style(*style)
         .since(bot.unread_since)
-        .reaction(reaction_of(bot, cx))
-        .life(format!(
-            "{}/{}",
-            bot.machine.as_deref().unwrap_or_default(),
-            bot.id
-        ));
+        .reaction(reaction_of(bot, cx));
     Some(face)
-}
-
-/// The bot's picture `side` px, whatever its look, its face under `id`; the face lives only while
-/// it is `alive`: the one looked at in a list of many.
-#[allow(clippy::too_many_arguments)]
-pub fn one_of_many(
-    bot: &Bot,
-    id: ElementId,
-    side: f32,
-    picture: Option<Arc<gpui_kit::Image>>,
-    waiting: bool,
-    alive: bool,
-    window: &mut Window,
-    cx: &mut App,
-) -> AnyElement {
-    match face_made(bot, id, FaceSize::of_side(side), side, waiting, cx) {
-        Some(face) => face.still(!alive).view(window, cx),
-        None => avatar(bot, side, picture, waiting, window, cx),
-    }
 }
 
 /// The face of the bot `id` where its avatar is drawn (a session's row).

@@ -225,6 +225,77 @@ impl CheckSection {
     }
 }
 
+/// One thing checked, as Settings, Version says it in a line.
+pub(crate) struct Found {
+    /// What its element is named after.
+    pub id: String,
+    pub name: String,
+    /// Whether it works; none while it is turned off, or not read yet.
+    pub well: Option<bool>,
+    /// What is wrong, or that it is off.
+    pub said: Option<String>,
+    /// The provider that [`CheckSection::turn_on`] mends.
+    pub turn_on: Option<String>,
+}
+
+impl CheckSection {
+    /// Whether answers are waited for.
+    pub(crate) fn is_checking(&self) -> bool {
+        self.pending > 0
+    }
+
+    /// What was found, `None` until something was: each provider, what the commands of a session
+    /// are kept from, then each program the projects need.
+    pub(crate) fn found(&self) -> Option<Vec<Found>> {
+        let mut found = Vec::new();
+        for provider in self.providers.as_ref()? {
+            let well = provider.enabled.then_some(provider.ready);
+            let mut said: Vec<String> = Vec::new();
+            match well {
+                None => said.push(say!("common.is_off").to_owned()),
+                Some(false) => said.extend(provider.why.clone()),
+                Some(true) => {}
+            }
+            said.extend(provider.warnings.iter().cloned());
+            found.push(Found {
+                id: format!("provider-{}", provider.name),
+                name: provider.title.clone(),
+                well,
+                said: (!said.is_empty()).then(|| said.join(" · ")),
+                turn_on: (!provider.enabled).then(|| provider.name.clone()),
+            });
+        }
+        let (well, said) = match &self.sandbox {
+            None => (None, Some(say!("settings.check.reading").to_owned())),
+            Some(Err(why)) => (Some(false), Some(why.clone())),
+            Some(Ok(sandbox)) if sandbox.warnings.is_empty() => (Some(true), None),
+            Some(Ok(sandbox)) => (Some(false), Some(sandbox.warnings.join(" · "))),
+        };
+        found.push(Found {
+            id: "sandbox".to_owned(),
+            name: say!("settings.subjects.version.check_sandbox").to_owned(),
+            well,
+            said,
+            turn_on: None,
+        });
+        for Needed { state, used_by } in &self.programs {
+            let lacks = state.lacks().unwrap_or_default();
+            found.push(Found {
+                id: format!("program-{}-{}", state.program, state.host),
+                name: say!(
+                    "settings.subjects.version.check_program",
+                    program = state.program,
+                    projects = used_by.join(", ")
+                ),
+                well: Some(state.is_ready()),
+                said: (!state.is_ready() && !lacks.is_empty()).then_some(lacks),
+                turn_on: None,
+            });
+        }
+        Some(found)
+    }
+}
+
 /// The mark before a row's title, so that no row starts with an empty slot.
 fn mark_of(id: &str, glyph: Icon, ink: gpui_kit::Hsla) -> impl IntoElement {
     div()

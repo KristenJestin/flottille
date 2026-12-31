@@ -41,6 +41,7 @@ pub mod face;
 pub mod face_maker;
 pub mod face_words;
 pub mod findings;
+pub mod fleet;
 pub mod glyphs;
 pub mod group_name;
 pub mod hidden;

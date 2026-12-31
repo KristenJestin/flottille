@@ -260,7 +260,7 @@ fn a_bot_of_another_machine_shows_its_machine_on_its_row_and_header_and_this_mac
 
     shell.update_in(cx, |s, window, cx| s.open_bot(&ada, window, cx));
     until(&shell, cx, "the mark in its page's header", |cx| {
-        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server · online")
+        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server")
     });
     shell.update_in(cx, |s, window, cx| s.open_bot(&bea, window, cx));
     until(&shell, cx, "this machine's bot's page", |cx| {
@@ -735,36 +735,39 @@ fn a_hidden_bot_s_menu_offers_show_on_this_machine(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_page_header_s_mark_follows_its_machine_going_off_and_back(cx: &mut TestAppContext) {
+fn its_page_says_its_machine_going_off_and_back(cx: &mut TestAppContext) {
     let (_hub, pc, server, _bea, ada) = two_machines();
     let (shell, cx) = window(&pc.user, cx);
     until(&shell, cx, "the server's bot", |cx| {
         present(cx, bot_row_id(&ada))
     });
     shell.update_in(cx, |s, window, cx| s.open_bot(&ada, window, cx));
-    until(&shell, cx, "its mark, online", |cx| {
-        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server · online")
+    until(&shell, cx, "its mark", |cx| {
+        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server")
     });
 
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the header's mark says it is off", |cx| {
-        label(cx, bot_page_machine_id(&ada))
-            .is_some_and(|said| said.starts_with("server · offline"))
-            && label(cx, bot_machine_mark_id(&ada))
-                .is_some_and(|said| said.starts_with("server · offline"))
-    });
-    assert!(
-        !present(cx, flottille_window::bots::bot_state_id(&ada)),
-        "no words: the mark says it"
+    until(
+        &shell,
+        cx,
+        "said over its field and by its row's mark",
+        |cx| {
+            present(cx, "bot-off")
+                && label(cx, bot_machine_mark_id(&ada))
+                    .is_some_and(|said| said.starts_with("server · offline"))
+        },
+    );
+    assert_eq!(
+        label(cx, bot_page_machine_id(&ada)).as_deref(),
+        Some("server"),
+        "its header names its machine alone"
     );
 
     server.user.status();
     pc.wait_for("server", "online");
-    until(&shell, cx, "back online", |cx| {
-        label(cx, bot_page_machine_id(&ada)).as_deref() == Some("server · online")
-    });
+    until(&shell, cx, "back online", |cx| !present(cx, "bot-off"));
 }
 
 #[gpui_kit::test]
