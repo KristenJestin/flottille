@@ -15,7 +15,7 @@ use gpui_kit::{
 use super::BOT_ICONS;
 use super::list::UNREAD;
 use crate::a11y::Told as _;
-use crate::face::{Expression, Face, FaceSize, Head, Reaction};
+use crate::face::{Expression, Face, Head, Reaction};
 use crate::link::BotReaction;
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook, BotStatus};
@@ -99,10 +99,7 @@ fn reaction_of(bot: &Bot, cx: &App) -> Option<Reaction> {
 
 /// The head named `name`, a squircle for a name it does not know.
 fn face_head(name: &str) -> Head {
-    Head::ALL
-        .into_iter()
-        .find(|head| head.name() == name)
-        .unwrap_or(Head::Squircle)
+    Head::redrawn(name).unwrap_or(Head::Squircle)
 }
 
 /// The shade of a face's or an icon's colour as its look says it: a name of the palette in its own
@@ -122,7 +119,7 @@ pub fn face_shade(colour: &str) -> gpui_kit::Hsla {
 pub fn face(
     bot: &Bot,
     id: ElementId,
-    size: FaceSize,
+    side: f32,
     waiting: bool,
     window: &mut Window,
     cx: &mut App,
@@ -145,7 +142,7 @@ pub fn face(
         said => said,
     };
     let face = Face::new(id, face_head(head), face_shade(colour), expression)
-        .size(size)
+        .side(side)
         .mouth(*mouth)
         .style(*style)
         .since(bot.unread_since)
@@ -218,7 +215,7 @@ pub fn avatar(
     cx: &mut App,
 ) -> AnyElement {
     let id = avatar_face_id(&bot.id);
-    if let Some(face) = face(bot, id, FaceSize::of_side(size), waiting, window, cx) {
+    if let Some(face) = face(bot, id, size, waiting, window, cx) {
         return face;
     }
     let p = palette(cx);

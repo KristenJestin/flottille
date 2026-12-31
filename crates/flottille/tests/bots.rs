@@ -1095,9 +1095,9 @@ fn a_name_that_does_not_exist_is_refused_with_those_that_do() {
     user.call("bot.create", json!({"name": "Ada", "look": worn}))
         .unwrap();
     for (flag, one) in [
-        ("--eyes", "almond"),
-        ("--top", "astronaut"),
-        ("--mark", "moustache"),
+        ("--eyes", "half"),
+        ("--top", "captain"),
+        ("--mark", "whiskers"),
         ("--temper", "grumpy"),
     ] {
         for args in [
@@ -1161,15 +1161,16 @@ fn bot_looks_lists_every_family_and_its_names() {
     let user = user();
     let looks = ran(&user, &["bot", "looks"]);
     let families: Vec<&String> = looks.as_object().unwrap().keys().collect();
-    assert_eq!(families.len(), 6, "{families:?}");
+    assert_eq!(families.len(), 14, "{families:?}");
     let said = user.run(&["bot", "looks"]);
     let said = String::from_utf8(said.stdout).unwrap();
     for (family, name) in [
         ("head", "squircle"),
         ("colour", "purple"),
-        ("eyes", "iris"),
-        ("top", "wizard"),
-        ("mark", "moustache"),
+        ("eyes", "half"),
+        ("top", "oilskin-hood"),
+        ("hair", "curls"),
+        ("outfit", "watch-jacket"),
         ("temper", "grumpy"),
     ] {
         let names = looks[family].as_array().unwrap();
@@ -1492,40 +1493,41 @@ fn a_new_piece_of_a_later_version_is_kept_and_draws_nothing() {
 }
 
 #[test]
-fn a_new_piece_is_offered_nowhere_and_draws_nothing_yet() {
+fn a_new_piece_is_drawn_and_offered_and_one_of_before_is_the_nearest_to_it() {
     let user = user();
     ran(
         &user,
         &["bot", "create", "Ada", "--look", "face:squircle:teal"],
     );
-    let drawn = |user: &User| {
+    let drawn = |user: &User, look: &Value| {
+        let look = json!({"bot": "Ada", "look": look});
+        user.call("bot.set", look).unwrap();
         let still = user.run(&["bot", "face", "Ada"]);
         assert!(still.status.success());
         String::from_utf8(still.stdout).unwrap()
     };
-    let plain = drawn(&user);
-    let pieces = with(
-        json!({"face": {"head": "tall-pill", "eyes": "calm", "top": "cap"}}),
-        &new_pieces(),
-    );
-    user.call("bot.set", json!({"bot": "Ada", "look": pieces}))
-        .unwrap();
-    assert_eq!(drawn(&user), plain, "today's face");
+    let mut before = drawn(&user, &json!({"face": {"top": "none"}}));
+    for (family, name) in new_pieces().as_object().unwrap() {
+        // The colour of the hair shows on the hair, which comes before it.
+        let now = drawn(&user, &json!({"face": {family: name}}));
+        assert!(now != before || family == "hair_colour", "{family}");
+        before = now;
+    }
+    let sprout = drawn(&user, &face("circle", "round", "sprout", "none", "calm"));
+    let leaves = drawn(&user, &face("cloud", "dots", "leaves", "freckles", "calm"));
+    assert_eq!(leaves, sprout);
 
     let looks = ran(&user, &["bot", "looks"]);
-    for (family, name) in pieces["face"].as_object().unwrap() {
-        let offered = looks[family].as_array().cloned().unwrap_or_default();
-        assert!(!offered.contains(name), "{family}: {name}");
+    for (family, name) in new_pieces().as_object().unwrap() {
+        assert!(looks[family].as_array().unwrap().contains(name), "{family}");
     }
+    assert!(!looks["top"].as_array().unwrap().contains(&json!("wizard")));
     let why = refused(&user, &["bot", "set", "Ada", "--top", "halo"]);
     assert!(
-        why.contains("wizard") && !why.contains("oilskin-hood"),
+        !why.contains("wizard") && why.contains("oilskin-hood"),
         "{why}"
     );
     let help = user.run(&["bot", "set", "--help"]);
     let help = String::from_utf8(help.stdout).unwrap();
-    assert!(
-        help.contains("--mark") && !help.contains("--hair"),
-        "{help}"
-    );
+    assert!(help.contains("--mark") && help.contains("--hair"), "{help}");
 }

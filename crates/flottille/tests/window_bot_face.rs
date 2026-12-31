@@ -2,7 +2,7 @@
 //! Flottille's palette or any colour picked in the custom swatch (#2064), drawn by the window's own face, whose expression follows the bot's state:
 //! awake at rest, busy in a turn, unread while a message of it was not seen, asking while a question
 //! waits, offline. Still in the
-//! sidebar's rows, at 36 px, at 40 px on its page's header; chosen in New bot and in its settings;
+//! sidebar's rows, at 50 px, at 40 px on its page's header; chosen in New bot and in its settings;
 //! changed from the command line, which the window follows. On GPUI's test platform in front of a
 //! real daemon with its own temporary HOME and XDG folders, a fake agent and a throwaway
 //! repository. No window opens on a screen.
@@ -149,7 +149,7 @@ fn head_drawn(id: ElementId) -> Option<&'static str> {
         unreachable!()
     };
     let at = seen(format!("{name}-shape"))?;
-    Some(flottille_core::bot::FACE_HEADS[at as usize])
+    Some(flottille_window::face::Head::REDRAWN[at as usize].name())
 }
 
 fn head_colour(id: ElementId) -> Option<gpui_kit::Hsla> {
@@ -171,7 +171,7 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    let id = made(&user, "Ada", "cloud", "teal", true);
+    let id = made(&user, "Ada", "tall-pill", "teal", true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its face in its row", |cx| {
         present(cx, row_face_id(&id))
@@ -183,11 +183,11 @@ fn a_bot_made_with_a_face_shows_that_head_in_that_colour_in_its_row_and_on_its_p
 
     let teal = flottille_window::machines::shade("teal");
     for face in [row_face_id(&id), page_face_id(&id)] {
-        assert_eq!(head_drawn(face.clone()), Some("cloud"), "{face:?}");
+        assert_eq!(head_drawn(face.clone()), Some("tall-pill"), "{face:?}");
         let drawn = head_colour(face.clone()).expect("a head painted");
         assert!(near(drawn, teal), "{face:?} in teal: {drawn:?}");
     }
-    assert_eq!(side(cx, row_face_id(&id)), 36.0, "36 px in its row");
+    assert_eq!(side(cx, row_face_id(&id)), 50.0, "50 px in its row");
     assert_eq!(
         side(cx, page_face_id(&id)),
         40.0,
@@ -232,7 +232,7 @@ fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppCon
     settle(&shell, cx);
     let plain = [row_face_id(&id), page_face_id(&id)].map(outlines);
 
-    let set = user.run(&["bot", "set", "Ada", "--top", "wizard", "--mark", "freckles"]);
+    let set = user.run(&["bot", "set", "Ada", "--top", "cook", "--mark", "whiskers"]);
     assert!(
         set.status.success(),
         "{}",
@@ -248,8 +248,8 @@ fn a_bot_wears_what_its_look_says_in_its_row_and_on_its_page(cx: &mut TestAppCon
     let flottille_window::model::BotLook::Face { style, .. } = look else {
         panic!("a face: {look:?}")
     };
-    assert_eq!(style.top.name(), "wizard");
-    assert_eq!(style.mark.name(), "freckles");
+    assert_eq!(style.top.name(), "cook");
+    assert_eq!(style.mark.name(), "whiskers");
 }
 
 /// The left, the top, the width and the height of `id`.
@@ -278,10 +278,12 @@ fn png() -> String {
 }
 
 #[gpui_kit::test]
-fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mut TestAppContext) {
+fn a_face_an_icon_and_a_picture_have_one_seat_in_a_row_that_keeps_its_height(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     // The first is the default bot, whose row is the chosen one.
-    let mut ids = vec![made(&user, "Ada", "cloud", "teal", true)];
+    let mut ids = vec![made(&user, "Ada", "tall-pill", "teal", true)];
     for (name, look, picture) in [
         (
             "Grace",
@@ -308,13 +310,13 @@ fn a_face_an_icon_and_a_picture_are_36_px_in_a_row_that_keeps_its_height(cx: &mu
         let row = place(cx, flottille_window::bots::bot_row_id(id));
         let avatar = place(cx, flottille_window::bots::bot_row_avatar_id(id));
         assert_eq!(row.3, 43., "the row keeps its height");
-        assert_eq!((avatar.2, avatar.3), (36., 36.));
+        assert_eq!((avatar.2, avatar.3), (42., 42.));
         let inset = [
             avatar.0 - row.0,
             avatar.1 - row.1,
             row.1 + row.3 - avatar.1 - avatar.3,
         ];
-        assert_eq!(inset, [2., 3.5, 3.5], "in the middle of the row");
+        assert_eq!(inset, [0., 0.5, 0.5], "in the middle of the row");
         // The title keeps the row's gap after it.
         let title = place(cx, format!("bot-row-{id}-title"));
         assert_eq!(title.0 - avatar.0 - avatar.2, 7., "the title's gap");
@@ -339,7 +341,7 @@ fn a_narrow_sidebar_cuts_the_title_before_the_face(cx: &mut TestAppContext) {
     let row = place(cx, flottille_window::bots::bot_row_id(&id));
     let face = place(cx, row_face_id(&id));
     let title = place(cx, format!("bot-row-{id}-title"));
-    assert_eq!((face.2, face.3), (36., 36.), "the face is whole");
+    assert_eq!((face.2, face.3), (50., 50.), "the face is whole");
     assert!(
         title.0 + title.2 <= row.0 + row.2,
         "the title is cut within the row: {title:?} in {row:?}"
@@ -350,7 +352,7 @@ fn a_narrow_sidebar_cuts_the_title_before_the_face(cx: &mut TestAppContext) {
 fn its_expression_follows_its_state(cx: &mut TestAppContext) {
     let user = user();
     let id = made(&user, "Ada", "dome", "blue", false);
-    let other = made(&user, "Grace", "bean", "green", false);
+    let other = made(&user, "Grace", "egg", "green", false);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its face", |cx| present(cx, row_face_id(&id)));
     let says = |cx: &mut VisualTestContext, id: &str| label(cx, row_face_id(id));
@@ -446,7 +448,7 @@ fn bots_at_rest_live_out_of_step_with_no_frame_between_their_events(cx: &mut Tes
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
-        made(&user, "Grace", "cloud", "teal", false),
+        made(&user, "Grace", "tall-pill", "teal", false),
     ];
     let (shell, cx) = window(&user, cx);
     for id in &ids {
@@ -677,11 +679,13 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn the_faces_the_daemon_keeps_are_the_windows(_: &mut TestAppContext) {
-    assert_eq!(
-        flottille_window::face::Head::ALL.map(flottille_window::face::Head::name),
-        flottille_core::bot::FACE_HEADS,
-        "the heads, in the same order"
-    );
+    use flottille_window::face::Part;
+    let families = flottille_core::bot::face_families();
+    assert_eq!(families.len(), Part::ALL.len());
+    for (family, names) in families {
+        let part = Part::of(family).unwrap_or_else(|| panic!("no part {family}"));
+        assert_eq!(part.pieces(), names, "{family}, in the same order");
+    }
     assert_eq!(
         flottille_window::machines::COLOURS.map(|(key, _, _)| key),
         flottille_core::bot::FACE_COLOURS,
@@ -823,13 +827,10 @@ fn moment(id: ElementId, gain: f32) -> [f32; 4] {
     ]
 }
 
-/// The bot's face in its row (36 px) and on its page (40 px).
+/// The bot's face in its row (50 px) and on its page (40 px).
 fn both_moments(id: &str) -> [[f32; 4]; 2] {
     // How much each size turns the head (`gain` of `flottille-face`'s `model.rs`).
-    [
-        moment(row_face_id(id), 1.058),
-        moment(page_face_id(id), 1.04),
-    ]
+    [moment(row_face_id(id), 1.0), moment(page_face_id(id), 1.04)]
 }
 
 /// Whether two moments are one, but for the rounding of a size.
@@ -883,7 +884,7 @@ fn the_faces_of_one_bot_do_the_same_at_the_same_moment(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn a_face_that_comes_into_sight_joins_the_others_of_its_bot(cx: &mut TestAppContext) {
     let user = user();
-    made(&user, "Grace", "cloud", "teal", true);
+    made(&user, "Grace", "tall-pill", "teal", true);
     let id = made(&user, "Ada", "dome", "blue", false);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its row", |cx| present(cx, row_face_id(&id)));
@@ -943,7 +944,7 @@ fn a_sidebar_of_busy_faces_redraws_them_alone(cx: &mut TestAppContext) {
     let user = user();
     let ids = [
         made(&user, "Ada", "dome", "blue", false),
-        made(&user, "Grace", "cloud", "teal", false),
+        made(&user, "Grace", "tall-pill", "teal", false),
         made(&user, "Linus", "tv", "orange", false),
     ];
     // Each in a turn that holds.

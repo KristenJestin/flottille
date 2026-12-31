@@ -1091,8 +1091,8 @@ memory stays there ("Its memory"). To make it stop working on something, the use
 
 - **Name**, one line of 40 characters at most.
 - **Look**: a colour (one of the palette's or any, `#rrggbb`), an icon of the window's set on that colour, a picture, kept as a 128 px square PNG and
-  never sent to an agent, or a face: one of ten heads (squircle, dome, pill, circle, hexagon, tv,
-  bean, egg, eared, cloud) in a colour of Flottille's palette (grey, red, orange, yellow, green,
+  never sent to an agent, or a face: one of nine heads (circle, squircle, tv, eared, pill,
+  tall-pill, dome, egg, hexagon) in a colour of Flottille's palette (grey, red, orange, yellow, green,
   teal, blue, purple) or any colour, `#rrggbb`, with a mouth or not (none by default), its eyes,
   what is on its head, its mark and its temper ("Its look"), drawn by the window ("Its face"). The dialogs offer any colour in a last, custom swatch after the
   palette's, which opens a colour picker; the colour picked stays on it while a colour of the
@@ -1270,7 +1270,7 @@ so that a frame of it redraws it alone, not the list around it; a row drawn agai
 built drawing when its pose did not change. A page with a composer is such a view only while its `/`
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
-in the sidebar's rows (36 px), on its page's header (40 px) and beside a session's
+in the sidebar's rows (50 px, in a seat of 42), on its page's header (40 px) and beside a session's
 row of its child sessions (14 px, the slot's own size). New bot and its settings show the face being
 chosen, large, over the grids that choose it ("Choosing a face").
 
@@ -1292,39 +1292,51 @@ points, so each morphs into the next as the eyes do; it moves with the head, a b
 a little, and it never leaves the head. Turned on or off it grows in or out over 0.4 s while the
 eyes rise or sink by one unit.
 
+**Two drawings are in the model.** The window, the command line and a notification draw the new faces
+(`Life::of`, #2695); the phone draws those of before (`Life::new`, `docs/research/face-worn.js`) until
+it takes the new ones (#2717), and the three sailors are drawn as they were. What a new face has more of
+is said here; the rest is the same for both.
+
+**A new face is calmer** (`composed` in `model.rs`): the same states with the same meaning, but the head
+goes less far (its hop by 0.38, its tilt by 0.42), a change goes straight to its end and never past it,
+the mouth opens less (asking's "o" too), each eye has one glint whatever the size, and the acts are
+slower and further apart.
+
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
-(`look.rs`), from the validated prototype (`docs/research/face-worn.js`): thirteen eyes, thirty-seven
-things on the head (thirteen of its own, ears, plants or hair, and twenty-four hats), twenty marks
-and six tempers, each with a name in lower case that never changes, which a bot's look keeps ("Its
-look"). A look that is chosen always has a temper, `calm` when nothing else is; `none` is a value of
-the other two families only. A face that says none of them has round eyes, nothing worn and no
-temper, and is drawn as it always was.
+(`look.rs`), from the validated prototype: nine heads; five eyes, with how far apart they are, lashes and
+eyebrows as choices of their own; five heads of hair in five colours, the beard's and the brows' too;
+seventeen hats, two pairs of ears, an antenna and a sprout; whiskers and a muzzle; glasses and a beard;
+seven outfits; and seven tempers. Each has a name in lower case that never changes, which a bot's look
+keeps ("Its look"). A look that is chosen always has a temper, `calm` when nothing else is.
 
 - The eyes are kept through every expression, which cuts its lids into them. A heavy lid lifts in
-  those that look at the user; the far-sighted, narrowed at rest, open to ask.
-- What is on the head trails its moves on a small spring and stands up or droops with the
-  expression. A hat is one such thing: it puts nothing on the face, and takes its second colour on a
-  head too near its first. A face is set in the box of a plain one so that all it wears shows, at rest
-  in every expression and on every head: lower, then smaller when that is not enough (`fit` in
-  `worn.rs`: a toque on a tall head 11 % smaller, not at all on a low one), one size through all its expressions. In a hop
-  the tip of a tall hat still goes past the box. Every other tone is made from the head's colour, but for green leaves, the
-  rose of the cheeks, petals, an iris and the dab of paint.
-- A mark is drawn under what is on the head, under the eyes and the mouth. **What sits in the middle
-  of the face turns with it**: a moustache hangs from the mouth as it is drawn at each instant, a
-  little ahead of it in a turn, its far side shorter; a beard, a collar and the knot of a
-  neckerchief follow by their own share (`worn/sailor.rs`). A beard or a neckerchief may hang under
-  the chin: the box holds it too.
+  those that look at the user.
+- What is on the head trails its moves on a small spring; ears stand up or droop with the expression.
+  **A hat sits on the brow of any head** (`worn/redrawn/hats.rs`): what it covers of the head is cut
+  away. It takes other inks on a head too near its own.
+- **Hair is a piece of its own** (`hair.rs`): it follows the outline of any head, and under a hat only what
+  comes out of it is left. Glasses are over the eyes, a beard leaves the mouth free, and an outfit
+  (`outfit.rs`) is cloth cut from the foot of the head, its neck under the mouth, which goes down with a
+  mouth that opens.
+- A face is set in the box of a plain one so that all it wears shows, at rest in every expression and on
+  every head: lower, then smaller when that is not enough, one size through all its expressions
+  (`fit` in `worn/redrawn.rs`, told from what it wears; a table for a face of before).
 - A temper has its own acts, their pace, its posture and its way to begin and to end a move, at rest
   and at work only. In every other expression it changes nothing: the state is read first. No choice
   changes when an act or a blink comes in those.
-- A change eases in: the eyes over 0.4 s, the posture over 0.6 s; what was worn shrinks away in
-  0.14 s, then what is worn grows in 0.36 s.
-- **"Surprise me"** (`Surprise`) keeps what is locked, never gives the same look twice, and never
-  one that would be taken for another bot's: it counts what the eye sees (the colour 2, the head 1.5,
-  what is worn up to 3.5, the eyes 1.5, the temper 1) and refuses under 3.
-- **The hat of a role** (`hat_of`) is the one with the most of its words in the role, in English and
+- A change eases in: the eyes and a colour of hair over 0.4 s, the posture over 0.6 s; what was worn
+  shrinks away in 0.14 s, then what is worn grows in 0.36 s.
+- **A piece of before is drawn as the new one nearest to it** (`MOVED` in `pieces.rs`): the same thing
+  drawn again, else the same idea, else nothing. A head and eyes always have one. That is how the window
+  shows a look a phone, another program or a machine of before gave.
+- **"Surprise me"** (`Shuffle` in `part.rs`) keeps what is locked, never gives the same look twice, and
+  never one that would be taken for another bot's: it counts what the eye sees (what is on the head 2.5,
+  the colour 2, the head, the hair and the outfit 1.5 each, the rest less) and refuses under 3. One in
+  three is plain: a head and its eyes.
+- **The hat of a role** (`hat_for`) is the one with the most of its words in the role, in English and
   in French, a word whole or a plural, those that say something else as often left out; none when
   nothing is found. No model is asked.
+- **What a frame costs** is measured in the window's code (`what_a_frame_costs` in `face/mod.rs`).
 
 **Three whole looks**, sailors, are in the model beside the choices (`Sailor`): the deckhand, the old
 sea dog and the elegant one (`deckhand`, `sea-dog`, `dandy`), each with a head, a hat, a mark and
@@ -1354,7 +1366,7 @@ With the system's animations off it is a still, and it stops when they are turne
 The look of a face is `{"face": {"head", "colour", "mouth", "eyes", "top", "mark", "temper"}}`, in the
 store and in the protocol, by the names `flottille bot looks` lists (those of
 `flottille-face`, written nowhere else, each beside what the user reads for it). `flottille bot create` and `bot set` choose them (`--eyes`, `--top`,
-`--mark`, `--temper`, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
+`--mark`, `--temper`, `--hair` and the others, or `--surprise` with what `--keep` names), `bot_create` takes them, and the
 window chooses them ("Choosing a face").
 
 - **`none` is written, and a temper always has a value**, `calm` for a plain face: a face given by
@@ -1371,15 +1383,11 @@ window chooses them ("Choosing a face").
   of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
-- **The new pieces** (#2694) are kept, and nothing draws them yet: `hair`, `hair_colour` (of the
-  beard and the brows too), `beard`, `glasses`, `brows`, `lashes`, `spacing` (how far apart the eyes
-  are) and `outfit`, beside new names in the families above (`tall-pill`, `calm` and `half` eyes,
-  `cap`, `oilskin-hood`, `gloomy`). `NEW_PIECES` of `flottille-face` names them, and `MOVED` says what
-  each piece of today becomes once they are drawn (#2695). They follow every rule here, but that a face says
-  one only once it is chosen: no look is written again for them. `bots.pieces` keeps them beside
-  `worn`, which a build of before writes without them. The store, the protocol, the command line and
-  `bot_create` take them; `flottille bot looks`, the help, a refusal and the makers offer none
-  before they are drawn (`NEW_PIECES_OFFERED`, one switch).
+- **What only the new faces have** is said once it is chosen: `hair`, `hair_colour` (of the beard and the
+  brows too), `beard`, `glasses`, `brows`, `lashes`, `spacing` (how far apart the eyes are) and `outfit`.
+  `NEW_PIECES` of `flottille-face` names every piece offered, and a name of before is still taken, as the
+  phone offers it: the window draws the new piece nearest to it. `bots.pieces` keeps the eight beside
+  `worn`, which a build of before writes without them.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64
   characters at most in another machine's list of bots and refuses the whole list for a longer one:
   the rest is said in a message of its own (`looks`, `docs/remote.md`), which it refuses alone. A
@@ -1399,9 +1407,10 @@ the look is a face, is the validated prototype's:
 - **The large face** lives and shows what is chosen at once, with the change of its own ("What tells
   one bot from another"). Beside it, **Surprise me** and what it keeps.
 - **A grid a family**, in this order: on the head, the head, the colour (then any other colour, in the
-  custom swatch), the eyes, the mark, the temper; then the mouth, a switch. Each option is drawn on
-  the bot's own face: its head, its colour, its eyes and its mouth, and what is on its head and its
-  mark in the grids of the head and of the colour. The one chosen is ringed. The name of the option
+  custom swatch), the eyes, how far apart they are, the lashes, the eyebrows, the hair, its colour, the
+  mark, the glasses, the beard, the outfit, the temper (`Part` of `flottille-face`); then the mouth, a
+  switch. Each option is drawn on the bot's own face: its head, its colour, its eyes and its mouth, and
+  all it wears in the grids of the head and of the colour. The one chosen is ringed. The name of the option
   under the pointer, else of the one chosen, is on the family's line, and each says its own to a
   screen reader.
 - **The hat of the role** ("Suggested") slides to the first place as the role is written. It is never
@@ -1422,8 +1431,8 @@ the look is a face, is the validated prototype's:
 **On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
 with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
 row opens the page of its grid, under the large face. The families, their order and words, the hat
-suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), so the same as in
-the window, and what is saved is what changed alone, with the same words for a machine of before. A
+suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), those of the faces
+of before until #2717, and what is saved is what changed alone, with the same words for a machine of before. A
 free colour is kept but not picked there; the kinds of look are chosen in the window.
 
 What is being changed in the sheet, its padlocks and the page that is open are kept through a
@@ -1454,8 +1463,8 @@ what waits for it waits there; it comes back by itself with its machine.
 - A **"Bots" section heads the sidebar**, above the projects. Its heading is the Projects heading
   (`BOTS`, the same label), with a "+" at its right, New bot; it does not fold, as Projects does
   not. While there is no bot, a quiet line under it says `No bot yet.`, which folds away when the
-  first comes. One row per bot, two lines: its avatar at 36 px (a face tuned for that size; the
-  row stays 40 px high, with 2 px above, below and left of the avatar), its name, then how many of
+  first comes. One row per bot, two lines: its avatar in a seat of 42 px (a face at 50 px, whose
+  room for a hat goes past the seat, an icon or a picture at 36; the row stays 43 px high), its name, then how many of
   the sessions it launched are open (`2 sessions`; the line folds away at none), its mark on the
   right. A right click on the row opens the same menu as its page's "⋯",
   from the same code (#2042).

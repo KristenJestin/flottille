@@ -2,7 +2,7 @@
 //! settings are a row of `bots`; its agent process runs as every agent's does, on a record of its
 //! own in `agents` that shares its id and is in no project's tree.
 
-use flottille_face::{Eyes, Mark, NEW_PIECES, NEW_PIECES_OFFERED, Temper, Top};
+use flottille_face::{Eyes, Mark, NEW_PIECES, Temper, Top};
 use serde::{Deserialize, Serialize};
 
 use crate::agent::GateMode;
@@ -68,7 +68,8 @@ pub struct Bot {
     pub updated_at: u64,
 }
 
-/// The heads a face look may have, by the name the store keeps (`docs/bots.md`, "Its settings").
+/// The heads of before, by the name the store keeps: the phone draws them until #2717, the window the
+/// new one nearest to each.
 pub const FACE_HEADS: [&str; 10] = [
     "squircle", "dome", "pill", "circle", "hexagon", "tv", "bean", "egg", "eared", "cloud",
 ];
@@ -85,20 +86,20 @@ pub type FaceFamilies = Vec<(&'static str, Vec<&'static str>)>;
 /// Every family of a face's look with the names it offers: those of `flottille-face`, the one place
 /// that names them.
 pub fn face_families() -> FaceFamilies {
-    match NEW_PIECES_OFFERED {
-        true => face_names(),
-        false => faces_drawn(),
-    }
+    let mut families: FaceFamilies = (NEW_PIECES.iter())
+        .map(|(family, pieces)| (*family, pieces.to_vec()))
+        .collect();
+    families.insert(1, ("colour", FACE_COLOURS.to_vec()));
+    families
 }
 
-/// Those the window and the phone draw.
-fn faces_drawn() -> FaceFamilies {
+/// Those of before, which the phone draws and offers until #2717.
+fn names_of_before() -> FaceFamilies {
     fn names<T: Copy>(all: &[T], name: fn(T) -> &'static str) -> Vec<&'static str> {
         all.iter().map(|value| name(*value)).collect()
     }
     vec![
         ("head", FACE_HEADS.to_vec()),
-        ("colour", FACE_COLOURS.to_vec()),
         ("eyes", names(Eyes::ALL, Eyes::name)),
         ("top", names(Top::ALL, Top::name)),
         ("mark", names(Mark::ALL, Mark::name)),
@@ -106,19 +107,17 @@ fn faces_drawn() -> FaceFamilies {
     ]
 }
 
-/// Every name a face's look takes: those drawn, and those of the new pieces, which are kept.
+/// Every name a face's look takes: those it offers, and those of before, each drawn as the new one
+/// nearest to it (`flottille_face::MOVED`).
 pub fn face_names() -> FaceFamilies {
-    let mut families = faces_drawn();
-    for (family, pieces) in NEW_PIECES {
-        match families.iter_mut().find(|(known, _)| *known == family) {
-            Some((_, names)) => {
-                for piece in pieces {
-                    if !names.contains(piece) {
-                        names.push(piece);
-                    }
-                }
+    let mut families = face_families();
+    for (family, names) in names_of_before() {
+        let known = families.iter_mut().find(|(known, _)| *known == family);
+        let (_, taken) = known.expect("a family of before is one of the new");
+        for name in names {
+            if !taken.contains(&name) {
+                taken.push(name);
             }
-            None => families.push((family, pieces.to_vec())),
         }
     }
     families
@@ -253,8 +252,8 @@ pub enum Look {
 
 /// What tells a face from another beside its head, its colour and its mouth (`docs/bots.md`, "Its
 /// look"): each a name of [`face_names`], or one of a later version, which is kept and draws
-/// nothing. A face has the first four, or none when its bot is one of before; it has a new piece
-/// (#2694) once one of its family was chosen, `none` included, and nothing draws those yet.
+/// nothing. A face has the first four, or none when its bot is one of before; it has one of the others
+/// once a piece of its family was chosen, `none` included.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FaceStyle {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1279,7 +1278,10 @@ mod tests {
             .unwrap()
             .with_style(later.clone());
         let why = look.refusal().unwrap();
-        assert!(why.contains("halo") && why.contains("wizard"), "{why}");
+        assert!(
+            why.contains("halo") && why.contains("oilskin-hood"),
+            "{why}"
+        );
         assert_eq!(look.refusal_over(&later), None);
     }
 

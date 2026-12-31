@@ -1,12 +1,11 @@
 //! [`Face`]: round eyes on a chosen head, whose expression follows a state.
 //!
-//! The design is the prototype's (`docs/research/face.html`), and so are its numbers: ten heads,
+//! The design is the prototype's (`docs/research/face.html`), and so are its numbers: nine heads,
 //! filled with the caller's colour, any of which morphs into any other; round, near-black eyes, an
 //! expression moving only the lids, the size and the place of the eyes, and a mouth as an option
 //! (`.mouth(true)`: each expression's own, morphing into the next as the eyes do); a white glint
-//! in each eye from 22 px, a second from 40 px; blinks; a flat face. A change from any expression
-//! to any other starts from what is on screen, with anticipation and overshoot. A face says its
-//! state by its expression and its moves alone: nothing is drawn beside it nor on it.
+//! in each eye from 22 px; blinks; a flat face. A change from any expression to any other starts from
+//! what is on screen and goes straight there. A face says its state by its expression and its moves alone: nothing is drawn beside it nor on it.
 //!
 //! What a face is over time is `flottille-face`'s [`Life`], with no GPUI in it; this module tells
 //! it what the bot does and when it is, and paints the outlines it gives.
@@ -33,8 +32,8 @@ mod sheet;
 mod still;
 
 pub use flottille_face::{
-    Expression, Eyes, FaceSize, Head, Locked, Look, Mark, PALETTE, Style, Surprise, Temper, Top,
-    hat_of,
+    Beard, Expression, Eyes, FaceSize, Glasses, Hair, HairColour, Head, Kept, Look, Mark, Outfit,
+    PALETTE, Part, Shuffle, Spacing, Style, Temper, Top, hat_for,
 };
 pub(crate) use picture::Picture;
 pub use sheet::Sheet;
@@ -78,7 +77,7 @@ pub struct Reaction {
 /// how far its change is under `<id>`, its blink under `<id>-blink`, its head's tilt in degrees
 /// under `<id>-tilt`, its mouth's opacity under `<id>-mouth` (0 without one), its head's morph and
 /// the colour of its head under `<id>-head`, how many
-/// drawings it built under `<id>-builds`, its head, by its place in [`Head::ALL`], under
+/// drawings it built under `<id>-builds`, its head, by its place in [`Head::REDRAWN`], under
 /// `<id>-shape`, how many outlines it filled under `<id>-outlines`, and what it shows, by its place
 /// in [`Expression::ALL`], under `<id>-shows`.
 #[derive(Clone, IntoElement, PartialEq)]
@@ -299,10 +298,10 @@ fn rgb_of(colour: Hsla) -> Rgb {
 }
 
 /// What the `face` of a bot's look, as the protocol says it, has beside its head, its colour and its
-/// mouth: what it does not say, or says by a name of a later version, draws nothing.
+/// mouth: a piece of before is drawn as the new one nearest to it; what it does not say, or says by a
+/// name of a later version, draws nothing.
 pub fn style_of(face: &serde_json::Value) -> Style {
-    let said = |family: &str| face[family].as_str();
-    Style::named(said("eyes"), said("top"), said("mark"), said("temper"))
+    Style::redrawn(|family| face[family].as_str())
 }
 
 /// The look the names of a bot's face draw: its colour is one of the palette's, or any `#rrggbb` in
@@ -318,7 +317,7 @@ pub fn look_of(head: &str, colour: &str, mouth: bool, style: Style) -> Option<Lo
         None => return None,
     };
     Some(Look {
-        head: Head::ALL.into_iter().find(|known| known.name() == head)?,
+        head: Head::redrawn(head)?,
         colour: shade,
         mouth,
         style,
@@ -363,9 +362,8 @@ impl RenderOnce for Face {
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
                 // A first look is simply there, its mouth and what it wears with it.
-                let mut life = Life::new(seed, told.expression, told.head, told.rgb, size);
-                life.set_mouth(told.mouth, 0.0, true);
-                life.set_style(told.style, 0.0, true);
+                let of = (told.head, told.rgb);
+                let mut life = Life::of(seed, told.expression, of, told.mouth, told.style, size);
                 if eager {
                     life.hurry(0.0);
                 }
@@ -505,7 +503,9 @@ impl RenderOnce for Face {
                     colour: hsla_of(drawing.rgb, drawing.alpha * f64::from(self.colour.a)),
                     builds: face.builds,
                     outlines: drawing.layers().len(),
-                    shape: Head::ALL.iter().position(|h| *h == told.head).unwrap_or(0),
+                    shape: (Head::REDRAWN.iter())
+                        .position(|h| *h == told.head)
+                        .unwrap_or(0),
                     shows: Expression::ALL
                         .iter()
                         .position(|e| *e == lived.life.shows())
@@ -578,10 +578,20 @@ const AT_EASE: u64 = clock::EVERY_OTHER;
 const AWAY: f64 = 1.0;
 
 fn paint(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64, window: &mut Window) {
+    for (path, ink) in paths(bounds, drawn, opacity) {
+        if let Ok(path) = path.build() {
+            window.paint_path(path, ink);
+        }
+    }
+}
+
+/// What a face fills in `bounds`, back to front.
+fn paths(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64) -> Vec<(PathBuilder, Hsla)> {
     let Drawn { drawing, pieces } = drawn;
     let alpha = drawing.alpha * opacity;
+    let mut out = Vec::new();
     if alpha <= 0.0 {
-        return;
+        return out;
     }
     let side = f64::from(f32::from(bounds.size.width.min(bounds.size.height)));
     let [left, top, view] = VIEW;
@@ -605,11 +615,9 @@ fn paint(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64, window: &mut Windo
             for quad in &piece.quads {
                 path.add_polygon(&quad.map(at), true);
             }
-            if let Ok(path) = path.build() {
-                window.paint_path(path, hsla_of(piece.rgb, piece.alpha * alpha));
-            }
+            out.push((path, hsla_of(piece.rgb, piece.alpha * alpha)));
         }
-        return;
+        return out;
     }
     for layer in drawing.layers() {
         // A glint a lid hides.
@@ -620,10 +628,9 @@ fn paint(bounds: Bounds<Pixels>, drawn: &Drawn, opacity: f64, window: &mut Windo
         for points in layer.outlines {
             path.add_polygon(&points.iter().map(|&p| at(p)).collect::<Vec<_>>(), true);
         }
-        if let Ok(path) = path.build() {
-            window.paint_path(path, hsla_of(layer.rgb, layer.alpha * alpha));
-        }
+        out.push((path, hsla_of(layer.rgb, layer.alpha * alpha)));
     }
+    out
 }
 
 #[cfg(test)]
@@ -632,13 +639,135 @@ mod tests {
 
     const TEAL: Rgb = [46.0, 196.0, 182.0];
 
+    fn asleep() -> Life {
+        let (of, style) = ((Head::Dome, TEAL), Style::default());
+        Life::of(7, Expression::Asleep, of, false, style, FaceSize::Small)
+    }
+
+    /// What a frame of a face costs the window, its outlines built and cut into triangles: today's
+    /// and the new ones. `cargo test --release -p flottille-window what_a_frame_costs -- --ignored
+    /// --nocapture`, on the machine that is asked about.
+    #[test]
+    #[ignore = "a measure, not a check"]
+    fn what_a_frame_costs() {
+        let of = |said: &[(&str, &str)]| {
+            let mut style = Style::default();
+            said.iter()
+                .for_each(|(family, piece)| style.wear(family, piece));
+            style
+        };
+        let was = |eyes, top, mark| Style {
+            eyes,
+            top,
+            mark,
+            ..Style::default()
+        };
+        // Pieces of before, as they were drawn, and the heaviest of the new.
+        let faces = [
+            (
+                "today, plain",
+                false,
+                was(Eyes::Round, Top::None, Mark::None),
+            ),
+            (
+                "today, a captain with glasses",
+                false,
+                was(Eyes::Tall, Top::Captain, Mark::RoundGlasses),
+            ),
+            (
+                "today, a gardener with a beard",
+                false,
+                was(Eyes::Round, Top::Gardener, Mark::SeaBeard),
+            ),
+            (
+                "today, a scientist in a jersey",
+                false,
+                was(Eyes::Lashes, Top::Scientist, Mark::Jersey),
+            ),
+            ("new, plain", true, Style::default()),
+            (
+                "new, curls, captain, glasses, beard, shirt",
+                true,
+                of(&[
+                    ("hair", "curls"),
+                    ("top", "captain"),
+                    ("glasses", "round"),
+                    ("beard", "short"),
+                    ("outfit", "shirt-and-tie"),
+                    ("brows", "brows"),
+                ]),
+            ),
+            (
+                "new, tied back, boater, glasses, beard, jumper",
+                true,
+                of(&[
+                    ("hair", "tied-back"),
+                    ("top", "shopkeeper"),
+                    ("glasses", "square"),
+                    ("beard", "short"),
+                    ("outfit", "sailor-jumper"),
+                    ("lashes", "lashes"),
+                ]),
+            ),
+            (
+                "new, short, beanie, glasses, stubble, roll neck",
+                true,
+                of(&[
+                    ("hair", "short"),
+                    ("top", "beanie"),
+                    ("glasses", "round"),
+                    ("beard", "stubble"),
+                    ("outfit", "roll-neck"),
+                    ("brows", "brows"),
+                ]),
+            ),
+        ];
+        const FRAMES: u32 = 1500;
+        for (name, new, style) in faces {
+            for (side, size) in [(36.0, FaceSize::Row), (50.0, FaceSize::Large)] {
+                let mut life = match new {
+                    true => Life::of(7, Expression::Busy, (Head::Circle, TEAL), true, style, size),
+                    false => {
+                        let mut life = Life::new(7, Expression::Busy, Head::Circle, TEAL, size);
+                        life.set_mouth(true, 0.0, true);
+                        life.set_style(style, 0.0, true);
+                        life
+                    }
+                };
+                let (mut built, mut cut, mut layers) = (Duration::ZERO, Duration::ZERO, 0);
+                for frame in 0..FRAMES {
+                    let start = std::time::Instant::now();
+                    let sketch = life.sketch(f64::from(frame) / 30.0, false);
+                    let drawing = life.build(&sketch);
+                    let outlines = start.elapsed();
+                    let bounds =
+                        Bounds::new(point(px(0.), px(0.)), gpui_kit::size(px(side), px(side)));
+                    let drawn = Drawn::of(drawing);
+                    layers = drawn.drawing.layers().len();
+                    for (path, _) in paths(bounds, &drawn, 1.0) {
+                        std::hint::black_box(path.build().is_ok());
+                    }
+                    built += outlines;
+                    cut += start.elapsed() - outlines;
+                }
+                let us = |time: Duration| time.as_secs_f64() * 1e6 / f64::from(FRAMES);
+                println!(
+                    "{name}, {side} px: {layers} layers, {:.0} us built, {:.0} us cut, {:.0} us in all",
+                    us(built),
+                    us(cut),
+                    us(built + cut)
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_new_colour_eases_as_the_theme_cross_fades() {
         use gpui_design_system::motion::{COVER, Motion};
         // The theme's palette moves over COVER with the kit's easing: a face's colour that
         // follows it moves on the same curve, never behind it.
         let red: Rgb = [229.0, 83.0, 75.0];
-        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let mut life = asleep();
         let at = 10.0;
         life.set_colour(red, at, false);
         let start = std::time::Instant::now();
@@ -664,9 +793,9 @@ mod tests {
     #[test]
     fn a_new_head_eases_as_the_kits_motion_does() {
         use gpui_design_system::motion::{COVER, ease_out_cubic};
-        let mut life = Life::new(7, Expression::Asleep, Head::Dome, TEAL, FaceSize::Small);
+        let mut life = asleep();
         let at = 10.0;
-        life.set_head(Head::Cloud, at, false);
+        life.set_head(Head::Egg, at, false);
         for step in 0..=10 {
             let x = f64::from(step) / 10.0;
             let share = life.head_progress(at + x * COVER.as_secs_f64());

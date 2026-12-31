@@ -77,9 +77,9 @@ fn built(look: &Look, side: f32) -> Arc<Drawn> {
     let [_, r, g, b] = look.colour.to_be_bytes();
     let rgb = [r, g, b].map(f64::from);
     let size = FaceSize::of_side(side);
-    let mut life = Life::new(seed_of("still"), Expression::Awake, look.head, rgb, size);
-    life.set_mouth(look.mouth, 0.0, true);
-    life.set_style(look.style, 0.0, true);
+    let of = (look.head, rgb);
+    let seed = seed_of("still");
+    let mut life = Life::of(seed, Expression::Awake, of, look.mouth, look.style, size);
     let sketch = life.sketch(0.0, true);
     Arc::new(Drawn::of(life.build(&sketch)))
 }

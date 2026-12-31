@@ -15,13 +15,12 @@ use gpui_kit::{
 
 use super::avatar::{avatar, face, row_face_id, same_pictures, status_mark};
 use super::{
-    ALL_HIDDEN, NEW_BOT, NO_BOT_YET, ROW_AVATAR, all_hidden_id, bot_machine_mark_id,
-    bot_row_avatar_id, bot_row_id, bot_row_line_id, bots_heading_id, bots_machine_id, new_bot_id,
-    no_bot_id, section_id,
+    ALL_HIDDEN, NEW_BOT, NO_BOT_YET, ROW_AVATAR, ROW_FACE, ROW_SEAT, all_hidden_id,
+    bot_machine_mark_id, bot_row_avatar_id, bot_row_id, bot_row_line_id, bots_heading_id,
+    bots_machine_id, new_bot_id, no_bot_id, section_id,
 };
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
-use crate::face::FaceSize;
 use crate::model::{Bot, BotLook, BotStatus, Launched};
 use crate::shell::Shell;
 use crate::state::StateIcon;
@@ -407,24 +406,22 @@ impl Render for BotsSection {
                 window,
                 cx,
             );
-            // A face is drawn at the row's size.
+            // A face is larger than its seat, and the row as high as with any other look.
             let leading = face(
                 &bot,
                 row_face_id(&bot.id),
-                FaceSize::Row,
+                ROW_FACE,
                 waiting > 0,
                 window,
                 cx,
             )
             .unwrap_or_else(|| avatar(&bot, ROW_AVATAR, picture, waiting > 0, window, cx));
-            // As far from the left of the chosen fill as from its top and its bottom: what the
-            // row's height leaves around it, in place of the row's own inset.
-            let inset = px((gpui_design_system::rows::TWO_LINES - ROW_AVATAR) / 2.);
+            // The seat is nearly as high as the row, and at its edge: a head has room around it.
             let leading = div()
                 .id(bot_row_avatar_id(&bot.id))
                 .flex_none()
-                .ml(inset - space::SM)
-                .size(px(ROW_AVATAR))
+                .ml(-space::SM)
+                .size(px(ROW_SEAT))
                 .flex()
                 .items_center()
                 .justify_center()

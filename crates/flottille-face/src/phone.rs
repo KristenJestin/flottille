@@ -277,6 +277,7 @@ fn numbers(out: &mut String) {
                 puff,
                 puffs,
             } => vec![6.0, a, b, n, puff, puffs],
+            HeadKind::Corners { .. } => unreachable!("a head of the new faces alone"),
         };
         values.extend([
             def.cx,

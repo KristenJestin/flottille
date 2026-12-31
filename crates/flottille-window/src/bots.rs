@@ -58,6 +58,10 @@ pub const NO_BOT_YET: &str = "No bot yet.";
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
 /// The side of a bot's avatar on its row, and in its page's header (#2042).
 pub const ROW_AVATAR: f32 = 36.;
+/// The seat of an avatar on its row, and the side of a face, which goes past its seat: what it wears
+/// is over the room around its head.
+pub const ROW_SEAT: f32 = 42.;
+pub const ROW_FACE: f32 = 50.;
 pub const PAGE_AVATAR: f32 = 40.;
 
 /// The ⋯ menu's entry of a bot's routines: how many it owns.

@@ -27,9 +27,11 @@ one to take:
   `face-fixture-<version>.txt` (`docs/releases.md`). The crate makes it and is held to it
   (`phone.rs`), and an outside client does what "Checking a port" says.
 
-What a bot may wear, its eyes and its temper (`docs/bots.md`, "Its look") are not in the fixture yet: a port
-draws the face without them. Their drawing is `docs/research/face-worn.js`, and the crate is held to it by a fixture
-of its own (`crates/flottille-face/src/worn.txt`, written by `docs/research/face-worn-fixture.js`).
+**The fixture is the face of before** (`docs/bots.md`, "Two drawings"), which the phone draws until #2717: a
+port of it is not the window's face any more. What a bot may wear, its eyes and its temper are not in it: a
+port draws the face without them. The faces of before are held to their drawing by
+`crates/flottille-face/src/worn.txt`, the new ones by `redrawn.txt` beside it: the box and the area of every
+shape of some 130 faces, as the validated prototype draws them.
 
 ## Alive, with no port
 

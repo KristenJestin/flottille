@@ -46,6 +46,7 @@ fn drawn(line: &str) -> Drawing {
         top: Top::named(named("top")).unwrap_or_else(|| of("top").unwrap().top),
         mark: Mark::named(named("mark")).unwrap_or_else(|| of("mark").unwrap().mark),
         temper: Temper::named(named("temper")).or_else(|| of("temper")?.temper),
+        ..Style::default()
     };
     life.set_style(style, 0.0, true);
     let Some(last) = field("frame") else {
@@ -429,18 +430,24 @@ fn a_face_with_nothing_worn_is_the_one_of_before() {
 }
 
 /// A look with everything a face can wear.
-const DRESSED: Style = Style {
-    eyes: Eyes::Sleepy,
-    top: Top::Rabbit,
-    mark: Mark::Brows,
-    temper: Some(Temper::Dreamy),
-};
+fn dressed() -> Style {
+    Style {
+        eyes: Eyes::Sleepy,
+        top: Top::Rabbit,
+        mark: Mark::Brows,
+        temper: Some(Temper::Dreamy),
+        ..Style::default()
+    }
+}
 
 #[test]
 fn an_expression_keeps_its_times_whatever_is_worn() {
     // The same acts at the same times, the same blinks, the head moved the same way: what is worn
     // is told by nothing but what is drawn.
-    let worn = |temper| Style { temper, ..DRESSED };
+    let worn = |temper| Style {
+        temper,
+        ..dressed()
+    };
     for expression in Expression::ALL {
         for style in [worn(None), worn(Some(Temper::Lively))] {
             let habits = matches!(expression, Expression::Awake | Expression::Busy);
@@ -585,7 +592,7 @@ fn a_dressed_life_drawn_at_two_sizes_is_at_each_what_it_would_be_alone() {
     let sizes = [FaceSize::Row, FaceSize::Large];
     let new = |size| {
         let mut life = Life::new(7, Expression::Busy, Head::Dome, TEAL, size);
-        life.set_style(DRESSED, 0.0, true);
+        life.set_style(dressed(), 0.0, true);
         life
     };
     let mut shared = new(sizes[0]);
@@ -627,6 +634,7 @@ fn the_dearest_face_has_twenty_one_outlines_at_36_px() {
                     top,
                     mark,
                     temper: None,
+                    ..Style::default()
                 };
                 let count = outlines(style);
                 if count > most.0 {
@@ -653,7 +661,7 @@ fn an_offline_face_that_wears_something_is_dimmed_as_a_whole() {
     life.set_mouth(true, 0.0, true);
     let plain = life.draw(0.0, true);
     assert!(!plain.dims_whole() && plain.ground().len() == 4);
-    life.set_style(DRESSED, 0.0, true);
+    life.set_style(dressed(), 0.0, true);
     let dressed = life.draw(0.0, true);
     assert!(dressed.dims_whole());
     assert_eq!(dressed.ground().len(), 1, "nothing is cut out of its head");

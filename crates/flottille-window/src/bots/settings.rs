@@ -23,7 +23,7 @@ use super::{ROLE_PLACEHOLDER, Then};
 use crate::a11y::Told as _;
 use crate::commands::{boxed, line_field, problem_line};
 use crate::design::Scale as _;
-use crate::face::Look;
+use crate::face::{Look, Style};
 use crate::face_maker::Maker;
 use crate::machines::shade;
 use crate::model::Bot;
@@ -614,6 +614,13 @@ impl BotSettings {
                     look.get_mut("face").and_then(Value::as_object_mut),
                     had.get("face"),
                 ) {
+                    // What was taken off is said: left out, it would be kept.
+                    let plain = Style::default();
+                    for key in had.as_object().into_iter().flat_map(|had| had.keys()) {
+                        if let (false, Some(none)) = (face.contains_key(key), plain.worn(key)) {
+                            face.insert(key.clone(), none.into());
+                        }
+                    }
                     let whole =
                         |key: &str| !bot.takes_parts && ["head", "colour", "mouth"].contains(&key);
                     face.retain(|key, name| whole(key) || had[key] != *name);

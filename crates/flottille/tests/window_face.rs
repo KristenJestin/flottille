@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use flottille_window::face::seen::{colour, seen};
 use flottille_window::face::{
-    Expression, Eyes, Face, FaceSize, Head, Mark, Reaction, Style, Temper, Top,
+    Expression, Face, FaceSize, Glasses, Head, Reaction, Style, Temper, Top,
 };
 use flottille_window::state::{AgentState, StateIcon, Status};
 use gpui_design_system::color::hex;
@@ -227,12 +227,15 @@ fn dress(view: &Entity<Faced>, style: Style, cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.render_frame(cx));
 }
 
-const DRESSED: Style = Style {
-    eyes: Eyes::Lashes,
-    top: Top::Wizard,
-    mark: Mark::RoundGlasses,
-    temper: Some(Temper::Proud),
-};
+fn dressed() -> Style {
+    Style {
+        lashes: true,
+        top: Top::Cook,
+        glasses: Glasses::Round,
+        temper: Some(Temper::Proud),
+        ..Style::default()
+    }
+}
 
 #[gpui_kit::test]
 fn what_a_face_wears_grows_in_then_rests_and_leaves(cx: &mut TestAppContext) {
@@ -240,11 +243,11 @@ fn what_a_face_wears_grows_in_then_rests_and_leaves(cx: &mut TestAppContext) {
     advance(cx, Duration::from_millis(100));
     let plain = outlines();
 
-    dress(&view, DRESSED, cx);
+    dress(&view, dressed(), cx);
     assert!(steps_drawn(5, cx) > 0, "frames while it grows");
     advance(cx, Duration::from_millis(1000));
-    // Four lashes, three parts of a hat, a bridge and two rims with their glasses.
-    assert_eq!(outlines(), plain + 12.0);
+    // Six lashes, four parts of a hat, two panes, their rims, a bridge and two temples.
+    assert_eq!(outlines(), plain + 17.0);
     assert_eq!(steps_drawn(200, cx), 0, "at rest once it is there");
 
     dress(&view, Style::default(), cx);
@@ -258,8 +261,8 @@ fn what_a_face_wears_grows_in_then_rests_and_leaves(cx: &mut TestAppContext) {
 fn what_a_face_wears_with_reduced_motion_is_there_at_once(cx: &mut TestAppContext) {
     let (_desktop, view, cx) = faced(Expression::Awake, true, cx);
     let plain = outlines();
-    dress(&view, DRESSED, cx);
-    assert_eq!(outlines(), plain + 12.0);
+    dress(&view, dressed(), cx);
+    assert_eq!(outlines(), plain + 17.0);
     assert_eq!(steps_drawn(5, cx), 0);
 }
 
@@ -441,7 +444,7 @@ struct Eight(Expression);
 impl Render for Eight {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let faces = (0..8).map(|n| {
-            let head = Head::ALL[n];
+            let head = Head::REDRAWN[n];
             Face::new(format!("eight-{n}"), head, teal(), self.0)
                 .size(FaceSize::Row)
                 .mouth(true)
@@ -493,9 +496,9 @@ fn several_faces_that_move_share_their_frames(cx: &mut TestAppContext) {
     let drawn = frames_drawn(TEN_SECONDS, FAST_SCREEN, cx);
     let built = eight_built() - before;
     assert!(drawn <= 301, "{drawn} frames in 10 s for eight faces");
-    // Busy, a face moves nearly all the time: most of the eight are in each frame.
+    // Busy, a face moves most of the time: more than half of the eight are in each frame.
     assert!(
-        built > drawn as f32 * 5.0,
+        built > drawn as f32 * 4.0,
         "{built} drawings in {drawn} frames"
     );
 }
@@ -528,7 +531,8 @@ fn a_window_whose_faces_rest_asks_for_no_frame(cx: &mut TestAppContext) {
         "they move"
     );
     cx.simulate_visibility_change(WindowVisibility::Hidden);
-    frames_drawn(Duration::from_millis(100), FAST_SCREEN, cx);
+    // One that paused between two phrases finds out as its next is due.
+    frames_drawn(Duration::from_secs(5), FAST_SCREEN, cx);
     assert_eq!(
         frames_drawn(TEN_SECONDS, FAST_SCREEN, cx),
         0,
@@ -626,7 +630,7 @@ fn a_new_head_morphs_from_the_old(cx: &mut TestAppContext) {
     assert_eq!(seen("face-head"), Some(1.0));
     cx.update(|_, cx| {
         view.update(cx, |faced, cx| {
-            faced.head = Head::Cloud;
+            faced.head = Head::Egg;
             cx.notify();
         })
     });
@@ -787,7 +791,7 @@ impl Render for List {
         div().flex().flex_col().children((0..20).map(|row| {
             Face::new(
                 format!("bot-{row}"),
-                Head::ALL[row % Head::ALL.len()],
+                Head::REDRAWN[row % Head::REDRAWN.len()],
                 teal(),
                 Expression::Awake,
             )

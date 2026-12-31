@@ -4203,9 +4203,9 @@ result:
   as a face following the bot's state (`docs/bots.md`, "Its face"). `eyes`, `top`, `mark` and
   `temper` are names of `flottille bot looks` (`docs/bots.md`, "Its look"): one that is not is
   `invalid-params`, with those that exist, unless the bot has it already; one left out of `bot.set`
-  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). So are the
-  new pieces, which nothing draws yet and `bot looks` does not list: `hair`, `hair_colour`, `beard`,
-  `glasses`, `brows`, `lashes`, `spacing` and `outfit`, each there once it was chosen. In `bot.set`
+  keeps what the bot has, or had when its look is no face now (`mouth` left out is none). So are
+  `hair`, `hair_colour`, `beard`, `glasses`, `brows`, `lashes`, `spacing` and `outfit`, each there once
+  it was chosen. A name of before is taken too, and drawn as the new one nearest to it. In `bot.set`
   a face without its `head` or its `colour` says a part of one: all it leaves out is kept, `mouth` too (`null` beside both keeps it);
   `invalid-params` for a bot that has no face. A client shows nothing for a name it does not
   know. Carried between machines as the others are.

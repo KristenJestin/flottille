@@ -1,6 +1,6 @@
 //! The Bots section and a bot's page header as the validated prototype draws them (#2042): the
 //! heading is the Projects heading with a "+" (New bot), the section never folds, says "No bot
-//! yet." while it is empty, and each row holds the bot's avatar at 36 px over two lines, the mark
+//! yet." while it is empty, and each row holds the bot's avatar in a seat of 42 px over two lines, the mark
 //! of its state and how many sessions it launched are open, and its menu on a right click; the
 //! page's header holds a 40 px avatar, a Settings button and the "⋯", whose
 //! Remove bot… is a danger entry; the results name the bot, and a removal opens the next bot. On
@@ -294,7 +294,9 @@ fn the_bots_section_does_not_fold(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_bots_avatar_is_36_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestAppContext) {
+fn a_bots_avatar_has_a_seat_of_42_px_on_its_row_and_40_px_in_its_page_header(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     let id = made(&user, "Ada", true);
     let (shell, cx) = window(&user, cx);
@@ -302,18 +304,16 @@ fn a_bots_avatar_is_36_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestA
     settle(&shell, cx);
 
     let row = bounds(cx, row_avatar(&id)).expect("the row's avatar");
-    assert_eq!((row.2, row.3), (36., 36.));
+    assert_eq!((row.2, row.3), (42., 42.));
     let page = bounds(cx, page_avatar(&id)).expect("the header's avatar");
     assert_eq!((page.2, page.3), (40., 40.));
     // The header grows to hold it.
     let header = bounds(cx, "session-header").unwrap();
     assert!(header.3 >= 40. + 16., "{header:?}");
-    // The row holds two lines and its avatar inside.
+    // The row holds two lines, no higher for it: the seat is in its middle.
     let line = bounds(cx, bot_row_id(&id)).unwrap();
-    assert!(
-        row.1 >= line.1 && row.1 + row.3 <= line.1 + line.3,
-        "{row:?} in {line:?}"
-    );
+    assert_eq!(line.3, 43.);
+    assert_eq!(row.1 - line.1, 0.5, "{row:?} in {line:?}");
 }
 
 #[gpui_kit::test]

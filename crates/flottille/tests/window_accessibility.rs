@@ -444,8 +444,8 @@ fn every_page_is_told_with_no_two_elements_of_one_id() {
 
 /// A bot whose look is a face, an option chosen in each family.
 fn bot_with_a_face(user: &User) -> String {
-    let face = json!({"head": "egg", "colour": "orange", "eyes": "iris", "top": "cook",
-        "mark": "freckles", "temper": "shy", "mouth": true});
+    let face = json!({"head": "egg", "colour": "orange", "eyes": "half", "top": "cook",
+        "mark": "whiskers", "hair": "curls", "outfit": "apron", "temper": "shy", "mouth": true});
     let made = user
         .call(
             "bot.create",
