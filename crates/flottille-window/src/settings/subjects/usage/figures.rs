@@ -266,8 +266,8 @@ pub fn is_said(at: usize, bars: &[Bar]) -> bool {
     }
     let every = match count {
         ..=7 => 1,
-        ..=14 => 3,
-        ..=40 => 7,
+        8..=14 => 3,
+        15..=40 => 7,
         _ => 14,
     };
     (count - 1 - at).is_multiple_of(every)

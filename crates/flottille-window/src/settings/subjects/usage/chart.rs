@@ -101,8 +101,7 @@ impl Chart {
             let long = COVER + Duration::from_secs_f32(COVER.as_secs_f32() * STAGGER);
             self.grown
                 .play(0., 1., Duration::ZERO, long, now, cx.reduce_motion());
-            let of = |at: Option<usize>| at.unwrap_or_default();
-            self.at = of(bars.iter().rposition(|bar| bar.weighted > 0.));
+            self.at = (bars.iter().rposition(|bar| bar.weighted > 0.)).unwrap_or_default();
             self.pointed = None;
             self.told = self.at;
             self.to_end = true;
