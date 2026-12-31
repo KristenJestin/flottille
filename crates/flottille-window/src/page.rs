@@ -4,14 +4,18 @@
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
 use crate::state::Status;
+use std::cell::Cell;
+use std::rc::Rc;
+
 use gpui_design_system::{Modal, Type, palette, presence_of, space};
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
+    Render, SharedString, Size, Styled, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
 };
 
 use crate::composer::Composer;
 use crate::model::Place;
+use crate::no_bot::NoBot;
 use crate::progress::ProgressPage;
 use crate::project::{NewWorkspace, ProjectPage};
 use crate::project_settings::ProjectSettingsPage;
@@ -83,6 +87,10 @@ pub struct MainArea {
     machine_silent: Option<String>,
     /// The machine of the page shown runs another build than this one: the page says so.
     machine_build: Option<String>,
+    /// There is no bot, on any machine, and no project to open: an empty page says so (`no_bot.rs`).
+    no_bot: bool,
+    /// That page, made each time it comes.
+    no_bot_page: Option<Entity<NoBot>>,
     /// Settings or a project's settings, open as a modal over the page, which stays (#1145).
     modal: Option<Page>,
     /// The last modal opened, drawn while it closes.
@@ -91,6 +99,8 @@ pub struct MainArea {
     last_project_settings: Option<Entity<ProjectSettingsPage>>,
     /// The modal another one replaced, drawn while it folds out, with its project's settings.
     leaving: Option<(Page, Option<Entity<ProjectSettingsPage>>)>,
+    /// The room the page shown has, as it was last laid out.
+    sheet: Rc<Cell<Option<Size<Pixels>>>>,
 }
 
 impl MainArea {
@@ -119,10 +129,20 @@ impl MainArea {
             reading: false,
             machine_silent: None,
             machine_build: None,
+            no_bot: false,
+            no_bot_page: None,
             modal: None,
             last_modal: None,
             last_project_settings: None,
             leaving: None,
+            sheet: Rc::default(),
+        }
+    }
+
+    /// What the page shown has for itself: a session's page places its parts by it.
+    fn set_sheet(&mut self, sheet: Size<Pixels>, cx: &mut Context<Self>) {
+        if let Some(page) = &self.session {
+            page.update(cx, |page, cx| page.set_sheet(sheet, cx));
         }
     }
 
@@ -159,6 +179,28 @@ impl MainArea {
             self.machine_build = said;
             cx.notify();
         }
+    }
+
+    /// Whether there is no bot, and no project to open.
+    pub fn set_no_bot(&mut self, no_bot: bool, cx: &mut Context<Self>) {
+        if self.no_bot != no_bot {
+            self.no_bot = no_bot;
+            cx.notify();
+        }
+    }
+
+    /// Whether the page shown says there is no bot.
+    pub fn says_no_bot(&self) -> bool {
+        self.no_bot
+            && self.page == Page::Empty
+            && self.modal.is_none()
+            && self.read
+            && !self.reading
+    }
+
+    /// The page that says there is no bot, while it is the one shown.
+    pub fn no_bot_page(&self) -> Option<&Entity<NoBot>> {
+        self.no_bot_page.as_ref()
     }
 
     pub fn set_not_answering(&mut self, since: Option<u64>, cx: &mut Context<Self>) {
@@ -355,8 +397,13 @@ impl MainArea {
             _ => None,
         };
         if let Some(session) = &self.session {
-            let layout = self.layout;
-            session.update(cx, |page, cx| page.set_layout(layout, cx));
+            let (layout, sheet) = (self.layout, self.sheet.get());
+            session.update(cx, |page, cx| {
+                page.set_layout(layout, cx);
+                if let Some(sheet) = sheet {
+                    page.set_sheet(sheet, cx);
+                }
+            });
         }
         self.page = page;
         cx.notify();
@@ -406,6 +453,27 @@ impl Render for MainArea {
         if !waiting {
             crate::timings::shown_once_drawn("page", window, cx);
         }
+        let (main, sheet) = (cx.entity().downgrade(), self.sheet.clone());
+        let measure = canvas(
+            move |bounds, _, cx| {
+                if sheet.replace(Some(bounds.size)) != Some(bounds.size) {
+                    let main = main.clone();
+                    cx.defer(move |cx| {
+                        main.update(cx, |main, cx| main.set_sheet(bounds.size, cx))
+                            .ok();
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        );
+        match self.says_no_bot() {
+            true => {
+                let shell = self.shell.clone();
+                self.no_bot_page
+                    .get_or_insert_with(|| cx.new(|cx| NoBot::new(shell, window, cx)));
+            }
+            false => self.no_bot_page = None,
+        }
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
@@ -415,13 +483,18 @@ impl Render for MainArea {
             .bg(p.bg)
             .ui_text()
             .text_color(p.text);
-        let page = div().flex_1().min_h_0().relative();
+        let page = div()
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(measure.absolute().size_full());
         let page = match &self.page {
             // Nothing read yet of the page's machine: what there is is not known (#1579).
             Page::Empty if !self.read || self.reading => page,
             // Under a modal opened before any page, nothing is said of the projects: the modal is
             // what was asked.
             Page::Empty if self.modal.is_some() => page,
+            Page::Empty if self.no_bot => page.children(self.no_bot_page.clone()),
             Page::Empty => page.child(
                 div()
                     .size_full()

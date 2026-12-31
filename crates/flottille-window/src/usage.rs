@@ -28,8 +28,8 @@ use gpui_design_system::{
     presence, presence_of, space,
 };
 use gpui_kit::{
-    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, Styled, TestSupportExt as _, Window, div, px,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Render, SharedString, Styled, TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -37,6 +37,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::ShellOf;
 use crate::design::Scale as _;
+use crate::settings::subjects::usage::UsagePage;
 
 /// The periods offered, in days, and their words.
 pub const PERIODS: [(&str, &str); 3] = [("7", "7 days"), ("30", "30 days"), ("90", "90 days")];
@@ -75,6 +76,8 @@ pub fn unknown_line(count: u64) -> String {
 pub enum Then {
     /// `usage.stats`, for the reading `reading`: an answer to an older one is late.
     Stats { reading: u64 },
+    /// The same for the page of the settings ([`UsagePage`]).
+    Page { reading: u64 },
 }
 
 /// One part of a split, as the daemon said it.
@@ -206,6 +209,8 @@ pub struct UsageSection {
     filled: Listing<f64>,
     /// The costliest tasks, the costliest first.
     costly: Listing<Costly>,
+    /// What takes this tab's place once the settings are a page, made when it is first shown.
+    page: Option<Entity<UsagePage>>,
 }
 
 impl UsageSection {
@@ -225,7 +230,16 @@ impl UsageSection {
             curve: None,
             filled: Listing::default(),
             costly: Listing::default(),
+            page: None,
         }
+    }
+
+    /// The usage on the page of the settings.
+    pub fn page(&mut self, cx: &mut Context<Self>) -> Entity<UsagePage> {
+        let shell = self.shell.clone();
+        self.page
+            .get_or_insert_with(|| cx.new(|cx| UsagePage::new(shell, cx)))
+            .clone()
     }
 
     /// Whether it asked the daemon already ([`Self::ensure`]).
@@ -284,7 +298,15 @@ impl UsageSection {
 
     /// The daemon's answer to a request of the tab.
     pub fn answered(&mut self, then: Then, answer: Result<Value, String>, cx: &mut Context<Self>) {
-        let Then::Stats { reading } = then;
+        let reading = match then {
+            Then::Stats { reading } => reading,
+            Then::Page { reading } => {
+                if let Some(page) = &self.page {
+                    page.update(cx, |page, cx| page.answered(reading, answer, cx));
+                }
+                return;
+            }
+        };
         if reading != self.reading {
             return;
         }

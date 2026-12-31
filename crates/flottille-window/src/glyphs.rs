@@ -26,6 +26,8 @@ pub const TICKET: Icon = Icon::Lucide("tag");
 pub const FILE: Icon = Icon::Lucide("file-text");
 /// A milestone, a list of tickets.
 pub const MILESTONE: Icon = Icon::Lucide("list");
+/// A bot's work.
+pub const WORK: Icon = Icon::Lucide("list");
 /// The settings of one thing; Flottille's own have the gear.
 pub const SLIDERS: Icon = Icon::Lucide("sliders-horizontal");
 /// A bot whose look is a colour or a picture, in a choice that draws no avatar.

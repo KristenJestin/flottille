@@ -82,11 +82,13 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The web's page of Features: what it does, then the Brave Search key, masked, with its
-    /// state under it (`docs/vault.md`, "Feature keys").
-    pub(super) fn web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let field = match &self.web_key {
+    /// The masked field of the key, made with the first page that draws it.
+    pub(super) fn web_field(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Entity<gpui_kit::base::input::InputState> {
+        match &self.web_key {
             Some(field) => field.clone(),
             None => {
                 let field = cx.new(|cx| {
@@ -105,7 +107,14 @@ impl SettingsPage {
                 self.web_key = Some(field.clone());
                 field
             }
-        };
+        }
+    }
+
+    /// The web's page of Features: what it does, then the Brave Search key, masked, with its
+    /// state under it (`docs/vault.md`, "Feature keys").
+    pub(super) fn web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let field = self.web_field(window, cx);
         let state = self.web_key_state(cx);
         let mut said = div().flex().flex_col();
         for (name, text, ink) in [

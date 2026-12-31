@@ -2237,6 +2237,7 @@ fn with_ghosts(sessions: &mut [Value], views: &[(String, Value)]) {
             line,
             &[
                 "id",
+                "bot",
                 "workspace",
                 "runs_on",
                 "subject",

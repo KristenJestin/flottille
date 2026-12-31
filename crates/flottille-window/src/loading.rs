@@ -26,7 +26,7 @@ use gpui_kit::{
 use crate::a11y::Told as _;
 use crate::commands::spaced;
 use crate::design::{line_of, radius, size_of};
-use crate::session::SessionPage;
+use crate::session::{Column, SessionPage};
 
 /// The sidebar's rows, as the projects' will be: a line each.
 pub fn sidebar() -> impl IntoElement {
@@ -111,6 +111,7 @@ pub struct ConversationLoading {
     long: bool,
     delay: Option<Task<()>>,
     page: WeakEntity<SessionPage>,
+    column: Column,
 }
 
 impl ConversationLoading {
@@ -121,9 +122,16 @@ impl ConversationLoading {
             long: false,
             delay: None,
             page,
+            column: Column::default(),
         };
         this.wait(cx);
         this
+    }
+
+    /// Stands in the column of the messages it stands for.
+    pub(crate) fn set_column(&mut self, column: Column, cx: &mut Context<Self>) {
+        self.column = column;
+        cx.notify();
     }
 
     fn wait(&mut self, cx: &mut Context<Self>) {
@@ -185,13 +193,9 @@ impl Render for ConversationLoading {
             _ => None,
         };
         let narrow = window.viewport_size().width < px(crate::shell::NARROW);
-        let column = move || {
-            div()
-                .max_w(px(780.))
-                .w_full()
-                .mx_auto()
-                .px(if narrow { space::LG } else { space::XXL })
-        };
+        let set = self.column;
+        let frame = set.frame(window);
+        let unread_frame = set.frame(window);
         // Each line of a message is a bar of the conversation's text size, in a line of its
         // height: the messages that replace them take the same room.
         let line = |key: String, share: f32, right: bool| {
@@ -205,22 +209,22 @@ impl Render for ConversationLoading {
                     Skeleton::new(ElementId::Name(key.into())).h(px(size_of(TextStep::Interface))),
                 ))
         };
-        let skeleton =
-            (waiting || shown > 0.0).then(|| {
-                div()
-                    .id(ElementId::Name(
-                        format!("conversation-skeleton-{id}").into(),
-                    ))
-                    .absolute()
-                    .inset_0()
-                    .bg(p.bg)
-                    .opacity(shown)
-                    .flex()
-                    .flex_col()
-                    .justify_end()
-                    .reads("Reading the conversation…")
-                    .child(
-                        column()
+        let skeleton = (waiting || shown > 0.0).then(|| {
+            div()
+                .id(ElementId::Name(
+                    format!("conversation-skeleton-{id}").into(),
+                ))
+                .absolute()
+                .inset_0()
+                .bg(p.bg)
+                .opacity(shown)
+                .flex()
+                .flex_col()
+                .justify_end()
+                .reads("Reading the conversation…")
+                .child(
+                    set.set(
+                        frame
                             .pb(space::LG)
                             .flex()
                             .flex_col()
@@ -236,9 +240,10 @@ impl Render for ConversationLoading {
                                     }),
                                 )
                             })),
-                    )
-                    .test_support()
-            });
+                    ),
+                )
+                .test_support()
+        });
         let page = self.page.clone();
         let again_id = format!("conversation-try-again-{id}");
         let unread_id = format!("conversation-unread-{id}");
@@ -251,7 +256,7 @@ impl Render for ConversationLoading {
                 ElementId::Name(format!("conversation-unread-block-{id}").into()),
                 unread,
                 move |why| {
-                    column()
+                    let said = unread_frame
                         .id(ElementId::Name(unread_id.into()))
                         .pt(if narrow { space::XL } else { space::XXL })
                         .flex()
@@ -266,8 +271,8 @@ impl Render for ConversationLoading {
                                     page.update(cx, |page, cx| page.read_again(cx)).ok();
                                 }),
                         )
-                        .test_support()
-                        .into_any_element()
+                        .test_support();
+                    set.set(said).into_any_element()
                 },
             ))
             .into_any_element()

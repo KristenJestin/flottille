@@ -424,6 +424,8 @@ pub struct Shell {
     /// The role of each bot of another machine, which its light list leaves out, read there: the
     /// switcher finds the bot by it.
     bot_roles: HashMap<String, String>,
+    /// Where the bots of other machines work, which no list says: `None` for every project.
+    bot_scopes: HashMap<String, Option<Vec<String>>>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
     /// The bot whose page is to bring its first card that waits in sight, once it is there.
@@ -437,6 +439,8 @@ pub struct Shell {
     /// The user's machines, read from this machine whichever one is shown.
     remote: crate::machines::Remote,
     machines: Entity<MachinesSection>,
+    /// Who works on each of them.
+    pub(crate) fleet: Entity<crate::fleet::FleetNow>,
     /// What every machine's Settings shares.
     shared: Shared,
     /// This machine's daemon, and where every connection's updates go.
@@ -775,6 +779,22 @@ impl Shell {
                 |_, _| None,
                 cx,
             );
+            modals.add(
+                crate::settings::subjects::machines::LOOK_MODAL,
+                &machines,
+                crate::settings::subjects::machines::look_dialog,
+                crate::settings::subjects::machines::look_is_open,
+                MachinesSection::rename_focus,
+                cx,
+            );
+            modals.add(
+                crate::settings::subjects::machines::GUIDE_MODAL,
+                &machines,
+                crate::settings::subjects::machines::guide_dialog,
+                crate::settings::subjects::machines::guide_is_open,
+                |_, _| None,
+                cx,
+            );
             modals.add_view(
                 crate::machines_page::REMOVAL_DIALOG,
                 &removal,
@@ -802,6 +822,16 @@ impl Shell {
         };
         let bots_section =
             cx.new(|cx| crate::bots::BotsSection::new(this.clone(), slide.clone(), cx));
+        // A page that says there is no bot says it for the list too.
+        cx.observe(&main, |shell, main, cx| {
+            let said = main.read(cx).says_no_bot();
+            if shell.bots_section.read(cx).said_by_the_page() != said {
+                shell
+                    .bots_section
+                    .update(cx, |section, cx| section.set_said_by_the_page(said, cx));
+            }
+        })
+        .detach();
         let new_bot = {
             let this = this.clone();
             cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
@@ -1018,6 +1048,7 @@ impl Shell {
             default_bot_opened: false,
             bots_asked: HashSet::new(),
             bot_roles: HashMap::new(),
+            bot_scopes: HashMap::new(),
             bot_to_open: None,
             seeking: None,
             arrangement: Arrangement::default(),
@@ -1025,6 +1056,7 @@ impl Shell {
             extensions,
             remote,
             machines,
+            fleet: cx.new(|_| crate::fleet::FleetNow::default()),
             shared,
             local,
             sender,

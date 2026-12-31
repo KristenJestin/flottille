@@ -75,6 +75,16 @@ pub const FIELD: Pixels = px(36.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
+/// The height of the header of a page.
+pub const HEADER: Pixels = px(64.);
+/// The widest a talk and its field get.
+pub const TALK: Pixels = px(720.);
+/// A bot's work beside its talk, and in its bubble.
+pub const WORK: Pixels = px(340.);
+/// The sheet, the page's own room, from which a bot's work stands at the right of its talk: this
+/// wide; else over it: this high.
+pub const WORK_BESIDE: Pixels = px(1080.);
+pub const WORK_OVER: Pixels = px(1180.);
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};
@@ -124,6 +134,50 @@ pub mod list {
     pub const EDGE_PAST: Pixels = px(6.);
     pub const EDGE_INSET: Pixels = px(28.);
     pub const EDGE_LINE: Pixels = px(2.);
+}
+
+/// The sea and its boat, where there is no bot yet (`sea.rs`), and the words over them.
+pub mod sea {
+    use gpui_design_system::Palette;
+    use gpui_design_system::color::mix;
+    use gpui_kit::Hsla;
+
+    /// Where the water is and where the words start, as shares of the page's height.
+    pub const LEVEL: f32 = 0.74;
+    pub const WORDS: f32 = 0.2;
+    /// How wide the boat's drawing is, in px, and at most which share of the page's width.
+    pub const BOAT: f32 = 150.;
+    pub const BOAT_SHARE: f32 = 0.24;
+
+    /// The boat, its small sail and the water, each opaque.
+    #[derive(Clone, Copy, PartialEq)]
+    pub struct Inks {
+        pub boat: Hsla,
+        pub small: Hsla,
+        pub water: Hsla,
+    }
+
+    impl Inks {
+        pub fn map(self, f: impl Fn(Hsla) -> Hsla) -> Self {
+            Self {
+                boat: f(self.boat),
+                small: f(self.small),
+                water: f(self.water),
+            }
+        }
+    }
+
+    /// Quiet, tones of the ground and no colour: by day the water is a step darker than by night,
+    /// or it would not be seen. How light the ground is says which, so that a theme that changes
+    /// goes from one to the other.
+    pub fn inks(p: &Palette) -> Inks {
+        let boat = mix(p.text, p.bg, 0.68);
+        Inks {
+            boat,
+            small: mix(boat, p.bg, 0.42),
+            water: mix(p.card, p.card2, ((p.bg.l - 0.2) / 0.6).clamp(0., 1.)),
+        }
+    }
 }
 
 /// The space on each side of what a dialog holds.
@@ -394,6 +448,11 @@ pub fn shadow(afloat: Afloat, p: &Palette) -> Vec<BoxShadow> {
     tokens().soft_shadow(afloat, p).into_iter().collect()
 }
 
+/// The ground of a bot's work on its page: between the page's own and the one behind it.
+pub fn work(p: &Palette) -> Hsla {
+    mix(p.bg, p.body, 0.62)
+}
+
 /// Starts the kit in Flottille's look.
 pub(crate) fn init(identity: Identity, cx: &mut App) {
     add_fonts(FONTS.map(Cow::Borrowed), cx);
@@ -424,6 +483,7 @@ mod tests {
                 ("a field", veil(p.bg)),
                 ("a field on a card", veil(p.card)),
                 ("a request", p.wait_bg),
+                ("a bot's work", work(&p)),
             ];
             let over_them = [("raised2", p.card2), ("chosen", p.sel)];
             let inks = [

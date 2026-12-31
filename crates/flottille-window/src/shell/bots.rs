@@ -11,7 +11,7 @@ use super::{Selection, Shell, now_ms};
 use crate::actions::Command;
 use crate::chosen::{Chosen, LISTED_WITHIN};
 use crate::kept::Written;
-use crate::session::{Opened, SessionPage};
+use crate::session::{Opened, SessionPage, Works, WorksIn};
 
 /// A bot's status as its row's mark shows it: the state it follows, and its icon.
 pub(super) struct BotMarks {
@@ -106,6 +106,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
+        self.say_no_bot(cx);
         // The default bot opens at start; with no bot, the window opens as it did, and so it does
         // when this machine hides it. A window started again on a page (an update) opens on that
         // page, never on the default bot (#2143).
@@ -124,6 +125,12 @@ impl Shell {
             self.open(Selection::Bot(made), window, cx);
         }
         self.reopen_now(window, cx);
+    }
+
+    /// The main area says there is no bot while no machine has one and no project can be opened.
+    pub(super) fn say_no_bot(&self, cx: &mut Context<Self>) {
+        let no_bot = self.snapshot.bots.is_empty() && self.first_shown().is_none();
+        self.main.update(cx, |main, cx| main.set_no_bot(no_bot, cx));
     }
 
     /// The bot whose line shows the page open: its own page, or that of a session it launched, which
@@ -227,6 +234,7 @@ impl Shell {
         let status = bot.status(waiting, self.snapshot.launched_by_bot(&bot.id));
         let home = self.bots_section.read(cx).home_of(bot);
         crate::session::BotHead {
+            works: self.bot_works(bot),
             bot: bot.clone(),
             picture: self.bot_pictures.get(&bot.id).cloned(),
             menu,
@@ -235,6 +243,31 @@ impl Shell {
             home,
             sessions: self.bot_sessions.get(&bot.id).cloned(),
         }
+    }
+
+    /// Where `bot` works, as its page's header says it; `None` until its machine, another one,
+    /// said it.
+    fn bot_works(&self, bot: &crate::model::Bot) -> Option<Works> {
+        let machine = bot.machine.as_deref();
+        let scope = match machine {
+            None => &bot.scope,
+            Some(_) => self.bot_scopes.get(&bot.id)?,
+        };
+        let Some(scope) = scope else {
+            return Some(Works::Everywhere);
+        };
+        let projects = scope.iter().map(|name| {
+            let row = self.row_of(machine, name);
+            let here = self.snapshot.projects.iter().find(|p| p.name == row);
+            WorksIn {
+                name: name.clone(),
+                folder: here
+                    .filter(|_| machine.is_none())
+                    .map(|project| crate::project::home_relative(&project.folder)),
+                row,
+            }
+        });
+        Some(Works::In(projects.collect()))
     }
 
     /// The menu of the bot `id`, its page's ⋯ or its row's, built again when the count of its
@@ -348,6 +381,28 @@ impl Shell {
                 let menu = self.bot_menu(&bot.id, false, cx);
                 page.update(cx, |page, cx| page.set_bot_status(status, menu, cx));
             }
+        }
+        self.say_fleet(cx);
+    }
+
+    /// Who works on each machine, for Settings, Machines.
+    pub(super) fn say_fleet(&self, cx: &mut Context<Self>) {
+        let asking = self.bots_section.read(cx).all_waiting();
+        let Some(fleet) = (self.machines.read(cx).machines())
+            .map(|read| crate::fleet::Fleet::of(&self.snapshot, read, &asking))
+        else {
+            return;
+        };
+        let at_work = |id: &String| fleet.bot(id).is_some();
+        let pictures = self.bot_pictures.iter().filter(|(id, _)| at_work(id));
+        let pictures = (pictures.map(|(id, picture)| (id.clone(), picture.clone()))).collect();
+        // Read first: a view written has every view that read it drawn again.
+        let shown = self.fleet.read(cx);
+        if shown.fleet != fleet || !crate::bots::same_pictures(&shown.pictures, &pictures) {
+            self.fleet.update(cx, |now, cx| {
+                *now = crate::fleet::FleetNow { fleet, pictures };
+                cx.notify();
+            });
         }
     }
 
@@ -1057,6 +1112,7 @@ impl Shell {
                     self.bot_row_menus.remove(&id);
                     self.bot_routines.remove(&id);
                     self.bot_roles.remove(&id);
+                    self.bot_scopes.remove(&id);
                     // A removed bot leaves the list of what this machine hides, whichever
                     // machine it ran on: this machine's daemon forgets it too.
                     if self.is_bot_hidden(&id) {
@@ -1193,9 +1249,17 @@ impl Shell {
                     self.bot_roles.insert(id.clone(), role.to_owned());
                     self.offer_bots(cx);
                 }
-                if let Some(picture) = crate::bots::picture_of(&shown) {
+                let scope = crate::model::scope_of(&shown["bot"]["scope"]);
+                let moved = self.bot_scopes.insert(id.clone(), scope.clone()) != Some(scope);
+                let picture = crate::bots::picture_of(&shown);
+                let pictured = picture.is_some();
+                if let Some(picture) = picture {
                     self.bot_pictures.insert(id, picture);
+                }
+                if moved || pictured {
                     self.sync_bots(window, cx);
+                }
+                if pictured {
                     self.ring(cx);
                 }
             }

@@ -21,7 +21,8 @@ pub use avatar::{
 };
 pub(crate) use avatar::{say_listening, say_reaction, speaks};
 pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
-pub use header::{header, menu, picture_of};
+pub(crate) use header::{beside_field, header, off_card, works};
+pub use header::{menu, picture_of};
 pub(crate) use list::machine_heading;
 pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
@@ -60,8 +61,6 @@ pub const SHOW_HERE: &str = "Show on this machine";
 pub const NO_BOT_YET: &str = "No bot yet.";
 /// What the Bots section says when this machine hides every bot.
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
-/// The side of a bot's avatar in its page's header (#2042).
-pub const PAGE_AVATAR: f32 = 40.;
 
 /// The ⋯ menu's entry of a bot's routines: how many it owns.
 pub fn routines_entry(count: usize) -> String {
@@ -112,31 +111,27 @@ pub fn bot_row_line_id(id: &str) -> ElementId {
 pub fn bot_row_when_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-when-{id}").into())
 }
-/// A bot's avatar on its row, and in its page's header.
+/// A bot's avatar on its row, and beside the field of its page.
 pub fn bot_row_avatar_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-row-avatar-{id}").into())
 }
 pub fn bot_page_avatar_id(id: &str) -> ElementId {
     ElementId::Name(format!("bot-page-avatar-{id}").into())
 }
-/// The Settings button of a bot's page's header.
-pub fn bot_settings_button_id() -> ElementId {
-    "bot-settings".into()
-}
 /// The menu a right click on a bot's row opens.
 pub fn bot_row_menu_id(id: &str) -> String {
     format!("bot-row-menu-{id}")
 }
 
-/// The toggle of a bot's page's header that opens and closes its rail (#2124), and what it says
-/// the rail holds while it is closed (`2 tasks · 1 agent`).
+/// The button of a bot's page's header that opens and closes its work (#2124), and what it says
+/// the bot has (`2 tasks · 1 agent`).
 pub fn rail_toggle_id() -> ElementId {
     "bot-rail-toggle".into()
 }
 pub fn rail_toggle_counts_id() -> ElementId {
     "bot-rail-toggle-counts".into()
 }
-/// Its mark, while the rail is closed and something waits for the user in it.
+/// Its mark, while the work is closed and something waits for the user in it.
 pub fn rail_toggle_waiting_id() -> ElementId {
     "bot-rail-toggle-waiting".into()
 }

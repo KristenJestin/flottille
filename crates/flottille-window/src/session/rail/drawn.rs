@@ -20,7 +20,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, InteractiveElement, IntoElement,
     ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled,
-    TestSupportExt as _, Transformation, Window, div, px, radians,
+    TestSupportExt as _, Transformation, Window, div, px, radians, size,
 };
 
 use super::agents::{
@@ -45,10 +45,14 @@ use crate::runs::{rail_fold, rail_section};
 use crate::sentences::say;
 use crate::session::RAIL;
 use crate::session::about::{About, is_that_pull, pull_number, same_ticket, ticket_key};
+use crate::session::column::WorkPlace;
 use crate::session::menu::PINNED;
 use crate::session::row::COMPACTING;
 use crate::session::words::{blocked_line, blocked_tip, clock};
 use crate::session_link::RepositoryFacts;
+
+/// The share of the page the bot's work takes at most over its talk.
+const OVER_SHARE: f32 = 0.4;
 
 impl Render for SessionRail {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1119,6 +1123,11 @@ impl Render for SessionRail {
                     list: list.into_any_element(),
                 });
             }
+            let (place, sheet) = self.stands;
+            let surface = match place {
+                WorkPlace::Bubble => p.card,
+                _ => crate::design::work(&p),
+            };
             let mut sections: Vec<_> = sections
                 .into_iter()
                 .map(|section| {
@@ -1127,7 +1136,7 @@ impl Render for SessionRail {
                         .upgrade()
                         .and_then(|page| page.read(cx).bot_section_open(section.name, cx))
                         .unwrap_or(true);
-                    section.drawn(open, &self.page, &rail, window, cx)
+                    section.drawn(open, &self.page, &rail, surface, window, cx)
                 })
                 .collect();
             // Those that come and go, after the two that stay.
@@ -1141,32 +1150,60 @@ impl Render for SessionRail {
                 Some(ComingList::confirm(&coming, cx)),
                 listens.map(|list| ListenList::confirm(&list, cx)),
             ];
+            let stacked = |sections, room| crate::rail_layout::Sections {
+                sections,
+                gap: space::MD,
+                room,
+            };
+            // As tall as what it holds where nothing gives it a height, up to a share of the page
+            // that leaves what waits for the user in sight.
+            let waits = self.waiting.read(cx).waits();
+            let sections = match place {
+                WorkPlace::Beside => div()
+                    .flex_1()
+                    .min_h_0()
+                    .child(stacked(sections, None))
+                    .into_any_element(),
+                WorkPlace::Bubble => {
+                    let most = match waits {
+                        true => sheet.height * 0.4,
+                        false => sheet.height - crate::design::HEADER - space::XXXL * 2.,
+                    };
+                    let wide = crate::design::WORK - space::SM * 2.;
+                    stacked(sections, Some(size(wide, most.max(px(0.))))).into_any_element()
+                }
+                // Its tasks, its agents, then the rest, beside each other.
+                WorkPlace::Over => {
+                    let inside = sheet.width - space::LG * 2. - space::SM * 2.;
+                    let wide = (inside - space::MD * 2.) / 3.;
+                    let most = sheet.height * OVER_SHARE;
+                    let mut sections = sections.into_iter();
+                    let columns = [1, 1, usize::MAX].map(|count| {
+                        let part: Vec<_> = sections.by_ref().take(count).collect();
+                        div()
+                            .flex_none()
+                            .w(wide)
+                            .child(stacked(part, Some(size(wide, most))))
+                    });
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap(space::MD)
+                        .children(columns)
+                        .into_any_element()
+                }
+            };
             return div()
                 .id("rail")
-                .size_full()
+                .w_full()
+                .when(place == WorkPlace::Beside, |d| d.h_full())
                 .flex()
                 .flex_col()
+                .p(space::SM)
                 .opacity(shown)
                 .children(removals.into_iter().flatten())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .px(space::MD)
-                        .pt(space::SM)
-                        .pb(space::XS)
-                        .child(crate::rail_layout::Sections {
-                            sections,
-                            gap: space::MD,
-                        }),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .px(space::MD)
-                        .pb(space::MD)
-                        .child(self.waiting.clone()),
-                )
+                .child(sections)
+                .child(div().flex_none().child(self.waiting.clone()))
                 .test_support();
         }
         // The list scrolls within about half the window's height: it never pushes the sections

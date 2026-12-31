@@ -6,6 +6,7 @@ use std::sync::Arc;
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Window};
 
 use super::SessionPage;
+use super::column::WorkPlace;
 use super::words::clock;
 use crate::actions::{Answer, AttachedFile, Command, Pasted};
 use crate::conversation::Block;
@@ -259,10 +260,13 @@ impl SessionPage {
         self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
     }
 
-    /// Opens the rail for what waits in it: the drawer of a narrower window, or a bot's column,
-    /// which the user may have closed (a session's never is).
+    /// Opens the rail for what waits in it: the drawer of a narrower window, or a bot's work,
+    /// which the user may have closed (a session's column never is).
     fn open_rail(&self, cx: &mut Context<Self>) {
-        if self.layout != Layout::Wide {
+        if self.bot.is_some() && self.work_place() == Some(WorkPlace::Bubble) {
+            return self.open_bubble(cx);
+        }
+        if self.bot.is_none() && self.layout != Layout::Wide {
             crate::timings::opened("panel", cx);
             self.drawer.update(cx, |drawer, cx| drawer.open(cx));
             return;
@@ -460,7 +464,7 @@ impl SessionPage {
             unread: self.unread_line(),
             checks: crate::extensions::review::waiting_for(&self.tree, &self.shown)
                 .map(SharedString::from),
-            narrow: self.layout == Layout::Narrow,
+            column: self.column(),
         }
     }
 

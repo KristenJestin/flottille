@@ -9,8 +9,8 @@
 
 use gpui_kit::{
     AnyElement, App, AvailableSpace, Bounds, ContentMask, Element, ElementId, GlobalElementId,
-    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, ScrollHandle, Style,
-    Styled as _, Window, div, point, px, relative, size,
+    InspectorElementId, IntoElement, LayoutId, ParentElement as _, Pixels, ScrollHandle, Size,
+    Style, Styled as _, Window, div, point, px, relative, size,
 };
 
 /// Makes the scroll area of a section, as tall as it is told, around the space of its list.
@@ -40,6 +40,26 @@ pub struct Drawn {
 pub struct Sections {
     pub sections: Vec<Section>,
     pub gap: Pixels,
+    /// With no height to fill: how wide they are and the most they take, being as tall as what
+    /// they hold under it.
+    pub room: Option<Size<Pixels>>,
+}
+
+impl Sections {
+    /// As tall as what they hold, `width` wide.
+    fn tall(&mut self, width: Pixels, window: &mut Window, cx: &mut App) -> Pixels {
+        let gap = self.gap;
+        let heights = self.sections.iter_mut().enumerate().map(|(at, section)| {
+            let above = if at == 0 { px(0.) } else { gap };
+            let heading = natural(&mut section.heading, width, window, cx);
+            let list = match section.open > 0. {
+                true => natural(&mut section.list, width, window, cx) * section.open,
+                false => px(0.),
+            };
+            (above + heading) * section.there + list
+        });
+        heights.fold(px(0.), |sum, height| sum + height)
+    }
 }
 
 /// The height each list is drawn at when they share `room`, from what each would take (`wanted`)
@@ -94,9 +114,27 @@ impl Element for Sections {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
+        for section in &mut self.sections {
+            if section.there < 1. {
+                let heading = std::mem::replace(&mut section.heading, div().into_any_element());
+                section.heading = div()
+                    .opacity(section.there)
+                    .child(heading)
+                    .into_any_element();
+                section.open *= section.there;
+            }
+        }
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = relative(1.).into();
+        style.size.height = match self.room {
+            None => relative(1.).into(),
+            // A whole height: a list shown whole is not to scroll by a part of a pixel.
+            Some(room) => self
+                .tall(room.width, window, cx)
+                .ceil()
+                .min(room.height)
+                .into(),
+        };
         (window.request_layout(style, [], cx), ())
     }
 
@@ -113,11 +151,6 @@ impl Element for Sections {
         let mut room = bounds.size.height;
         let mut laid = Vec::new();
         for (at, mut section) in self.sections.drain(..).enumerate() {
-            if section.there < 1. {
-                let heading = div().opacity(section.there).child(section.heading);
-                section.heading = heading.into_any_element();
-                section.open *= section.there;
-            }
             let heading = natural(&mut section.heading, width, window, cx) * section.there;
             let gap = match at {
                 0 => px(0.),

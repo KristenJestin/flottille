@@ -15,12 +15,13 @@ use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{fade, palette, presence, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Div, Entity, FollowMode, InteractiveElement, IntoElement,
-    ListAlignment, ListState, ParentElement, Pixels, Render, SharedString, Styled, Task,
-    TestSupportExt as _, WeakEntity, Window, canvas, div, list, px,
+    AppContext as _, Context, Entity, FollowMode, InteractiveElement, IntoElement, ListAlignment,
+    ListState, ParentElement, Pixels, Render, SharedString, Styled, Task, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, list, px,
 };
 
 use super::SessionPage;
+use super::column::Column;
 use super::reply::bot_empty;
 use super::row::{OfBot, Row};
 use super::waiting::Pending;
@@ -122,6 +123,8 @@ pub struct ConversationView {
     writing: Option<usize>,
     /// What it shows until its first page has arrived, over the list.
     loading: Entity<ConversationLoading>,
+    /// The column its items are in, the page's.
+    column: Column,
     /// The pictures written in its replies, read from the machine of the session.
     pictures: Pictures,
     /// The paths of files written in its replies that the daemon said: drawn as links.
@@ -266,16 +269,6 @@ fn row_gap() -> Pixels {
 /// How high the time over a message a bot told is.
 const TIME_LINE: f32 = crate::design::line_of(TextStep::Code);
 
-/// The conversation's column, which its items are centred in.
-fn column(window: &Window) -> Div {
-    let narrow = window.viewport_size().width < px(crate::shell::NARROW);
-    div()
-        .max_w(px(780.))
-        .w_full()
-        .mx_auto()
-        .px(if narrow { space::LG } else { space::XXL })
-}
-
 /// The groups the user unfolded, by agent: kept while the window is open, never stored.
 #[derive(Default)]
 struct Unfolded(HashMap<String, HashSet<Key>>);
@@ -327,6 +320,7 @@ impl ConversationView {
             held: HashSet::new(),
             writing: None,
             loading,
+            column: Column::default(),
             pictures: Pictures::default(),
             paths: crate::inline_paths::Paths::default(),
             glide: None,
@@ -1327,7 +1321,7 @@ impl Render for ConversationView {
                             .max_w(px(780.))
                             .w_full()
                             .mx_auto()
-                            .px(if narrow { space::LG } else { space::XXL })
+                            .px(self.column.inset(window))
                             .pt(if narrow { space::XL } else { space::XXL })
                             .text_color(p.faint)
                             .opacity(empty)
@@ -1380,21 +1374,20 @@ impl Render for ConversationView {
             .child(presence(
                 SharedString::from(format!("bot-empty-line-{}", self.id)),
                 nothing && self.is_read(cx),
-                div()
-                    .max_w(px(780.))
-                    .w_full()
-                    .mx_auto()
-                    .px(if narrow { space::LG } else { space::XXL })
-                    .pt(if narrow { space::XL } else { space::XXL })
-                    .child(
-                        div()
-                            .id("bot-empty")
-                            .text_color(p.mute)
-                            .whitespace_normal()
-                            .reads(said.clone())
-                            .child(said)
-                            .test_support(),
-                    ),
+                self.column.set(
+                    self.column
+                        .frame(window)
+                        .pt(if narrow { space::XL } else { space::XXL })
+                        .child(
+                            div()
+                                .id("bot-empty")
+                                .text_color(p.mute)
+                                .whitespace_normal()
+                                .reads(said.clone())
+                                .child(said)
+                                .test_support(),
+                        ),
+                ),
             ))
             .child(div().flex_1().min_h_0().child(conversation))
             .into_any_element()

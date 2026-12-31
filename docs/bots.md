@@ -1317,10 +1317,11 @@ by; unread, it cannot keep still, in a crescendo that ends on a sigh and starts 
 tired; error and done each have three starts. An act is drawn by weight, never the last one again
 nor two in turn, a rare one about one time in twelve, each time another way and with other numbers.
 All of it comes from one generator, whose seed is the bot, by its machine and its id: two bots in one
-state do not move together, and the same seed gives the same acts in every port. **A bot's faces are
-one life**: in its row, on its page's header, beside its sessions, they do the same at the same
-moment, each at its own size, and one that comes into sight joins what the others are doing. A face
-of no bot (New bot's heads, a look's preview) has a life of its own.
+state do not move together, and the same seed gives the same acts in every port. **Only the open
+bot's face lives in the window** (#2681): the one beside the field of its page. Every other (in its
+row, in the switcher, beside its sessions) is a picture: no blink and no act, but a change of its
+state eases in and what went well or wrong plays, the pictures of one bot together
+(`Face::still`). A face of no bot (New bot's heads, a look's preview) has a life of its own.
 
 The faces of a window are drawn on one clock (`clock.rs`), with the spinner, the pulsing dot and a
 running thought's time: at most thirty frames a second whatever the screen, fifteen while the
@@ -1336,7 +1337,7 @@ so that a frame of it redraws it alone, not the list around it; a row drawn agai
 built drawing when its pose did not change. A page with a composer is such a view only while its `/`
 list is closed (the list is drawn over the page, deferred, only while it is open or folds away).
 With reduced motion an expression is a still, a reaction too, and a change jumps. A face is shown
-in the sidebar's rows (50 px), on its page's header (40 px) and beside a session's
+in the sidebar's rows (50 px), beside the field of its page (84 px, 68 on a narrow one) and beside a session's
 row of its child sessions (14 px, the slot's own size). New bot and its settings show the face being
 chosen, large, over the grids that choose it ("Choosing a face").
 
@@ -1546,7 +1547,8 @@ what waits for it waits there; it comes back by itself with its machine.
 
 - **The bots head the list** (#2679), above the user's sessions and the projects, under no heading and
   never folded; New bot is the "+" beside the window's name. While there is no bot, a quiet line in
-  their place says `No bot yet.`, which folds away when the first comes. A line per bot, 60 px high:
+  their place says `No bot yet.`, which folds away when the first comes, and while the page beside it
+  says it ("No bot yet", below). A line per bot, 60 px high:
   its picture in a seat of 42 px (a face is drawn at 50, past its seat, so that its moves have room),
   its name and, at the right, when it last spoke (`16:52`, `Tue`, `12 Dec`), then under them **its last
   words**: the last message it told or question it asked the user (`last` of `bot.list`,
@@ -1557,7 +1559,7 @@ what waits for it waits there; it comes back by itself with its machine.
   from the same code (#2042).
 - **Its machine** (#2101): a bot of another machine says so on its row as a project's row of
   another machine does, the machine's mark (its icon in its colour, its badge, its name and state
-  in its tooltip) after the bot's own mark, and after its name in its page's header; a bot of this
+  in its tooltip) after the bot's own mark; its page's header has its icon alone after its name; a bot of this
   machine has no mark. With **Group by machine** (the Projects heading's menu), the bots are
   grouped as the projects are: a heading per machine with its mark, this machine first, each bot
   under its own, the rows sliding there and the row's mark folding away (the heading says it); a
@@ -1586,9 +1588,8 @@ what waits for it waits there; it comes back by itself with its machine.
   What a face cannot say is said by its row's mark only: the pulsing dot while it needs the user,
   the dashed ring while its machine is off. A bot whose look is a colour, an icon or a picture says
   its state by its row's mark (a spinner while it works, the pulsing dot, the dashed ring, nothing
-  at rest). Its header says no state: a bot of another machine has that machine's mark after its
-  name, whose badge says the machine is off, its words (`server · offline since 22:14`) in its
-  tooltip (#2101). Each mark unfolds and fades in, and folds away and fades out, one
+  at rest). Its header says no state: a bot of another machine has that machine's icon after its
+  name, named in its tooltip; that it is off is said by the card over the field (#2681). Each mark unfolds and fades in, and folds away and fades out, one
   taking the other's place.
 - **Its unread mark**: from the moment it tells a message the user has not seen (its page not in
   front in a focused window) until its page is seen, its row shows the small dot a session's row
@@ -1599,9 +1600,15 @@ what waits for it waits there; it comes back by itself with its machine.
   the machine it runs on, when the user has more than one that runs agents. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
-- **Its page is its conversation**: the header says its avatar at 40 px, its name (and the mark
-  of its machine when it is another), then its rail's toggle, a Settings button and its "⋯"; the
-  messages; the composer, whose placeholder is `Write to Ada…`. A passage quoted in a message to it
+- **Its page is its conversation** (#2681): a header of 64 px over the whole page, with its name (and
+  the icon of its machine when it is another), where it works, then its work's button and its "⋯";
+  the messages, in a column of 720 px; the composer, whose placeholder is `Write to Ada…`, with its
+  living face at its left, 84 px, its foot by the field's (its avatar when its look is no face).
+  The column is in the middle of the talk and always leaves the face its room; on a page of 560 px
+  or less the face is 68 px and closer (`session/column.rs`).
+  **Where it works** says its projects (`atlas, garden`, `atlas and 3 more`, `All projects`); a
+  click lists them, each opening its page, over **Change**, which opens its settings. Of a bot of
+  another machine, it is read there. A passage quoted in a message to it
   is a session's in every way (`docs/design.md` §10, #2428): its chip in the field and in the
   message sent, a click on it back to the passage. Before anything is said, the page
   says what to write (`Tell Ada what you want done: it launches sessions in its scope, follows
@@ -1647,10 +1654,10 @@ what waits for it waits there; it comes back by itself with its machine.
   name once), and `routine · PR digest` with the run's summary under it. A report
   names its session by its title, `Report from «Fix the login» ›`, which opens that session's
   page (another machine's session by its id there), and is read whole.
-- **While its machine is off**, the badge of its machine's mark says so in its header, and its
-  row has the dashed ring for its mark, and a quiet line over its composer says `Ada runs on server, which is off: what
-  you write waits for it there.`; it unfolds as the machine goes off and folds away once it is
-  back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
+- **While its machine is off**, its row has the dashed ring for its mark, and a card over its
+  composer says it, once on its page: `server is off, and Ada lives there`, then `You can read
+  everything. What you write goes when it is on again.`, with **See Machines**; it unfolds as the
+  machine goes off and folds away once it is back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
 - **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
@@ -1672,17 +1679,18 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its questions** are the real ask card in its conversation: its options, several questions,
   "Something else…". Its row's pulsing dot says it needs the
   user, and a click on the row opens its page.
-- **Its rail** (#2124): the session's rail, the same column at the right of its page, the same
-  look, the same drawer in a narrower window, a sheet on the phone; no other kind of panel. Its
-  header's toggle (`Hide the rail`, `Show the rail`), filled while the rail is open, closes and
-  opens it, its column easing to nothing and back, what it holds sliding and fading with it; while
-  it is closed (and in a narrower window while its drawer is), what it holds is said inside the
-  toggle (`2 tasks · 1 agent`, the words unfolding), and a click on them opens it. While something
-  waits for the user in it, the toggle has the mark of a session's button too, the amber "!", which
-  fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
+- **Its rail** (#2124), **its work**: the session's rail, a sheet on the phone. **Where it stands is
+  chosen by the size of the sheet** (#2681), the page's own room and never the window's: at the
+  right of the talk, 340 px, from 1080 px wide; else over the talk, as wide as the page, its tasks,
+  its agents and the rest beside each other, from 1180 px high; else in a bubble under its button,
+  as on any page of 560 px or less. Its header's button (**Its work**), filled while it is in
+  sight, says what it holds (`2 tasks · 1 agent`), closes and opens it, its room easing to nothing
+  and back, what it holds fading with it. While something
+  waits for the user in it and it is closed, the button has the mark of a session's too, the amber
+  "!", which fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
-  fails, open by default; until the window read it, the column is not drawn. In a narrower window
-  the toggle opens the drawer. Two sections, and one more while it launched a session, while something is coming and while it listens to something, **open at first, what they
+  fails, open by default; until the window read it, nothing of it is drawn. The bubble is closed until it is
+  asked, and Escape or a click elsewhere closes it. Two sections, and one more while it launched a session, while something is coming and while it listens to something, **open at first, what they
   hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
@@ -1692,14 +1700,14 @@ what waits for it waits there; it comes back by itself with its machine.
   **kept for the bot** in the window's state, beside the rail's own open or closed
   (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
   another machine too, and another bot has its own. What is unfolded inside a section is kept while
-  the page lives. The drawer and the phone's sheet follow the same rule, the phone keeping its own
+  the page lives. The bubble and the phone's sheet follow the same rule, the phone keeping its own
   folds. Under them, pinned at the rail's bottom, **"Waiting for you"** is a session's own section
   (`docs/design.md` §10, #2327): each request held for the user and each vault entry asked is a card
   there, with its buttons, unfolding as it comes and folding away with the last; nothing of it is
   above the composer, where the bot's questions alone stand. In a low window its cards scroll within
-  half the window's height, so that the headings above stay in sight. A click on the row of a bot
+  half the window's height under the page's header, so that the headings above stay in sight. A click on the row of a bot
   that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), a narrower window's drawer too. The
+  closed rail opens for it (and stays open for the bot), its bubble too. The
   sections:
   - **Tasks**: the open tasks in four groups (#2622), each a heading with its count that a click
     folds, the oldest first in each: **Waiting for you**, **Waiting for someone**, **In progress**,
@@ -1782,7 +1790,14 @@ what waits for it waits there; it comes back by itself with its machine.
   Nothing marks it: no avatar on its row, which would read as if the bot were the one working
   (#2042); who launched it stays in the session itself. Its header says nothing of its parent, and
   its menus have no "Keep it for me".
-- **The default bot opens at start**; with no bot, the window opens as it did.
+- **The default bot opens at start**; with no bot, the window opens on the first project, as it did.
+- **No bot yet** (#2692): with no bot on any machine and no project to open, the page is a boat on the
+  water, one sentence and one button, **New bot**, which opens the same dialog as the "+" of the list.
+  The water moves while something just happened (the page comes or changes size, the theme changes, the
+  pointer passes over it, New bot is pressed, which fills the sails), falls back over six seconds, then
+  lies flat, and nothing is drawn any more. With reduced motion, or on a machine that draws with no
+  graphics card (Windows and Linux say it, macOS never does), the sea is flat and the boat still,
+  always.
 
 ## In the Usage tab
 

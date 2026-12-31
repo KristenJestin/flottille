@@ -628,6 +628,13 @@ pub enum Ask {
         icon: String,
         colour: String,
     },
+    /// A member's name, its icon and its colour in one go, each only when it changes: two changes
+    /// of the list, the second signed after the first.
+    Card {
+        name: String,
+        new_name: Option<String>,
+        look: Option<(String, String)>,
+    },
 }
 
 impl Ask {
@@ -639,6 +646,9 @@ impl Ask {
             Ask::Configure { .. } => Asked::Configure,
             Ask::Notify { .. } => Asked::Notify,
             Ask::Look { name, .. } => Asked::Look(name.clone()),
+            Ask::Card { name, new_name, .. } => {
+                Asked::Card(new_name.as_ref().unwrap_or(name).clone())
+            }
         }
     }
 }
@@ -652,6 +662,7 @@ pub enum Asked {
     Configure,
     Notify,
     Look(String),
+    Card(String),
 }
 
 /// What the machines' worker tells the window.
@@ -1008,6 +1019,21 @@ impl Remote {
                     &key,
                 )?;
                 request("remote.change", json!({"change": change}))?;
+                Ok(())
+            }
+            Ask::Card {
+                name,
+                new_name,
+                look,
+            } => {
+                let named = new_name.clone().unwrap_or_else(|| name.clone());
+                if let Some(new_name) = new_name {
+                    self.perform(Ask::Rename { name, new_name })?;
+                }
+                if let Some((icon, colour)) = look {
+                    let name = named;
+                    self.perform(Ask::Look { name, icon, colour })?;
+                }
                 Ok(())
             }
         }

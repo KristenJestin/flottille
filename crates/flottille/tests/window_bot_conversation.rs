@@ -624,7 +624,7 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
     let stopped = server.user.run(&["daemon", "stop"]);
     assert!(stopped.status.success(), "{}", server.log());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the line over the composer", |cx| {
+    until(&shell, cx, "the card over the composer", |cx| {
         present(cx, "bot-off")
     });
     let mut heights = Vec::new();
@@ -639,25 +639,17 @@ fn what_is_written_to_a_bot_whose_machine_is_off_waits_here_and_reaches_it_once_
     );
     assert_eq!(
         label(cx, "bot-off").as_deref(),
-        Some("Ada runs on server, which is off: what you write waits for it there.")
+        Some("server is off, and Ada lives there")
     );
-    // Its header says it by its machine's mark alone, the words in its tooltip (#2101); its row
-    // by the dashed ring alone (#2112).
+    // Said once: its header names its machine alone (#2681); its row says it by the dashed ring
+    // alone (#2112).
     assert_eq!(
         state_in(cx, "bot-header", &state),
         None,
         "no word in its header"
     );
     let mark = flottille_window::bots::bot_page_machine_id(&id);
-    until(
-        &shell,
-        cx,
-        "the header's mark says the machine is off",
-        |cx| {
-            state_in(cx, "bot-header", &mark)
-                .is_some_and(|said| said.starts_with("server · offline"))
-        },
-    );
+    assert_eq!(state_in(cx, "bot-header", &mark).as_deref(), Some("server"));
     assert_eq!(
         state_in(cx, "bots-section", &state),
         None,

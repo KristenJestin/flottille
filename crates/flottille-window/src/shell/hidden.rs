@@ -184,6 +184,7 @@ impl Shell {
         self.bots_view(homes, cx);
         // Their menus say Hide or Show on this machine.
         self.mark_bots(cx);
+        self.say_no_bot(cx);
         self.leave_hidden_page(window, cx);
     }
 

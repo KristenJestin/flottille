@@ -533,12 +533,21 @@ impl Shell {
     /// The names of the projects of `machine` (`None`: this one), as last read of it: none of
     /// another machine whose projects were never read.
     pub fn projects_on(&self, machine: Option<&str>) -> Vec<String> {
+        let shown = machine
+            .is_none()
+            .then_some(self.snapshot.projects.as_slice());
+        let projects = self.projects_of(machine).or(shown).unwrap_or_default();
+        projects.iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// The projects of `machine` (`None`: this one), as last read of it; `None` while they never
+    /// were.
+    pub(crate) fn projects_of(&self, machine: Option<&str>) -> Option<&[crate::model::Project]> {
         let read = match machine {
-            None => Some(self.read.as_ref().unwrap_or(&self.snapshot)),
+            None => self.read.as_ref(),
             Some(name) => self.copies.get(name).and_then(|copy| copy.read.as_ref()),
         };
-        read.map(|read| read.projects.iter().map(|p| p.name.clone()).collect())
-            .unwrap_or_default()
+        read.map(|read| read.projects.as_slice())
     }
 
     /// The pull request the window read of the workspace `workspace` of `project` on `machine`

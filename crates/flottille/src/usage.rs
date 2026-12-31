@@ -1,6 +1,6 @@
 //! `usage.stats` (`docs/usage.md`, `docs/protocol.md`): the weighted tokens the agents of this
 //! machine used over a period, split by hour, day, model, provider, role, tuning, effort,
-//! purpose, account, bot or session, or by two of them, and the tasks they went to, with the cost
+//! purpose, account, bot, project or session, or by two of them, and the tasks they went to, with the cost
 //! per merged task and the cost of a review; and the bot each turn is for, as it is recorded.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -36,10 +36,11 @@ pub enum By {
     Purpose,
     Account,
     Bot,
+    Project,
     Session,
 }
 
-const BYS: [By; 11] = [
+const BYS: [By; 12] = [
     By::Day,
     By::Hour,
     By::Model,
@@ -50,6 +51,7 @@ const BYS: [By; 11] = [
     By::Purpose,
     By::Account,
     By::Bot,
+    By::Project,
     By::Session,
 ];
 
@@ -68,7 +70,7 @@ impl TryFrom<String> for Split {
                 .ok_or_else(|| {
                     format!(
                         "no split `{name}`: day, hour, model, provider, role, tuning, effort, \
-                         purpose, account, bot or session"
+                         purpose, account, bot, project or session"
                     )
                 })
         };
@@ -147,11 +149,12 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
     // The turns, those of the period before, as long, and the models their agents recorded, in one
     // access.
     let since_before = since.saturating_sub(until - since);
-    let (mut rows, before, models) = daemon.read(|store| {
+    let (mut rows, before, models, first) = daemon.read(|store| {
         Ok((
             store.turn_usage_between(asked.project.as_deref(), since, until)?,
             store.turn_usage_between(asked.project.as_deref(), since_before, since)?,
             store.turn_models(ALIASED)?,
+            store.first_turn_at()?,
         ))
     })?;
     let aliases = resolve_aliases(&models, &mut rows);
@@ -239,6 +242,9 @@ fn stats(daemon: &Daemon, asked: Asked) -> Result<Value, Failure> {
         "since": since,
         "until": until,
         "by": asked.by.name(),
+        // What a client needs to say a day of this machine as this machine does.
+        "zone": read.zone.iana_name(),
+        "first": first,
         "weights": {"input": INPUT, "cache_write": CACHE_WRITE, "cache_read": CACHE_READ,
             "output": OUTPUT},
         "total": sum(&all),
@@ -468,8 +474,8 @@ const COSTLIEST: usize = 10;
 /// The [`COSTLIEST`] tasks that cost the most in the period, the costliest first, each with what
 /// explains its cost: its turns, the calls of its agents refused, its compactions, the share of
 /// its weighted tokens that tool outputs and files read filled (`null` when nothing of its context
-/// was recorded), how it ended, its weighted tokens by what filled its context, and the session
-/// that cost it the most.
+/// was recorded), how it ended, its weighted tokens by what filled its context, the session that
+/// cost it the most, with its title and the bot it was for, and when its last turn started.
 fn costliest(rows: &[&TurnUsage], unserved: &[UnservedCall], read: &Read) -> Vec<Value> {
     #[derive(Default)]
     struct Task<'a> {
@@ -532,6 +538,13 @@ fn costliest(rows: &[&TurnUsage], unserved: &[UnservedCall], read: &Read) -> Vec
                 .iter()
                 .max_by(|a, b| a.1.total_cmp(b.1).then(b.0.cmp(a.0)))
                 .map(|(session, _)| *session);
+            let last = task.rows.iter().max_by_key(|row| row.started_at);
+            let bot = task
+                .rows
+                .iter()
+                .filter(|row| Some(row.session.as_str()) == session)
+                .max_by_key(|row| row.started_at)
+                .and_then(|row| row.bot.as_deref());
             json!({
                 "project": project,
                 "workspace": workspace,
@@ -543,6 +556,9 @@ fn costliest(rows: &[&TurnUsage], unserved: &[UnservedCall], read: &Read) -> Vec
                 "tool_output_share": (known && cost > 0.0).then(|| outputs / cost),
                 "filled": filled,
                 "session": session,
+                "title": session.and_then(|session| read.titles.get(session).cloned().flatten()),
+                "bot": bot,
+                "last": last.map(|row| row.started_at),
             })
         })
         .collect()
@@ -865,6 +881,7 @@ fn by_name(by: By) -> &'static str {
         By::Purpose => "purpose",
         By::Account => "account",
         By::Bot => "bot",
+        By::Project => "project",
         By::Session => "session",
     }
 }
@@ -901,6 +918,7 @@ fn key(row: &TurnUsage, by: By, read: &Read) -> String {
             account => account.unwrap_or_else(|| UNKNOWN.to_owned()),
         },
         By::Bot => row.bot.clone().unwrap_or_else(|| UNKNOWN.to_owned()),
+        By::Project => row.project.clone(),
         By::Session => row.session.clone(),
     }
 }
