@@ -9,6 +9,7 @@ mod form;
 mod header;
 mod list;
 mod look;
+mod models;
 mod new;
 mod notebook;
 pub mod sessions;
@@ -24,7 +25,7 @@ pub use header::{header, menu, picture_of};
 pub(crate) use list::machine_heading;
 pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
-pub(crate) use look::{say_left_out, say_provider_left_out};
+pub(crate) use look::{say_left_out, say_models_left_out, say_provider_left_out};
 pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
@@ -203,6 +204,8 @@ pub enum Then {
         provider: Option<String>,
         /// The account chosen, which the bot is given once it is made: `bot.create` takes none.
         account: Option<String>,
+        /// The models given for its sessions.
+        models: Value,
         machine: Option<String>,
         asked: For,
     },

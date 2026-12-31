@@ -1314,6 +1314,7 @@ bridge runs one session.
   `<model>`, a smaller context, never applied for it. Without a `resolvedModel`, the one
   `displayName` its description gives (none when it gives two), else none: the session then
   takes the first model listed ("How an agent runs", the options).
+  Each value but `default` has the `description` `claude` gives it, what the model is for.
   It is set with a `set_model` control request; a value it did not list is refused with the
   list.
 - **The effort** is an option (`effort`, category `thought_level`) when the model set has effort

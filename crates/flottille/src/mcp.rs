@@ -1454,8 +1454,8 @@ pub const BOT_LAUNCH: Definition = Definition {
         or idles, never at each end of its turns; helper, for a short read. task (required for \
         session): its id. title: its short name, one line. Never poll. brief: all it knows. {\"kind\": \
         \"session\", \"task\": 3, \"title\": \"Login\", \"brief\": \"...\", \"workspace\": \
-        \"login\"} machine: of project machines. account, provider, model, effort: left out, \
-        the user's choice; only if they ask, model with provider. base, required with \
+        \"login\"} machine: of project machines. account: only if asked. provider with model, \
+        effort: left out, the user's choice; or of their list. base, required with \
         new_workspace or machine: \"base branch\", \"as it is\" (main) or a branch. \
         project: one of your scope.",
     read_only: false,
@@ -1467,10 +1467,10 @@ pub const BOT_LAUNCH: Definition = Definition {
             .schema)();
         schema["properties"]["kind"] = json!({"type": "string", "enum": ["session", "helper"], "description": "session: your child session, which wakes you when it reports, asks, ends or fails. helper: an agent of yours for a short read."});
         schema["properties"]["provider"]["description"] = json!(
-            "The provider it runs on. Leave provider, model and effort out, as advised: it runs on what the user chose for your sessions or for your helpers. Name one only when the user, or the rules they gave, ask for it."
+            "The provider it runs on. Leave provider, model and effort out, as advised: it runs on what the user chose for your sessions or for your helpers. Name one only when the user, or the rules they gave, ask for it, or to choose in the list they gave you, said at the end."
         );
         schema["properties"]["model"]["description"] = json!(
-            "Give provider with it: named alone, it is looked for only in the provider the user chose for your sessions or for your helpers, else in yours. Left out, as advised: the one the user chose. project machines lists the models of each provider."
+            "Give provider with it: named alone, it is looked for only in the list the user gave you, else in the provider they chose for your sessions or for your helpers, else in yours. Left out, as advised: the one the user chose. project machines lists the models of each provider."
         );
         schema["properties"]["project"] = json!({"type": "string", "description": "A project of your scope to start the session in, judged in your mode; required unless your scope has only one."});
         schema["properties"]["machine"]["description"] = json!(
@@ -1564,7 +1564,8 @@ const BOT_LAUNCH_WHOLE: &str = "kind (required): session, your child session: a 
     convention; steps chooses its setup steps, as workspace create does. account: only when the \
     user asked for one; left out, the usual one. provider, model and effort: leave them out, as \
     advised, and it runs on what the user chose for your sessions or your helpers; name one only \
-    when the user or their rules ask for it, a model always with its provider. role is lead.";
+    when the user or their rules ask for it, or to choose in the list of models they gave you, a \
+    model always with its provider. role is lead.";
 
 /// The whole description of `memory`, its guide (`docs/memory.md`, "Who writes").
 const MEMORY_WHOLE: &str = "The project's memory of the work: dated entries of types (decision, \
@@ -1852,9 +1853,13 @@ fn guide_for(daemon: &Daemon, agent: &str, definition: &Definition) -> Option<St
             let chosen = (definition.name == BOT_LAUNCH.name)
                 .then(|| crate::bots::chosen_said(daemon, agent))
                 .flatten();
-            bot_guide(definition).map(|guide| match chosen {
-                Some(chosen) => format!("{guide}\n\n{chosen}"),
-                None => guide,
+            let models = (definition.name == BOT_LAUNCH.name)
+                .then(|| crate::bot_models::guide(daemon, agent))
+                .flatten();
+            bot_guide(definition).map(|guide| {
+                let said = std::iter::once(guide).chain(chosen);
+                let said = said.chain(models);
+                said.collect::<Vec<_>>().join("\n\n")
             })
         }
         false => guide_of(definition),
@@ -2555,6 +2560,12 @@ impl Server {
             .lock()
             .unwrap()
             .insert((agent.to_owned(), family))
+    }
+
+    /// The guide of `family` says something else now: the agent's process is given it again.
+    pub(crate) fn guide_again(&self, agent: &str, family: &'static str) {
+        let given = (agent.to_owned(), family);
+        self.guided.lock().unwrap().remove(&given);
     }
 
     /// The agent's running session is now served `tools`: told, or said to run an older list
@@ -4048,6 +4059,9 @@ async fn played_through(
         machine,
         asks: tool == "project",
     });
+    // What the user is asked of it is asked here, before it leaves; allowed, it goes
+    // (`performed_once`).
+    let holder = holder.filter(|_| !crate::bot_models::asks(daemon, &grant.agent, tool, &args));
     let elsewhere = placed.is_some();
     let grant = placed.as_ref().unwrap_or(grant);
     let masks = match own {
@@ -4366,6 +4380,7 @@ async fn played_through(
                                 && !gate::asks_end(&ask)
                                 && !gate::asks_routine(&ask)
                                 && !gate::asks_launch_elsewhere(&ask)
+                                && !gate::asks_other_model(&ask)
                                 && !crate::services::stops(tool, &args)
                                 && !crate::extensions::held_for_the_user(tool, &args)
                                 && !gate::asks_review(&ask)
@@ -4975,8 +4990,13 @@ pub fn judged(
         "run" | "services" => crate::services::started_first(daemon, &grant.place, tool, args),
         _ => Vec::new(),
     };
-    let verdict = verdict_of(daemon, grant, tool, args, &first);
+    let verdict = match launches_there(daemon, grant, tool, args) {
+        // Judged by the machine the project is on: here, only its model is looked at.
+        Some(_) => gate::Verdict::Allow,
+        None => verdict_of(daemon, grant, tool, args, &first),
+    };
     let verdict = crate::exceptions::lifted(daemon, grant, tool, args, verdict);
+    let verdict = crate::bot_models::held(daemon, grant, tool, args, verdict);
     // What drives the user's windows could answer Flottille's own cards: outside Full, where a
     // command is the user's own, it is refused rather than asked.
     let refused = match &verdict {
@@ -4986,6 +5006,19 @@ pub fn judged(
         _ => None,
     };
     (refused.map_or(verdict, gate::Verdict::Deny), first)
+}
+
+/// Where a bot's call that starts sessions in a project another machine has is played: there, once the
+/// user allowed the model it names here (`bot_models`).
+pub(crate) fn launches_there(
+    daemon: &Daemon,
+    grant: &Grant,
+    tool: &str,
+    args: &Value,
+) -> Option<(String, (String, String))> {
+    matches!(tool, "agent_launch" | crate::routine_tool::TOOL)
+        .then(|| crate::bots::placed_there(daemon, &grant.agent, tool, args))
+        .flatten()
 }
 
 fn verdict_of(
@@ -5468,15 +5501,15 @@ pub async fn deed(
     first: &[String],
     lasts: Option<&str>,
 ) -> Value {
-    let (daemon, held) = (daemon.clone(), grant.clone());
+    let (asked, held) = (daemon.clone(), grant.clone());
     let (of, with, first) = (tool.to_owned(), args.clone(), first.to_vec());
     let look = move || {
         let place = &held.place;
-        let (paths, mut words, named) = reached(&daemon, place, &of, &with);
+        let (paths, mut words, named) = reached(&asked, place, &of, &with);
         if of == "run" {
-            words.extend(runs::values_of(&daemon, place, &with));
+            words.extend(runs::values_of(&asked, place, &with));
         }
-        let project = projects::load_project(&daemon, &place.project).ok();
+        let project = projects::load_project(&asked, &place.project).ok();
         let task = named
             .as_deref()
             .zip(project.as_ref())
@@ -5485,7 +5518,7 @@ pub async fn deed(
         let resolved = (words.as_slice(), paths.as_slice(), task);
         let look = |call: &gate::Call| gate::deeds::of(call, &first);
         as_the_gate(
-            &daemon,
+            &asked,
             &held,
             project.as_ref(),
             &of,
@@ -5500,6 +5533,7 @@ pub async fn deed(
         Err(_) if tool == "run" => Deed::unknown_command(),
         Err(_) => Deed::unknown_call(),
     };
+    let deed = crate::bot_models::deed(daemon, &grant.agent, tool, args, deed);
     gate::deeds::lasting(deed, lasts).to_json()
 }
 
@@ -6105,6 +6139,12 @@ async fn performed_once(
     first: &[String],
     call: Option<&str>,
 ) -> Outcome {
+    if let Some(holder) = launches_there(daemon, grant, tool, &args) {
+        return Box::pin(crate::across::forward_in_project(
+            daemon, grant, tool, &args, &holder,
+        ))
+        .await;
+    }
     match tool {
         "web" if crate::show::is(&args) => crate::show::show(daemon, grant, args, approved).await,
         "web" => crate::web::web(daemon, grant, args).await,

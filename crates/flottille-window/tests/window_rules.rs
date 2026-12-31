@@ -208,7 +208,7 @@ const SAID: &[(&str, usize, &str)] = &[
     ),
     (
         "bots/look.rs",
-        2,
+        3,
         "a machine of an older version left something out",
     ),
     ("browsers.rs", 1, "copied"),
@@ -1141,8 +1141,9 @@ fn each_place_that_chooses_a_model_takes_the_one_choice() {
         [
             // What every machine may share: new sessions, the judge, the compactor.
             "all_settings.rs",
-            // A bot, its sessions and its helpers, new or changed.
+            // A bot, new or changed, then the list of its sessions' models and its helpers'.
             "bots/form.rs",
+            "bots/models.rs",
             // A new session, and a running one.
             "composer.rs",
             // Each of Review's checks, in Settings and in a project.
@@ -1367,13 +1368,15 @@ fn no_internal_word_reaches_the_window() {
 
 /// What the window registers rather than creates: the project, a folder that exists already, a
 /// device that exists already and joins the user's list ("Add a device", `docs/remote.md`), an
-/// account the user has with its program ("Add an account", `docs/agents.md`).
-const ADDS: [&str; 5] = [
+/// account the user has with its program ("Add an account", `docs/agents.md`), a model a provider
+/// offers, which joins those a bot may use ("Add a model", `docs/bots.md`).
+const ADDS: [&str; 6] = [
     "Add a project",
     "Add project",
     "Add this folder",
     "Add a device",
     "Add an account",
+    "Add a model",
 ];
 
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button

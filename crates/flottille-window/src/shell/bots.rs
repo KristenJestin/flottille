@@ -962,6 +962,7 @@ impl Shell {
                 sent,
                 provider,
                 account,
+                models,
                 machine,
                 asked,
             } => {
@@ -985,6 +986,7 @@ impl Shell {
                         machine.as_deref(),
                         cx,
                     );
+                    crate::bots::say_models_left_out(&models, made, machine.as_deref(), cx);
                     if let Some(account) = account {
                         let then = crate::bots::Then::Set(
                             id.to_owned(),

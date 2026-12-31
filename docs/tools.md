@@ -2262,8 +2262,10 @@ looked at.
 - **Left out, as advised**, `provider`, `model` and `effort` are what the user chose: a bot's settings for
   its sessions or its helpers, the caller's provider and the user's choice for new sessions otherwise. The
   tools say to name one only when the user, or the rules they gave, ask for it, as for `account`; a
-  bot's guide of `agent_launch` says what its settings give now. Nothing refuses another choice for it.
-- **A model named alone** is looked for in that provider only: the one the bot's settings give for what it
+  bot's guide of `agent_launch` says what its settings give now. Nothing refuses another choice for it,
+  unless the user gave the bot a list of models: it chooses among them, and any other waits for the
+  user's answer (`docs/bots.md`, "The models it may use").
+- **A model named alone** is looked for in the bot's list when it has one, else in that provider only: the one the bot's settings give for what it
   launches (sessions, helpers), its own when they give none; the caller's for a session; the one of new
   sessions for a bot made by a bot and for a routine.
 - **When that provider does not offer it**, the refusal gives what to call again with, for each provider
@@ -3978,6 +3980,8 @@ what blocks it, its branch deleted, a bot made in Full. So is what the call leav
 project's own scripts an install or a publish runs, a connection's program and the secret it is given,
 an action set to pass, a bot or a routine whose requests the judge answers, a file that runs by itself
 later, the history that goes with a `.git` folder; and a read of a place where passwords or keys are.
+What a bot starts on a model its user did not give it says that first: the model, what for, and the usual
+one (`docs/bots.md`, "The models it may use").
 
 It can be undone in two cases, and nothing is said in any other:
 
@@ -3996,6 +4000,8 @@ A deletion says how many files it takes when they can be counted: those `rm` nam
 
 **The card is true when it is answered.** What it states is read again once the user allowed it; when it
 differs (a file changed, another came), nothing is done and the request waits for them again, as below.
+A model asked for a bot's launch is held to by its provider and its id: the list may change meanwhile, and
+the Allow holds.
 
 **What is compared is what the call does, never how its card reads (#2232).** The call's arguments
 are frozen with its request: the session it names by its id, its text. What its card names besides (a session's

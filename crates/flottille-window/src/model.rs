@@ -116,6 +116,12 @@ pub struct Bot {
     pub bot_effort: Option<String>,
     pub sessions_effort: Option<String>,
     pub helpers_effort: Option<String>,
+    /// The models it may use for its sessions and for its helpers, as its machine says them
+    /// (`docs/bots.md`, "The models it may use"); `None` for a machine of before, which keeps none.
+    pub sessions_models: Option<Vec<Value>>,
+    pub helpers_models: Option<Vec<Value>>,
+    /// Its helpers follow the list of its sessions.
+    pub helpers_as_sessions: bool,
     /// The days after which a task of its that has not moved wakes it.
     pub stale_days: u32,
     /// Its page shows its work beside what it tells (`docs/bots.md`, "What the user sees").
@@ -259,6 +265,9 @@ impl Bot {
             helpers_effort: value["models"]["helpers_effort"]
                 .as_str()
                 .map(str::to_owned),
+            sessions_models: value["models"]["sessions_models"].as_array().cloned(),
+            helpers_models: value["models"]["helpers_models"].as_array().cloned(),
+            helpers_as_sessions: value["models"]["helpers_as_sessions"] == true,
             // A light list of another machine says none: the default, until `bot.show` reads it.
             stale_days: value["stale_days"]
                 .as_u64()
