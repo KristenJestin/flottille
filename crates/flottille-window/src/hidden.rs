@@ -146,7 +146,7 @@ impl Render for Hidden {
                     self.rows.is_empty(),
                     EmptyLine::new(
                         "hidden-projects-empty",
-                        glyphs::HIDE,
+                        glyphs::SHOW,
                         say!("settings.hidden.empty"),
                     ),
                 )),

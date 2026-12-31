@@ -321,7 +321,7 @@ impl Row {
                     .flex_none()
                     .mono_small()
                     .text_color(p.faint)
-                    .child("in the rail →"),
+                    .child("in the rail"),
             )
             .presses(move |_, _, cx| {
                 page.update(cx, |page, cx| page.reveal_waiting(number, cx))

@@ -1,31 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The mark of assets/brand/mark.svg (two sails over one hull, ink `#ececec`) on the adaptive icon's
-     108 dp canvas: the mark's 64 unit box is centred and drawn 1 to 1, so it stays inside the 66 dp
-     the launcher never crops. Also the themed icon's layer: the launcher keeps its shape only. -->
+<!-- assets/brand/android-foreground.svg: the boat stays in the circle of 66 that no launcher cuts,
+     the wave goes before its hull, to the edge. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group
-        android:translateX="22"
-        android:translateY="22">
+        android:scaleX="0.69"
+        android:scaleY="0.69"
+        android:translateX="31.92"
+        android:translateY="27.92">
         <path
-            android:fillColor="#ececec"
-            android:pathData="M19,8L19,38L37,38Z"
-            android:strokeColor="#ececec"
+            android:fillColor="#FFFFFF"
+            android:pathData="M31,5C40,12.5 46,23 47.5,35L31,35Z"
+            android:strokeColor="#FFFFFF"
             android:strokeLineJoin="round"
             android:strokeWidth="4" />
+        <!-- Its outline is in its shape: a line over a pale surface would show twice. -->
         <path
-            android:fillColor="#ececec"
-            android:pathData="M44,19L44,38L57,38Z"
-            android:strokeColor="#ececec"
-            android:strokeLineJoin="round"
-            android:strokeWidth="4" />
+            android:fillAlpha="0.6"
+            android:fillColor="#FFFFFF"
+            android:pathData="M21,37L12,37A2,2 0 0 1 10.05,34.55C11.65,27.63 14.87,21.77 19.67,17.5A2,2 0 0 1 23,19L23,35A2,2 0 0 1 21,37Z" />
         <path
-            android:pathData="M7,46C20,53.5 44,53.5 57,46"
-            android:strokeColor="#ececec"
-            android:strokeLineCap="round"
-            android:strokeWidth="6.4" />
+            android:fillColor="#FFFFFF"
+            android:pathData="M4,43.5H60C62.5,43.5 63.6,45.3 62.5,47.5C58.5,55.5 53,59.5 45,59.5H19C11,59.5 5.5,55.5 1.5,47.5C0.4,45.3 1.5,43.5 4,43.5Z" />
     </group>
+    <path
+        android:fillColor="@color/icon_sea"
+        android:pathData="M0,69q9,-5 18,0t18,0t18,0t18,0t18,0t18,0V108H0Z" />
 </vector>

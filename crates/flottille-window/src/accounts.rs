@@ -13,7 +13,7 @@ use std::collections::HashMap;
 use flottille_protocol::accounts::said;
 use gpui_design_system::{
     Button, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal, Section, Toast,
-    changing, icon, palette, presence, presence_of, space, toast,
+    changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -523,15 +523,6 @@ impl AccountsSection {
             ElementId::Name(format!("account-{key}").into()),
             SharedString::from(said(&account.name)),
         )
-        .leading(
-            icon(crate::glyphs::PERSON)
-                .size(px(15.))
-                .text_color(if account.signed_in {
-                    p.ok
-                } else {
-                    p.wait_ink()
-                }),
-        )
         .tag(SharedString::from(account.place()))
         .line(account.said(&program.sign_in));
         // With one account there is nothing to choose. The mark comes last: it unfolds beside the
@@ -817,7 +808,7 @@ impl Render for AccountsSection {
                 none,
                 EmptyLine::new(
                     "accounts-empty",
-                    crate::glyphs::PERSON,
+                    crate::glyphs::PROGRAM,
                     "No program is on: turn one on above to have its accounts here.",
                 ),
             )

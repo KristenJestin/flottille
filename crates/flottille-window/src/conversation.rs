@@ -12,6 +12,7 @@ use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
 
 use crate::runs::CommandRow;
+use crate::sentences::say;
 
 /// Who sent the user's messages: a role, never drawn (the bubble says it).
 pub const USER: &str = "you";
@@ -963,7 +964,7 @@ pub fn compacted_text(data: &Value) -> String {
         None => "",
     };
     format!(
-        "Conversation compacted · {} → {} tokens\n{summary}",
+        "Conversation compacted · from {} to {} tokens\n{summary}",
         tokens("before"),
         tokens("after")
     )
@@ -2955,7 +2956,7 @@ impl Conversation {
                 }
             }
             ("brief" | "parent", Some(parent)) => Block::Message {
-                from: format!("{parent} → {}", self.me),
+                from: say!("conversation.sent_to", from = parent, to = self.me),
                 text: body,
                 images: Vec::new(),
                 commands: None,
@@ -3721,7 +3722,7 @@ mod tests {
             "summary": "## Goal\nShip it."});
         assert_eq!(
             compacted_text(&flottille),
-            "Conversation compacted · 152k → 9k tokens\n## Goal\nShip it."
+            "Conversation compacted · from 152k to 9k tokens\n## Goal\nShip it."
         );
         assert_eq!(
             compacted_text(&json!({})),
@@ -3828,7 +3829,7 @@ mod tests {
             c.blocks(),
             [Block::Notice {
                 kind: COMPACTED_KIND.into(),
-                text: "Conversation compacted · 152k → 9k tokens\nS".into()
+                text: "Conversation compacted · from 152k to 9k tokens\nS".into()
             }]
         );
     }
@@ -4690,14 +4691,14 @@ mod tests {
             c.blocks(),
             [
                 Block::Message {
-                    from: "lead → web-form".into(),
+                    from: "lead to web-form".into(),
                     text: "Fix the timer".into(),
                     images: Vec::new(),
                     commands: None,
                     quotes: Vec::new(),
                 },
                 Block::Message {
-                    from: "lead → web-form".into(),
+                    from: "lead to web-form".into(),
                     text: "Also the docs".into(),
                     images: Vec::new(),
                     commands: None,

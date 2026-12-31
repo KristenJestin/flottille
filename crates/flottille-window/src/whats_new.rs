@@ -540,7 +540,7 @@ impl Render for WhatsNew {
             nothing,
             EmptyLine::new(
                 "whats-new-empty",
-                Icon::Repository,
+                Icon::Text,
                 "No change is listed for these versions.",
             ),
         )

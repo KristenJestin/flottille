@@ -1316,7 +1316,7 @@ impl ProjectItems {
             let this = this.clone();
             modal = modal.action(
                 Button::primary("item-detail-browser", "Open in browser")
-                    .leading(Icon::OpenInEditor)
+                    .leading(glyphs::GLOBE)
                     .on_click(move |_, _, cx| {
                         this.update(cx, |this, cx| this.open_link(&url, cx)).ok();
                     }),
@@ -1343,7 +1343,7 @@ impl ProjectItems {
                     LINE_GAP,
                     fact(
                         "item-detail-author",
-                        glyphs::AGENTS,
+                        glyphs::BLANK,
                         "Author",
                         author.clone(),
                     ),
@@ -1357,7 +1357,7 @@ impl ProjectItems {
                     LINE_GAP,
                     fact(
                         "item-detail-assignees",
-                        glyphs::AGENTS,
+                        glyphs::BLANK,
                         "Assignees",
                         row.assignees.join(", "),
                     ),

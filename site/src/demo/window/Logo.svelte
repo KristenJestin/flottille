@@ -1,33 +1,18 @@
 <!--
-  Flottille's mark in the top bar (flottille-window shell.rs, `TopBar::render`): a 20 px tile of
-  the primary, rounded 5, holding the mark in the ink on the primary at 12 px.
-
-  The drawing is the brand's (assets/brand/mark.svg): two filled sails over one curved hull, in its
-  58-unit box. The window's own `logo` (shell.rs) draws the same two sails and hull as strokes in a
-  16-unit box (stroke 1.7); the brand's README says the SVGs are the one source of the drawing.
+  Flottille's mark in the top bar: the boat, bare, 20 px, in the ink of the text, as the brand draws
+  it (assets/brand/mark.svg).
 -->
-<span class="tile" aria-hidden="true">
-  <svg viewBox="3 1.5 58 58" class="mark">
-    <path d="M19 8L19 38L37 38Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
-    <path d="M44 19L44 38L57 38Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
-    <path d="M7 46C20 53.5 44 53.5 57 46" fill="none" stroke="currentColor" stroke-width="6.4" stroke-linecap="round" />
-  </svg>
-</span>
+<svg viewBox="0 0 64 64" class="mark" aria-hidden="true">
+  <path d="M31 5C40 12.5 46 23 47.5 35L31 35Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" />
+  <path d="M21 19L21 35L12 35C13.5 28.5 16.5 23 21 19Z" fill="currentColor" stroke="currentColor" stroke-width="4" stroke-linejoin="round" opacity="0.55" />
+  <path d="M4 43.5H60C62.5 43.5 63.6 45.3 62.5 47.5C58.5 55.5 53 59.5 45 59.5H19C11 59.5 5.5 55.5 1.5 47.5C0.4 45.3 1.5 43.5 4 43.5Z" fill="currentColor" />
+</svg>
 
 <style>
-  .tile {
+  .mark {
     flex: none;
     width: var(--wd-logo-tile);
     height: var(--wd-logo-tile);
-    border-radius: var(--w-radius-pill);
-    background: var(--w-acc);
-    color: var(--w-on-acc);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  .mark {
-    width: var(--wd-logo-mark);
-    height: var(--wd-logo-mark);
+    color: var(--w-text);
   }
 </style>
