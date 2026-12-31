@@ -192,6 +192,7 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, WIDE, cx);
     open(&shell, cx);
+    let first = subject(cx);
 
     click(&shell, "settings-search", cx);
     cx.simulate_input("given");
@@ -211,7 +212,7 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
     assert!(present(cx, "settings-subject-memory"));
     cx.simulate_keystrokes("alt-left");
     settle(&shell, cx);
-    assert_eq!(subject(cx).as_deref(), Some("Approvals"));
+    assert_eq!(subject(cx), first);
 }
 
 #[gpui_kit::test]
@@ -265,7 +266,7 @@ fn a_subject_turned_off_says_it_at_its_right(cx: &mut TestAppContext) {
     open(&shell, cx);
 
     // Said in the list, before the subject is opened.
-    assert_eq!(subject(cx).as_deref(), Some("Approvals"));
+    assert_ne!(subject(cx).as_deref(), Some("Memory"));
     until(&shell, cx, "the memory says it is off", |cx| {
         label(cx, "settings-subject-memory-off").as_deref() == Some("Off")
     });

@@ -769,6 +769,22 @@ impl Shell {
                 |_, _| None,
                 cx,
             );
+            modals.add(
+                crate::settings::subjects::machines::LOOK_MODAL,
+                &machines,
+                crate::settings::subjects::machines::look_dialog,
+                crate::settings::subjects::machines::look_is_open,
+                MachinesSection::rename_focus,
+                cx,
+            );
+            modals.add(
+                crate::settings::subjects::machines::GUIDE_MODAL,
+                &machines,
+                crate::settings::subjects::machines::guide_dialog,
+                crate::settings::subjects::machines::guide_is_open,
+                |_, _| None,
+                cx,
+            );
             modals.add_view(
                 crate::machines_page::REMOVAL_DIALOG,
                 &removal,

@@ -1,0 +1,317 @@
+//! A card of a subject: its name and a sentence over it, a button at their right, and its lines in
+//! it, one setting each, parted by a thin rule.
+
+use gpui_design_system::color::mix;
+use gpui_design_system::motion::{HOVER, PANEL};
+use gpui_design_system::{Icon, changing, fade, hoverable, icon, palette, presence, space, tipped};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
+    Transformation, Window, div, px, radians,
+};
+
+use crate::a11y::Told as _;
+use crate::design::{Scale as _, radius, step};
+
+/// The least height of a line, and of what stands over a card.
+const LINE: Pixels = px(54.);
+const HEAD: Pixels = px(32.);
+
+pub(super) fn part(id: &str, name: &str) -> ElementId {
+    ElementId::Name(format!("{id}-{name}").into())
+}
+
+/// The card `<id>`, its name `<id>-title`, its sentence `<id>-sentence`: each fades to the next one.
+#[derive(IntoElement)]
+pub(super) struct SettingsCard {
+    id: SharedString,
+    title: Option<SharedString>,
+    sentence: Option<SharedString>,
+    trailing: Option<AnyElement>,
+    under: Option<AnyElement>,
+    /// Each line, with the id and the presence of one that comes and goes.
+    lines: Vec<(Option<(ElementId, bool)>, AnyElement)>,
+}
+
+impl SettingsCard {
+    pub(super) fn new(id: impl Into<SharedString>) -> Self {
+        Self {
+            id: id.into(),
+            title: None,
+            sentence: None,
+            trailing: None,
+            under: None,
+            lines: Vec::new(),
+        }
+    }
+
+    pub(super) fn title(mut self, title: impl Into<SharedString>) -> Self {
+        self.title = Some(title.into());
+        self
+    }
+
+    pub(super) fn sentence(mut self, sentence: impl Into<SharedString>) -> Self {
+        self.sentence = Some(sentence.into());
+        self
+    }
+
+    /// The card's own button, at the right of its name.
+    pub(super) fn trailing(mut self, trailing: impl IntoElement) -> Self {
+        self.trailing = Some(trailing.into_any_element());
+        self
+    }
+
+    /// Between the name and the card: a warning that brings its own space.
+    pub(super) fn under(mut self, under: impl IntoElement) -> Self {
+        self.under = Some(under.into_any_element());
+        self
+    }
+
+    pub(super) fn line(mut self, line: impl IntoElement) -> Self {
+        self.lines.push((None, line.into_any_element()));
+        self
+    }
+
+    /// A line that unfolds as it comes and folds away as it goes, its rule with it. One line of a
+    /// card at least stays.
+    pub(super) fn line_while(
+        mut self,
+        id: impl Into<ElementId>,
+        there: bool,
+        line: impl IntoElement,
+    ) -> Self {
+        self.lines
+            .push((Some((id.into(), there)), line.into_any_element()));
+        self
+    }
+}
+
+impl RenderOnce for SettingsCard {
+    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let p = palette(cx);
+        let id = self.id;
+        let words = div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap(step::HAIR)
+            .children(self.title.map(|title| {
+                let named = part(&id, "title");
+                changing(part(&id, "title-change"), title, move |title| {
+                    div()
+                        .id(named)
+                        .role(Role::Heading)
+                        .aria_label(title.clone())
+                        .aria_level(2)
+                        .text_heading()
+                        .text_color(p.text)
+                        .child(title)
+                        .test_support()
+                        .into_any_element()
+                })
+            }))
+            .children(self.sentence.map(|sentence| {
+                let named = part(&id, "sentence");
+                changing(part(&id, "sentence-change"), sentence, move |sentence| {
+                    div()
+                        .id(named)
+                        .reads(sentence.clone())
+                        .text_detail()
+                        .text_color(p.mute)
+                        .child(sentence)
+                        .test_support()
+                        .into_any_element()
+                })
+            }));
+        // The rule of a line that comes and goes is its own, on the side of the lines that stay.
+        let stays = self.lines.iter().position(|(fold, _)| fold.is_none());
+        let stays = stays.unwrap_or_default();
+        let lines = self.lines.into_iter().enumerate().map(|(n, (fold, line))| {
+            let line = div()
+                .border_color(p.line)
+                .when(n < stays, |d| d.border_b_1())
+                .when(n > stays, |d| d.border_t_1())
+                .child(line);
+            match fold {
+                Some((id, there)) => presence(id, there, line).into_any_element(),
+                None => line.into_any_element(),
+            }
+        });
+        div()
+            .id(id.clone())
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .min_h(HEAD)
+                    .pl(space::LG)
+                    .pr(space::XS)
+                    .pb(step::SNUG)
+                    .flex()
+                    .items_end()
+                    .gap(step::WIDE)
+                    .child(words)
+                    .children(
+                        self.trailing
+                            .map(|trailing| div().flex_none().child(trailing)),
+                    ),
+            )
+            .children(self.under)
+            .child(
+                div()
+                    .px(space::LG)
+                    .py(step::HAIR)
+                    .rounded(radius::CARD)
+                    .bg(p.card)
+                    .flex()
+                    .flex_col()
+                    .children(lines),
+            )
+            .test_support()
+    }
+}
+
+/// A line of a card: what the setting is, what it does in a few words, and its control at the
+/// right. Its words are `<id>-name` and `<id>-hint`.
+pub(super) fn setting(
+    id: &str,
+    name: impl Into<SharedString>,
+    hint: Option<SharedString>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let p = palette(cx);
+    let name = name.into();
+    line()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .id(part(id, "name"))
+                        .reads(name.clone())
+                        .text_interface()
+                        .text_color(p.text)
+                        .child(name)
+                        .test_support(),
+                )
+                .children(hint.map(|hint| {
+                    div()
+                        .id(part(id, "hint"))
+                        .reads(hint.clone())
+                        .text_detail()
+                        .text_color(p.mute)
+                        .child(hint)
+                        .test_support()
+                })),
+        )
+        .child(div().flex_none().child(control))
+}
+
+/// The room of a line of a card.
+pub(super) fn line() -> Div {
+    div()
+        .w_full()
+        .min_h(LINE)
+        .py(space::SM)
+        .flex()
+        .items_center()
+        .gap(step::WIDE)
+}
+
+/// A word in a small ground beside a name, with what it means under the mouse. It fades in and out
+/// as it comes and goes.
+pub(super) fn chip(
+    id: ElementId,
+    word: Option<SharedString>,
+    means: impl Into<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<AnyElement> {
+    let shown = fade(id.clone(), word.is_some(), PANEL, window, cx);
+    let word = word.filter(|_| shown > 0.)?;
+    let p = palette(cx);
+    let drawn = div()
+        .id(id)
+        .reads(word.clone())
+        .flex_none()
+        .px(step::TIGHT)
+        .rounded(radius::SMALL)
+        .bg(p.card2)
+        .opacity(shown)
+        .text_small()
+        .text_color(p.mute)
+        .child(word);
+    Some(tipped(drawn, means, CHIP, window, cx).into_any_element())
+}
+
+/// The height of a [`chip`], which its words under the mouse are hung from.
+const CHIP: f32 = 18.;
+
+/// The last line of a card, which unfolds what few need: its name `<id>`, a chevron after it that
+/// turns, and `body` under it.
+pub(super) fn folded(
+    id: &str,
+    title: &'static str,
+    open: bool,
+    body: impl IntoElement,
+    on_toggle: impl Fn(bool, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    let p = palette(cx);
+    let turned = fade(part(id, "turned"), open, PANEL, window, cx);
+    let focus = window
+        .use_keyed_state(part(id, "focus"), cx, |_, cx| {
+            cx.focus_handle().tab_stop(true)
+        })
+        .read(cx)
+        .clone();
+    let reached = focus.is_focused(window) && window.last_input_was_keyboard();
+    let lit = fade(part(id, "lit"), reached, HOVER, window, cx);
+    let head = div()
+        .id(ElementId::Name(id.to_owned().into()))
+        .aria_label(title)
+        .aria_expanded(open)
+        .cursor_pointer()
+        .track_focus(&focus)
+        .rounded(radius::CONTROL)
+        .presses(move |_, window, cx| on_toggle(!open, window, cx));
+    let head = hoverable(head, move |head, over| {
+        let over = over.max(lit);
+        head.child(
+            line()
+                .gap(space::SM)
+                .child(
+                    div()
+                        .text_heading()
+                        .text_color(mix(p.mute, p.text, over))
+                        .child(title),
+                )
+                .child(
+                    icon(Icon::Next)
+                        .size(space::MD)
+                        .text_color(mix(p.faint, p.text, over))
+                        .with_transformation(Transformation::rotate(radians(
+                            std::f32::consts::FRAC_PI_2 * turned,
+                        ))),
+                ),
+        )
+    });
+    div()
+        .flex()
+        .flex_col()
+        .child(head)
+        .child(presence(
+            part(id, "body"),
+            open,
+            div().pb(space::MD).child(body),
+        ))
+        .into_any_element()
+}

@@ -465,12 +465,18 @@ impl Shell {
             }
             self.read_pages(cx);
         }
-        // A copy is read only while a project's page of its machine is shown: left, its link
+        // The page of the settings lists the projects of its machine.
+        let lists = selection == Selection::Settings && crate::settings::frame::as_page(cx);
+        if let Some(front) = self.front.clone().filter(|_| lists) {
+            self.copy_of(&front);
+        }
+        // A copy is read only while a page of its machine shows its projects: left, its link
         // ends, and the page coming back reads it again.
-        let of_a_project = matches!(
-            selection,
-            Selection::Project(_) | Selection::ProjectSettings(_)
-        );
+        let of_a_project = lists
+            || matches!(
+                selection,
+                Selection::Project(_) | Selection::ProjectSettings(_)
+            );
         let front = self.front.clone();
         if !modal {
             self.copies

@@ -173,7 +173,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("usage.rs", 105),
     ("vault.rs", 94),
     ("vault_ask.rs", 33),
-    ("version.rs", 63),
+    ("version.rs", 62),
     ("waiting.rs", 32),
     ("whats_new.rs", 13),
     ("workspaces_folder.rs", 27),

@@ -824,7 +824,14 @@ impl Shell {
         let desktop_why = snapshot.desktop_why.clone();
         self.settings
             .update(cx, |page, cx| page.set_desktop(desktop_why, cx));
+        // Its Projects lists them.
+        if self.snapshot.projects != snapshot.projects
+            && let Some(page) = self.settings_on(&None)
+        {
+            page.update(cx, |_, cx| cx.notify());
+        }
         self.snapshot = snapshot;
+        self.say_fleet(cx);
         self.highlight(cx);
         // A session detached from its pilot: its open page stops saying who led it.
         if let Some(page) = self.session_page.clone()
