@@ -1438,15 +1438,15 @@ the look is a face, is the validated prototype's:
 
 **On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
 with **Surprise me**, then a row a family with what the face has of it, its padlock, and the mouth. A
-row opens the page of its grid, under the large face. The families, their order and words, the hat
+row opens the sheet of its grid, under the large face, in the place of the settings (#2713). The families, their order and words, the hat
 suggested and the surprises are the crate's (`flottille_face::Family`, `Surprise`), those of the faces
 of before until #2717, and what is saved is what changed alone, with the same words for a machine of before. A
 free colour is kept but not picked there; the kinds of look are chosen in the window.
 
-What is being changed in the sheet, its padlocks and the page that is open are kept through a
+What is being changed in the sheet, its padlocks and the grid that is open are kept through a
 rotation, a change of theme and the end of the process, not the faces "Surprise me" already gave.
 While it is saved it is not edited, and an answer that comes late closes only the opening it was
-asked from. Back goes from the page to the sheet, then out of the sheet.
+asked from. Back goes from the grid to the settings, then out of them.
 
 ## Machines are one
 

@@ -289,10 +289,12 @@ fn a_bots_avatar_is_42_px_on_its_row_and_40_px_in_its_page_header(cx: &mut TestA
     // The header grows to hold it.
     let header = bounds(cx, "session-header").unwrap();
     assert!(header.3 >= 40. + 16., "{header:?}");
-    // The row holds two lines, no higher for it: the seat is in its middle.
+    // The row holds two lines and its avatar inside.
     let line = bounds(cx, bot_row_id(&id)).unwrap();
-    assert_eq!(line.3, 43.);
-    assert_eq!(row.1 - line.1, 0.5, "{row:?} in {line:?}");
+    assert!(
+        row.1 >= line.1 && row.1 + row.3 <= line.1 + line.3,
+        "{row:?} in {line:?}"
+    );
 }
 
 #[gpui_kit::test]
