@@ -7,7 +7,7 @@ use super::look::{Eyes, Style, Temper, Top};
 use super::model::P;
 use super::pieces::NEW_PIECES;
 use super::worn::bounds;
-use super::{Expression, FaceSize, Head, PALETTE};
+use super::{EYE_INK, Expression, FaceSize, Head, PALETTE};
 
 const FIXTURE: &str = include_str!("redrawn.txt");
 const TEAL: Rgb = [57.0, 197.0, 187.0];
@@ -80,15 +80,34 @@ fn each_piece_is_drawn_as_the_prototype() {
             assert!(faces.iter().any(|(line, _)| line.contains(&word)), "{word}");
         }
     }
+    // Each expression at each size, on a dark head and on a light one.
+    for expression in Expression::ALL {
+        for side in [16, 22, 40, 50, 128] {
+            for colour in ["red", "yellow"] {
+                let (said, colour) = (
+                    format!(" expression={} size={side}", expression.name()),
+                    format!(" colour={colour} "),
+                );
+                let mut lines = faces.iter().map(|(line, _)| line);
+                assert!(
+                    lines.any(|line| line.ends_with(&said) && line.contains(&colour)),
+                    "{said}{colour}"
+                );
+            }
+        }
+    }
     let mut wrong = Vec::new();
     for (line, due) in &faces {
         let d = drawn(line);
         let ([x, y], roll, [sx, sy]) = d.moved();
         let mut ours = vec![("at", [x, y, roll, sx, sy], [0.0; 3], 0.0)];
-        for layer in d.layers() {
+        // The lights are the last there.
+        let (lights, layers): (Vec<_>, Vec<_>) =
+            (d.layers().into_iter()).partition(|layer| layer.part == "glint");
+        for layer in layers.into_iter().chain(lights) {
             let points = layer.outlines[0];
             let (kind, points) = match layer.part {
-                "glint" => continue,
+                "glint" => ("light", points),
                 "eye" => {
                     let slot = usize::from(std::ptr::eq(points, &d.eyes[1][..]));
                     ("eye", &d.visible[slot][..])
@@ -253,9 +272,10 @@ fn each_state_is_read_without_a_colour_nor_a_sign() {
     for expression in Expression::ALL {
         let d = face(expression, Head::Circle, look, FaceSize::Small).draw(0.0, true);
         if expression != Expression::Offline {
-            // The same things in the same colours whatever it says: nothing comes to say it.
+            // The same things in the same colours whatever it says: nothing comes to say it. Its
+            // eyes are white or shut, which is theirs to say.
             let parts: Vec<_> = (d.layers().iter())
-                .filter(|layer| layer.part != "glint")
+                .filter(|layer| !["glint", "eye", "within"].contains(&layer.part))
                 .map(|layer| (layer.part, layer.rgb))
                 .collect();
             assert_eq!(*worn.get_or_insert(parts.clone()), parts, "{expression:?}");
@@ -279,6 +299,174 @@ fn each_state_is_read_without_a_colour_nor_a_sign() {
         }
         seen.push((expression, boxes));
     }
+}
+
+/// Each expression on each head, the eyes in turn over them.
+fn everywhere() -> impl Iterator<Item = (Expression, Head, &'static str, FaceSize)> {
+    let eyes = pieces("eyes").iter().cycle();
+    let heads = Expression::ALL
+        .into_iter()
+        .flat_map(|expression| Head::REDRAWN.map(|head| (expression, head)));
+    let sizes = [FaceSize::Small, FaceSize::Large, FaceSize::Row].into_iter();
+    (heads.zip(eyes).zip(sizes.cycle()))
+        .map(|(((expression, head), eyes), size)| (expression, head, *eyes, size))
+}
+
+/// The times of 25 seconds of life at which a face is looked at: never twice at the same place of
+/// a move that comes again.
+fn a_while() -> impl Iterator<Item = f64> {
+    (0..230).map(|frame| f64::from(frame) * 0.109)
+}
+
+/// How far the points of `outline` go past `of`, 0 when none does.
+fn past(outline: &[P], of: &[P]) -> f64 {
+    let far = outline.iter().filter(|p| !inside(**p, of));
+    far.map(|p| -edge_distance(of, *p).0).fold(0.0, f64::max)
+}
+
+#[test]
+fn over_25_seconds_the_mouth_is_never_outside_of_the_patch_of_a_beard() {
+    for (expression, head, eyes, size) in everywhere() {
+        let look = style(&[("beard", "short"), ("eyes", eyes), ("temper", "lively")]);
+        let mut life = face(expression, head, look, size);
+        for t in a_while() {
+            let d = life.draw(t, false);
+            // Its beard, then the patch of skin in it.
+            let [_, patch] = &d.over[..] else {
+                panic!("{:?}", d.over.len());
+            };
+            assert_eq!(patch.rgb, d.rgb);
+            let past = past(&d.mouth, &patch.points);
+            assert_eq!(past, 0.0, "{expression:?} on {head:?}, {size:?}, at {t:.2}");
+        }
+    }
+}
+
+#[test]
+fn without_a_mouth_the_patch_of_a_beard_is_where_it_would_be() {
+    let look = style(&[("beard", "short")]);
+    let patch = |mouth: bool| {
+        let (of, size) = ((Head::Circle, TEAL), FaceSize::Large);
+        let mut life = Life::of(1, Expression::Awake, of, mouth, look, size);
+        let d = life.draw(0.0, true);
+        assert_eq!(d.mouth.is_empty(), !mouth);
+        bounds(&d.over[1].points)
+    };
+    let (with, without) = (patch(true), patch(false));
+    assert!((0..4).all(|i| (with[i] - without[i]).abs() < 1e-9));
+}
+
+#[test]
+fn on_each_head_at_five_turns_no_point_of_an_outfit_goes_past_the_cloth() {
+    let outfits = pieces("outfit").iter().filter(|name| **name != "none");
+    for outfit in outfits {
+        for head in Head::REDRAWN {
+            for size in [FaceSize::Small, FaceSize::Large] {
+                let look = style(&[("outfit", outfit)]);
+                let mut life = face(Expression::Awake, head, look, size);
+                let sketch = life.sketch(0.0, true);
+                for yaw in [-1.0, -0.5, 0.0, 0.5, 1.0] {
+                    let d = life.build(&sketch.turned(yaw));
+                    // The cloth is the head's own outline, a little over half a unit larger.
+                    for (nth, part) in d.over.iter().enumerate() {
+                        let far = past(&part.points, &d.head);
+                        assert!(
+                            far < 0.56,
+                            "{outfit} on {head:?}, turned by {yaw}: {far:.2} past, part {nth}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn over_25_seconds_the_pupil_and_its_light_are_never_outside_of_the_eye() {
+    for (expression, head, eyes, size) in everywhere() {
+        let look = style(&[("eyes", eyes), ("temper", "dreamy")]);
+        let mut life = face(expression, head, look, size);
+        let mut looked = 0;
+        for t in a_while() {
+            let d = life.draw(t, false);
+            let what = format!("{expression:?} on {head:?}, {eyes}, {size:?}, at {t:.2}");
+            for slot in 0..2 {
+                let lights = d.glints.iter().filter(|(_, _, of)| *of == slot);
+                let lights = lights.map(|(points, _, _)| points);
+                let pupil = d.within[slot].iter().map(|pupil| &pupil.points);
+                for part in pupil.chain(lights) {
+                    let past = past(part, &d.visible[slot]);
+                    // What a cut on the edge itself is rounded by.
+                    assert!(past < 1e-6, "{what}: {past}");
+                }
+                looked += d.within[slot].len();
+            }
+        }
+        let shut = [Expression::Asleep, Expression::Offline, Expression::Done];
+        assert!(
+            looked > 0 || shut.contains(&expression),
+            "{expression:?} on {head:?} has no pupil"
+        );
+    }
+}
+
+#[test]
+fn over_25_seconds_the_lids_never_pass_the_head() {
+    for (expression, head, eyes, size) in everywhere() {
+        // Under the brow of a hat, the head is what the hat leaves of it.
+        for top in ["none", "cook"] {
+            let look = style(&[("eyes", eyes), ("spacing", "wide"), ("top", top)]);
+            let mut life = face(expression, head, look, size);
+            for t in a_while().step_by(2) {
+                let d = life.draw(t, false);
+                for lids in d.under.iter().flatten() {
+                    let past = past(&lids.points, &d.head);
+                    let what = format!("{expression:?} on {head:?}, {eyes}, {size:?}, {top}");
+                    assert!(past < 1e-6, "{what}, at {t:.2}: {past}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_eye_is_white_but_nearly_shut_asleep_or_just_finished() {
+    let eyes = |d: &Drawing| -> Vec<(Rgb, usize)> {
+        let layers = d.layers();
+        let eyes = layers.iter().filter(|layer| layer.part == "eye");
+        let within = d.within.iter().map(Vec::len);
+        eyes.map(|eye| eye.rgb).zip(within).collect()
+    };
+    const WHITE: Rgb = [250.0, 251.0, 253.0];
+    for (_, hex) in PALETTE {
+        for expression in Expression::ALL {
+            let (of, look) = ((Head::Circle, rgb_of(hex)), Style::default());
+            let mut life = Life::of(1, expression, of, true, look, FaceSize::Small);
+            let due = match expression {
+                Expression::Asleep | Expression::Offline | Expression::Done => (EYE_INK, 0),
+                _ => (WHITE, 1),
+            };
+            let d = life.draw(0.0, true);
+            assert_eq!(eyes(&d), [due; 2], "{expression:?}");
+        }
+    }
+    // In a blink it goes from one to the other, the pupil with it.
+    let mut life = face(
+        Expression::Awake,
+        Head::Circle,
+        Style::default(),
+        FaceSize::Large,
+    );
+    let (mut white, mut shut) = (0, 0);
+    for frame in 0..1500 {
+        let d = life.draw(f64::from(frame) / 60.0, false);
+        white += usize::from(eyes(&d) == [(WHITE, 1); 2]);
+        if d.blink == 1.0 {
+            shut += 1;
+            assert!(eyes(&d).contains(&(EYE_INK, 0)));
+        }
+    }
+    assert!(white > 1000 && shut > 2, "{white} {shut}");
 }
 
 #[test]

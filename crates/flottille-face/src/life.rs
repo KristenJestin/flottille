@@ -788,6 +788,14 @@ impl Sketch {
         out
     }
 
+    /// The same, its head turned aside by `yaw`, from -1 to 1, for the tests.
+    #[cfg(test)]
+    pub(crate) fn turned(&self, yaw: f64) -> Self {
+        let mut out = *self;
+        out.pose[Key::Yaw as usize] = yaw;
+        out
+    }
+
     /// Its numbers that move, for the tests: each group apart, a pose, the lids, the mouth and what
     /// trails.
     #[cfg(test)]
