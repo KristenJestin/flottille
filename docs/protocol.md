@@ -5137,7 +5137,8 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 `ticket` (each with its `action` when it is known; `pull_request` with its `verdict` or `waived`, `bot`
 with its `mode` in Full), and `unknown`. `outside` is there for what is outside of the project. A value that is not known is left
 out. `git` says that git keeps all (`true`) or none (`false`) of the files as they are. `lasts` is
-`exception` or `leave` when allowing it lifts a rule for longer than the call. `says` is the English: a client shows
+`exception` or `leave` when allowing it lifts a rule for longer than the call. `starts` names the
+services a run, or a service's start, starts first, left out when there is none. `says` is the English: a client shows
 it for a `code` it does not know. `undone` is `true` only when it is certain. No word of the agent's
 is in it: its reason is `call.why`, shown under its name.
 
