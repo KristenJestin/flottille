@@ -23,6 +23,8 @@ mod schema;
 mod system_browser;
 pub mod views;
 
+pub(crate) use client::http_client;
+
 pub use oauth::Waiting as SignInWaiting;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -1366,7 +1368,7 @@ fn move_pin(daemon: &Daemon, name: &str, pin: &Listing, now: &Listing) {
 
 fn version_moved_text(data: &Value) -> String {
     format!(
-        "{} {} → {}, nothing changed in what it gives agents",
+        "{} went from {} to {}, nothing changed in what it gives agents",
         data["name"].as_str().unwrap_or_default(),
         data["from"].as_str().unwrap_or_default(),
         data["to"].as_str().unwrap_or_default()

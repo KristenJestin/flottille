@@ -288,7 +288,6 @@ internal fun Rooms(rooms: List<Room>, tag: String, onGo: (Room) -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(Space.Md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Glyph(Icons.Swap, palette.mute, size = 16.dp)
             Column(Modifier.weight(1f)) {
                 Label(room.label)
                 Label(room.detail, style = Type.Small, color = palette.mute)
@@ -339,7 +338,7 @@ private fun Bar(bar: LimitBarSaid, readOnly: Boolean, onAct: (LimitAct) -> Unit,
                     when (it) {
                         0 -> Spinner()
                         1 -> Glyph(Icons.Check, ink, size = 15.dp)
-                        else -> Glyph(Icons.Gauge, ink, size = 15.dp)
+                        else -> Glyph(Icons.Usage, ink, size = 15.dp)
                     }
                 }
             }

@@ -582,14 +582,8 @@ fn the_zoom_steps_and_says_its_level(cx: &mut TestAppContext) {
     let fit_said = format!("{} %", (fitted.0 / own.0 * 100.).round());
 
     assert_eq!(said(cx), Some(fit_said.clone()), "fit says its scale");
-    assert_eq!(
-        label_of("picture-zoom-in", cx).as_deref(),
-        Some("Zoom in (+)")
-    );
-    assert_eq!(
-        label_of("picture-zoom-out", cx).as_deref(),
-        Some("Zoom out (\u{2212})")
-    );
+    assert_eq!(label_of("picture-zoom-in", cx).as_deref(), Some("Larger"));
+    assert_eq!(label_of("picture-zoom-out", cx).as_deref(), Some("Smaller"));
 
     cx.simulate_keystrokes("+");
     settle(cx);

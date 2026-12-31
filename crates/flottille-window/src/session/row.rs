@@ -648,7 +648,7 @@ impl Row {
                     )
                     .child(
                         Button::quiet(pending_part(key, "edit"), crate::queued::EDIT)
-                            .leading(Icon::Edit)
+                            .leading(crate::glyphs::MESSAGE)
                             .on_click(on(|reply, key, window, cx| {
                                 reply.edit_pending(key, window, cx)
                             })),

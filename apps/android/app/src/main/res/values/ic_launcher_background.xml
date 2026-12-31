@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- The dark ground of assets/brand/icon.svg (`#141414`). -->
-    <color name="ic_launcher_background">#141414</color>
+    <!-- The orange ground and the sea of assets/brand/icon.svg. -->
+    <color name="ic_launcher_background">#FF7D4A</color>
+    <color name="icon_sea">#E8602C</color>
 </resources>

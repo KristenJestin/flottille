@@ -14,13 +14,19 @@ pub const NAMES: [&str; 3] = ["claude", "opencode", "codex"];
 /// Enabled when the file says nothing of them: the provider Flottille always had.
 const ENABLED_BY_DEFAULT: [&str; 1] = ["claude"];
 
-/// The providers whose bare mode holds only on the version it was qualified on: another one is
-/// refused unless the user allows it (`allow_unqualified_version`).
-pub const QUALIFIED_ONLY: [&str; 1] = ["opencode"];
+/// The providers whose bare mode is known by their start check, whatever their version: the user names
+/// the tools and the addresses they accept of each (`accept_tools`, `accept_addresses`).
+const CHECKED: [&str; 2] = ["opencode", "codex"];
 
-/// The provider whose bare mode is known by its start check, whatever its version: the user names
-/// the tools and the addresses they accept of it (`accept_tools`, `accept_addresses`).
-const CHECKED: &str = "codex";
+/// What the user accepts of a provider that its start check refuses.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize)]
+pub struct Accepted {
+    /// The tools of its own it may offer, by name (`accept_tools`).
+    pub tools: Vec<String>,
+    /// The addresses it may ask for beside those Flottille expects (`accept_addresses`), each as
+    /// Flottille says it: `host/path`.
+    pub addresses: Vec<String>,
+}
 
 pub use flottille_protocol::models::{OWN_CHOICE, listed_model, resolved_model};
 
@@ -102,14 +108,9 @@ pub fn middle_effort<S: AsRef<str>>(levels: &[S]) -> Option<&S> {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Settings {
     enabled: BTreeMap<&'static str, bool>,
-    unqualified: Vec<&'static str>,
-    /// The tools of its own Codex may offer, by name (`accept_tools` under `[codex]`).
-    pub accept_tools: Vec<String>,
-    /// The addresses it may ask for beside those Flottille expects (`accept_addresses`), each as
-    /// Flottille says it: `host/path`.
-    pub accept_addresses: Vec<String>,
-    /// `allow_unqualified_version` is set for Codex, where it no longer counts.
-    pub old_codex_consent: bool,
+    accepted: BTreeMap<&'static str, Accepted>,
+    /// Where `allow_unqualified_version` is set, which no longer counts.
+    old_consents: Vec<&'static str>,
     /// The Auto judge (`[judge]`): the one the user chose, or the one Flottille picked for them
     /// (`picked`); none while neither, or when the user chose none.
     pub judge: Option<Judge>,
@@ -237,10 +238,8 @@ impl Default for Settings {
                 .iter()
                 .map(|name| (*name, ENABLED_BY_DEFAULT.contains(name)))
                 .collect(),
-            unqualified: Vec::new(),
-            accept_tools: Vec::new(),
-            accept_addresses: Vec::new(),
-            old_codex_consent: false,
+            accepted: BTreeMap::new(),
+            old_consents: Vec::new(),
             judge: None,
             judge_set: false,
             judge_from_all: false,
@@ -272,9 +271,14 @@ impl Settings {
             .unwrap_or(DEFAULT_ACCOUNT)
     }
 
-    /// Whether the user allows the provider's agents on a version other than the qualified one.
-    pub fn allows_unqualified_version(&self, name: &str) -> bool {
-        self.unqualified.contains(&name)
+    /// What the user accepts of the provider.
+    pub fn accepted(&self, name: &str) -> Accepted {
+        self.accepted.get(name).cloned().unwrap_or_default()
+    }
+
+    /// Whether the provider's table says `allow_unqualified_version`, which no longer counts.
+    pub fn old_consent(&self, name: &str) -> bool {
+        self.old_consents.contains(&name)
     }
 
     /// What this machine runs on: its own `providers.toml` (`own`), under which all machines'
@@ -418,43 +422,32 @@ impl Settings {
                 };
                 settings.accounts.insert(known, of_provider);
             }
-            for (key, given, kept) in [
-                (
-                    "accept_tools",
-                    entry.accept_tools,
-                    &mut settings.accept_tools,
-                ),
-                (
-                    "accept_addresses",
-                    entry.accept_addresses,
-                    &mut settings.accept_addresses,
-                ),
+            let checked = CHECKED.contains(known);
+            for (key, given) in [
+                ("accept_tools", entry.accept_tools.is_some()),
+                ("accept_addresses", entry.accept_addresses.is_some()),
             ] {
-                let Some(given) = given else { continue };
-                if *known != CHECKED {
+                if given && !checked {
                     return Err(refuse(format!(
-                        "{name}.{key}: only Codex is checked by what it offers and asks for"
+                        "{name}.{key}: only OpenCode and Codex are checked by what they offer and \
+                         ask for"
                     )));
                 }
-                *kept = given;
             }
-            if *known == CHECKED {
-                settings.old_codex_consent = entry.allow_unqualified_version == Some(true);
-            } else if let Some(allow) = entry.allow_unqualified_version {
-                if !QUALIFIED_ONLY.contains(known) {
-                    let whose: Vec<String> = QUALIFIED_ONLY
-                        .iter()
-                        .map(|name| format!("{name}'s"))
-                        .collect();
-                    return Err(refuse(format!(
-                        "{name}.allow_unqualified_version: only {} versions are checked before \
-                         their agents start",
-                        whose.join(" and ")
-                    )));
-                }
-                if allow {
-                    settings.unqualified.push(known);
-                }
+            if entry.allow_unqualified_version.is_some() && !checked {
+                return Err(refuse(format!(
+                    "{name}.allow_unqualified_version: its version is never refused"
+                )));
+            }
+            if entry.allow_unqualified_version == Some(true) {
+                settings.old_consents.push(known);
+            }
+            let accepted = Accepted {
+                tools: entry.accept_tools.unwrap_or_default(),
+                addresses: entry.accept_addresses.unwrap_or_default(),
+            };
+            if accepted != Accepted::default() {
+                settings.accepted.insert(known, accepted);
             }
         }
         Ok(settings)
@@ -867,40 +860,34 @@ mod tests {
     }
 
     #[test]
-    fn opencode_s_unqualified_versions_are_allowed_only_when_the_file_says_so() {
-        assert!(!Settings::default().allows_unqualified_version("opencode"));
-        let settings =
-            Settings::parse("[opencode]\nenabled = true\nallow_unqualified_version = true\n")
-                .unwrap();
-        assert!(settings.allows_unqualified_version("opencode"));
-        let claude = Settings::parse("[claude]\nallow_unqualified_version = true\n").unwrap_err();
-        assert_eq!(
-            claude,
-            "providers.toml: claude.allow_unqualified_version: only opencode's versions are \
-             checked before their agents start"
-        );
-    }
-
-    #[test]
-    fn the_tools_accepted_of_codex_are_named_and_its_old_consent_only_noted() {
-        let settings = Settings::parse(
-            "[codex]\nallow_unqualified_version = true\naccept_tools = [\"clock.now\"]\n\
-             accept_addresses = [\"chatgpt.com/x\"]\n",
-        )
-        .unwrap();
-        assert_eq!(settings.accept_tools, ["clock.now"]);
-        assert_eq!(settings.accept_addresses, ["chatgpt.com/x"]);
-        assert!(settings.old_codex_consent);
-        assert!(!settings.allows_unqualified_version("codex"));
+    fn the_tools_accepted_are_named_and_the_old_consent_to_a_version_only_noted() {
+        for name in ["opencode", "codex"] {
+            let settings = Settings::parse(&format!(
+                "[{name}]\nenabled = true\nallow_unqualified_version = true\n\
+                 accept_tools = [\"clock.now\"]\naccept_addresses = [\"example.com/x\"]\n"
+            ))
+            .unwrap();
+            let accepted = settings.accepted(name);
+            assert_eq!(accepted.tools, ["clock.now"]);
+            assert_eq!(accepted.addresses, ["example.com/x"]);
+            assert!(settings.old_consent(name));
+            // One provider's are not another's.
+            for other in NAMES.into_iter().filter(|other| *other != name) {
+                assert_eq!(settings.accepted(other), Accepted::default());
+                assert!(!settings.old_consent(other));
+            }
+            let refused = format!("[{name}]\nallow_unqualified_version = false\n");
+            assert!(!Settings::parse(&refused).unwrap().old_consent(name));
+        }
+        let other = Settings::parse("[claude]\naccept_tools = []\n").unwrap_err();
         assert!(
-            !Settings::parse("[codex]\nenabled = true\n")
-                .unwrap()
-                .old_codex_consent
-        );
-        let other = Settings::parse("[opencode]\naccept_tools = []\n").unwrap_err();
-        assert!(
-            other.contains("opencode.accept_tools: only Codex"),
+            other.contains("claude.accept_tools: only OpenCode and Codex"),
             "{other}"
+        );
+        let version = Settings::parse("[claude]\nallow_unqualified_version = true\n").unwrap_err();
+        assert_eq!(
+            version,
+            "providers.toml: claude.allow_unqualified_version: its version is never refused"
         );
     }
 

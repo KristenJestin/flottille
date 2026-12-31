@@ -382,7 +382,7 @@ pub fn card_proof_id(task: u64) -> ElementId {
 pub fn task_proof_id(task: u64) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-proof-said").into())
 }
-/// What the card says of where its task is: `in the rail →`; a click on the card shows it there.
+/// What the card says of where its task is: `in the rail`; a click on the card shows it there.
 pub fn card_rail_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-rail").into())
 }
@@ -827,7 +827,8 @@ const WAITS_LINE: f32 = 16.;
 const WHY_LEAST: f32 = 64.;
 
 /// Whom a task waits for, on its card, in the ink of a session's row that waits for someone, after
-/// the person's mark. It unfolds and fades in as it comes, cross-fades as it changes and folds away.
+/// the mark of what waits for someone. It unfolds and fades in as it comes, cross-fades as it changes
+/// and folds away.
 fn waits_line(
     id: ElementId,
     said: Option<SharedString>,
@@ -843,7 +844,7 @@ fn waits_line(
                 .items_start()
                 .gap(space::XS)
                 .child(
-                    icon(crate::glyphs::PERSON)
+                    icon(crate::glyphs::THEM)
                         .mt(step::HAIR)
                         .size(px(13.))
                         .flex_none()
@@ -1749,7 +1750,7 @@ impl Render for TaskList {
             });
             let toggles = cx.entity().downgrade();
             // Its state's mark: the spinner while it is in progress, the pulsing dot while it waits
-            // for the user, a person while it waits for someone else, else a dot, filled when it
+            // for the user, three dots while it waits for someone else, else a dot, filled when it
             // does not move, hollow when it is to do; it fades back in as its state changes.
             let state_icon =
                 rail_mark(&task).map(|state| self.mark(format!("task:{id}"), state, cx));
@@ -2256,11 +2257,7 @@ pub fn card(
                                     .text_color(p.faint)
                                     .reads(said.clone())
                                     .child(said)
-                                    .child(
-                                        icon(Icon::Lucide("arrow-right"))
-                                            .size(px(11.))
-                                            .text_color(p.faint),
-                                    )
+                                    .child(icon(Icon::Next).size(px(11.)).text_color(p.faint))
                                     .test_support()
                                     .into_any_element(),
                             },

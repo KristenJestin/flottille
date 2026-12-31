@@ -76,7 +76,7 @@ pub const READER: &str = "read-page";
 /// A common desktop browser's, the same for every user and every version: sites behind bot
 /// protection refuse a reader that names itself, and a link (the repository names its owner) or a
 /// version would tell a site who browses while Flottille has few users.
-const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
+pub(crate) const USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 \
     (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 /// What that browser asks for, the languages and the compressions it takes.
 const ACCEPT: &str = "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,\

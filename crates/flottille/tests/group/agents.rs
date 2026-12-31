@@ -105,6 +105,8 @@ mod codex_check;
 mod command_filters;
 #[path = "../expired_login.rs"]
 mod expired_login;
+#[path = "../follows.rs"]
+mod follows;
 #[path = "../fs_outline.rs"]
 mod fs_outline;
 #[path = "../full_mode.rs"]
@@ -119,6 +121,8 @@ mod models_left;
 mod models_listing;
 #[path = "../opencode_accounts.rs"]
 mod opencode_accounts;
+#[path = "../opencode_check.rs"]
+mod opencode_check;
 #[path = "../opencode_limits.rs"]
 mod opencode_limits;
 #[path = "../private_mounts.rs"]

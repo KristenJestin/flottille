@@ -537,7 +537,7 @@ impl CommitChecks {
                     .items_center()
                     .gap(space::SM)
                     .text_interface()
-                    .child(icon(Icon::Repository).size(px(14.)).text_color(p.faint))
+                    .child(icon(Icon::Folder).size(px(14.)).text_color(p.faint))
                     .child(SharedString::from(label.clone()))
                     .test_support(),
             )

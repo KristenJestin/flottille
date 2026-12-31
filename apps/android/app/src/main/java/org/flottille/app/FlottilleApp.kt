@@ -11,7 +11,6 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -39,14 +38,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
@@ -64,6 +56,7 @@ import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FlottilleTheme
 import org.flottille.app.ui.IconButton
+import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.LocalPalette
@@ -456,39 +449,13 @@ private fun TabButton(entry: Tab, selected: Boolean, modifier: Modifier, onClick
     }
 }
 
-/**
- * A destination's icon, drawn in its ink (which moves with the selection): a bell for Needs you,
- * lines of a list for Sessions, a screen on its stand for Machines.
- */
+/** A destination's icon, in its ink, which moves with the selection. */
 @Composable
 private fun TabIcon(entry: Tab, ink: Color, modifier: Modifier) {
-    Canvas(modifier) {
-        val w = size.width
-        val h = size.height
-        val stroke = Stroke(width = w * 0.09f, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        when (entry) {
-            Tab.NeedsYou -> {
-                val bell = Path().apply {
-                    moveTo(w * 0.18f, h * 0.74f)
-                    lineTo(w * 0.82f, h * 0.74f)
-                    cubicTo(w * 0.72f, h * 0.62f, w * 0.74f, h * 0.5f, w * 0.74f, h * 0.42f)
-                    cubicTo(w * 0.74f, h * 0.24f, w * 0.62f, h * 0.14f, w * 0.5f, h * 0.14f)
-                    cubicTo(w * 0.38f, h * 0.14f, w * 0.26f, h * 0.24f, w * 0.26f, h * 0.42f)
-                    cubicTo(w * 0.26f, h * 0.5f, w * 0.28f, h * 0.62f, w * 0.18f, h * 0.74f)
-                    close()
-                }
-                drawPath(bell, ink, style = stroke)
-                drawLine(ink, Offset(w * 0.42f, h * 0.88f), Offset(w * 0.58f, h * 0.88f), stroke.width, StrokeCap.Round)
-            }
-            Tab.Sessions -> listOf(0.25f, 0.5f, 0.75f).forEach { y ->
-                drawCircle(ink, w * 0.06f, Offset(w * 0.16f, h * y))
-                drawLine(ink, Offset(w * 0.34f, h * y), Offset(w * 0.86f, h * y), stroke.width, StrokeCap.Round)
-            }
-            Tab.Machines -> {
-                drawRoundRect(ink, Offset(w * 0.12f, h * 0.16f), Size(w * 0.76f, h * 0.52f), CornerRadius(w * 0.08f), style = stroke)
-                drawLine(ink, Offset(w * 0.5f, h * 0.68f), Offset(w * 0.5f, h * 0.84f), stroke.width, StrokeCap.Round)
-                drawLine(ink, Offset(w * 0.32f, h * 0.86f), Offset(w * 0.68f, h * 0.86f), stroke.width, StrokeCap.Round)
-            }
-        }
+    val icon = when (entry) {
+        Tab.NeedsYou -> Icons.Bell
+        Tab.Sessions -> Icons.List
+        Tab.Machines -> Icons.Machines
     }
+    Glyph(icon, ink, modifier)
 }

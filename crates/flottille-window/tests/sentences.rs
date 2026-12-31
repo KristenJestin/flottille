@@ -49,7 +49,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("end_led.rs", 8),
     ("exceptions.rs", 13),
     ("extensions/connection_request.rs", 75),
-    ("extensions/connections.rs", 247),
+    ("extensions/connections.rs", 246),
     ("extensions/mod.rs", 17),
     ("extensions/review.rs", 26),
     ("face/sheet.rs", 3),
@@ -73,7 +73,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("memory/mod.rs", 9),
     ("memory/project.rs", 5),
     ("memory/session.rs", 5),
-    ("memory/settings.rs", 91),
+    ("memory/settings.rs", 90),
     ("memory/tab.rs", 84),
     ("message_checks.rs", 15),
     ("mode.rs", 7),
@@ -97,12 +97,12 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("repositories.rs", 12),
     ("routines.rs", 71),
     ("routines/form.rs", 59),
-    ("routines/tab.rs", 58),
+    ("routines/tab.rs", 57),
     ("rules.rs", 64),
     ("run_block.rs", 12),
     ("run_line.rs", 7),
     ("run_params.rs", 6),
-    ("runs.rs", 47),
+    ("runs.rs", 46),
     ("services.rs", 70),
     ("session.rs", 4),
     ("session/about.rs", 2),
@@ -124,7 +124,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("session/rail/drawn.rs", 37),
     ("session/rail/tie.rs", 1),
     ("session/rail/workspace.rs", 7),
-    ("session/removal.rs", 18),
+    ("session/removal.rs", 17),
     ("session/reply.rs", 10),
     ("session/reply/slash.rs", 3),
     ("session/requests.rs", 1),
@@ -182,9 +182,10 @@ const NOT_MOVED: &[(&str, usize)] = &[
 
 /// The sources whose texts with a space are for a program, or for us: a drawing and its errors on
 /// the command line, a query of a grammar, the window's log.
-const NO_SCREEN: [&str; 4] = [
+const NO_SCREEN: [&str; 5] = [
     "design.rs",
     "face/still.rs",
+    "glyphs.rs",
     "highlight.rs",
     "window_log.rs",
 ];

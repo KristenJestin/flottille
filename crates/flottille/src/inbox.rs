@@ -255,6 +255,14 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             "report" => event.data["text"].clone(),
             "question" => event.data["question"].clone(),
             "unchecked" | "put_back" => json!(daemon_text(kind, &event.data)),
+            "vault" if event.data["follow"].is_object() => {
+                let name = event.data["name"].as_str().unwrap_or_default();
+                let why = event.data["why"].as_str().unwrap_or_default();
+                json!(match event.data["follow"]["id"].is_null() {
+                    true => format!("It asks you for the link of {name}, to follow it: {why}"),
+                    false => format!("It asks you to let it follow {name}: {why}"),
+                })
+            }
             "vault" if event.data["proposal"] == "remove" => json!(format!(
                 "It proposes to remove the vault entry {}: {}",
                 event.data["name"].as_str().unwrap_or_default(),

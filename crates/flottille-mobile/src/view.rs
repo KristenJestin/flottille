@@ -6442,7 +6442,7 @@ mod tests {
             [
                 (
                     "bots",
-                    "Ada → Grace · 2 messages",
+                    "Ada to Grace · 2 messages",
                     "Ada: Is it merged?\n\nGrace: Yes.",
                     false
                 ),

@@ -1030,7 +1030,7 @@ pub async fn one_turn_served(
         command
             .envs(launch.env.iter().map(|(name, value)| (name, value)))
             .args(&launch.args)
-            .current_dir(&folder)
+            .current_dir(&launch.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -1114,7 +1114,7 @@ pub async fn one_turn_served(
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
             let started_at = flottille_core::store::now_ms();
-            let turn = session(cx, &folder, meta, servers, model, prompt);
+            let turn = session(cx, &launch.folder, meta, servers, model, prompt);
             let answer = match limit {
                 None => turn.await,
                 Some(limit) => match tokio::time::timeout(limit, turn).await {

@@ -8,8 +8,8 @@
 //!
 //! What moves: the ring and the fill of the option chosen (`PANEL`), a hover (`HOVER`), the ring of
 //! the keyboard (`HOVER`), the hat a role suggests, which slides to the first place while the others
-//! make room, and its word (`PANEL`), the name beside a family's title, a padlock's shackle and
-//! ground (`PANEL`), and a temper that wakes under the pointer (`HOVER`).
+//! make room, and its word (`PANEL`), the name beside a family's title, a padlock that opens or closes
+//! and its ground (`PANEL`), and a temper that wakes under the pointer (`HOVER`).
 
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
@@ -19,13 +19,13 @@ use gpui_design_system::TextStep;
 use gpui_design_system::color::{hex, mix};
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::{
-    Button, Field, Swatches, Type as _, changing, fade, palette, presence, selectable, space,
+    Button, Field, Swatches, Type as _, changing, fade, icon, palette, presence, selectable, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Bounds, Context, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, PathBuilder, Pixels, Render,
-    Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Pixels, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled, Subscription, Task,
     TestSupportExt as _, Toggled, Window, canvas, div, point, px,
 };
 
@@ -52,8 +52,6 @@ const LOCK: f32 = 28.;
 const LOCK_GLYPH: f32 = 16.;
 /// The line of a field's label, as the kit draws it.
 const LINE: f32 = design::line_of(TextStep::Detail);
-/// How far the shackle of an open one is lifted.
-const LIFTED: f32 = 2.4;
 
 /// Whether the window is narrow for the form.
 pub(crate) fn narrow(window: &Window) -> bool {
@@ -402,7 +400,7 @@ impl FamilyView {
             .into_any_element()
     }
 
-    /// The padlock: the kit's icon button, its glyph drawn over it so that its shackle lifts.
+    /// The padlock: the kit's icon button, the two padlocks drawn over it.
     fn padlock(&self, id: SharedString, window: &mut Window, cx: &mut App) -> AnyElement {
         let Props { part, locked, .. } = self.props;
         let p = palette(cx);
@@ -421,39 +419,18 @@ impl FamilyView {
         let tip = format!("{}, {tip}", title(part));
         let on_act = self.on_act.clone();
         let ink = mix(p.mute, p.text, shut);
-        let shackle = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, _| {
-                let at =
-                    |x: f32, y: f32| bounds.origin + point(px(x), px(y - LIFTED * (1.0 - shut)));
-                let mut path = PathBuilder::stroke(px(1.5));
-                path.move_to(at(5., 10.));
-                path.line_to(at(5., 5.));
-                path.arc_to(point(px(3.), px(3.)), px(0.), false, true, at(11., 5.));
-                path.line_to(at(11., 7.2));
-                if let Ok(path) = path.build() {
-                    window.paint_path(path, ink);
-                }
-            },
-        );
-        let glyph = div()
-            .absolute()
-            .top(px((LOCK - LOCK_GLYPH) / 2.))
-            .left(px((LOCK - LOCK_GLYPH) / 2.))
-            .size(px(LOCK_GLYPH))
-            .child(shackle.absolute().size_full())
-            .child(
-                div()
-                    .absolute()
-                    .left(px(2.25))
-                    .top(px(6.5))
-                    .w(px(11.5))
-                    .h(px(8.3))
-                    .rounded(px(2.5))
-                    .border(px(1.5))
-                    .border_color(ink)
-                    .bg(mix(p.card, ink, shut)),
-            );
+        // The open one gives way to the closed one as it locks.
+        let side = px((LOCK - LOCK_GLYPH) / 2.);
+        let drawn = |glyph, seen: f32| {
+            icon(glyph)
+                .absolute()
+                .top(side)
+                .left(side)
+                .size(px(LOCK_GLYPH))
+                .text_color(ink.opacity(seen))
+        };
+        let open = drawn(crate::glyphs::OPEN, 1.0 - shut);
+        let closed = drawn(crate::glyphs::LOCK, shut);
         div()
             .relative()
             .flex_none()
@@ -468,7 +445,8 @@ impl FamilyView {
                         .on_click(move |_, _, cx| on_act(Act::Turn(part), cx)),
                 ),
             )
-            .child(glyph)
+            .child(open)
+            .child(closed)
             .into_any_element()
     }
 

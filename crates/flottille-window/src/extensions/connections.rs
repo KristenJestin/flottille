@@ -34,9 +34,11 @@ use crate::commands::{
     spaced, stack,
 };
 use crate::design::{Scale as _, radius};
+use crate::glyphs;
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::next_read;
+use crate::sentences::say;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -1190,7 +1192,7 @@ impl ConnectionsSection {
                 ElementId::Name(format!("connection-share-to-{machine}").into()),
                 SharedString::from(machine.clone()),
             )
-            .leading(icon(Icon::Service).size(px(14.)).text_color(faint))
+            .leading(icon(glyphs::MACHINES).size(px(14.)).text_color(faint))
             .line("Online")
             .on_click(window.listener_for(this, move |this, _, _, cx| this.share_to(&to, cx)));
             list = list.item(
@@ -1242,7 +1244,7 @@ impl ConnectionsSection {
                     presence(
                         "connection-share-none-block",
                         none,
-                        EmptyLine::new("connection-share-none", Icon::Service, NO_RUNNER),
+                        EmptyLine::new("connection-share-none", glyphs::MACHINES, NO_RUNNER),
                     )
                     .space(space::MD),
                 )
@@ -2324,8 +2326,8 @@ impl ConnectionsSection {
             let menu = Menu::new(id, "More", cx)
                 .entry(
                     format!("edit-connection-{name}"),
-                    "Edit",
-                    Some(Icon::Edit),
+                    say!("common.change"),
+                    Some(glyphs::SLIDERS),
                     move |window, cx| {
                         edit.update(cx, |this, cx| this.edit(&to_edit, window, cx))
                             .ok();
@@ -2334,7 +2336,7 @@ impl ConnectionsSection {
                 .entry(
                     format!("review-connection-{name}"),
                     "Review",
-                    Some(Icon::Lucide("scan-search")),
+                    Some(glyphs::SHOW),
                     move |_, cx| {
                         review
                             .update(cx, |this, cx| this.open_review(&to_review, cx))
@@ -2344,7 +2346,7 @@ impl ConnectionsSection {
                 .entry(
                     format!("switch-connection-{name}"),
                     if on { "Turn off" } else { "Turn on" },
-                    Some(Icon::Lucide("power")),
+                    None,
                     move |_, cx| {
                         switch
                             .update(cx, |this, cx| this.switch(&to_switch, cx))
@@ -2358,7 +2360,7 @@ impl ConnectionsSection {
                     menu.entry(
                         format!("sign-in-connection-{name}"),
                         "Sign in",
-                        Some(Icon::Lucide("log-in")),
+                        Some(glyphs::LOCK),
                         move |_, cx| {
                             sign.update(cx, |this, cx| this.sign_in(&to_sign, cx)).ok();
                         },
@@ -2371,8 +2373,8 @@ impl ConnectionsSection {
                     let (share, to_share) = (this.clone(), name.clone());
                     menu.entry(
                         format!("share-connection-{name}"),
-                        "Share with…",
-                        Some(Icon::Lucide("share-2")),
+                        say!("connections.copy_to"),
+                        Some(Icon::Copy),
                         move |_, cx| {
                             share
                                 .update(cx, |this, cx| this.share_with(&to_share, cx))
@@ -2389,7 +2391,7 @@ impl ConnectionsSection {
                     menu.entry(
                         format!("sign-in-connection-{name}-on-{machine}"),
                         format!("Sign in on {machine}"),
-                        Some(Icon::Service),
+                        Some(glyphs::MACHINES),
                         move |_, cx| {
                             sign.update(cx, |this, cx| this.sign_in_on(&to_sign, &machine, cx))
                                 .ok();
@@ -2425,7 +2427,7 @@ impl ConnectionsSection {
             SharedString::from(name.clone()),
         )
         .mono()
-        .leading(icon(Icon::Lucide("plug")).size(px(14.)).text_color(p.faint));
+        .leading(icon(glyphs::PLUG).size(px(14.)).text_color(p.faint));
         if let Some(version) = &server.version {
             row = row.tag(SharedString::from(version.clone()));
         }
@@ -4101,7 +4103,7 @@ impl ConnectionsSection {
                 let server = match &diff.pinned {
                     Some(pinned) if *pinned != diff.now => {
                         let version = diff.now.rsplit(' ').next().unwrap_or_default();
-                        format!("{pinned} → {version}")
+                        format!("{pinned}, now {version}")
                     }
                     _ => diff.now.clone(),
                 };
@@ -4291,7 +4293,7 @@ impl ConnectionsSection {
         if let Some(name) = sign_in {
             modal = modal.action(
                 Button::primary("connection-review-sign-in", "Sign in")
-                    .leading(Icon::Lucide("log-in"))
+                    .leading(glyphs::LOCK)
                     .disabled(signing)
                     .on_click(
                         window.listener_for(this, move |this, _, _, cx| this.sign_in(&name, cx)),
@@ -4312,7 +4314,7 @@ impl ConnectionsSection {
             };
             modal = modal.action(
                 Button::primary(SharedString::from(id), SharedString::from(label))
-                    .leading(Icon::Lucide("key-round"))
+                    .leading(glyphs::LOCK)
                     .on_click(window.listener_for(this, move |this, _, window, cx| {
                         this.edit_entry(&entry, window, cx)
                     })),
@@ -4372,7 +4374,7 @@ impl Render for ConnectionsSection {
                         presence(
                             "no-connection-block",
                             empty,
-                            EmptyLine::new("no-connection", Icon::Lucide("plug"), EMPTY),
+                            EmptyLine::new("no-connection", glyphs::PLUG, EMPTY),
                         )
                         .space(space::MD),
                     )

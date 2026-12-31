@@ -355,7 +355,7 @@ fn the_card_lists_its_files(shell: &Entity<Shell>, number: u64, cx: &mut VisualT
     settle(shell, cx);
     assert_eq!(
         label(cx, format!("allow-files-{number}")).as_deref(),
-        Some("From pc → to server · app · 2 files")
+        Some("From pc to server · app · 2 files")
     );
     assert_eq!(
         label(cx, format!("allow-step-{number}-0")).as_deref(),

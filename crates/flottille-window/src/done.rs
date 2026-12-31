@@ -40,6 +40,7 @@ use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, problem_line};
 use crate::design::Scale as _;
 use crate::model::ago;
+use crate::sentences::say;
 use crate::shell::now_ms;
 
 /// The periods offered: the days of each, none for two dates typed.
@@ -221,6 +222,13 @@ fn date_said(day: &str) -> String {
 }
 
 /// A span as the user reads it: `1h30`, `2h`, `45m`.
+fn from_to(said: &str) -> String {
+    match said.split_once(" → ") {
+        Some((from, to)) => say!("common.from_to", from = from, to = to),
+        None => said.to_owned(),
+    }
+}
+
 fn span(seconds: u64) -> String {
     let minutes = seconds / 60;
     match (minutes / 60, minutes % 60) {
@@ -296,7 +304,7 @@ impl Line {
             facts.push(kind_said(&self.kind).to_owned());
             facts.extend(self.seconds.map(span));
             if self.is_move() {
-                facts.extend(self.detail.clone());
+                facts.extend(self.detail.as_deref().map(from_to));
             }
         }
         match (&self.who, self.kind.as_str()) {

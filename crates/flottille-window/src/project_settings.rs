@@ -2105,7 +2105,7 @@ impl ProjectSettingsPage {
                     SharedString::from(label),
                 )
                 .mono()
-                .leading(icon(Icon::Repository).size(px(15.)).text_color(p.faint))
+                .leading(icon(Icon::Folder).size(px(15.)).text_color(p.faint))
                 .below(self.values(info, cx))
                 .more(menu)
                 .on_click(
@@ -2143,7 +2143,7 @@ impl ProjectSettingsPage {
                     SharedString::from(format!("{label}/")),
                 )
                 .mono()
-                .leading(icon(Icon::Repository).size(px(15.)).text_color(p.line2))
+                .leading(icon(Icon::Folder).size(px(15.)).text_color(p.line2))
                 .detail("found in the folder")
                 .trailing(
                     Button::secondary(
@@ -2233,7 +2233,7 @@ impl ProjectSettingsPage {
                             none,
                             EmptyLine::new(
                                 "no-repositories",
-                                Icon::Repository,
+                                Icon::Folder,
                                 "No git repository in this folder yet. Flottille looks again \
                                  when you come back.",
                             ),

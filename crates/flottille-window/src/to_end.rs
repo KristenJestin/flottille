@@ -223,7 +223,7 @@ impl Render for ToEnd {
                                 .right(px(0.))
                                 .size(px(8.))
                                 .rounded_full()
-                                .bg(p.acc)
+                                .bg(p.text)
                                 .border_1()
                                 .border_color(p.bg)
                                 .opacity(dot)

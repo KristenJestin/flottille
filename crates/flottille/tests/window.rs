@@ -2145,7 +2145,7 @@ fn selecting_a_worker_shows_its_conversation_with_no_composer_and_nothing_can_se
 
     match &blocks(&page, cx)[0] {
         Block::Message { from, text, .. } => {
-            assert_eq!(from, "the conversation → build the form");
+            assert_eq!(from, "the conversation to build the form");
             assert!(text.contains("HANG and build the form"), "{text}");
         }
         other => panic!("the brief comes first, not {other:?}"),
@@ -4752,8 +4752,8 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
     );
 }
 
-/// A user whose `opencode` on PATH says it is 9.9.9, a version its bare mode was not qualified
-/// on; Claude stands on the fake agent.
+/// A user whose `opencode` on PATH offers a tool of its own, which its start check finds; Claude stands
+/// on the fake agent.
 fn unready_opencode_user() -> User {
     let user = User::new();
     for dir in ["bin", "fake-claude"] {
@@ -4761,9 +4761,11 @@ fn unready_opencode_user() -> User {
     }
     std::os::unix::fs::symlink(common::fake_agent(), user.path("fake-claude/agent")).unwrap();
     std::os::unix::fs::symlink(common::program("git"), user.path("bin/git")).unwrap();
-    let script = user.path("bin/opencode");
-    std::fs::write(&script, "#!/bin/sh\necho 9.9.9\n").unwrap();
-    std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    user.opencode_of_version(&user.path("bin/opencode"), "9.9.9");
+    user.provider_script(
+        "opencode",
+        json!({"check": {"tools": ["shell_of_tomorrow"]}}),
+    );
     let (claude, bin) = (user.path("fake-claude/agent"), user.path("bin"));
     let user = user
         .with_env("FLOTTILLE_AGENT_COMMAND_CLAUDE", claude.to_str().unwrap())
@@ -4781,7 +4783,7 @@ fn an_unready_provider_shows_its_reason_in_settings_and_is_not_offered(cx: &mut 
     let page = open_settings(&shell, cx);
     until(&shell, cx, "the reason is shown", |cx| {
         said_of(&page, "opencode", cx).iter().any(|line| {
-            line.starts_with("Not ready: opencode is 9.9.9, and only 1.19.0 was qualified")
+            line.starts_with("Not ready: OpenCode offers `shell_of_tomorrow`")
                 && !line.contains("providers.toml")
         })
     });
@@ -6823,7 +6825,7 @@ fn no_visible_text_of_a_session_holds_lead(cx: &mut TestAppContext) {
     });
     settle(cx);
     let child = labels(&page, cx);
-    assert_eq!(child[0], "the conversation → build the form");
+    assert_eq!(child[0], "the conversation to build the form");
     said.extend(child);
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
@@ -12704,10 +12706,11 @@ fn the_setup_s_move_up_and_down_are_in_the_row_s_menu_and_do_nothing_at_the_ends
     });
     settle(cx);
 
-    // No button of its own on the row: the moves are words in its "⋯", beside the grip.
+    // No button of its own on the row: the moves are words in its "⋯". The line itself is held
+    // to move it.
     cx.update(|window, _| {
         assert!(window.try_find("setup-up-1").is_none());
-        assert!(window.find("setup-grip-1").visible());
+        assert!(window.try_find("setup-grip-1").is_none());
     });
     let before = steps_listed(&shell, cx);
     for (number, entry) in [(1, "setup-up-1"), (2, "setup-down-2")] {

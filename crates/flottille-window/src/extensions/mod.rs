@@ -28,6 +28,7 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::design::{Scale as _, radius};
+use crate::glyphs;
 use crate::rules::RulesEditor;
 
 /// One of its settings, as the daemon lists it.
@@ -1184,13 +1185,14 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
     .space(space::MD)
 }
 
-/// The icon a declaration names (a Lucide file name): those the window embeds, else a generic one.
+/// The icon a declaration names (a Lucide file name): the one of the closed list that says it, else
+/// a connection's.
 pub fn icon_named(name: &str) -> Icon {
     match name {
-        "scan-search" => Icon::Lucide("scan-search"),
-        "shrink" => Icon::Lucide("shrink"),
-        "plug" => Icon::Lucide("plug"),
-        _ => Icon::Lucide("blocks"),
+        "scan-search" => glyphs::SHOW,
+        "globe" => glyphs::GLOBE,
+        "shrink" => glyphs::BLANK,
+        _ => glyphs::PLUG,
     }
 }
 
