@@ -229,7 +229,7 @@ settings:
         unread: "Your folder cannot be used, so they go in Flottille's: %{why}"
       details: "Details"
       hub: "Your hub"
-      hub_line: "It keeps the list of your machines and carries what they say to each other, which it cannot read."
+      hub_line: "Your hub keeps the list of your machines and carries what they say to each other, which it cannot read."
       hub_down: "Your hub does not answer. Names and pictures can be changed once it is back."
       words:
         devices: "devices computers phone tablet add remove rename colour hub"
