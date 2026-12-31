@@ -1705,16 +1705,15 @@ its role (`(empty)` until written).
 
 Makes a bot. Its look is a colour (the default), an icon of the window's set, a picture, kept
 as a 128 px square and never given to an agent, or a face, `--look face:<head>:<colour>`: one of
-the ten heads (`squircle`, `dome`, `pill`, `circle`, `hexagon`, `tv`, `bean`, `egg`, `eared`,
-`cloud`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
+the nine heads (`circle`, `squircle`, `tv`, `eared`, `pill`, `tall-pill`, `dome`, `egg`,
+`hexagon`) in a colour of the palette (`grey`, `red`, `orange`, `yellow`, `green`, `teal`, `blue`,
 `purple`) or any colour, `#rrggbb`, as `face:dome:teal` or `face:egg:#12ab34`, with a mouth when
 `:mouth` ends it, `face:dome:teal:mouth` (`docs/bots.md`, "Its face"). Another head or colour is
 refused with the list. `--eyes`, `--top` (what is on its head, a hat or something of its own),
-`--mark` and `--temper` say what else a face has (`docs/bots.md`, "Its look"), each by a name of
-`flottille bot looks`, refused with the list for another; `none` for no top or no mark. The pieces of
-the faces to come are taken and kept too (`--hair`, `--hair-colour`, `--beard`, `--glasses`,
-`--brows`, `--lashes`, `--spacing`, `--outfit`), but nothing draws them yet: the help and `bot looks`
-leave them out.
+`--mark`, `--temper`, `--hair`, `--hair-colour`, `--beard`, `--glasses`, `--brows`, `--lashes`,
+`--spacing` (how far apart its eyes are) and `--outfit` say what else a face has (`docs/bots.md`, "Its
+look"), each by a name of `flottille bot looks`, refused with the list for another; `none` takes one off.
+A name of before is still taken, and drawn as the piece nearest to it.
 `--surprise` draws a whole face, unlike your other bots', in which the hat its role suggests may
 come: what `--look` and the other flags give is kept. Its role starts empty, its scope all projects,
 its mode the one new sessions start in: `bot set` changes them. `--provider` is the provider it runs

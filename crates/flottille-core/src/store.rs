@@ -2379,6 +2379,17 @@ const NAMED_MIGRATIONS: &[(&str, &str)] = &[
     ALTER TABLE approval_requests ADD COLUMN deed TEXT;
 "#,
     ),
+    (
+        "bot_faces_moved",
+        r#"
+    -- The look a bot's face was moved to when the faces were drawn again (#2695, `docs/bots.md`,
+    -- "Its look"), beside the one it had: it holds while `look` is still `moved_from`, which a build
+    -- of before reads and draws. `moved_from` is NULL for a bot not looked at yet, and empty for one
+    -- made since, or whose look had nothing to move.
+    ALTER TABLE bots ADD COLUMN moved TEXT;
+    ALTER TABLE bots ADD COLUMN moved_from TEXT;
+"#,
+    ),
 ];
 
 /// How many of each extension's own migrations were applied (`docs/extensions.md`, "Data"): its

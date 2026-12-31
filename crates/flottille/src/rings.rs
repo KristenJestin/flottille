@@ -1139,12 +1139,7 @@ fn face_of(daemon: &Daemon, bot: &flottille_core::bot::Bot, expression: &str) ->
             mouth,
             style,
         } => {
-            let style = flottille_face::Style::named(
-                style.eyes.as_deref(),
-                style.top.as_deref(),
-                style.mark.as_deref(),
-                style.temper.as_deref(),
-            );
+            let style = flottille_window::face::style_of(&serde_json::json!(style));
             flottille_window::face::Still::named_dressed(
                 head, colour, expression, FACE_SIDE, *mouth, style,
             )

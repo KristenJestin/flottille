@@ -6,6 +6,7 @@
 //! nothing on the face, which is a mark's, and never has the head's colour: it takes its second one
 //! ([`unlike`]).
 
+pub(crate) mod redrawn;
 mod sailor;
 
 use std::f64::consts::PI;

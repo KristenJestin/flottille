@@ -6,8 +6,8 @@
 use std::fmt::Write as _;
 
 use flottille_face::{
-    Drawing, Expression, FaceSize, Head, Life, Look, NEW_PIECES, P, Rgb, Sailor, Style, VIEW,
-    free_shade, seed_of,
+    Drawing, Expression, FaceSize, Head, Life, Look, P, Rgb, Sailor, Style, VIEW, free_shade,
+    seed_of,
 };
 
 /// A face at rest: its outlines where they are drawn, in the units of the face's square
@@ -65,9 +65,8 @@ impl Still {
         style: Style,
     ) -> Self {
         let size = FaceSize::of_side(side as f32);
-        let mut life = Life::new(seed_of("still"), expression, head, rgb, size);
-        life.set_mouth(mouth, 0.0, true);
-        life.set_style(style, 0.0, true);
+        let seed = seed_of("still");
+        let mut life = Life::of(seed, expression, (head, rgb), mouth, style, size);
         let sketch = life.sketch(0.0, true);
         Self::of_drawing(&life.build(&sketch), side)
     }
@@ -199,15 +198,8 @@ impl Still {
 /// with the names it takes.
 pub(super) fn head_in(head: &str, colour: &str) -> Result<(Head, Rgb), String> {
     let list = |names: &[&str]| names.join(", ");
-    let head = Head::ALL
-        .into_iter()
-        .find(|h| h.name() == head)
-        // One of the new heads, not drawn yet: as the window's row has it.
-        .or_else(|| {
-            let (_, heads) = NEW_PIECES.iter().find(|(family, _)| *family == "head")?;
-            heads.contains(&head).then_some(Head::Squircle)
-        })
-        .ok_or_else(|| format!("no head {head}: {}", list(&Head::ALL.map(Head::name))))?;
+    let head = Head::redrawn(head)
+        .ok_or_else(|| format!("no head {head}: {}", list(&Head::REDRAWN.map(Head::name))))?;
     let free = flottille_core::bot::is_hex(colour)
         .then(|| u32::from_str_radix(&colour[1..], 16).ok())
         .flatten();
@@ -301,14 +293,14 @@ mod tests {
     fn the_svg_draws_the_frame_the_window_draws_with_reduced_motion() {
         for (head, expression, side, mouth) in [
             (Head::Dome, Expression::Awake, 22, false),
-            (Head::Cloud, Expression::Waiting, 128, true),
-            (Head::Bean, Expression::Asking, 40, true),
+            (Head::TallPill, Expression::Waiting, 128, true),
+            (Head::Hexagon, Expression::Asking, 40, true),
             (Head::Eared, Expression::Offline, 16, false),
         ] {
             let rgb = [57.0, 197.0, 187.0];
             // As `Face`'s render does it with reduced motion: a still sketch, built.
-            let mut life = Life::new(7, expression, head, rgb, FaceSize::of_side(side as f32));
-            life.set_mouth(mouth, 0.0, true);
+            let (size, style) = (FaceSize::of_side(side as f32), Style::default());
+            let mut life = Life::of(7, expression, (head, rgb), mouth, style, size);
             let sketch = life.sketch(0.0, true);
             let window = life.build(&sketch);
             let svg = Still::new(head, [57, 197, 187], expression, side, mouth).svg();
@@ -370,7 +362,7 @@ mod tests {
         let awake = still(Expression::Awake);
         let svg = awake.svg();
         for id in [
-            "back-0", "back-1", "head", "over-0", "over-2", "eye-1", "mouth",
+            "head", "over-0", "over-1", "eye-1", "mouth", "front-0", "front-3",
         ] {
             assert!(svg.contains(&format!("id=\"{id}\"")), "{id}: {svg}");
         }
@@ -378,7 +370,7 @@ mod tests {
         // The toque over the head, and the head under it.
         let toque = [16.0, 2.0];
         let [r, g, b, a] = colour_at(&awake, toque);
-        assert!(r > 215 && g > 220 && b > 230 && a == 255);
+        assert_eq!([r, g, b, a], [242, 235, 220, 255]);
         // Off, each point is as dim, wherever its layers cover one another.
         let off = still(Expression::Offline);
         assert_eq!(off.svg().matches("<g opacity=\"0.5000\">").count(), 1);
@@ -433,7 +425,10 @@ mod tests {
         let said = Still::named("star", "teal", "awake", 22, false)
             .err()
             .unwrap();
-        assert!(said.contains("star") && said.contains("cloud"), "{said}");
+        assert!(
+            said.contains("star") && said.contains("tall-pill"),
+            "{said}"
+        );
         let said = Still::named("dome", "pink", "awake", 22, false)
             .err()
             .unwrap();

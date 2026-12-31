@@ -154,6 +154,27 @@ pub(crate) fn habit(temper: Option<Temper>, expression: Expression) -> Habit {
                 &[(Act::Mumble, 5.0), (Act::SaysNo, 2.0), (Act::Puffs, 1.6)],
             ],
         ),
+        // Heavy lids, the mouth down. Sighs more than he looks.
+        Temper::Gloomy => habit(
+            [1.7, 4.2],
+            0.85,
+            1.8,
+            |k| smooth(k).powf(1.4),
+            |k| smooth(smooth(k)),
+            [
+                &[
+                    (Act::DeepIn, 5.0),
+                    (Act::LongBlink, 3.0),
+                    (Act::SlowTurn, 1.6),
+                    (Act::Shrink, 1.2),
+                ],
+                &[
+                    (Act::Mumble, 5.0),
+                    (Act::LongBlink, 2.4),
+                    (Act::SlowNod, 1.4),
+                ],
+            ],
+        ),
         // The three sailors'.
         Temper::Deckhand => habit(
             [1.05, 2.4],
@@ -282,6 +303,26 @@ pub(crate) fn postures(temper: Option<Temper>) -> [Posture; 2] {
                 (MDx, 0.3),
             ],
             &[(CutL, 0.2), (CutR, 0.08), (MCurve, 0.3), (MWide, -0.1)],
+        ],
+        Some(Temper::Gloomy) => [
+            &[
+                (CutL, 0.4),
+                (CutR, 0.4),
+                (Pitch, 0.42),
+                (Bob, 0.8),
+                (Gy, 0.45),
+                (Roll, 3.0),
+                (Sy, -0.03),
+                (MCurve, 0.5),
+                (MWide, 0.02),
+            ],
+            &[
+                (CutL, 0.26),
+                (CutR, 0.26),
+                (Pitch, 0.3),
+                (Bob, 0.5),
+                (MCurve, 0.36),
+            ],
         ],
         Some(Temper::Deckhand) => [
             &[

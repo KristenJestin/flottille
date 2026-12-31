@@ -1,10 +1,5 @@
-//! The pieces of the bots' new faces (#2694), as names alone: a bot's look keeps them, and nothing
-//! draws them yet (#2695). A piece that is one of today's drawn again has today's name.
-
-/// Whether the new pieces are offered: listed by `flottille bot looks`, in its help, in a refusal
-/// and to a bot that creates one. Not before they are drawn, as a face that has one shows nothing
-/// of it: the one switch, which goes with #2695.
-pub const NEW_PIECES_OFFERED: bool = false;
+//! The pieces of the bots' new faces, as names: a bot's look keeps them, and the window draws them
+//! (`worn/redrawn.rs`). A piece that is one of before drawn again has its name.
 
 /// The families of the new faces, by the key a look keeps each under, with their pieces. The
 /// colours are those of today ([`super::PALETTE`]).
@@ -192,6 +187,34 @@ pub const MOVED: [Moved; 82] = [
     ("mark", "jersey", &[("outfit", "jersey")]),
     ("mark", "neckerchief", &[("outfit", "neckerchief")]),
 ];
+
+/// What a look `said` of each family, by its name there, as the new faces have it: each family of
+/// [`NEW_PIECES`] it says something of, with its piece. One of before is the nearest new one; what is
+/// said of a family of the new ones' own comes before what a piece of before gives it. A name of a
+/// later version is left out.
+pub fn redrawn<'a>(said: impl Fn(&str) -> Option<&'a str>) -> Vec<(&'static str, &'static str)> {
+    let mut out: Vec<(&'static str, &'static str)> = Vec::new();
+    let mut put = |family: &'static str, piece: &'static str| {
+        out.retain(|(had, _)| *had != family);
+        out.push((family, piece));
+    };
+    for family in ["head", "eyes", "top", "mark"] {
+        let name = said(family);
+        let was = MOVED
+            .iter()
+            .find(|(of, piece, _)| *of == family && Some(*piece) == name);
+        for (family, piece) in was.map_or(&[][..], |(_, _, becomes)| becomes) {
+            put(family, piece);
+        }
+    }
+    for (family, pieces) in NEW_PIECES {
+        let name = said(family);
+        if let Some(piece) = pieces.iter().find(|piece| Some(**piece) == name) {
+            put(family, piece);
+        }
+    }
+    out
+}
 
 #[cfg(test)]
 mod tests {

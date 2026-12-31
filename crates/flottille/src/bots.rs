@@ -1049,6 +1049,27 @@ pub fn give_own_faces(daemon: &Daemon) {
     }
 }
 
+/// Moves the face of each bot that exists to the new pieces, once (`docs/bots.md`, "Its look"): the
+/// store keeps the one it had beside it, for a build of before.
+pub fn move_faces(daemon: &Daemon) {
+    let moved = daemon.write(|store| {
+        let mut moved = Vec::new();
+        for mut bot in store.bots_not_moved()? {
+            let look = bot.look.redrawn();
+            store.move_bot(&bot.id, look.as_ref())?;
+            if let Some(look) = look {
+                bot.look = look;
+                moved.push(bot);
+            }
+        }
+        Ok((moved, None::<flottille_core::protocol::Event>))
+    });
+    match moved {
+        Ok(moved) => moved.iter().for_each(|bot| updated(daemon, Some(bot))),
+        Err(error) => eprintln!("flottille daemon: the bots' new faces: {error}"),
+    }
+}
+
 /// The look asked of `bot`, which may say a part of a face alone: with its head and its colour both
 /// it is a whole one (no mouth said is none), else what is missing is as the bot has it, and so is
 /// a mouth said null.

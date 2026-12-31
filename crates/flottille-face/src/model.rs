@@ -338,6 +338,12 @@ pub(crate) enum HeadKind {
         puff: f64,
         puffs: f64,
     },
+    /// A box whose corners are arcs, from the top right one round.
+    Corners {
+        a: f64,
+        b: f64,
+        r: [f64; 4],
+    },
 }
 
 /// A head: its outline about (cx, cy), where its eyes sit (`eyes_y`, `spread` from the middle),
@@ -501,6 +507,20 @@ pub(crate) const fn head_def(head: super::Head) -> HeadDef {
             21.6,
             28.9,
         ),
+        // Of the new faces alone (`composed.rs`).
+        Head::TallPill => (
+            HeadKind::Corners {
+                a: 11.0,
+                b: 13.8,
+                r: [11.0; 4],
+            },
+            16.0,
+            16.2,
+            15.6,
+            5.2,
+            21.4,
+            30.0,
+        ),
         Head::Deckhand => (
             HeadKind::Egg {
                 a: 12.9,
@@ -642,6 +662,7 @@ impl HeadDef {
                 let k = 1.0 + puff * (puffs * (t + PI / 2.0)).cos();
                 [a * spow(c, 2.0 / n) * k, b * spow(s, 2.0 / n) * k]
             }),
+            HeadKind::Corners { a, b, r } => cornered(a, b, r, cx, cy),
         };
         resample(&dense, cx)
     }
@@ -672,6 +693,26 @@ fn stadium(a: f64, r: f64, cx: f64, cy: f64) -> [P; HEAD_POINTS] {
         *point = [cx + x, cy + y];
     }
     points
+}
+
+/// A box `a` by `b` on each side of its middle, an arc of `r` at each corner, from the top right one.
+fn cornered(a: f64, b: f64, r: [f64; 4], cx: f64, cy: f64) -> Vec<P> {
+    let corners = [(1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)];
+    let at = |i: usize, turn: f64| {
+        let ((x, y), r) = (corners[i], r[i]);
+        let (s, c) = (PI / 2.0 * (i as f64 - 1.0 + turn)).sin_cos();
+        [cx + x * (a - r) + r * c, cy + y * (b - r) + r * s]
+    };
+    let mut dense = Vec::new();
+    for i in 0..4 {
+        dense.extend((0..=60).map(|j| at(i, f64::from(j) / 60.0)));
+        let (from, to) = (at(i, 1.0), at((i + 1) % 4, 0.0));
+        dense.extend((1..40).map(|j| {
+            let k = f64::from(j) / 40.0;
+            [lerp(from[0], to[0], k), lerp(from[1], to[1], k)]
+        }));
+    }
+    dense
 }
 
 /// A dense closed outline resampled to 48 points spread evenly by length, clockwise from the top
