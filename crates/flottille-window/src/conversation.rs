@@ -1973,7 +1973,7 @@ impl Conversation {
                     .insert(talk::exchange(data).to_owned(), (at, talk));
                 changes
             }
-            // One that waited for another machine left; one of a page not read says nothing.
+            // What became of one; one of a page not read says nothing.
             talk::SETTLED => match self.found.talks.get_mut(talk::exchange(data)) {
                 Some((at, talk)) => {
                     talk.settle(data);

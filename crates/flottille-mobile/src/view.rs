@@ -2918,7 +2918,7 @@ fn entries<'a>(
             message = None;
             continue;
         }
-        // One that waited for another machine left.
+        // What became of one.
         if event["name"] == talk::SETTLED {
             if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
                 talk.settle(data);
