@@ -66,6 +66,7 @@ fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
+#[track_caller]
 fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -1008,11 +1009,22 @@ fn sessions_models(user: &User, id: &str) -> Vec<(String, String)> {
 }
 
 /// Saves the settings, once the dialog closed on its answer: opened again, it is another opening.
+#[track_caller]
 fn saved(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     click(shell, cx, "bot-settings-save");
     until(shell, cx, "the settings closed", |cx| {
-        !shown(cx, "bot-settings-look")
+        let refused = label(cx, "bot-settings-error").filter(|_| shown(cx, "bot-settings-error"));
+        assert_eq!(refused, None, "the settings refused");
+        !shell.read_with(cx, |shell, cx| {
+            shell.bot_settings_dialog().read(cx).is_open()
+        })
     });
+    // The toast that says it leaves, once the pointer is not over it: it comes over the buttons of a
+    // dialog as tall as the window.
+    cx.simulate_mouse_move(gpui_kit::point(px(1.), px(1.)), None, Default::default());
+    settle(shell, cx);
+    cx.executor().advance_clock(Duration::from_secs(5));
+    settle(shell, cx);
 }
 
 #[gpui_kit::test]
