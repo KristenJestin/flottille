@@ -85,6 +85,8 @@ pub struct QuestionCard {
     /// The session's title and the time of the ask, which the row says.
     title: String,
     when: SharedString,
+    /// The routine a bot asks it for, by its name, said over its words.
+    routine: Option<String>,
     questions: Vec<Question>,
     texts: Vec<MarkdownText>,
     /// The words of "Something else…", or of a question with no options.
@@ -188,6 +190,7 @@ impl QuestionCard {
             page,
             title: String::new(),
             when: SharedString::default(),
+            routine: None,
             other: vec![false; questions.len()],
             noting: vec![false; questions.len()],
             chosen: vec![Vec::new(); questions.len()],
@@ -217,6 +220,14 @@ impl QuestionCard {
         if self.title != title || self.when != when {
             self.title = title.to_owned();
             self.when = when;
+            cx.notify();
+        }
+    }
+
+    /// The routine it is asked for: once known it stays, the answered card saying it still.
+    pub fn set_routine(&mut self, routine: Option<&str>, cx: &mut Context<Self>) {
+        if routine.is_some() && self.routine.as_deref() != routine {
+            self.routine = routine.map(str::to_owned);
             cx.notify();
         }
     }
@@ -984,7 +995,19 @@ impl QuestionCard {
             .text_interface()
             .medium()
             .title_text()
-            .child(header);
+            .child(header)
+            .children(self.routine.as_deref().map(|routine| {
+                let said = flottille_protocol::words::for_routine(routine);
+                div()
+                    .id(id("question-routine"))
+                    .reads(SharedString::from(said.clone()))
+                    .pt(space::XS)
+                    .text_size(px(12.))
+                    .font_weight(FontWeight::NORMAL)
+                    .text_color(p.mute)
+                    .child(SharedString::from(said))
+                    .test_support()
+            }));
         let current = self.current;
         let question = self.block(current, window, cx).into_any_element();
         let (area, page) = (id(&format!("question-{current}-area")), id("question-page"));

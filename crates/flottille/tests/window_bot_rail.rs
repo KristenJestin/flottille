@@ -43,6 +43,10 @@ fn user() -> User {
         {"when": "Run the login tests now", "times": 1, "do": [{"hold": "release"}]},
         // Its agent reads as long as the test needs it.
         {"when": "Read the export code", "times": 1, "do": [{"hold": "release"}]},
+        // A run of its routine asks to read what only the user allows.
+        {"when": "Check that the signing key is there", "times": 1, "do": [
+            {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+            {"say": "I asked to read it."}]},
         // So do these, as many as a test starts.
         {"when": "Read a part of the code", "do": [{"hold": "release"}]}
     ]}));
@@ -1843,6 +1847,80 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     });
     let listed = user.call("approval.list", json!({})).unwrap();
     assert_eq!(listed["requests"], json!([]), "{listed}");
+}
+
+/// #2767: what a run of the bot's routine asks leave for is on the bot's page, whatever the bot
+/// does, naming the routine; the run has no line of the sidebar.
+#[gpui_kit::test]
+fn what_a_run_asks_is_in_its_bot_s_rail_naming_its_routine(cx: &mut TestAppContext) {
+    let user = user();
+    std::fs::write(user.path("work/app/.env"), "KEY=1\n").unwrap();
+    let (id, mcp) = bot(&user);
+    let made = mcp.call(
+        "routine",
+        json!({"action": "create", "name": "The key", "schedule": "every day 07:00",
+            "prompt": "Check that the signing key is there"}),
+    );
+    assert!(!made.error, "{}", made.text);
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+
+    let run = user
+        .call("routine.run", json!({"routine": "The key"}))
+        .unwrap();
+    let session = run["run"]["session"].as_str().unwrap().to_owned();
+
+    eventually("its request", || {
+        let listed = user.call("approval.list", json!({"tree": id})).unwrap();
+        listed["requests"].as_array().unwrap().len() == 1
+    });
+    let listed = user.call("approval.list", json!({"tree": id})).unwrap();
+    let number = listed["requests"][0]["number"].as_u64().unwrap();
+    until(&shell, cx, "the card", |cx| {
+        present(cx, format!("allow-{number}"))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, format!("approval-routine-{number}")).as_deref(),
+        Some("For its routine “The key”")
+    );
+    in_the_rail(cx, &format!("approval-routine-{number}"));
+    until(&shell, cx, "the run known to need the user", |cx| {
+        shell.read_with(cx, |shell, _| {
+            shell
+                .snapshot()
+                .session(&session)
+                .is_some_and(|row| row.mark == Some(flottille_window::state::AgentState::NeedsYou))
+        })
+    });
+    settle(&shell, cx);
+    shell.read_with(cx, |shell, _| {
+        let live = shell.snapshot().live_sessions_of("app");
+        assert!(live.iter().all(|row| row.id != session), "{live:?}");
+    });
+    // Its notification is the bot's: its row needs the user, and opens the bot's page.
+    until(&shell, cx, "its notification", |cx| {
+        shell.read_with(cx, |shell, _| {
+            (shell.bell_items().iter())
+                .any(|(_, item)| item.kind == "request" && item.session.as_deref() == Some(&id))
+        })
+    });
+
+    // What the bot asks the user for it names the routine over the bot's own words.
+    let asked = mcp.call(
+        "ask",
+        json!({"question": "Make a new key?", "run": session}),
+    );
+    assert!(!asked.error, "{}", asked.text);
+    let tree = user.call("agent.tree", json!({"agent": id})).unwrap();
+    let seq = tree["agents"][0]["questions"][0]["seq"].as_u64().unwrap();
+    until(&shell, cx, "the question's card", |cx| {
+        present(cx, format!("ask-{seq}-question-routine"))
+    });
+    assert_eq!(
+        label(cx, format!("ask-{seq}-question-routine")).as_deref(),
+        Some("For its routine “The key”")
+    );
 }
 
 #[gpui_kit::test]

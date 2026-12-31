@@ -1095,6 +1095,7 @@ fn record(daemon: &Arc<Daemon>, bot: &Bot, project: &Project) -> Result<Agent, F
             launched_by: None,
             led: false,
             launched: None,
+            routine: None,
             account: None,
         },
         Vec::new(),

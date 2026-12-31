@@ -328,6 +328,7 @@ impl SessionPage {
                 )
             }),
             asker: request.map(|r| self.said_name(&r.agent)),
+            routine: request.and_then(|r| r.routine.clone()),
             needs: request.and_then(|r| r.needs.clone()),
             shares_about: request.and_then(|r| r.shares_about.clone()),
             missing: request.and_then(|r| {

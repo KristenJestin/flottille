@@ -322,14 +322,14 @@ impl Launched {
 
 impl Snapshot {
     /// What the sessions the bot `id` launched say, on every machine: those that ended are not
-    /// counted.
+    /// counted, nor are the runs of its routines, which have no line.
     pub fn launched_by_bot(&self, id: &str) -> Launched {
         self.sessions
             .iter()
             .chain(&self.elsewhere)
             .filter(|session| session.bot.as_deref() == Some(id) && !session.ended)
             .fold(Launched::default(), |launched, session| Launched {
-                open: launched.open + 1,
+                open: launched.open + usize::from(!session.routine),
                 working: launched.working || session.mark == Some(AgentState::Running),
                 needs_you: launched.needs_you || session.mark == Some(AgentState::NeedsYou),
             })
@@ -391,6 +391,17 @@ impl Snapshot {
                 }
                 _ => false,
             })
+    }
+
+    /// The bot whose page the notification of `kind` about `session` opens: the bot's own, or that
+    /// of the run of its routine, which has no line of its own (#2767). A question is answered on
+    /// the page of who asks it.
+    pub fn bot_told_of(&self, machine: Option<&str>, session: &str, kind: &str) -> Option<&Bot> {
+        self.bot_of_session(machine, session).or_else(|| {
+            let mut rows = self.sessions.iter().chain(&self.elsewhere);
+            let run = rows.find(|row| row.id == session && kind != "question")?;
+            self.carried_by(run)
+        })
     }
 }
 
@@ -1659,6 +1670,8 @@ pub struct OpenQuestion {
     pub at: u64,
     /// Its questions with their answers to choose, as its card asks them.
     pub questions: Vec<flottille_core::question::Question>,
+    /// The routine a bot asks it for, by its name.
+    pub routine: Option<String>,
 }
 
 impl OpenQuestion {
@@ -1673,6 +1686,7 @@ impl OpenQuestion {
                 text: text(question, "question"),
                 at: number(question, "at"),
                 questions: flottille_core::question::of(question),
+                routine: question["routine"]["name"].as_str().map(str::to_owned),
             })
             .collect()
     }
@@ -2240,9 +2254,19 @@ impl Snapshot {
 
     /// Whether `session` is a routine's run the user did not write to, which lives in its
     /// project's Routines tab (#1893): no row of the sidebar, its "Ended" group or the quick
-    /// switcher. One that needs the user is a row as any session that does.
+    /// switcher. One that needs the user is a row as any session that does, unless its bot's page
+    /// shows what it needs ([`Snapshot::carried_by`]).
     pub fn kept_by_routine(&self, session: &Session) -> bool {
-        session.routine && session.mark != Some(AgentState::NeedsYou)
+        session.routine
+            && (session.mark != Some(AgentState::NeedsYou)
+                || session.needs != Some("a question") && self.carried_by(session).is_some())
+    }
+
+    /// The bot whose page shows what `session`, a run of its routine, asks leave for (#2767): none
+    /// while the bot's machine is off, which cannot say it.
+    fn carried_by(&self, session: &Session) -> Option<&Bot> {
+        let bot = session.bot.as_deref().filter(|_| session.routine)?;
+        self.bot(bot).filter(|bot| bot.state != "offline")
     }
 
     /// The projects where a row of the sidebar says that something waits for the user: a session, or
@@ -2250,7 +2274,7 @@ impl Snapshot {
     pub fn projects_that_need_the_user(&self) -> HashSet<String> {
         (self.sessions.iter().chain(&self.elsewhere))
             .filter(|session| session.mark == Some(AgentState::NeedsYou) && !session.ended)
-            .filter(|session| !self.launched(session))
+            .filter(|session| !self.launched(session) && !self.kept_by_routine(session))
             .map(|session| session.project.clone())
             .collect()
     }
@@ -4876,6 +4900,50 @@ mod tests {
         assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4", "r5"]);
         // Still known, for its page opened from the Routines tab or a notification.
         assert!(snapshot.session("r2").is_some());
+    }
+
+    /// #2767: a run a bot leads has no line even when it needs the user: its bot's page says it. It
+    /// has one again when that page cannot, the bot's machine being off, or for its own question.
+    #[test]
+    fn a_run_of_a_bot_s_routine_is_no_row_even_when_it_needs_the_user() {
+        let mut run = agent("r4", None, "idle", None);
+        run["routine"] = json!("rt2");
+        run["bot"] = json!("b1");
+        let mut snapshot = build(
+            json!({"agents": [agent("r1", None, "idle", None), run]}),
+            json!({"requests": []}),
+            &["r4"],
+        );
+        assert_eq!(
+            in_the_sidebar(&snapshot),
+            ["r1", "r4"],
+            "its bot is not read"
+        );
+        let bot = |state: &str, machine: Option<&str>| {
+            let mut bot = Bot::of(&json!({"id": "b1", "name": "Ada", "state": state})).unwrap();
+            bot.machine = machine.map(str::to_owned);
+            bot
+        };
+
+        snapshot.bots = vec![bot("working", None)];
+        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        let told = |kind: &str, snapshot: &Snapshot| {
+            snapshot
+                .bot_told_of(None, "r4", kind)
+                .map(|bot| bot.id.clone())
+        };
+        assert_eq!(told("request", &snapshot).as_deref(), Some("b1"));
+        assert_eq!(told("question", &snapshot), None);
+
+        snapshot.bots = vec![bot("offline", Some("Server"))];
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4"]);
+        assert_eq!(told("request", &snapshot), None);
+
+        snapshot.bots = vec![bot("working", None)];
+        for session in &mut snapshot.sessions {
+            session.needs = (session.id == "r4").then_some("a question");
+        }
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r4"]);
     }
 
     /// #1893: a run of another machine is no row on this one either (Machines are one), and

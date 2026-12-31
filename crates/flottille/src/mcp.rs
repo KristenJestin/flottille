@@ -1854,6 +1854,15 @@ pub fn bot_tool(definition: &Definition) -> Tool {
         None if definition.name == BOT_PROJECT.name => tool_with(definition, None, true),
         None => tool_of(definition, true),
     };
+    // What it asks the user for a run of its routine names it, as the run's question tells it
+    // (`subscriptions::wake_body`): never `session`, which sends a call to that session's machine.
+    if definition.name == "ask" {
+        let mut schema = (*tool.input_schema).clone();
+        if let Some(fields) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+            fields.insert("run".into(), json!({"type": "string"}));
+        }
+        tool.input_schema = Arc::new(schema);
+    }
     // The project it names may be another one of the same name on another machine.
     if definition.name == "web" || crate::bots::in_a_project(definition.name, &Value::Null) {
         let mut schema = Value::Object((*tool.input_schema).clone());
