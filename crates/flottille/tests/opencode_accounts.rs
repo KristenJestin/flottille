@@ -213,7 +213,7 @@ fn each_session_runs_with_the_sign_in_of_its_own_account_and_the_first_as_before
     assert_eq!(data(&user, "Name the columns."), work);
     // Nothing else of its bare mode changes, its sessions' database included.
     let other = environment(&user, "good morning");
-    let database = user.path("data/flottille/agents/opencode/opencode.db");
+    let database = user.path("data/flottille/agents/opencode/own-sessions.db");
     assert_eq!(one["OPENCODE_DB"], database.to_str().unwrap());
     for (name, value) in one.as_object().unwrap() {
         if !["XDG_DATA_HOME", "OPENCODE_CONFIG_CONTENT"].contains(&name.as_str()) {
