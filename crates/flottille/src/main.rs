@@ -71,6 +71,7 @@ mod finding_issues;
 mod findings;
 mod fits;
 mod follow;
+mod follows;
 mod forge;
 mod forge_scopes;
 mod gate;

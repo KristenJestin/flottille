@@ -23,6 +23,8 @@ mod schema;
 mod system_browser;
 pub mod views;
 
+pub(crate) use client::http_client;
+
 pub use oauth::Waiting as SignInWaiting;
 
 use std::collections::{BTreeMap, BTreeSet};

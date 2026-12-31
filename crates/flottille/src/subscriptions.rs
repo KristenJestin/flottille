@@ -1336,7 +1336,7 @@ fn requests_of(
                 kind: "vault",
                 number: ask.number,
                 seq: ask.seq,
-                what: said(format!("a vault entry asked: {}: {}", ask.name, ask.why)),
+                what: said(format!("{}: {}", ask.said(), ask.why)),
                 by: by.map(|(id, _)| id.to_owned()),
             }),
     );
