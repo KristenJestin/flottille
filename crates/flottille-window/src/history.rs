@@ -16,6 +16,8 @@ pub struct Visit {
     /// For a project's page, the tab that is a place of its own (Progress or Routines) when it
     /// was the one shown; `None` for Work and the lists.
     pub tab: Option<PageTab>,
+    /// For the page of the settings, the subject shown; `None` on the list of a narrow one.
+    pub subject: Option<&'static str>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,6 +51,7 @@ impl History {
             machine,
             agent: None,
             tab: None,
+            subject: None,
         });
     }
 
@@ -67,7 +70,35 @@ impl History {
             machine,
             agent: None,
             tab,
+            subject: None,
         });
+    }
+
+    /// The user went to `subject` in the settings: each is a place of its own.
+    pub fn show_subject(&mut self, subject: Option<&'static str>) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        if current.selection != Selection::Settings || current.subject == subject {
+            return;
+        }
+        let machine = current.machine.clone();
+        self.push(Visit {
+            selection: Selection::Settings,
+            machine,
+            agent: None,
+            tab: None,
+            subject,
+        });
+    }
+
+    /// The settings just opened show `subject`: the same place says it.
+    pub fn stand_on_subject(&mut self, subject: Option<&'static str>) {
+        if let Some(current) = self.visits.get_mut(self.at)
+            && current.selection == Selection::Settings
+        {
+            current.subject = subject;
+        }
     }
 
     /// The session `session`'s page shows `agent` (the session itself for its own conversation).
@@ -85,6 +116,7 @@ impl History {
             machine,
             agent,
             tab: None,
+            subject: None,
         });
     }
 

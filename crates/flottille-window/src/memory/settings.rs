@@ -36,6 +36,7 @@ use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
 use crate::sentences::say;
+use crate::settings::subject::place;
 
 /// The ids of its dialogs in the window's host.
 pub const KEEP_MODAL: &str = "memory-keep-form";
@@ -1480,10 +1481,10 @@ impl Render for MemorySettings {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.on();
         let sections = [
-            ("given", self.given(cx)),
-            ("keep", self.keep_section(cx)),
-            ("writer", self.writer(cx)),
-            ("types", self.types(cx)),
+            ("given", place("memory-given", self.given(cx))),
+            ("keep", place("memory-keep", self.keep_section(cx))),
+            ("writer", place("memory-writer", self.writer(cx))),
+            ("types", place("memory-types", self.types(cx))),
         ];
         // The sections enter one after the other, under the switch, and fold away with it.
         let column = sections.into_iter().enumerate().fold(
@@ -1507,7 +1508,11 @@ impl Render for MemorySettings {
             .id("memory-settings")
             .flex()
             .flex_col()
-            .child(enter("enter-memory-switch", 0, self.switch(cx)))
+            .child(enter(
+                "enter-memory-switch",
+                0,
+                place("memory-on", self.switch(cx)),
+            ))
             .child(column)
             .child(self.left_line(cx))
     }

@@ -458,6 +458,34 @@ The components that hold them:
 `cargo run --example components`, in the kit, shows them on one page (`--dialog`, `--confirm`,
 `--drawer`, `--menu` open one of them), for a capture in a headless compositor.
 
+## A subject of the settings
+
+The settings are becoming a page (#2699): their subjects at the left, in groups, what the chosen one
+holds beside them, and a search that lights the line it finds. It is not shown yet:
+`settings::frame::SettingsAsPage`, which the tests and the example of the shell
+(`--settings-page <subject>`) set, puts it in the place of the dialog.
+
+**A subject is one file** of `src/settings/subjects/`, and the page (`settings/frame.rs`) knows
+nothing of what it holds: writing one changes neither the page nor the list. It says:
+
+- its key, its group, its icon, its name, and the subject it is a part of (`.within("sessions")`);
+- **its lines**, `Line::new(place, name)`: what the search finds. `.also(words)` are the other names
+  of a setting, the one it had before among them; `.unfold(f)` opens what folds it;
+- what it holds, `.draw(f)`: its blocks, one under the other, which the page spaces and has enter.
+  Without it the subject is neither listed nor found;
+- `.off(f)`, when it is turned off as a whole (its row says "Off"), `.waits(f)`, what waits for the
+  user in it (its row says it in orange), and `.read(f)`, what is asked of the daemon as the page
+  opens so that its row can say them;
+- `.shown(f)`, when it is not there for every machine. The settings drawn are the chosen machine's,
+  read and written by the same methods; on All machines, `all_machines.rs` is the one subject.
+
+In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::place`) or the search
+brings it into sight and lights it. It works in a view of its own too, and is a place that is always
+drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A
+project's settings are the same page: `Framed` for their view, and their own list of subjects.
+**[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
+search must still find.
+
 ## The look
 
 The window's values are in one module, `crates/flottille-window/src/design.rs`: the colours in both
