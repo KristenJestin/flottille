@@ -35,10 +35,16 @@ const FIRST_WORDS: usize = 3;
 pub fn look(number: usize, passage: &str) -> TokenLook {
     let words: Vec<&str> = passage.split_whitespace().collect();
     let first = words[..words.len().min(FIRST_WORDS)].join(" ");
-    let cut = if words.len() > FIRST_WORDS { "…" } else { "" };
+    // A passage of one long word (an address) is cut by its characters, not left whole.
+    let shown = crate::tokens::cut(&first);
+    let cut = if words.len() > FIRST_WORDS && shown == first {
+        "…"
+    } else {
+        ""
+    };
     TokenLook::new(format!("Quote {number}"))
         .glyph(Icon::Quote)
-        .detail(format!("«{first}{cut}»"))
+        .detail(format!("«{shown}{cut}»"))
 }
 
 /// The passages of the chips the window made, by key, for as long as it runs.
@@ -307,6 +313,25 @@ mod tests {
         assert_eq!(shown.label.as_ref(), "Quote 2");
         assert_eq!(shown.detail.as_deref(), Some("«Which port should…»"));
         assert_eq!(look(1, "lead").detail.as_deref(), Some("«lead»"));
+    }
+
+    #[test]
+    fn a_passage_of_one_long_word_is_cut_by_its_characters() {
+        let address = format!("https://example.test/{}", "a".repeat(200));
+        let detail = look(1, &address).detail.unwrap();
+        let shown: String = detail.trim_matches(|c| c == '«' || c == '»').to_owned();
+        assert_eq!(shown.chars().count(), 41);
+        assert!(shown.starts_with("https://example.test/aaa"));
+        assert!(shown.ends_with('…'), "{shown}");
+        // Three words that together are too long are cut the same way, once.
+        let long = format!(
+            "{} {} {} more",
+            "x".repeat(20),
+            "y".repeat(20),
+            "z".repeat(20)
+        );
+        let detail = look(1, &long).detail.unwrap();
+        assert_eq!(detail.matches('…').count(), 1);
     }
 
     #[test]
