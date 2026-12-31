@@ -632,7 +632,7 @@ impl Render for BotsSection {
         // While there is no bot, a quiet line in their place; it folds away with the first.
         let none = div()
             .id(no_bot_id())
-            .px(design::step::SNUG)
+            .px(space::SM)
             .py(space::XS)
             .text_detail()
             .text_color(p.faint)
@@ -646,7 +646,7 @@ impl Render for BotsSection {
             self.read && !self.bots.is_empty() && !self.bots.iter().any(|bot| self.shows(&bot.id));
         let hidden_line = div()
             .id(all_hidden_id())
-            .px(design::step::SNUG)
+            .px(space::SM)
             .py(space::XS)
             .text_detail()
             .text_color(p.faint)

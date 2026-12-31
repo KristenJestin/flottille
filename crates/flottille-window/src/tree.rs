@@ -395,9 +395,10 @@ pub fn session_unread_id(id: &str) -> ElementId {
     ElementId::Name(format!("unread-session-{id}").into())
 }
 
-/// The small dot that says something new waits to be seen: a session's row's, and a bot's.
+/// The small dot that says something new was not seen: a session's row's, and a bot's. It is in the
+/// text's ink, as nothing waits for the user: the orange is for what does.
 pub fn unread_dot(side: Pixels, cx: &App) -> gpui_kit::Div {
-    div().size(side).rounded_full().bg(palette(cx).acc)
+    div().size(side).rounded_full().bg(palette(cx).text)
 }
 
 /// The rows of a list, each apart from the next: [`design::list::BETWEEN`], which each
@@ -3347,29 +3348,31 @@ fn section_heading(
     let part = |part: &str| ElementId::Name(format!("{id}-{part}").into());
     let turned = turning(part(&format!("chevron-{restored}")), open, window, cx);
     let foldable = fade(part("foldable"), held > 0, PANEL, window, cx);
-    let count = presence_of(
-        part("count-block"),
-        (held > 0).then(|| SharedString::from(held.to_string())),
-        {
-            let id = part("count");
-            move |count| {
-                changing(id, count, |count| div().child(count).into_any_element())
-                    .into_any_element()
-            }
-        },
-    );
+    // Beside its name and before the chevron: a block that unfolds would take no width there.
+    let said = match held {
+        0 => SharedString::default(),
+        held => SharedString::from(held.to_string()),
+    };
+    let counted = changed(&part("count"), &said, window, cx);
+    let count = div()
+        .id(part("count"))
+        .flex_none()
+        .opacity(counted)
+        .child(said)
+        .test_support();
     let fold = div()
         .id(heading_fold_id(id))
         .flex_1()
         .min_w_0()
         .h(design::list::FOLD)
-        .pl(design::step::SNUG)
+        // Where the words of its lines start.
+        .pl(space::SM)
         .rounded(radius::SMALL)
         .flex()
         .items_center()
         .gap(design::step::TIGHT)
         .text_detail()
-        .medium();
+        .font_weight(gpui_kit::FontWeight::MEDIUM);
     let fold = match held {
         0 => fold.reads(label),
         _ => fold
@@ -3380,17 +3383,14 @@ fn section_heading(
     };
     let fold = hoverable(fold, move |fold, hover| {
         let ink = mix(p.faint, p.text, hover * foldable);
-        fold.text_color(ink)
-            .child(label)
-            .child(div().flex_none().child(count))
-            .child(
-                gpui_design_system::icon(Icon::Chevron)
-                    .size(px(14.))
-                    .flex_none()
-                    .text_color(ink)
-                    .opacity(foldable)
-                    .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
-            )
+        fold.text_color(ink).child(label).child(count).child(
+            gpui_design_system::icon(Icon::Chevron)
+                .size(px(14.))
+                .flex_none()
+                .text_color(ink)
+                .opacity(foldable)
+                .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned))),
+        )
     });
     div()
         .id(id)

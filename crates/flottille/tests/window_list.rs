@@ -446,6 +446,7 @@ fn a_bot_s_session_with_no_task_is_found_in_its_page_and_no_line_of_the_list(
     assert!(!present(cx, session_id(&theirs)));
 
     // Its page lists it, and it opens from there; its bot's line is the one of the page open.
+    settle(&shell, cx);
     click(&shell, cx, bot_row_id(&ada));
     until(&shell, cx, "its row in the page", |cx| {
         present(cx, session_id(&theirs))
@@ -591,7 +592,7 @@ fn its_head_and_its_foot_open_what_they_say(cx: &mut TestAppContext) {
     click(&shell, cx, "machines");
     let tab = shell.read_with(cx, |s, _| s.selected().cloned());
     assert_eq!(tab, Some(Selection::Settings));
-    assert!(present(cx, "settings-machines") || present(cx, "machines-page"));
+    assert!(present(cx, "machines-blocks"));
     cx.simulate_keystrokes("escape");
     settle(&shell, cx);
     click(&shell, cx, "services");

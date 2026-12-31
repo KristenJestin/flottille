@@ -258,6 +258,7 @@ impl TopBar {
                     .child(self.search(p)),
             )
             .child(div().px(design::step::SNUG).child(self.offline_line(p)))
+            .test_support()
     }
 
     /// The bar over a narrow window, whose list is a drawer: what the list's head and foot hold.

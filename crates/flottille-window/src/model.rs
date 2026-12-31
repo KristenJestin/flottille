@@ -4883,13 +4883,12 @@ mod tests {
         machines
     }
 
-    /// The ids of the sessions the sidebar lists in `app`, live and ended.
+    /// The ids of the sessions the list holds, of every project, live and ended.
     fn in_the_sidebar(snapshot: &Snapshot) -> Vec<String> {
         let mut ids: Vec<String> = snapshot
             .own_sessions(&[])
             .into_iter()
             .chain(snapshot.ended_sessions())
-            .filter(|session| session.project == "app")
             .map(|session| session.id.clone())
             .collect();
         ids.sort();
@@ -5011,7 +5010,7 @@ mod tests {
             {"project": "app", "unread": 1, "last": {"outcome": "something"}}]}));
         let snapshot = snapshot.with_lists(&machines, None);
 
-        assert_eq!(in_the_sidebar(&snapshot), ["r1"]);
+        assert_eq!(in_the_sidebar(&snapshot), ["r1", "s2@server"]);
         assert_eq!(
             snapshot.routines_said("app", None).as_deref(),
             Some("Routines · 1 running · 1 result")
@@ -5044,8 +5043,11 @@ mod tests {
         .with_elsewhere(&machines)
         .with_lists(&machines, None);
 
-        // r1 and r3 here, and the user's own session on server.
-        assert_eq!(in_the_sidebar(&snapshot), ["r1", "r3", "s1@server"]);
+        // r1 and r3 here, and the user's own sessions on server.
+        assert_eq!(
+            in_the_sidebar(&snapshot),
+            ["r1", "r3", "s1@server", "s2@server"]
+        );
         // Still known, for its launcher's Agents panel.
         assert!(snapshot.session("r2").is_some());
         assert!(snapshot.elsewhere.iter().any(|s| s.id == "a1@server"));
