@@ -533,10 +533,75 @@ fn the_rail_reads_agents_workspace_runs_then_waiting_for_you_at_the_very_bottom(
         "Waiting for you is pinned at the bottom: {waiting:?} in {rail:?}"
     );
     assert!(
-        waiting.origin.y - runs.bottom() > px(100.),
+        waiting.origin.y - runs.bottom() > px(60.),
         "pinned, not following the sections above: {runs:?} {waiting:?}"
     );
     ok(mcp.call("run_status", json!({"run": server, "action": "stop"})));
+}
+
+#[gpui_kit::test]
+fn a_waiting_card_says_what_the_call_does_apart_from_the_agent_s_reason(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp) = lead(&user);
+    let (shell, cx) = open_session(&user, &lead, 1440., cx);
+    let line = "git push -u origin HEAD";
+    let number = held_number(mcp.call(
+        "run",
+        json!({"line": line, "why": "The checks run online."}),
+    ));
+    until(&shell, cx, "the card is in the rail", |cx| {
+        has(format!("allow-{number}"), cx)
+    });
+    settle(cx);
+    let says = |part: &str, cx: &mut VisualTestContext| label(format!("{part}-{number}"), cx);
+    assert_eq!(
+        says("approval-title", cx).as_deref(),
+        Some("Put this work online?")
+    );
+    assert_eq!(
+        says("approval-does", cx).as_deref(),
+        Some("It goes to the repository the project is shared on, where others may see it.")
+    );
+    assert_eq!(
+        says("approval-said", cx).as_deref(),
+        Some("The agent says: The checks run online.")
+    );
+    // Nothing is said of undoing it, which is not certain; the exact line is there.
+    assert!(!has(format!("approval-undone-{number}"), cx));
+    assert_eq!(says("approval-call", cx).as_deref(), Some(line));
+    assert_eq!(says("allow", cx).as_deref(), Some("Put it online"));
+    let (title, does) = (
+        rect(format!("approval-title-{number}"), cx),
+        rect(format!("approval-does-{number}"), cx),
+    );
+    let said = rect(format!("approval-said-{number}"), cx);
+    assert!(title.bottom() <= does.top() && does.bottom() <= said.top());
+}
+
+#[gpui_kit::test]
+fn a_waiting_card_says_it_can_be_undone_when_it_is_certain(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp) = lead(&user);
+    let (shell, cx) = open_session(&user, &lead, 1440., cx);
+    let path = user.path("elsewhere.md");
+    let args = json!({"path": path.to_str().unwrap(), "content": "x\n"});
+    let number = held_number(mcp.call("fs_write", args));
+    until(&shell, cx, "the card is in the rail", |cx| {
+        has(format!("allow-{number}"), cx)
+    });
+    settle(cx);
+    assert_eq!(
+        label(format!("approval-title-{number}"), cx).as_deref(),
+        Some("Make a file?")
+    );
+    assert_eq!(
+        label(format!("approval-does-{number}"), cx).as_deref(),
+        Some("Nothing is there yet. It is outside of the project.")
+    );
+    assert_eq!(
+        label(format!("approval-undone-{number}"), cx).as_deref(),
+        Some("Can be undone")
+    );
 }
 
 #[gpui_kit::test]

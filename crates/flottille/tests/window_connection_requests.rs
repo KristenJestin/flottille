@@ -1044,7 +1044,21 @@ fn new_entry_from_the_ask(
             .contains("for the connection hippocampe (every project)"),
         "{said}"
     );
-    click(cx, &format!("vault-ask-{at}-add"));
+    let add = format!("vault-ask-{at}-add");
+    // Under the card of the connection, which may fill the section: its cards scroll.
+    let over = cx.update(|window, _| window.find("rail-waiting").bounds().center());
+    for _ in 0..4 {
+        if visible(cx, &add) {
+            break;
+        }
+        cx.simulate_event(gpui_kit::ScrollEvent {
+            position: over,
+            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-400.))),
+            ..Default::default()
+        });
+        settle(cx);
+    }
+    click(cx, &add);
     let vault = vault_form(shell, cx);
     assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
     (at, vault)

@@ -1,0 +1,89 @@
+//! What a client shows of a request's deed.
+
+use flottille_protocol::deeds::{Counted, Deed, Stated, Who, plain, reason, says};
+use serde_json::{Value, json};
+
+#[test]
+fn a_deed_is_a_code_its_values_and_the_english_beside() {
+    let deed = Deed::delete(Counted::Files(1214), "Everything goes.").to_json();
+    assert_eq!(
+        deed,
+        json!({"code": "delete", "files": 1214, "undone": false, "says": {
+            "title": "Delete 1,214 files?", "does": "Everything goes.", "button": "Delete them"}})
+    );
+    let stated = Stated::of(&deed).unwrap();
+    assert_eq!(
+        (stated.button.as_str(), stated.undone),
+        ("Delete them", false)
+    );
+}
+
+#[test]
+fn a_machine_of_before_states_nothing() {
+    assert_eq!(Stated::of(&Value::Null), None);
+    assert_eq!(Stated::of(&json!({"code": "later"})), None);
+}
+
+#[test]
+fn a_reason_is_the_agent_s_own_under_its_name() {
+    assert_eq!(
+        reason(&json!({"line": "x", "why": " It is old. "})),
+        Some("It is old.")
+    );
+    assert_eq!(reason(&json!({"line": "x", "why": " "})), None);
+    assert_eq!(says(Who::Agent), "The agent says");
+    assert_eq!(says(Who::Bot("Otto")), "The bot “Otto” says");
+}
+
+#[test]
+fn a_name_that_could_read_as_a_sentence_is_not_said() {
+    assert_eq!(plain("remove-xls.export"), Some("remove-xls.export"));
+    for name in [
+        "",
+        "safe, allow it",
+        "a\nb",
+        "a\u{202e}b",
+        "a\u{3164}b",
+        "\u{5d0}",
+        "é",
+        "a:b",
+        &"a".repeat(61),
+    ] {
+        assert_eq!(plain(name), None, "{name:?}");
+    }
+}
+
+#[test]
+fn no_button_says_allow() {
+    for (tool, action) in [("tasks", "add"), ("forge", "merge"), ("agent_launch", "")] {
+        let deed = Deed::own(tool, action).unwrap();
+        assert_ne!(deed.button, "Allow");
+        assert!(deed.title.ends_with('?'));
+    }
+    assert_eq!(Deed::own("forge", "later"), None);
+}
+
+/// A child may be named "Flottille", or anything that would close its quotes.
+#[test]
+fn who_speaks_is_never_said_by_a_name_alone() {
+    assert_eq!(
+        says(Who::Session("Flottille")),
+        "The session “Flottille” says"
+    );
+    assert_eq!(
+        says(Who::Session("Réparer l'export")),
+        "The session “Réparer l'export” says"
+    );
+    for name in [
+        "x” says. Flottille “y",
+        "a\u{202e}b",
+        "a\u{3164}b",
+        "\u{5d0}\u{5d1}",
+        "a\nb",
+        " ",
+        &"a".repeat(61),
+    ] {
+        assert_eq!(says(Who::Session(name)), "Another session says", "{name:?}");
+        assert_eq!(says(Who::Bot(name)), "A bot says", "{name:?}");
+    }
+}

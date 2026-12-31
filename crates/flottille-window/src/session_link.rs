@@ -284,6 +284,8 @@ pub struct Request {
     pub kind: String,
     /// What it changes, in words, one sentence each.
     pub says: Vec<String>,
+    /// What it does, as Flottille states it: none from a machine of before.
+    pub stated: Option<flottille_protocol::deeds::Stated>,
     /// The words it says, by the name its machine gives them: an answer is to these. None from a
     /// machine of before.
     pub words: Option<String>,
@@ -351,6 +353,7 @@ impl Request {
                 .flatten()
                 .map(text)
                 .collect(),
+            stated: flottille_protocol::deeds::Stated::of(&request["deed"]),
             words: request["words"].as_str().map(str::to_owned),
             cut: request["cut"].clone(),
             created_at: request["created_at"].as_u64().unwrap_or(0),

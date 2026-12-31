@@ -3007,7 +3007,7 @@ fn a_call_held_for_the_user_names_the_connection_the_action_and_its_arguments(
     settle(cx);
     assert_eq!(
         label(cx, &format!("approval-title-{number}")).as_deref(),
-        Some("Call write on the connection almanac")
+        Some("Use “write” of the connection “almanac”?")
     );
     let line = label(cx, &format!("approval-call-{number}")).unwrap_or_default();
     assert!(

@@ -7,6 +7,7 @@ pub mod attached;
 pub mod came;
 mod catalogue;
 pub mod condition;
+pub mod deeds;
 pub mod hidden;
 pub mod limit_bar;
 pub mod listens;
