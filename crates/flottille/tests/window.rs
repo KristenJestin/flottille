@@ -9540,7 +9540,7 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 /// Waits for the answer to a save: `kept` once it is saved, or the toast that says why it is not.
-fn answered(
+fn save_answered(
     shell: &Entity<Shell>,
     said: &str,
     cx: &mut VisualTestContext,
@@ -14770,7 +14770,7 @@ fn a_late_save_does_not_close_a_command_form_opened_since(cx: &mut TestAppContex
         });
         blank(cx);
         name.update_in(cx, |f, window, cx| f.set_value("ship", window, cx));
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             commands_listed(&shell, cx).iter().any(|c| c.name == "tidy")
         });
         let held = section.read_with(cx, |s, cx| {
@@ -14819,7 +14819,7 @@ fn a_late_save_does_not_close_a_skill_form_opened_since(cx: &mut TestAppContext)
         settle(cx);
         add(cx);
         name.update_in(cx, |f, window, cx| f.set_value("tests", window, cx));
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             skills_listed(&shell, cx).iter().any(|s| s.name == "style")
         });
         let held = section.read_with(cx, |s, cx| {
@@ -14863,7 +14863,7 @@ fn a_late_save_does_not_close_a_task_form_opened_since(cx: &mut TestAppContext) 
             s.open(None, window, cx);
         });
         name.update_in(cx, |f, window, cx| f.set_value("lint", window, cx));
-        answered(&shell, said, cx, |cx| !tasks_listed(&shell, cx).is_empty());
+        save_answered(&shell, said, cx, |cx| !tasks_listed(&shell, cx).is_empty());
         let held = section.read_with(cx, |s, cx| {
             let name = name.read(cx).value().to_string();
             (s.is_open(), name, s.form_error().map(str::to_owned))
@@ -14969,7 +14969,7 @@ fn a_late_creation_does_not_close_a_new_workspace_opened_since(cx: &mut TestAppC
             f.open(window, cx);
         });
         name.update_in(cx, |f, window, cx| f.set_value("typed-since", window, cx));
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             card_of(&shell, Some("login"), cx).is_some()
         });
         let held = form.read_with(cx, |f, cx| {
@@ -15159,7 +15159,7 @@ fn a_late_save_does_not_close_a_convention_opened_since(cx: &mut TestAppContext)
             s.edit(window, cx);
             s.type_text("^since$", window, cx);
         });
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             format.read_with(cx, |s, _| s.saved() == Some("^feat/.+$"))
         });
         let held = format.read_with(cx, |s, cx| {
@@ -15198,7 +15198,7 @@ fn a_late_save_does_not_close_the_message_checks_opened_since(cx: &mut TestAppCo
             s.edit(window, cx);
             type_in(s, "since {message}", window, cx);
         });
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             checks.read_with(cx, |s, _| s.saved().is_some_and(|saved| !saved.is_empty()))
         });
         let held = checks.read_with(cx, |s, cx| {
@@ -15237,7 +15237,7 @@ fn a_late_save_does_not_close_the_commit_checks_opened_since(cx: &mut TestAppCon
             s.edit(".", window, cx);
             field.update(cx, |field, cx| field.set_value("since", window, cx));
         });
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             checks.read_with(cx, |s, _| !s.repositories().unwrap()[0].saved(0).is_empty())
         });
         let held = checks.read_with(cx, |s, cx| {
@@ -15341,7 +15341,7 @@ fn a_late_save_does_not_close_the_workspaces_folder_opened_since(cx: &mut TestAp
             s.edit(window, cx);
             field.update(cx, |field, cx| field.set_value("~/since", window, cx));
         });
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             section.read_with(cx, |s, _| s.shown().is_some_and(|s| s.place == Place::Own))
         });
         let held = section.read_with(cx, |s, cx| {
@@ -15418,7 +15418,7 @@ fn a_late_save_does_not_close_about_you_opened_since(cx: &mut TestAppContext) {
             s.edit(window, cx);
             notes.update(cx, |field, cx| field.set_value("since", window, cx));
         });
-        answered(&shell, said, cx, |cx| {
+        save_answered(&shell, said, cx, |cx| {
             about.read_with(cx, |s, _| {
                 s.shown().is_some_and(|shown| !shown.notes.is_empty())
             })

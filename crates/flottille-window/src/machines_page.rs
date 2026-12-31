@@ -285,6 +285,11 @@ impl MachinesSection {
                 added_by,
                 at,
             } => {
+                // This machine itself, which the list shows once it is paired.
+                let own = |read: &Machines| read.this.as_ref().is_none_or(|this| *this == name);
+                if self.kept.as_ref().is_some_and(own) {
+                    return;
+                }
                 let this = cx.entity().downgrade();
                 let removed = name.clone();
                 toast(
@@ -339,13 +344,13 @@ impl MachinesSection {
                     );
                 }
             }
-            (Asked::Configure { on }, done) => {
+            (Asked::Configure, done) => {
                 self.configuring = false;
                 if let Err(why) = done {
                     toast(Toast::failure("Remote was not changed").detail(why), cx);
                 }
             }
-            (Asked::Notify(notify), done) => {
+            (Asked::Notify, done) => {
                 self.notify_chosen = None;
                 if let Err(why) = done {
                     toast(

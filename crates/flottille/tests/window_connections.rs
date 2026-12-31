@@ -782,6 +782,7 @@ fn new_server_declares_one_from_the_form_dialog(cx: &mut TestAppContext) {
         "{second:?}"
     );
     assert_eq!(label(cx, "toast-1-action").as_deref(), Some("Review"));
+    settle(cx);
     click(cx, "toast-1-action");
     until(&shell, cx, "the review opens", |cx| {
         present(cx, "connection-review-server")

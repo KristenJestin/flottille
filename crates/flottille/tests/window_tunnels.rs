@@ -786,6 +786,7 @@ fn the_toast_of_a_document_of_another_machine_opens_the_copy_it_sends(cx: &mut T
     );
     assert_eq!(label(cx, "toast-1-action").as_deref(), Some("Open"));
 
+    settle(&shell, cx);
     click(&shell, cx, "toast-1-action");
 
     let copy = opened_file(&shell, &opened, cx);

@@ -351,7 +351,7 @@ impl Convention {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.settled(asked, saved, None, window, cx);
+        self.settled(asked, saved, window, cx);
     }
 
     /// A save answered: the dialog it was asked from closes, and what is typed in one opened since stays.

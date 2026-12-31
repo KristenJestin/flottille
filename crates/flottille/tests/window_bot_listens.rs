@@ -236,15 +236,6 @@ fn sign_is(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: u64, said: &st
     });
 }
 
-pub(crate) fn toasted(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &str) {
-    until(shell, cx, said, |cx| {
-        shell.read_with(cx, |s, cx| {
-            let toasts = s.toasts().read(cx).toasts();
-            toasts.map(|toast| toast.title()).any(|title| title == said)
-        })
-    });
-}
-
 fn announce(bus: &Bus, name: &str, data: Value) {
     let connection = zbus::blocking::connection::Builder::address(bus.address())
         .unwrap()

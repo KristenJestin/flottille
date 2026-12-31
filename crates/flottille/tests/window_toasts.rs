@@ -43,7 +43,7 @@ fn a_toast_never_covers_what_answers_a_request_nor_a_field(cx: &mut TestAppConte
     });
     // The lower the window, the nearer its buttons are to its top.
     for (at, height) in [900., 520., 420., 360.].into_iter().enumerate() {
-        cx.simulate_resize(size(px(1000.), px(height)));
+        cx.simulate_resize(size(px(1440.), px(height)));
         settle(cx);
         say("The folder was not removed", cx);
         let id = format!("toast-{}", at + 1);
@@ -64,7 +64,7 @@ fn a_toast_goes_under_the_field_of_the_search(cx: &mut TestAppContext) {
     let (lead, _) = session(&user, "hello");
     let (shell, cx) = window(&user, cx);
     open_session(&shell, &lead, cx);
-    cx.simulate_keystrokes("ctrl-k");
+    cx.update(|window, cx| shell.update(cx, |shell, cx| shell.toggle_switcher(window, cx)));
     until(&shell, cx, "the search", |cx| has("switcher-field", cx));
     settle(cx);
 

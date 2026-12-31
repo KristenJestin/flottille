@@ -3,9 +3,7 @@
 //! time and whether it is filed. The daemon says them (`developer.reports`); an export writes
 //! them to a file for the lead agent.
 
-use gpui_design_system::{
-    Button, Field, Icon, ListRow, Menu, Toast, icon, palette, presence_of, space, toast,
-};
+use gpui_design_system::{Button, Field, Icon, ListRow, Menu, icon, palette, presence_of, space};
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,

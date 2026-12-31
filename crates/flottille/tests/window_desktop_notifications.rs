@@ -319,6 +319,7 @@ fn a_toast_opens_its_session_on_a_click(cx: &mut TestAppContext) {
 
     held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the toast", |cx| has("toast-1-open", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("toast-1-open", cx));
 
     until(&shell, cx, "the session's page opens", |cx| {
@@ -415,6 +416,7 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     // And a click opens the server's session here.
     held_number(other_mcp.call("fs_read", json!({"path": "third/.env"})));
     until(&shell, cx, "the third toast", |cx| has("toast-3-open", cx));
+    settle(cx);
     cx.update(|window, cx| window.click("toast-3-open", cx));
     until(&shell, cx, "the server's session opens", |cx| {
         shell.read_with(cx, |s, cx| {

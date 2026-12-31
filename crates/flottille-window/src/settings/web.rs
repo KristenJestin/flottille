@@ -1,6 +1,6 @@
 //! Features, Web search: its key and what it says.
 
-use gpui_design_system::{Button, Field, Toast, enter, palette, presence, space, toast};
+use gpui_design_system::{Button, Field, enter, palette, presence, space};
 use gpui_kit::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     SharedString, Styled, TestSupportExt as _, Window, div,

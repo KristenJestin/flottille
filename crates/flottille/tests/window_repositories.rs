@@ -282,6 +282,9 @@ fn the_project_s_settings_list_its_repositories_and_add_remove_and_detect_them(
     until(&shell, cx, "lib is forgotten", |cx| {
         !paths(&section, cx).contains(&"lib".to_owned())
     });
+    until(&shell, cx, "the removal is over", |cx| {
+        section.read_with(cx, |s, _| !s.is_busy())
+    });
     settle(cx);
     leave_and_come_back(cx);
     until(&shell, cx, "tools is found", |cx| {

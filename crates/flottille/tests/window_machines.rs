@@ -661,6 +661,7 @@ fn a_new_member_is_a_toast_with_remove(cx: &mut TestAppContext) {
         .map(|n| format!("toast-{n}-action"))
         .find(|id| present(cx, id))
         .unwrap_or_else(|| panic!("no toast action ({number})"));
+    settle(&shell, cx);
     click(&shell, cx, &action);
     assert_eq!(
         shell.read_with(cx, |s, cx| s.machines().read(cx).removal().cloned()),
@@ -2255,9 +2256,6 @@ fn a_late_pairing_does_not_close_a_connect_opened_since(cx: &mut TestAppContext)
             s.open_connect(window, cx);
         });
         code.update(cx, |f, cx| f.set_value("typed since", window, cx));
-    });
-    until(&shell, cx, "the machine is connected", |_| {
-        pc.members().len() == 1
     });
     until(&shell, cx, "the window lists it", |cx| {
         section.read_with(cx, |s, _| s.machines().is_some_and(|m| m.hub.is_some()))

@@ -7,7 +7,7 @@
 use crate::common;
 use crate::remote::{Machine, pc_and_server_on};
 use crate::window_bot_listens::{
-    bot, click, label, present, settle, step, toasted, top, until, user, window, window_signing,
+    bot, click, label, present, settle, step, top, until, user, window, window_signing,
 };
 
 use common::User;
