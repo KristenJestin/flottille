@@ -425,27 +425,49 @@ impl Links<'_> {
 
 /// Whether `text` closes the issue `#number` with one of GitHub's keywords.
 fn closes(text: &str, number: &str) -> bool {
+    closed_by(text)
+        .iter()
+        .any(|target| target.strip_prefix('#') == Some(number))
+}
+
+/// What `text` closes with one of GitHub's keywords, as it writes it, in lowercase: `#12`,
+/// `acme/api#12`, an address.
+pub(crate) fn closed_by(text: &str) -> Vec<String> {
     const KEYWORDS: [&str; 9] = [
         "close", "closes", "closed", "fix", "fixes", "fixed", "resolve", "resolves", "resolved",
     ];
     let lower = text.to_lowercase();
     let words: Vec<&str> = lower.split_whitespace().collect();
-    words.windows(2).any(|pair| {
-        let keyword = pair[0].trim_end_matches(':');
-        let target = pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric());
-        KEYWORDS.contains(&keyword) && target.strip_prefix('#') == Some(number)
-    })
+    words
+        .windows(2)
+        .filter(|pair| KEYWORDS.contains(&pair[0].trim_end_matches(':')))
+        .map(|pair| pair[1].trim_end_matches(|c: char| !c.is_ascii_alphanumeric()))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// Whether `text` names the Jira key `key` as a word of its own.
 fn names(text: &str, key: &str) -> bool {
+    key.rsplit_once('-')
+        .is_some_and(|(project, _)| named(text, project).iter().any(|named| named == key))
+}
+
+/// The keys of the Jira project `project` that `text` names, each as a word of its own.
+pub(crate) fn named(text: &str, project: &str) -> Vec<String> {
     let upper = text.to_uppercase();
-    upper.match_indices(key).any(|(at, _)| {
-        let before = upper[..at].chars().next_back();
-        let after = upper[at + key.len()..].chars().next();
-        before.is_none_or(|c| !c.is_ascii_alphanumeric())
-            && after.is_none_or(|c| !c.is_ascii_digit())
-    })
+    let prefix = format!("{project}-");
+    upper
+        .match_indices(&prefix)
+        .filter(|(at, _)| {
+            let before = upper[..*at].chars().next_back();
+            before.is_none_or(|c| !c.is_ascii_alphanumeric())
+        })
+        .filter_map(|(at, _)| {
+            let after = &upper[at + prefix.len()..];
+            let digits = after.bytes().take_while(u8::is_ascii_digit).count();
+            (digits > 0).then(|| format!("{prefix}{}", &after[..digits]))
+        })
+        .collect()
 }
 
 /// A pull request's checks as one mark: failing before pending before passing.

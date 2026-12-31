@@ -500,6 +500,8 @@ pub struct Daemon {
     /// What was last said of what each bot's task is doing: held while it is read and told, so that
     /// a change of the task and one of its cause at once are not told twice.
     pub doing: std::sync::Mutex<crate::task_doing::Told>,
+    /// The work of the projects as last read (`project.work`).
+    pub work: crate::project_work::Work,
     /// The projects being removed: no agent, workspace or command run starts in them until they
     /// are forgotten or the removal stopped (`projects::refuse_removing`).
     pub removing_projects: Lock<HashSet<String>>,
@@ -748,6 +750,7 @@ impl Daemon {
             making_projects: tokio::sync::Mutex::new(()),
             notifying: std::sync::Mutex::new(()),
             doing: Default::default(),
+            work: Default::default(),
             removing_projects: Lock::named("removing_projects", HashSet::new()),
             removing: Lock::named("removing", HashMap::new()),
             step_outputs: Lock::named("step_outputs", HashMap::new()),
@@ -1234,6 +1237,10 @@ async fn serve(
         daemon.clone(),
         daemon.stopping.subscribe(),
     ));
+    tokio::spawn(crate::project_work::run(
+        daemon.clone(),
+        daemon.stopping.subscribe(),
+    ));
     tokio::spawn(crate::subject::run(
         daemon.clone(),
         daemon.stopping.subscribe(),
@@ -1661,6 +1668,7 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                 "project.commit_checks",
                 "project.set_commit_checks",
                 "project.progress",
+                "project.work",
                 "task.run",
                 "routine.run",
                 "developer.report_issues",
@@ -1742,6 +1750,8 @@ async fn connection(daemon: Arc<Daemon>, stream: UnixStream) {
                         projects::set_commit_checks(&daemon, request.params)
                     } else if request.method == "project.progress" {
                         tickets::progress::call(daemon, request.params).await
+                    } else if request.method == "project.work" {
+                        crate::project_work::call(daemon, request.params).await
                     } else if request.method == "task.run" {
                         tasks::run(&daemon, request.params).await
                     } else if request.method == "routine.run" {

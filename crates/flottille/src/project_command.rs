@@ -55,6 +55,13 @@ pub enum ProjectAction {
         #[arg(long)]
         json: bool,
     },
+    /// The project's work: each ticket with its sessions and its pull requests as one piece, what
+    /// waits for you first
+    Work {
+        name: String,
+        #[arg(long)]
+        json: bool,
+    },
     /// Remove a project: stop its agents and command runs, remove its workspaces, forget its
     /// configuration. Its folder and its repositories are never touched; a workspace holding
     /// work not committed or not pushed is kept
@@ -236,6 +243,14 @@ pub fn run(paths: &Paths, action: ProjectAction) -> Result<ExitCode> {
                 println!("{project}");
             } else {
                 print!("{}", show_text(&project));
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        ProjectAction::Work { name, json } => {
+            let work = ask("project.work", serde_json::json!({"project": name}))?;
+            match json {
+                true => println!("{work}"),
+                false => print!("{}", work_text(&work)),
             }
             Ok(ExitCode::SUCCESS)
         }
@@ -691,6 +706,48 @@ fn show_text(project: &Value) -> String {
             }
             shown.push('\n');
         }
+    }
+    shown
+}
+
+/// The pieces of `project.work`, a line each under the state they are in: the title, the tickets and
+/// the pull requests, and what the piece is doing when that says more.
+fn work_text(work: &Value) -> String {
+    let rows = |value: &Value| value.as_array().cloned().unwrap_or_default();
+    let mut shown = String::new();
+    let mut group = String::new();
+    for piece in rows(&work["pieces"]) {
+        let state = text(&piece, "state");
+        if state != group {
+            let said = flottille_protocol::words::task_state_said(state);
+            shown.push_str(&format!("{said}\n"));
+            group = state.to_owned();
+        }
+        let held: Vec<String> = [rows(&piece["tickets"]), rows(&piece["pulls"])]
+            .concat()
+            .iter()
+            .map(|one| match one["repository"].as_str() {
+                Some(repository) if repository != "." => {
+                    format!("{repository} {}", text(one, "key"))
+                }
+                _ => text(one, "key").to_owned(),
+            })
+            .collect();
+        shown.push_str(&format!("  {}", text(&piece, "title")));
+        if !held.is_empty() {
+            shown.push_str(&format!(" ({})", held.join(", ")));
+        }
+        let doing = &piece["doing"];
+        if doing["code"] != group.as_str() && doing["code"] != "you" {
+            shown.push_str(&format!(": {}", text(doing, "says")));
+        }
+        shown.push('\n');
+    }
+    if shown.is_empty() {
+        shown.push_str(&format!("No work in {}.\n", text(work, "project")));
+    }
+    if work["more"] == true {
+        shown.push_str("There is more than one answer holds: the last pieces are left out.\n");
     }
     shown
 }

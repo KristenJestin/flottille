@@ -4776,6 +4776,35 @@ pub(crate) fn sessions_elsewhere(daemon: &Daemon, project: Option<&str>) -> Vec<
         .collect()
 }
 
+/// The sessions other machines list of this machine's project `project`, whatever its name there:
+/// two projects are one when their repositories' remotes are (`docs/remote.md`, "One list of every
+/// machine"). A machine that lists no project is one of before: its are told by their name.
+pub(crate) fn sessions_of_project(daemon: &Daemon, project: &str) -> Vec<Away> {
+    let mut away = sessions_elsewhere(daemon, None);
+    if away.is_empty() {
+        return away;
+    }
+    let Ok(remote) = crate::link::remote_of(daemon) else {
+        return Vec::new();
+    };
+    let here = remote.remotes_of(daemon, project);
+    let lists = daemon
+        .read(|store| store.machine_sessions())
+        .unwrap_or_default();
+    away.retain(|one| {
+        let list = lists.iter().find(|(machine, ..)| *machine == one.machine);
+        let Some(projects) = list.and_then(|(_, _, list, _)| list["projects"].as_array()) else {
+            return one.session.project == project;
+        };
+        let there = projects
+            .iter()
+            .find(|there| there["name"] == one.session.project.as_str())
+            .and_then(|there| serde_json::from_value::<Vec<String>>(there["remotes"].clone()).ok());
+        !here.is_empty() && there.as_ref() == Some(&here)
+    });
+    away
+}
+
 /// What keeps the machine of `away` from being reached now, in the words of its state
 /// (`offline since 22:14`, `needs an update`); `None` while it is linked.
 pub(crate) fn unreachable(daemon: &Daemon, away: &Away) -> Option<String> {

@@ -21,6 +21,8 @@ mod feature_keys;
 mod outside_incidents;
 #[path = "../project_command.rs"]
 mod project_command;
+#[path = "../project_work.rs"]
+mod project_work;
 #[path = "../projects.rs"]
 mod projects;
 #[path = "../skills.rs"]
