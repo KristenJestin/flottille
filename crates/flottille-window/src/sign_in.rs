@@ -165,12 +165,18 @@ impl SignInRow {
         self.unreached = true;
     }
 
+    /// Its check got no answer in time.
+    pub(crate) fn is_late(&self) -> bool {
+        let problem = self.problem.as_deref();
+        problem.is_some_and(|problem| problem.starts_with("no answer in"))
+    }
+
     /// What the command line said of the failure, under the row: none for a check that got no
     /// answer, which the state says whole.
     pub(crate) fn reason(&self) -> Option<&str> {
         self.problem
             .as_deref()
-            .filter(|problem| !problem.starts_with("no answer in"))
+            .filter(|_| !self.is_late())
             .filter(|_| !self.checking && self.signed_in.is_none())
     }
 

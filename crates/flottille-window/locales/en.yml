@@ -428,6 +428,7 @@ settings:
       needed:
         one: "%{name} needs it"
         two: "%{first} and %{second} need it"
+        three: "%{first}, %{second} and %{third} need it"
         more: "%{first}, %{second} and %{count} more need it"
       with:
         claude: "With a paid Claude account"

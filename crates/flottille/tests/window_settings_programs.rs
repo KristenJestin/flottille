@@ -312,13 +312,17 @@ fn a_codex_newer_than_what_was_checked_says_so_and_keeps_the_rest_under_details(
 
 #[gpui_kit::test]
 fn a_program_that_is_missing_says_who_needs_it(cx: &mut TestAppContext) {
-    let user = signed_in(User::new()).with_env("PATH", "/nowhere");
+    let user = signed_in(User::with_fake_claude());
+    let bin = user.path("bin");
+    let user = user.with_env("PATH", bin.to_str().unwrap());
     user.write_providers("[claude]\nenabled = true\n");
     user.call(
         "bot.create",
         json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
     )
     .unwrap();
+    // A bot is made on a program that is there: it went since.
+    std::fs::remove_file(bin.join("claude")).unwrap();
     let (shell, cx) = on_programs(&user, cx);
     says(&shell, cx, "provider-needed-claude", "Ada needs it");
     assert_eq!(
@@ -374,6 +378,52 @@ fn a_key_that_goes_before_the_accounts_is_said_without_its_name(cx: &mut TestApp
         label(cx, "provider-key-claude").as_deref(),
         Some("The key is in ANTHROPIC_API_KEY, where Flottille runs.")
     );
+}
+
+#[gpui_kit::test]
+fn the_words_of_a_line_keep_their_room_beside_its_button(cx: &mut TestAppContext) {
+    let user = user().with_sign_in_programs(&["gh"]);
+    user.sign_in_script("gh", json!({"signed_in": true}));
+    let (shell, cx) = on_programs(&user, cx);
+    says(
+        &shell,
+        cx,
+        "sign-in-state-gh",
+        "Signed in as s*** on github.com",
+    );
+    settle(&shell, cx);
+    let account = |name: &str, active: bool| {
+        json!({"name": name, "folder": format!("/srv/{name}"), "signed_in": true,
+               "active": active})
+    };
+    let two = json!({"accounts": [account("Default", true), account("Work", false)]});
+    let absent = json!({"program": {"name": "codex", "path": null, "version": null}});
+    let programs = vec![
+        listed("claude", "Claude", two),
+        listed("codex", "Codex", absent),
+    ];
+    show(&shell, cx, programs);
+    let place = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.find(id).bounds().size)
+    };
+    for (words, button) in [
+        ("provider-state-codex", "provider-set-up-codex"),
+        ("sign-in-state-gh", "forge-more-gh"),
+        ("sign-in-state-glab", "sign-in-set-up-glab"),
+    ] {
+        assert!(place(cx, words).height < px(30.), "{words}: on one line");
+        assert!(
+            place(cx, button).width < px(150.),
+            "{button}: its own width"
+        );
+    }
+    for beside in ["account-mark-claude-Default", "account-default-claude-Work"] {
+        assert!(
+            place(cx, beside).width < px(150.),
+            "{beside}: its own width"
+        );
+    }
 }
 
 // ── 2. An account in use is not removed; nothing changes account by itself ─────────────────────
@@ -522,6 +572,7 @@ fn a_new_account_takes_a_name_and_goes_on_to_its_sign_in(cx: &mut TestAppContext
     until(&shell, cx, "its sign-in", |cx| {
         present(cx, "sign-in-pasted")
     });
+    settle(&shell, cx);
     assert_eq!(accounts(&user)[1]["name"], "Studio");
     let folder = accounts(&user)[1]["folder"].as_str().unwrap().to_owned();
     assert!(folder.ends_with("/.claude-studio"), "{folder}");

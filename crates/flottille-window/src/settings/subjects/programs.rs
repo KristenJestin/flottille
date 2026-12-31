@@ -9,9 +9,10 @@
 use std::collections::{HashMap, HashSet};
 
 use flottille_core::provider::{limits_said, on_this_clock, reset_said};
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, Disclosure, Icon, Item, Listing, Menu, Skeleton, Switch, awaiting, changing, enter,
-    icon, palette, presence, presence_of, space, tipped,
+    fade, icon, palette, presence, presence_of, space, tipped,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -57,7 +58,9 @@ const LINES: &[Line<SettingsPage>] = &[
 ];
 
 /// How wide a limit is, with its bar.
-const METER: Pixels = px(176.);
+const METER: Pixels = px(160.);
+/// The most a button or a mark takes beside words, whatever the language.
+const BESIDE: Pixels = px(200.);
 /// Past this share, a limit is soon reached.
 const HOT: u64 = 85;
 
@@ -238,6 +241,12 @@ fn needed_said(names: &[String]) -> Option<String> {
             first = one,
             second = two
         ),
+        [one, two, three] => say!(
+            "settings.subjects.programs.needed.three",
+            first = one,
+            second = two,
+            third = three
+        ),
         [one, two, more @ ..] => say!(
             "settings.subjects.programs.needed.more",
             first = one,
@@ -310,10 +319,8 @@ fn limit_name(minutes: Option<u64>, used: u64) -> String {
 
 /// When a limit is back, where there is little room: its hour today, else its day.
 fn back_said(at: u64) -> Option<String> {
-    let when = on_this_clock(now_ms(), |clock| clock.when_short(at))?;
-    let when = when.strip_prefix("at ").unwrap_or(&when);
-    let day = when.split_once(", ").map_or(when, |(day, _)| day);
-    Some(say!("settings.subjects.programs.limit.back", when = day))
+    let when = on_this_clock(now_ms(), |clock| clock.when_brief(at))?;
+    Some(say!("settings.subjects.programs.limit.back", when = when))
 }
 
 fn account_said(
@@ -412,9 +419,7 @@ fn forge_said(row: &SignInRow) -> String {
             Some(_) if row.unreached => {
                 say!("settings.subjects.programs.unchecked.unreached").into()
             }
-            Some(why) if why.starts_with("no answer in") => {
-                say!("settings.subjects.programs.unchecked.late").into()
-            }
+            Some(_) if row.is_late() => say!("settings.subjects.programs.unchecked.late").into(),
             Some(_) => say!("settings.subjects.programs.unchecked.failed").into(),
             None => say!("settings.subjects.programs.unchecked.unsaid").into(),
         },
@@ -634,7 +639,7 @@ impl Programs {
 
     /// What it says, the one thing to do, and its switch; its details under it while it is stopped
     /// and has no accounts to show.
-    fn head(&self, drawn: &Drawn, cx: &mut Context<Self>) -> Div {
+    fn head(&self, drawn: &Drawn, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = palette(cx);
         let Drawn {
             provider, standing, ..
@@ -698,8 +703,8 @@ impl Programs {
             }
             _ => None,
         };
-        // One that was never there has nothing to turn off.
-        let switch = (provider.enabled || provider.program_path.is_some()).then(|| {
+        // One that is not there has nothing to turn off.
+        let switch = (*standing != Standing::Absent).then(|| {
             let page = self.page.upgrade();
             let (on, pending) = page.map_or((false, false), |page| {
                 let page = page.read(cx);
@@ -742,7 +747,6 @@ impl Programs {
                     .child(
                         div()
                             .text_interface()
-                            .font_weight(LABEL)
                             .child(SharedString::from(provider.title.clone())),
                     ),
             )
@@ -769,10 +773,13 @@ impl Programs {
             div().pb(space::MD).child(told),
         );
         let has_button = button.is_some();
-        let button = presence(
+        let button = beside(
             id("provider-action", &name),
             has_button,
+            BESIDE,
             div().children(button),
+            window,
+            cx,
         );
         div()
             .child(
@@ -780,12 +787,12 @@ impl Programs {
                     .id(id("provider-row", &name))
                     .role(Role::ListItem)
                     .aria_label(SharedString::from(provider.title.clone()))
-                    .py(space::MD)
+                    .py(step::SNUG)
                     .flex()
                     .items_center()
                     .gap(space::MD)
                     .child(words)
-                    .child(button)
+                    .children(button)
                     .children(switch)
                     .test_support(),
             )
@@ -865,7 +872,7 @@ impl Programs {
 
     /// A program that has accounts, or is off: a card of its own.
     fn card(&mut self, drawn: &Drawn, window: &mut Window, cx: &mut Context<Self>) -> Div {
-        let head = self.head(drawn, cx);
+        let head = self.head(drawn, window, cx);
         // Drawn while it folds away too.
         let body = self.body(drawn, window, cx);
         card(cx).child(head).child(presence(
@@ -954,7 +961,8 @@ impl Programs {
                 .flex()
                 .flex_col()
                 .gap(space::XS)
-                .children(add.map(|add| div().flex().child(add)))
+                // Its icon stands under the names.
+                .children(add.map(|add| div().flex().ml(-space::MD).child(add)))
                 .child(div().pb(space::XS).child(details)),
         )
     }
@@ -1002,9 +1010,10 @@ impl Programs {
             },
         );
         let default = say!("settings.subjects.programs.default");
-        let default = presence(
+        let default = beside(
             id("account-mark-block", &key),
             several && account.active,
+            BESIDE,
             div()
                 .id(id("account-mark", &key))
                 .reads(default)
@@ -1012,15 +1021,21 @@ impl Programs {
                 .py(step::HAIR)
                 .rounded_full()
                 .bg(p.acc.opacity(0.24))
+                .flex_none()
+                .whitespace_nowrap()
                 .text_small()
+                .font_weight(LABEL)
                 .text_color(p.acc_ink())
                 .child(default)
                 .test_support(),
+            window,
+            cx,
         );
         let of = (provider.name.clone(), account.name.clone());
-        let make = presence(
+        let make = beside(
             id("account-default-block", &key),
             several && !account.active && signed_in,
+            BESIDE,
             Button::quiet(
                 id("account-default", &key),
                 say!("settings.subjects.programs.make_default"),
@@ -1030,6 +1045,8 @@ impl Programs {
                 this.accounts
                     .update(cx, |section, cx| section.choose(&of.0, &of.1, cx))
             })),
+            window,
+            cx,
         );
         let called = SharedString::from(account.called());
         let words = div()
@@ -1037,13 +1054,22 @@ impl Programs {
             .min_w(METER)
             .child(
                 div()
+                    // As high with its button as without.
+                    .h(space::XL)
                     .flex()
-                    .flex_wrap()
                     .items_center()
                     .gap(space::SM)
-                    .child(div().text_interface().child(called.clone()))
-                    .child(default)
-                    .child(make),
+                    .child(
+                        div()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .text_interface()
+                            .child(called.clone()),
+                    )
+                    .children(default)
+                    .children(make),
             )
             .child(line);
         let end = match signed_in {
@@ -1060,13 +1086,14 @@ impl Programs {
                     .gap(space::LG)
                     .children(meters);
                 let has = !limits.is_empty();
-                div()
-                    .flex_none()
-                    .child(presence(id("account-limits-block", &key), has, meters))
+                let widest = (METER + space::LG) * limits.len() as f32;
+                let block = id("account-limits-block", &key);
+                beside(block, has, widest, meters, window, cx)
             }
-            false => div().flex_none().child(presence(
+            false => beside(
                 id("account-signs-in-block", &key),
                 !runs,
+                BESIDE,
                 Button::secondary(
                     id("account-signs-in", &key),
                     say!("settings.subjects.programs.sign_in"),
@@ -1075,14 +1102,16 @@ impl Programs {
                 .on_click(
                     cx.listener(move |this, _, window, cx| this.sign_in(asked.clone(), window, cx)),
                 ),
-            )),
+                window,
+                cx,
+            ),
         };
         let more = self.account_menu(drawn, account, login, signed_in, cx);
         div()
             .id(id("account", &key))
             .role(Role::ListItem)
             .aria_label(called)
-            .py(space::SM)
+            .py(step::SNUG)
             .border_t_1()
             .border_color(p.line)
             .flex()
@@ -1090,7 +1119,7 @@ impl Programs {
             .items_center()
             .gap(space::MD)
             .child(words)
-            .child(end)
+            .children(end)
             .children(more)
             .test_support()
             .into_any_element()
@@ -1195,8 +1224,8 @@ impl Programs {
             false => say!("settings.subjects.programs.own"),
         };
         let seats: Vec<Seat> = list.iter().map(|one| one.seat(ready)).collect();
-        let over = self.lines(&list, &seats, Seat::Over, cx);
-        let under = self.lines(&list, &seats, Seat::Under, cx);
+        let over = self.lines(&list, &seats, Seat::Over, window, cx);
+        let under = self.lines(&list, &seats, Seat::Under, window, cx);
         let cards: Vec<_> = list
             .iter()
             .zip(&seats)
@@ -1258,6 +1287,7 @@ impl Programs {
         list: &[Drawn],
         seats: &[Seat],
         seat: Seat,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let p = palette(cx);
@@ -1269,7 +1299,7 @@ impl Programs {
         let mut lines = card(cx);
         for (one, its) in list.iter().zip(seats) {
             let its = *its == seat;
-            let line = self.head(one, cx);
+            let line = self.head(one, window, cx);
             let line = line.when(before, |d| d.border_t_1().border_color(p.line));
             before |= its;
             lines = lines.child(presence(id(part, &one.provider.name), its, line));
@@ -1277,7 +1307,7 @@ impl Programs {
         presence(part, before, lines).space(space::MD)
     }
 
-    fn forges(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn forges(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let section = self.sign_in.read(cx);
         let known = section.programs().is_some();
@@ -1289,7 +1319,7 @@ impl Programs {
             .filter_map(|row| Some((row, forge(row)?)))
             .enumerate()
             .map(|(at, (row, forge))| {
-                let row = self.forge(row, forge, cx);
+                let row = self.forge(row, forge, window, cx);
                 row.when(at > 0, |d| d.border_t_1().border_color(p.line))
             })
             .collect();
@@ -1316,7 +1346,13 @@ impl Programs {
     }
 
     /// One forge or tracker: its state, and the one thing to do.
-    fn forge(&mut self, row: &SignInRow, forge: Forge, cx: &mut Context<Self>) -> Div {
+    fn forge(
+        &mut self,
+        row: &SignInRow,
+        forge: Forge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let p = palette(cx);
         let program = row.program.clone();
         let login = Login::first(&program);
@@ -1395,7 +1431,11 @@ impl Programs {
                 SharedString::from(why.to_owned()),
                 p,
             );
-            div().pb(space::MD).child(self.details(&program, words, cx))
+            // Under the words, past the logo.
+            div()
+                .pl(space::XL + space::MD)
+                .pb(space::MD)
+                .child(self.details(&program, words, cx))
         });
         let has_why = why.is_some();
         let why = presence(
@@ -1404,14 +1444,21 @@ impl Programs {
             div().children(why),
         );
         let has_end = end.is_some();
-        let end = presence(id("sign-in-action", &program), has_end, div().children(end));
+        let end = beside(
+            id("sign-in-action", &program),
+            has_end,
+            BESIDE,
+            div().children(end),
+            window,
+            cx,
+        );
         div()
             .child(
                 div()
                     .id(id("sign-in-row", &program))
                     .role(Role::ListItem)
                     .aria_label(forge.name)
-                    .py(space::MD)
+                    .py(step::SNUG)
                     .flex()
                     .items_center()
                     .gap(space::MD)
@@ -1437,7 +1484,7 @@ impl Programs {
                                 line("sign-in-needed"),
                             )),
                     )
-                    .child(end)
+                    .children(end)
                     .test_support(),
             )
             .child(why)
@@ -1496,7 +1543,7 @@ impl Programs {
 impl Render for Programs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let thinking = self.thinking(window, cx);
-        let forges = self.forges(cx);
+        let forges = self.forges(window, cx);
         let removal = AccountsSection::confirmation(&self.accounts, cx);
         let leaves = SignInSection::confirmation(&self.sign_in, cx);
         div()
@@ -1519,6 +1566,27 @@ impl Render for Programs {
 }
 
 // ── The parts of the page ──────────────────────────────────────────────────────────────────────
+
+/// What stands beside words on their line, and comes and goes: it unfolds to its own width, never
+/// more than `widest`, and fades in. A `presence` there would take the whole line from the words.
+fn beside(
+    key: ElementId,
+    shown: bool,
+    widest: Pixels,
+    content: impl IntoElement,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Div> {
+    let shown = fade(key, shown, PANEL, window, cx);
+    (shown > 0.).then(|| {
+        div()
+            .flex_none()
+            .when(shown < 1., |d| {
+                d.max_w(widest * shown).overflow_hidden().opacity(shown)
+            })
+            .child(content)
+    })
+}
 
 /// The mark of who makes a program.
 fn mark(program: &str) -> gpui_kit::Svg {
@@ -1592,11 +1660,21 @@ fn meter(key: &str, limit: &Limit, window: &mut Window, cx: &mut App) -> AnyElem
             div()
                 .id(used)
                 .noted(words.clone())
+                .overflow_hidden()
+                .text_ellipsis()
+                .whitespace_nowrap()
                 .child(words)
                 .test_support()
                 .into_any_element()
         },
     );
+    let back = back.map(|back| {
+        div()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(p.faint)
+            .child(back)
+    });
     let bar = changing(
         id("account-limit-bar", key),
         limit.used.to_string(),
@@ -1619,14 +1697,13 @@ fn meter(key: &str, limit: &Limit, window: &mut Window, cx: &mut App) -> AnyElem
         .gap(space::XS)
         .text_small()
         .text_color(p.mute)
-        .whitespace_nowrap()
         .child(
             div()
                 .flex()
                 .justify_between()
                 .gap(space::SM)
-                .child(words)
-                .children(back.map(|back| div().text_color(p.faint).child(back))),
+                .child(div().flex_1().min_w_0().child(words))
+                .children(back),
         )
         .child(bar);
     tipped(meter, whole, 20., window, cx).into_any_element()
