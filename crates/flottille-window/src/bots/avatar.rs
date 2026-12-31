@@ -126,6 +126,18 @@ pub fn face(
     window: &mut Window,
     cx: &mut App,
 ) -> Option<AnyElement> {
+    Some(face_made(bot, id, size, side, waiting, cx)?.view(window, cx))
+}
+
+/// [`face`], before it is placed.
+fn face_made(
+    bot: &Bot,
+    id: ElementId,
+    size: FaceSize,
+    side: f32,
+    waiting: bool,
+    cx: &App,
+) -> Option<Face> {
     let BotLook::Face {
         head,
         colour,
@@ -154,9 +166,27 @@ pub fn face(
             "{}/{}",
             bot.machine.as_deref().unwrap_or_default(),
             bot.id
-        ))
-        .view(window, cx);
+        ));
     Some(face)
+}
+
+/// The bot's picture `side` px, whatever its look, its face under `id`; the face lives only while
+/// it is `alive`: the one looked at in a list of many.
+#[allow(clippy::too_many_arguments)]
+pub fn one_of_many(
+    bot: &Bot,
+    id: ElementId,
+    side: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
+    waiting: bool,
+    alive: bool,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    match face_made(bot, id, FaceSize::of_side(side), side, waiting, cx) {
+        Some(face) => face.still(!alive).view(window, cx),
+        None => avatar(bot, side, picture, waiting, window, cx),
+    }
 }
 
 /// The face of the bot `id` where its avatar is drawn (a session's row).

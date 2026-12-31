@@ -94,6 +94,7 @@ pub struct Face {
     reaction: Option<Reaction>,
     life: Option<SharedString>,
     eager: bool,
+    still: bool,
 }
 
 impl Face {
@@ -111,7 +112,15 @@ impl Face {
             reaction: None,
             life: None,
             eager: false,
+            still: false,
         }
+    }
+
+    /// It does not live: its expression at rest, as with reduced motion, and no frame asked. The
+    /// other faces of its life go on, and it joins them once it is no longer still.
+    pub fn still(mut self, still: bool) -> Self {
+        self.still = still;
+        self
     }
 
     /// With a mouth or without (the default). Turning it on or off morphs: it grows in and fades
@@ -359,6 +368,7 @@ impl RenderOnce for Face {
         let key = ElementId::NamedChild(Arc::new(self.id.clone()), "face".into());
         let whose = self.life.clone();
         let eager = self.eager;
+        let still = self.still && !reduce;
         let state = window.use_keyed_state(key.clone(), cx, move |window, cx| {
             let begin = |seed| {
                 // A first look is simply there, its mouth and what it wears with it.
@@ -475,7 +485,11 @@ impl RenderOnce for Face {
             // Every face of a list is drawn again whenever its view is (one face's blink, a
             // row's hover): its outlines are built again only when what they are built from
             // moved.
-            let sketch = lived.life.sketch(t, reduce);
+            let sketch = match still {
+                // Asked of a copy: the life itself is the one of the faces that live.
+                true => lived.life.clone().sketch(t, true),
+                false => lived.life.sketch(t, reduce),
+            };
             let drawn = match &face.drawn {
                 Some((from, drawn)) if *from == sketch => drawn.clone(),
                 _ => {
@@ -512,12 +526,14 @@ impl RenderOnce for Face {
                         .unwrap_or(0),
                 },
             );
-            let moving = !reduce && lived.life.moving(t);
+            let moving = !reduce && !still && lived.life.moving(t);
             let next = match moving {
                 true => Some(t),
-                false => lived.life.next_event(t, reduce),
+                false => lived.life.next_event(t, reduce || still),
             };
-            lived.due = next.unwrap_or(f64::INFINITY);
+            if !still {
+                lived.due = next.unwrap_or(f64::INFINITY);
+            }
             let pace = match lived.life.at_ease(t) {
                 true => AT_EASE,
                 false => clock::EACH,
