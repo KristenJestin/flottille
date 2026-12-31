@@ -5,6 +5,8 @@
 //! is not a permission but a call that cannot be made as it is: shell syntax, a malformed call,
 //! a login printed, the daemon driven from a command.
 
+pub mod deeds;
+
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -4121,7 +4123,8 @@ pub const STEP_VALUES: &str = "it gives a task's parameters values that play at 
 pub const WAIVED: &str = "it merges a pull request whose checks or review block it, waived";
 
 /// Whether a `git commit` rewrites the last commit: `--amend`, or a fixup that amends or
-/// rewords. Git takes any unambiguous start of a long option.
+/// rewords. Git takes any unambiguous start of a long option: `--am` for `--amend`, `--fix` for
+/// `--fixup`.
 fn amends(args: &[String]) -> bool {
     let rewrites = |value: &str| value.starts_with("amend:") || value.starts_with("reword:");
     let mut words = args.iter().map(String::as_str);
@@ -4133,11 +4136,12 @@ fn amends(args: &[String]) -> bool {
             let (name, value) = long
                 .split_once('=')
                 .map_or((long, None), |(n, v)| (n, Some(v)));
-            let abbreviates = |option: &str| name.len() >= 3 && option.starts_with(name);
-            if abbreviates("amend") {
+            let abbreviates =
+                |option: &str, min: usize| name.len() >= min && option.starts_with(name);
+            if abbreviates("amend", 2) {
                 return true;
             }
-            if abbreviates("fixup") && value.or_else(|| words.next()).is_some_and(rewrites) {
+            if abbreviates("fixup", 3) && value.or_else(|| words.next()).is_some_and(rewrites) {
                 return true;
             }
         }
@@ -6032,16 +6036,16 @@ mod tests {
 
     /// A workspace `w` (or the project folder) of the project `app` in a temporary folder, with a
     /// home beside it and Flottille's own folders under `xdg`.
-    struct Fixture {
+    pub(super) struct Fixture {
         _dir: tempfile::TempDir,
-        root: PathBuf,
+        pub(super) root: PathBuf,
         own: Vec<PathBuf>,
         grant: Grant,
         never: Vec<Vec<String>>,
         commands: BTreeMap<String, Task>,
         pushed: bool,
         /// Where the system's programs are: a folder beside the project, every known program in it.
-        search: std::ffi::OsString,
+        pub(super) search: std::ffi::OsString,
         groups: Vec<u32>,
         /// The other agents of the agent's tree.
         tree: Vec<String>,
@@ -6107,7 +6111,7 @@ mod tests {
             }
         }
 
-        fn workspace() -> Fixture {
+        pub(super) fn workspace() -> Fixture {
             Fixture::new(Some("w"))
         }
 
@@ -6163,7 +6167,23 @@ mod tests {
             self
         }
 
+        /// Every sample of these tests: that its deed is read changes nothing of its verdict.
         fn judge(&self, tool: &str, args: Value, never: Option<&[Vec<String>]>) -> Verdict {
+            self.as_a_call(tool, args, never, |call| {
+                let verdict = decide(call);
+                deeds::of(call, &[]);
+                assert_eq!(decide(call), verdict, "{tool} {:?}", call.args);
+                verdict
+            })
+        }
+
+        pub(super) fn as_a_call<T>(
+            &self,
+            tool: &str,
+            args: Value,
+            never: Option<&[Vec<String>]>,
+            look: impl FnOnce(&Call) -> T,
+        ) -> T {
             let place = &self.grant.place;
             let (words, paths, command) = match tool {
                 "run" => {
@@ -6203,7 +6223,7 @@ mod tests {
                 }
                 None => None,
             };
-            decide(&Call {
+            look(&Call {
                 grant: &self.grant,
                 tool,
                 args: &args,
@@ -6240,7 +6260,7 @@ mod tests {
     }
 
     /// An executable file.
-    fn installed(path: &Path) {
+    pub(super) fn installed(path: &Path) {
         std::fs::write(path, "#!/bin/sh\n").unwrap();
         std::fs::set_permissions(path, std::os::unix::fs::PermissionsExt::from_mode(0o755))
             .unwrap();
@@ -6263,6 +6283,33 @@ mod tests {
 
     fn base_class(verdict: &Verdict) -> bool {
         matches!(verdict, Verdict::Ask(ask) if ask.class == Class::Base && !ask.reasons.is_empty())
+    }
+
+    /// Git takes `--am` for `--amend`: no other option of `commit` starts so (#2684).
+    #[test]
+    fn a_commit_that_amends_by_two_letters_is_held_as_one_that_amends() {
+        for line in [
+            "git commit --amend -m x",
+            "git commit --am -m x",
+            "git commit --ame -m x",
+        ] {
+            for held in [
+                Fixture::workspace().pushed().run(line),
+                Fixture::main().run(line),
+            ] {
+                assert!(base_class(&held), "{line}: {held:?}");
+                assert!(
+                    reasons(&held).contains("rewrites the last commit"),
+                    "{held:?}"
+                );
+            }
+            let own = Fixture::workspace().run(line);
+            assert!(to_judge(&own), "{line}: {own:?}");
+            assert!(
+                reasons(&own).contains("rewrites the last commit"),
+                "{own:?}"
+            );
+        }
     }
 
     #[test]

@@ -1475,6 +1475,7 @@ then: nothing was done, and it waits for them again as this event says it.
 | `kind` | `call`, or `action` (a change of the project an agent asked for) (`docs/protocol.md`). |
 | `says` | What it does, in words, one sentence each; empty for a `call`. |
 | `judgement` | The judge's verdict when one was asked in Auto (it asked, or failed); else `null`. |
+| `deed` | What it does, as Flottille states it (`docs/protocol.md`, "A request's deed"). |
 | `held_by` | `user`, or the id of the agent that holds it. |
 | `forwards`, `state`, `decision`, `created_at`, `decided_at` | As in `approval.list` (`docs/protocol.md`). |
 | `routine` | Present on a request of a run a bot leads: the routine it is asked for, `{"id", "name"}`. |

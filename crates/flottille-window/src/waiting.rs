@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 use std::f32::consts::PI;
 
+use flottille_protocol::deeds::CAN_BE_UNDONE;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
@@ -39,6 +40,7 @@ use crate::actions::Answer;
 use crate::commands::spaced;
 use crate::conversation::{VaultAsk, VaultProposal};
 use crate::runs::{rail_fold, rail_section};
+use crate::sentences::say;
 use crate::session::{ApprovalCard, RequestKey, SessionPage};
 use crate::steps::{StepRow, StepTone};
 
@@ -709,9 +711,15 @@ impl Waiting {
                 })
             })
             .unwrap_or_default();
-        let title = card
-            .asked
-            .clone()
+        let stated = card.stated.as_ref();
+        // The button says the action; "Allow" only for a machine of before, which names none.
+        let allows = stated.map_or_else(
+            || say!("waiting.allow").to_owned(),
+            |stated| stated.button.clone(),
+        );
+        let title = stated
+            .map(|stated| stated.title.clone())
+            .or_else(|| card.asked.clone())
             .unwrap_or_else(|| format!("Request #{number}"));
         // The call; an action, which changes the project, says it in words instead.
         let (line, from_says) = match (card.kind.as_str(), &card.call) {
@@ -739,13 +747,17 @@ impl Waiting {
                     .child(self.mark(card.base, p)),
             )
             .child(
-                one_line(div().id(id("approval-title")))
-                    .flex_1()
-                    .text_interface()
-                    .semibold()
-                    .reads(SharedString::from(title.clone()))
-                    .child(SharedString::from(title))
-                    .test_support(),
+                match stated {
+                    // What it does is read whole.
+                    Some(_) => div().id(id("approval-title")).min_w_0().whitespace_normal(),
+                    None => one_line(div().id(id("approval-title"))),
+                }
+                .flex_1()
+                .text_interface()
+                .semibold()
+                .reads(SharedString::from(title.clone()))
+                .child(SharedString::from(title))
+                .test_support(),
             )
             .child(
                 div()
@@ -893,6 +905,51 @@ impl Waiting {
                             .test_support()
                     }))
                     .child(head)
+                    // What Flottille states of it, then the agent's own reason under its name:
+                    // two voices, never on one line.
+                    .children(
+                        stated
+                            .filter(|stated| !stated.does.is_empty())
+                            .map(|stated| {
+                                div()
+                                    .id(id("approval-does"))
+                                    .text_detail()
+                                    .text_color(p.text)
+                                    .reads(SharedString::from(stated.does.clone()))
+                                    .child(SharedString::from(stated.does.clone()))
+                                    .test_support()
+                            }),
+                    )
+                    .children(stated.filter(|stated| stated.undone).map(|_| {
+                        div()
+                            .id(id("approval-undone"))
+                            .text_detail()
+                            .medium()
+                            .text_color(p.mute)
+                            .reads(CAN_BE_UNDONE)
+                            .child(CAN_BE_UNDONE)
+                            .test_support()
+                    }))
+                    .children(card.said.clone().map(|(who, reason)| {
+                        div()
+                            .id(id("approval-said"))
+                            .min_w_0()
+                            .text_detail()
+                            .reads(SharedString::from(format!("{who}: {reason}")))
+                            .child(
+                                div()
+                                    .text_small()
+                                    .text_color(p.faint)
+                                    .child(SharedString::from(who)),
+                            )
+                            .child(
+                                div()
+                                    .whitespace_normal()
+                                    .text_color(p.mute)
+                                    .child(SharedString::from(reason)),
+                            )
+                            .test_support()
+                    }))
                     // The whole call, wrapping over as many lines as it takes: what is allowed is
                     // read before it is allowed, never guessed from its start.
                     .children(line.map(|line| {
@@ -1051,9 +1108,9 @@ impl Waiting {
                             }))
                             .into_any_element(),
                         false => match card.needs.clone() {
-                            Some(needs) => self.allow_button(&key, needs, busy, window, cx),
+                            Some(needs) => self.allow_button(&key, needs, allows, busy, window, cx),
                             None if !card.losses().is_empty() => div().into_any_element(),
-                            None => button("allow", "Allow", Answer::Once, true).into_any_element(),
+                            None => button("allow", &allows, Answer::Once, true).into_any_element(),
                         },
                     }),
             ));
@@ -1218,12 +1275,13 @@ impl Waiting {
             .into_any_element()
     }
 
-    /// Allow on a card that needs files: Try again once a step failed, its word fading as it
-    /// changes. A device that may only view signs no share: it is off, and says why.
+    /// `allows`, the action, on a card that needs files: Try again once a step failed, its word
+    /// fading as it changes. A device that may only view signs no share: it is off, and says why.
     fn allow_button(
         &self,
         key: &RequestKey,
         needs: Needs,
+        allows: String,
         busy: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1231,7 +1289,7 @@ impl Waiting {
         let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
         let label: SharedString = match self.runs.get(key).is_some_and(Run::failed) {
             true => "Try again".into(),
-            false => "Allow".into(),
+            false => allows.into(),
         };
         let shown = changed(&id("allow-label"), &label, window, cx);
         // The shares are signed for `from`: its rights are what count, whichever machine is in
@@ -1552,7 +1610,7 @@ fn details_toggle(
 }
 
 /// The most the cards take of the rail's height before they scroll.
-const WAITING_HEIGHT: f32 = 420.;
+const WAITING_HEIGHT: f32 = 500.;
 
 /// What the section scrolls to on a card.
 #[derive(Clone, Copy, PartialEq, Eq)]

@@ -3909,6 +3909,42 @@ delivery, urgent and masked, then sent to it (`docs/agents.md`):
   cannot tell whether it took effect: check before asking again.` when a daemon stopped while it
   performed it (said by the next one, at its start).
 
+**What a request says (#2684).** Two voices, never mixed. **Flottille states** the title, the effect
+and "Can be undone", from the gate's own reading of the call (`gate/deeds.rs`); **the agent gives its
+reason** (`why`), under whose words they are ("The session “…” says", never a name alone, which could
+be Flottille's). Nothing the agent wrote is ever stated: a file or a package is named only when its
+name is short and made of ASCII letters, digits and `._-+@/`, so that no sentence passes for one. A
+link is not named, nor what is outside of the project, which the card says it is. The exact line or call stays on the card, whole. The button says the action
+("Delete them"), never "Allow", and the answer is as before: once, or no.
+
+**A call is known only when every option and every argument of it is one Flottille lists**: a card that
+says less than the call does is worse than one that says nothing. An option the list does not hold, a
+push to a path or an address, a wrapper that may change what runs (`env`, `sudo`, a shell), a program
+the gate takes for the agent's own, a link followed by a deletion, a task that starts more than its
+line: Flottille says that it does not know what it does. What a card states decides nothing, and the
+gate's verdicts do not depend on it.
+
+What leaves the computer is said (a file `curl` sends, a secret of the vault or headers the agent wrote
+in a call of the web), and so is a decision: a pull request approved, blocked, or merged in spite of
+what blocks it, its branch deleted, a bot made in Full.
+
+It can be undone in two cases, and nothing is said in any other:
+
+- a file is made where there is none: removing it undoes it;
+- files are deleted with `rm`, or one is changed, and git keeps every one of them exactly as it is now
+  (tracked, with no change since the last commit). "As they are" is as git compares them: with a filter
+  or `core.autocrlf`, what it gives back may differ in what the filter or the line ends change, and
+  with `core.fileMode=false` in whether the file can be executed.
+
+Never for a file in a `.git` folder, nor for one the gate says may run code or is a sensitive place: it
+may have run by the time it is removed.
+
+A deletion says how many files it takes when they can be counted: those `rm` names, each there. Past
+20,000 it says "more than 20,000". A deletion by `find` or by git gives no number.
+
+**The card is true when it is answered.** What it states is read again once the user allowed it; when it
+differs (a file changed, another came), nothing is done and the request waits for them again, as below.
+
 **What is compared is what the call does, never how its card reads (#2232).** The call's arguments
 are frozen with its request: the session it names by its id, its text. What its card names besides (a session's
 title, who started it, whether the user let this one write to it) may change as long as the user

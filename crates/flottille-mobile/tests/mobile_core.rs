@@ -2720,6 +2720,34 @@ async fn a_request_card_says_what_the_window_says() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_request_says_what_it_does_apart_from_the_agent_s_reason() {
+    let place = Place::new().await;
+    let (phone, _taken) = place.linked().await;
+    let card = |number: u64, deed: Value| {
+        json!({"number": number, "agent": "a1", "tool": "run", "reasons": [], "class": "judge",
+            "call": {"line": "git push", "why": "The checks run online."}, "kind": "call",
+            "says": [], "judgement": null, "held_by": "user", "deed": deed})
+    };
+    let deed =
+        flottille_protocol::deeds::Deed::put_online(flottille_protocol::deeds::Push::Add).to_json();
+    place.runner.emit("approval.requested", card(4, deed));
+    // One of a machine of before, whose card stays as it was.
+    place
+        .runner
+        .emit("approval.requested", card(5, Value::Null));
+    let view = until(&phone, "both requests", |view| view.requests.len() == 2).await;
+    let of = |number: u64| view.requests.iter().find(|r| r.number == number).unwrap();
+    assert_eq!(of(4).title, "Put this work online?");
+    assert_eq!(of(4).button, "Put it online");
+    assert_eq!(of(4).undone, "");
+    assert_eq!(of(4).call, "git push");
+    assert_eq!(of(4).says_who, "The session “agent a1” says");
+    assert_eq!(of(4).said, "The checks run online.");
+    assert_eq!((of(5).title.as_str(), of(5).button.as_str()), ("", ""));
+    place.served.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_request_card_says_which_agent_of_the_tree_asked() {
     let place = Place::new().await;
     place.runner.show(a1("ask", "idle"), None);

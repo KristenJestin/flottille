@@ -26,6 +26,9 @@ mode:
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
 
+waiting:
+  allow: "Allow"
+
 coming:
   title: "Coming up"
   comes_back: "Comes back"

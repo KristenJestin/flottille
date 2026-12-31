@@ -858,6 +858,11 @@ pub fn rewrite(
     Ok(())
 }
 
+/// The connection whose tool `tool` is (`conn_<name>`).
+pub fn connection_of(tool: &str) -> Option<&str> {
+    tool.strip_prefix(connections::PREFIX)
+}
+
 /// Whether `tool` is a connection's (`conn_<name>`) whose login takes a vault entry.
 pub fn logs_in(daemon: &Daemon, tool: &str) -> bool {
     tool.strip_prefix(connections::PREFIX)
