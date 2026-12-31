@@ -943,3 +943,55 @@ fn in_ask_the_line_of_a_bot_with_no_project_is_a_card_to_judge_not_a_base_one() 
     let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
     assert_eq!(requests[0]["class"], "judge", "{requests:#}");
 }
+
+#[test]
+fn a_bot_in_auto_in_a_project_that_cannot_be_read_is_held_not_judged() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let folder = user.path("work/kit");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "kit\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "kit"}))
+        .unwrap();
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "mode": "auto", "scope": ["kit"]}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    eventually("the bot's answer", || idle(&user, &id));
+    let mcp = Mcp::initialize(&url, &authorization);
+    // What the project never allows is not known once its file cannot be read.
+    let file = user.project_file("kit");
+    let text = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("not a project's file\n{text}")).unwrap();
+
+    let answer = mcp.call(
+        "run",
+        json!({"line": "timer events --json", "project": "kit"}),
+    );
+
+    if answer.text.starts_with("Waiting for") {
+        let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+        assert_eq!(requests[0]["class"], "base", "{requests:#}");
+        assert!(
+            requests[0]["reasons"]
+                .to_string()
+                .contains("cannot be read"),
+            "{requests:#}"
+        );
+    } else {
+        assert!(
+            answer.error && answer.text.contains("cannot be read"),
+            "{}",
+            answer.text
+        );
+    }
+    assert!(user.judge_received().is_empty(), "the judge was not asked");
+}
