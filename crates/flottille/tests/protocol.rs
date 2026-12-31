@@ -218,9 +218,9 @@ fn every_method_the_sources_name_is_catalogued() {
     );
     // `remote.git` is a bare repository's folder, beside the `remote.` methods; `update.rs` a
     // source file, beside the `update.` ones; `vault.token` and `vault.why` a login's files
-    // beside its `vault.sock`, beside the `vault.` methods.
+    // beside its `vault.sock`, beside the `vault.` methods; `settings.gradle` a build's own file.
     let files = [
-        "md", "toml", "log", "pdf", "sock", "git", "rs", "token", "why",
+        "md", "toml", "log", "pdf", "sock", "git", "rs", "token", "why", "gradle",
     ];
 
     let mut sources = Vec::new();

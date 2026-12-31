@@ -61,7 +61,9 @@ fn new_bot(shell: &Entity<Shell>, machine: Option<&str>, cx: &mut VisualTestCont
     cx.simulate_input("Nina");
     if let Some(machine) = machine {
         let dialog = shell.read_with(cx, |s, _| s.new_bot_dialog().clone());
-        dialog.update(cx, |dialog, cx| dialog.choose_machine(machine, cx));
+        dialog.update_in(cx, |dialog, window, cx| {
+            dialog.choose_machine(machine, window, cx)
+        });
     }
     settle(shell, cx);
     click(shell, "new-bot-scope-all", cx);
