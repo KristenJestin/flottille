@@ -732,12 +732,13 @@ impl UsagePage {
             }
             None => self.against(total, stats, span, clock),
         };
-        let mut tiles = vec![Tile {
+        let used = Tile {
             key: "total",
             figure: figures::tokens(total).into(),
             words: say!("settings.subjects.usage.tiles.used").into(),
             line: line.map(SharedString::from),
-        }];
+        };
+        let mut tiles = vec![used];
         if self.inside.hour.is_some() {
             let bots = lists.iter().find(|(by, _)| *by == By::Bot);
             let names: Vec<_> = (bots.iter())
@@ -1196,7 +1197,8 @@ fn tasks(stats: &Value, clock: &Clock, known: &Known) -> Vec<(String, Task)> {
                     }),
             });
             let weighted = task["weighted"].as_f64().unwrap_or_default();
-            let mut facts = vec![say_count!("settings.subjects.usage.turns", count("turns"))];
+            let turns = say_count!("settings.subjects.usage.turns", count("turns"));
+            let mut facts = vec![turns];
             if count("compactions") > 0 {
                 facts.push(say_count!(
                     "settings.subjects.usage.summed_up",
@@ -1292,7 +1294,7 @@ fn reasons(stats: &Value) -> Vec<(String, Reason)> {
 
 /// A reason as a sentence of its own: what the agent was told, without the word that opens it.
 fn reason_said(text: &str) -> String {
-    let text = text.strip_prefix("refused: ").unwrap_or(text);
+    let text = (text.strip_prefix("refused:")).map_or(text, str::trim_start);
     let mut chars = text.chars();
     match chars.next() {
         Some(first) => first.to_uppercase().chain(chars).collect(),
