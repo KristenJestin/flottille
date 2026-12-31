@@ -734,7 +734,7 @@ impl Reply {
         let icon_only = squeeze > 0.5;
         let chip = Button::choice("reply-compact", COMPACT_CHIP, self.compact)
             .ghost()
-            .when(icon_only, |b| b.leading(Icon::Fold))
+            .when(icon_only, |b| b.leading(Icon::Text))
             .icon_only(icon_only)
             .tooltip(self.compact_hint())
             .on_click(cx.listener(|this, _, _, cx| this.toggle_compact(cx)));

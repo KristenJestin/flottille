@@ -1621,10 +1621,14 @@ fn the_archive_holds_the_binary_both_licences_and_the_desktop_files_with_its_sum
         [
             "flottille-0.4.0-beta.2/LICENSE",
             "flottille-0.4.0-beta.2/LICENSE-fonts.txt",
+            "flottille-0.4.0-beta.2/LICENSE-icons.txt",
             "flottille-0.4.0-beta.2/flottille",
             "flottille-0.4.0-beta.2/share/applications/flottille.desktop",
             "flottille-0.4.0-beta.2/share/icons/hicolor/128x128/apps/flottille.png",
+            "flottille-0.4.0-beta.2/share/icons/hicolor/16x16/apps/flottille.png",
+            "flottille-0.4.0-beta.2/share/icons/hicolor/24x24/apps/flottille.png",
             "flottille-0.4.0-beta.2/share/icons/hicolor/256x256/apps/flottille.png",
+            "flottille-0.4.0-beta.2/share/icons/hicolor/32x32/apps/flottille.png",
             "flottille-0.4.0-beta.2/share/icons/hicolor/48x48/apps/flottille.png",
             "flottille-0.4.0-beta.2/share/icons/hicolor/scalable/apps/flottille.svg",
         ]

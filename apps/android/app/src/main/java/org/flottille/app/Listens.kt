@@ -235,7 +235,7 @@ private fun ListenLine(listen: Listen, listening: Listening, now: Long) {
                     scaleX = 1f + HIT * hit.value
                     scaleY = 1f + HIT * hit.value
                 },
-            ) { Glyph(Icons.Ear, lerp(ear, palette.run, hit.value), size = 15.dp) }
+            ) { Glyph(Icons.Bell, lerp(ear, palette.run, hit.value), size = 15.dp) }
             Column(Modifier.weight(1f)) {
                 Crossfade(listen.title, animationSpec = Motion.spec(Motion.HOVER), label = "listen title") {
                     BasicText(it, style = Type.Label.copy(color = ink), maxLines = 1, overflow = TextOverflow.Ellipsis)

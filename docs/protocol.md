@@ -298,6 +298,15 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `vault.asks` | read |
 | `vault.ask_dismiss` | drive |
 | `vault.ask_accept` | drive |
+| `follow.list` | read |
+| `follow.show` | read |
+| `follow.check` | drive |
+| `follow.add` | drive |
+| `follow.change` | drive |
+| `follow.remove` | drive |
+| `follow.read` | drive |
+| `follow.allow` | drive |
+| `follow.stop` | drive |
 | `key.list` | read |
 | `key.set` | drive |
 | `key.remove` | drive |
@@ -1784,6 +1793,10 @@ The requests agents made for an entry (`docs/vault.md`, "Asking the user for an 
   daemon reads them now (`null` when the keyring cannot tell), never either secret.
 - `vault.ask_dismiss {ask}` closes it, answers `{"dismissed": <request>}`, and hands each agent
   `the user dismissed the request …`; `not-found` when no such request is open.
+- `vault.ask_accept {ask, link?, name?, every?}` of a request to follow an address (`proposal` `follow`,
+  [`follows.md`](follows.md), "Who follows") lets the agent follow it: `{"followed": name}`. When its
+  `follow.id` is `null`, `link` is needed, read first and kept as `follow.add` keeps it, under `name` or the one
+  asked; the request waits still when it cannot be read.
 - `vault.ask_accept {ask}` applies a proposed edit as `vault.set` would save the entry with it,
   its secret kept and every check of that Save made (a refusal leaves the request open), answers
   the entry as `vault.set` does, and hands the agent `the user accepted your proposed edit …`;
@@ -2311,6 +2324,49 @@ limit is stopped and failed); a `block` step that fails refuses the removal inst
 kept and its worktrees untouched, naming the step and its output, unless the removal discards work
 (`docs/workspaces.md`, "Removal"); so does what a step left in the workspace, checked again once
 the steps ran.
+
+### The follow methods
+
+The addresses Flottille reads for the agents that follow them ([`follows.md`](follows.md)). None ever
+answers a link. A `follow` parameter is the address's id or its name. An address is:
+
+```json
+{"id": "3f9a1c2b7d04", "name": "Work", "kind": "calendar", "every": 60, "made_at": 1799046000000,
+ "read_at": 1799049600000, "next_at": 1799053200000,
+ "failing": {"since": 1799049600000, "tried_at": 1799050500000, "why": "no-answer"},
+ "who": [{"agent": "8c1d2e3f4a5b", "name": "Ada", "machine": null, "bot": true}]}
+```
+
+- `every` is in minutes; `failing` is `null` while it answers, and `why` one of the codes of
+  `follows.md`, "Why one cannot be read", which is also the code of the error of `check`, `add` and
+  `change`.
+- `who` is who follows it now: `machine` names the other machine an agent is on, whose `agent` is
+  `<id>@<its machine's key>`; `name` is a bot's name or a session's title, `null` when it is not known.
+
+| Method | |
+|---|---|
+| `follow.list {}` | `{"follows": [address…]}`, by their names. |
+| `follow.show {follow}` | `{"follow": address, "ahead": [item…], "news": [line…]}`. |
+| `follow.check {link}` | Reads the link and keeps nothing: `{"kind", "name", "count", "next"}`, how the address names itself (or `null`), how many items are ahead and the next one (or `null`). |
+| `follow.add {name, link, every?, bots?}` | Reads it, then keeps it: `{"follow": address}`. `bots`, by their ids or names, follow it. `taken` when another has the name. |
+| `follow.change {follow, name?, link?, every?}` | `{"follow": address}`. A link left out or empty keeps the one it has. |
+| `follow.remove {follow}` | `{"removed": address}`. |
+| `follow.read {follow}` | Reads it now: `{"outcome", "follow": address}`, `outcome` `nothing`, `changed` (with `changes`) or `failed` (with `why` and `says`). |
+| `follow.allow {follow, bot}` | The bot follows it, of any machine: `{"follow": address}`. |
+| `follow.stop {follow, bot}` | It follows it no more; `bot` is also the `agent` of one of `who`. |
+
+An `item` is `{"item", "title", "when": {"start", "end", "day"}, "facts": [{"name", "value"}]}`, `when` in
+milliseconds, its `end` excluded; with `day`, the midnights of its dates in UTC, a date on every clock.
+
+A line of `news`, the last first, 50 at most, has `at` and its `kind`:
+
+- `changed`: `changes`, 20 at most, `more` the others, and `told`: each who follows it, as in `who`, with
+  `told` (`false` while it waits to be), `read_at`, when it read it, and `turn`, what it did then, as
+  `bot.past` has it; an agent of another machine has neither, its machine alone knowing them. A change is
+  `{"what", "item", "title", "when", "was", "details": [{"name", "was", "now"}], "at"}`: `what` is `new`, `moved`, `changed`, `cancelled` or
+  `back`; `was` its former time when it moved; a detail too long to be told has both sides `null`.
+- `quiet`: `count` reads that found nothing, one after the other, since `since`.
+- `lost`: it answered no more, `why`; `back`: it answers again.
 
 ### The items methods
 
@@ -4375,7 +4431,8 @@ is the `before` of the next page, `null` at the last.
 - A `source` is its `kind`, the `project` it is of, the `name` of what says it and `what` it is about
   there, each left out when there is none: `pull`, `ticket` and `run` (the repository as the item has it,
   none for Jira; the number or the key), `date` (`what` the wake's id), `program` (the program, its
-  event), `routine` (its name, its id). A client leaves aside a kind it does not know.
+  event), `routine` (its name, its id), and each kind of
+  followed address ([`follows.md`](follows.md)): `calendar` (its name, the event as `follow.show` names it). A client leaves aside a kind it does not know.
 - `line` is one line, 200 characters at most, masked. `told_to` is every agent of this machine told the
   same thing, by its id and its name (a session's title, or `null`), the bot itself included: within the
   hour before or after it.

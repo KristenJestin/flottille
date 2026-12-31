@@ -380,7 +380,7 @@ The two jobs:
   - **The archive**: `flottille-<version>-x86_64-linux.tar.gz` (`tools/package.sh`), one folder
     `flottille-<version>/` holding `flottille` (the window included), `LICENSE` and
     `LICENSE-fonts.txt` (the SIL Open Font License of Figtree, DM Mono and Geist, the fonts the
-    window carries), and
+    window carries), `LICENSE-icons.txt` (those of the icons it draws, MIT and ISC) and
     `share/`: the desktop entry and the icon (`packaging/linux/`, see "The launcher entry"), and its
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.
@@ -695,16 +695,16 @@ user's XDG data folder (`$XDG_DATA_HOME`, `~/.local/share` by default):
   path (so it works when the launcher's `PATH` lacks `~/.local/bin`; a path with a space is
   quoted), with `Terminal=false`, the category `Development` and `StartupWMClass=flottille`, the
   window's app id, which is how the desktop finds the entry's icon for the window.
-- `icons/hicolor/scalable/apps/flottille.svg`, and `48x48`, `128x128` and `256x256`
-  `apps/flottille.png`.
+- `icons/hicolor/scalable/apps/flottille.svg`, and `apps/flottille.png` at 16, 24, 32, 48, 128 and
+  256 px; under 32 px it is a drawing of its own, a larger boat with no sea.
 
 The window also sets the 256 px PNG as its own icon, which GPUI uses on X11; Wayland takes the icon
 from the entry its app id names.
 
 The package holds them under `share/`, from `packaging/linux/`. **The PNGs are committed**, not
 rendered by CI: the archive then needs no renderer, and the same files give the same archive.
-The SVG is `assets/brand/icon-full.svg`, the brand's full icon; `tools/icons.sh` copies it and renders
-the PNGs again from it (`rsvg-convert`) when the brand's icon changes. The entry
+They are the brand's (`assets/brand/`): `tools/brand.sh` renders them (`rsvg-convert`) and
+`tools/icons.sh` copies them here when the brand's icon changes. The entry
 of the package says `Exec=flottille window`; `install.sh` and `flottille update` write it with the
 binary's real path (symbolic links resolved, so that the two write the same line whatever the way
 the home is reached). **Refusing some characters is Flottille's choice**: the format allows a

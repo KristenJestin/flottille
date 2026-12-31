@@ -818,12 +818,8 @@ impl RunBlock {
             None => said.whole(),
         };
         let (mark, ink_of, _) = match (&self.not_run, &self.row) {
-            (Some(_), _) => (Icon::Close, p.fail, String::new()),
-            (None, Some(row)) if !self.starting => match row.ending() {
-                // What the user did, no failure: the square of Stop, quiet.
-                Ending::Stopped(_) => (crate::glyphs::STOP, p.faint, String::new()),
-                ending => mark_of(ending, p),
-            },
+            (Some(_), _) => (crate::glyphs::FAILED, p.fail, String::new()),
+            (None, Some(row)) if !self.starting => mark_of(row.ending(), p),
             _ => mark_of(Ending::Running, p),
         };
         let spinner = self.spinner.clone().filter(|_| self.running());

@@ -278,7 +278,7 @@ internal fun PictureChip(pictures: MessagePictures, entry: Entry, id: String, pa
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(Icons.Image, palette.text, size = with(LocalDensity.current) { ChipType.fontSize.toDp() })
+        Glyph(Icons.File, palette.text, size = with(LocalDensity.current) { ChipType.fontSize.toDp() })
         BasicText("Image ${part.number}", style = ChipType.copy(color = palette.text), maxLines = 1, softWrap = false)
     }
 }

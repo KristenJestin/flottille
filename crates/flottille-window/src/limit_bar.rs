@@ -89,15 +89,6 @@ pub struct LimitBar {
     folding: Option<Task<()>>,
 }
 
-/// The icon of each place a session can go to, each its own; one past them has none.
-const PLACES: [Icon; 5] = [
-    Icon::Change,
-    Icon::Lucide("circle-user-round"),
-    Icon::Lucide("arrow-right-left"),
-    Icon::Lucide("users-round"),
-    Icon::Lucide("route"),
-];
-
 /// `menu` with an entry for each of `places` the session may go to (#2573), each named by `prefix`;
 /// `waits`: it goes there at once, waiting at its usage limit.
 pub(crate) fn place_entries(
@@ -108,18 +99,14 @@ pub(crate) fn place_entries(
     goes: impl Fn(&Room, &mut App) + 'static,
 ) -> Menu {
     let goes = Rc::new(goes);
-    let offered = places.iter().filter(|place| place.continues);
-    for (at, place) in offered.enumerate() {
+    for place in places.iter().filter(|place| place.continues) {
         let (label, detail) = place.entry(waits);
         let id = format!("{prefix}-continue-{}-{}", place.provider, place.account);
         let (goes, place) = (goes.clone(), place.clone());
         menu = menu
-            .entry(
-                SharedString::from(id),
-                label,
-                PLACES.get(at).copied(),
-                move |_, cx| goes(&place, cx),
-            )
+            .entry(SharedString::from(id), label, None, move |_, cx| {
+                goes(&place, cx)
+            })
             .detail(detail);
     }
     menu

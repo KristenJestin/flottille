@@ -19,6 +19,7 @@ use std::time::{Duration, Instant};
 
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
+use crate::sentences::say;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{Button, Icon, fade, space};
 use gpui_kit::{
@@ -454,7 +455,8 @@ impl Render for PictureViewer {
         let palette = gpui_design_system::theme::palette(cx);
         modal = modal
             .action(
-                Button::icon("picture-zoom-out", Icon::Minus, "Zoom out (\u{2212})")
+                Button::quiet("picture-zoom-out", say!("picture.smaller"))
+                    .tooltip("Zoom out (\u{2212})")
                     .disabled(self.zoom.is_none())
                     .on_click(zoom(-1)),
             )
@@ -474,7 +476,8 @@ impl Render for PictureViewer {
                     .test_support(),
             )
             .action(
-                Button::icon("picture-zoom-in", Icon::Plus, "Zoom in (+)")
+                Button::quiet("picture-zoom-in", say!("picture.larger"))
+                    .tooltip("Zoom in (+)")
                     .disabled(!self.can_zoom_in(window))
                     .on_click(zoom(1)),
             )
@@ -498,12 +501,16 @@ impl Render for PictureViewer {
             };
             modal = modal
                 .action(
-                    Button::icon("picture-previous", Icon::Previous, "Previous picture (←)")
-                        .disabled(self.at == 0)
-                        .on_click(step(-1)),
+                    Button::icon(
+                        "picture-previous",
+                        Icon::Previous,
+                        "Previous picture (Left)",
+                    )
+                    .disabled(self.at == 0)
+                    .on_click(step(-1)),
                 )
                 .action(
-                    Button::icon("picture-next", Icon::Next, "Next picture (→)")
+                    Button::icon("picture-next", Icon::Next, "Next picture (Right)")
                         .disabled(self.at + 1 == count)
                         .on_click(step(1)),
                 );

@@ -689,7 +689,7 @@ impl Render for QueuedMessages {
                             button("send-now", SEND_NOW, Icon::Send)
                                 .on_click(on(|this, delivery, cx| this.send_now(delivery, cx)))
                                 .into_any_element(),
-                            button("edit", EDIT, Icon::Edit)
+                            button("edit", EDIT, crate::glyphs::MESSAGE)
                                 .on_click({
                                     let delivery = delivery.clone();
                                     cx.listener(move |this, _, _, cx| {
@@ -722,7 +722,7 @@ impl Render for QueuedMessages {
                                 }))
                                 .into_any_element(),
                             Button::quiet(queued_button(&key, "edit"), EDIT)
-                                .leading(Icon::Edit)
+                                .leading(crate::glyphs::MESSAGE)
                                 .on_click(cx.listener(move |this, _, window, cx| {
                                     if let Some(reply) = this.reply(cx) {
                                         reply.update(cx, |reply, cx| {

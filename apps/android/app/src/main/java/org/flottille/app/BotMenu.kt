@@ -21,12 +21,14 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -252,11 +254,11 @@ private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntr
                     .padding(Space.Xs)
                     .testTag("bot-menu"),
             ) {
-                MenuEntry(Icons.Gear, SETTINGS_ENTRY, "settings", onEntry)
-                MenuEntry(Icons.Book, NOTEBOOK_ENTRY, "notebook", onEntry)
-                MenuEntry(Icons.Text, MEMORY_ENTRY, "memory", onEntry)
+                MenuEntry(Icons.Sliders, SETTINGS_ENTRY, "settings", onEntry)
+                MenuEntry(Icons.File, NOTEBOOK_ENTRY, "notebook", onEntry)
+                MenuEntry(Icons.Book, MEMORY_ENTRY, "memory", onEntry)
                 SwitchRow(SHOW_WORK, on = work, onChange = onWork, tag = "bot-menu:work")
-                MenuEntry(Icons.Check, MARK_DEFAULT, "default", onEntry)
+                MenuEntry(null, MARK_DEFAULT, "default", onEntry)
                 Box(Modifier.padding(vertical = Space.Xs).fillMaxWidth().height(1.dp).background(palette.line))
                 MenuEntry(Icons.Trash, REMOVE_BOT, "remove", onEntry, danger = true)
             }
@@ -266,7 +268,7 @@ private fun BotMenu(visible: Boolean, work: Boolean, onClose: () -> Unit, onEntr
 
 /** An entry of the ⋯: its icon and its words; its fill and its ink fade over [Motion.HOVER] as it is pressed. */
 @Composable
-private fun MenuEntry(icon: ImageVector, text: String, tag: String, onEntry: (String) -> Unit, danger: Boolean = false) {
+private fun MenuEntry(icon: ImageVector?, text: String, tag: String, onEntry: (String) -> Unit, danger: Boolean = false) {
     val palette = LocalPalette.current
     val source = remember { MutableInteractionSource() }
     val pressed by source.collectIsPressedAsState()
@@ -291,7 +293,8 @@ private fun MenuEntry(icon: ImageVector, text: String, tag: String, onEntry: (St
         horizontalArrangement = Arrangement.spacedBy(Space.Sm),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Glyph(icon, ink, size = 16.dp)
+        // Without one its words stay in line with the others.
+        if (icon != null) Glyph(icon, ink, size = 16.dp) else Spacer(Modifier.size(16.dp))
         Label(text, color = ink)
     }
 }

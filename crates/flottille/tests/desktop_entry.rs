@@ -133,8 +133,11 @@ fn install(home: &Path, data: Option<&Path>, releases: &Releases) -> Output {
 }
 
 /// The icon files a package holds, relative to the data folder.
-const ICONS: [&str; 4] = [
+const ICONS: [&str; 7] = [
     "icons/hicolor/scalable/apps/flottille.svg",
+    "icons/hicolor/16x16/apps/flottille.png",
+    "icons/hicolor/24x24/apps/flottille.png",
+    "icons/hicolor/32x32/apps/flottille.png",
     "icons/hicolor/48x48/apps/flottille.png",
     "icons/hicolor/128x128/apps/flottille.png",
     "icons/hicolor/256x256/apps/flottille.png",
@@ -584,37 +587,64 @@ fn update_dates_the_icon_folder_when_it_writes_an_icon_and_only_then() {
     assert_eq!(modified(&hicolor), written);
 }
 
+/// Whether the picture `path` is the application's icon on `side` px: clear at its corner, the boat on
+/// its orange, and the sea under it from 32 px up.
+fn is_the_icon(path: &Path, side: u32) {
+    let png = image::open(path).unwrap().to_rgba8();
+    assert_eq!(png.dimensions(), (side, side), "{}", path.display());
+    let at = |x: f32, y: f32| {
+        let pixel = |part: f32| (part * side as f32) as u32;
+        png.get_pixel(pixel(x), pixel(y)).0
+    };
+    let said = path.display();
+    assert_eq!(at(0.01, 0.01)[3], 0, "{said}: its corner is clear");
+    assert_eq!(
+        at(0.5, 0.04),
+        [0xff, 0x7d, 0x4a, 0xff],
+        "{said}: its ground"
+    );
+    assert_eq!(at(0.55, 0.40), [0xff; 4], "{said}: the tall sail");
+    let foot = match side < 32 {
+        true => [0xff, 0x7d, 0x4a, 0xff],
+        false => [0xe8, 0x60, 0x2c, 0xff],
+    };
+    assert_eq!(at(0.5, 0.92), foot, "{said}: under the boat");
+}
+
 #[test]
-fn the_packaged_icon_is_the_brands_full_icon() {
+fn the_icons_of_the_desktop_and_the_phone_at_each_size() {
     let packaged = repo("packaging/linux/icons/hicolor");
     assert_eq!(
         std::fs::read_to_string(packaged.join("scalable/apps/flottille.svg")).unwrap(),
-        std::fs::read_to_string(repo("assets/brand/icon-full.svg")).unwrap(),
-        "the packaged SVG is the brand's full icon"
+        std::fs::read_to_string(repo("assets/brand/icon.svg")).unwrap(),
+        "the packaged SVG is the brand's icon"
     );
-    // The PNGs are renders of it: at each size, the tile is off-white where the mark has no ink,
-    // its corner is transparent, and a sail is filled with ink (the old icon's sails were hollow).
-    for size in [48u32, 128, 256] {
-        let png = image::open(packaged.join(format!("{size}x{size}/apps/flottille.png")))
-            .unwrap()
-            .to_rgba8();
-        assert_eq!(png.dimensions(), (size, size));
-        let at = |x: f32, y: f32| {
-            let [r, g, b, a] = png
-                .get_pixel((x * size as f32) as u32, (y * size as f32) as u32)
-                .0;
-            (r, g, b, a)
-        };
-        assert_eq!(at(0.01, 0.01).3, 0, "{size}: the corner is transparent");
-        let tile = at(0.5, 0.1);
-        assert!(
-            tile.0 > 0xe0 && tile.3 == 0xff,
-            "{size}: the tile is off-white: {tile:?}"
-        );
-        let sail = at(0.45, 0.45);
-        assert!(
-            sail.0 < 0x40 && sail.3 == 0xff,
-            "{size}: the sail is filled: {sail:?}"
-        );
+    for side in [16, 24, 32, 48, 128, 256] {
+        let size = format!("{side}x{side}/apps/flottille.png");
+        is_the_icon(&packaged.join(size), side);
     }
+    for side in [16, 24, 32, 48, 64, 128, 256, 512, 1024] {
+        is_the_icon(&repo(&format!("assets/brand/png/icon-{side}.png")), side);
+    }
+    let phone = repo("apps/android/app/src/main/res");
+    for (density, side) in [
+        ("mdpi", 48),
+        ("hdpi", 72),
+        ("xhdpi", 96),
+        ("xxhdpi", 144),
+        ("xxxhdpi", 192),
+    ] {
+        for name in ["ic_launcher.png", "ic_launcher_round.png"] {
+            is_the_icon(&phone.join(format!("mipmap-{density}")).join(name), side);
+        }
+    }
+    // Windows' and macOS's hold the pictures of every size, each a PNG.
+    let holds = |file: &str, head: &[u8], pictures: usize| {
+        let bytes = std::fs::read(repo(file)).unwrap();
+        assert!(bytes.starts_with(head), "{file}");
+        let found = bytes.windows(8).filter(|at| *at == b"\x89PNG\r\n\x1a\n");
+        assert_eq!(found.count(), pictures, "{file}");
+    };
+    holds("assets/brand/icon.ico", &[0, 0, 1, 0, 7, 0], 7);
+    holds("assets/brand/icon.icns", b"icns", 10);
 }

@@ -1,264 +1,250 @@
-//! The icons the window adds to the kit's base set (`gpui-design-system`), and the assets that
-//! serve them.
+//! Flottille's own icons: a closed list of 49 drawings in two tones, one file each
+//! (`assets/icons/`), and the assets that serve them. The window's assets answer the names the kit
+//! (`gpui-design-system`) gives its icons, so its menus and its dialogs take these drawings too, and
+//! nothing of the kit's own set is ever served.
+//!
+//! A state is no icon: it is a mark, told by its shape (`assets/marks/`).
 
 use std::borrow::Cow;
 
-use gpui_design_system::{Icon, Icons};
+use gpui_design_system::Icon;
 use gpui_kit::{AssetSource, Result, SharedString};
 
-/// The update in the top bar: an arrow up in a circle.
-pub const UPDATE: Icon = Icon::Lucide("circle-arrow-up");
-/// The agents: a network of nodes.
-pub const AGENTS: Icon = Icon::Lucide("network");
-/// Hides a project on this machine.
-pub const HIDE: Icon = Icon::Lucide("eye-off");
-/// Shows a hidden project again.
+/// The agents.
+pub const AGENTS: Icon = BOT;
+/// A session.
+pub const SESSION: Icon = Icon::Lucide("prompt");
+/// Shows something hidden, or its work.
 pub const SHOW: Icon = Icon::Lucide("eye");
-/// What confines the agents' commands.
-pub const SHIELD: Icon = Icon::Lucide("shield-check");
+/// What confines the agents' commands: the shield of approvals.
+pub const SHIELD: Icon = Icon::Lucide("hand");
 /// A pull request.
-pub const PULL_REQUEST: Icon = Icon::Lucide("git-pull-request");
+pub const PULL_REQUEST: Icon = Icon::Lucide("git-branch");
 /// A ticket of the tracker.
-pub const TICKET: Icon = Icon::Lucide("ticket");
-/// A picture of a message: its chip in the text.
-pub const PICTURE: Icon = Icon::Lucide("image");
-/// A large pasted text of a message, attached as a file: its chip in the text.
-pub const TEXT_FILE: Icon = Icon::Lucide("file-text");
-/// Any other file attached to a message: its chip in the text.
-pub const FILE: Icon = Icon::Lucide("file");
-pub const MILESTONE: Icon = Icon::Lucide("milestone");
-/// Someone else: what a session blocked by a person waits on.
-pub const PERSON: Icon = Icon::Lucide("user-round");
-/// The address of a page a browser shows.
-pub const LOCK: Icon = Icon::Lucide("lock");
-/// A session the user pinned: it stays open, never closed for inactivity.
-pub const PIN: Icon = Icon::Lucide("pin");
-/// Changing how a device is drawn.
-pub const LOOK: Icon = Icon::Lucide("palette");
+pub const TICKET: Icon = Icon::Lucide("tag");
+/// What is attached to a message: its chip in the text.
+pub const FILE: Icon = Icon::Lucide("file-text");
+/// A milestone, a list of tickets.
+pub const MILESTONE: Icon = Icon::Lucide("list");
+/// The settings of one thing; Flottille's own have the gear.
+pub const SLIDERS: Icon = Icon::Lucide("sliders-horizontal");
 /// A bot whose look is a colour or a picture, in a choice that draws no avatar.
 pub const BOT: Icon = Icon::Lucide("bot");
+/// What a bot knows.
+pub const BOOK: Icon = Icon::Lucide("book");
 /// A bot's routines, in its menu (#2042) and among what is coming.
-pub const ROUTINES: Icon = Icon::Lucide("calendar-clock");
+pub const ROUTINES: Icon = Icon::Clock;
 /// A usage limit: how much of it is used.
-pub const GAUGE: Icon = Icon::Lucide("gauge");
-/// What a bot listens to: an ear, as the prototype draws it.
-pub const LISTENS: Icon = Icon::Asset(LISTENS_PATH);
+pub const GAUGE: Icon = Icon::Lucide("chart-column");
+/// What a bot listens to.
+pub const LISTENS: Icon = Icon::Bell;
+/// Something said, to write again.
+pub const MESSAGE: Icon = Icon::Lucide("message-square");
+/// A local service, and its page.
+pub const SERVICE: Icon = Icon::Lucide("layers");
+/// A machine that serves, several machines.
+pub const MACHINES: Icon = Icon::Lucide("server");
+/// A connection.
+pub const PLUG: Icon = Icon::Lucide("plug");
+/// Something of the web: a page, a ticket or a pull request on its forge, an address.
+pub const GLOBE: Icon = Icon::Lucide("globe");
+/// Signs in, a secret.
+pub const LOCK: Icon = Icon::Lucide("lock");
+/// What is not kept, beside [`LOCK`].
+pub const OPEN: Icon = Icon::Lucide("lock-open");
+/// The programs an agent runs in.
+pub const PROGRAM: Icon = Icon::Terminal;
+/// Something that failed.
+pub const FAILED: Icon = Icon::Warning;
+/// The update in the top bar.
+pub const UPDATE: Icon = Icon::Send;
+/// The stop action.
+pub const STOP: Icon = Icon::Lucide("stop");
+
 /// A device's icon, by its word in the member list (`desktop`, `laptop`, `server`, `phone`,
 /// `tablet`): a desktop that is none of them is the monitor.
 pub fn device(word: &str) -> Icon {
     match word {
         "laptop" => Icon::Lucide("laptop"),
-        "server" => Icon::Lucide("server"),
+        "server" => MACHINES,
         "phone" => Icon::Lucide("smartphone"),
         "tablet" => Icon::Lucide("tablet"),
         _ => Icon::Lucide("monitor"),
     }
 }
 
-/// The stop action: a small filled square, not Lucide's square in a circle, which blurs into a
-/// muddy ring when it is drawn at 14 px.
-pub const STOP: Icon = Icon::Filled(STOP_PATH);
+/// The mark of what runs, still.
+pub const RUNS: Icon = Icon::Asset(SPINNER);
+/// The mark of what is at rest: stopped, interrupted.
+pub const RESTS: Icon = Icon::Asset("marks/rest.svg");
+/// The mark of what waits for someone else.
+pub const THEM: Icon = Icon::Asset("marks/them.svg");
+/// Nothing, in the place of an icon: the words beside it stay in line with those of the others.
+pub const BLANK: Icon = Icon::Asset("marks/blank.svg");
 
-/// Nothing: a button whose glyph moves draws it itself, over it.
-pub const BLANK: Icon = Icon::Asset(BLANK_PATH);
+/// The mark of what runs: a ring open on one quarter, with a unit of room around it, so that no edge
+/// is cut as it turns. `state.rs` turns it.
+pub(crate) const SPINNER: &str = "marks/run.svg";
 
-const BLANK_PATH: &str = "icons/flottille-blank.svg";
-const BLANK_SVG: &[u8] = include_bytes!("../assets/icons/blank.svg");
-const STOP_PATH: &str = "icons/flottille-stop.svg";
-const STOP_SVG: &[u8] = include_bytes!("../assets/icons/stop.svg");
+/// Flottille's mark, the boat, as the brand draws it: its colour is the text's.
+pub(crate) const BOAT: &str = "brand/mark.svg";
 
-const LISTENS_PATH: &str = "icons/flottille-listens.svg";
-const LISTENS_SVG: &[u8] = include_bytes!("../assets/icons/listens.svg");
+macro_rules! drawn {
+    ($($name:literal,)+) => {
+        /// The closed list: a new icon is validated first, then added here with its file.
+        pub const DRAWN: &[(&str, &[u8])] =
+            &[$(($name, include_bytes!(concat!("../assets/icons/", $name, ".svg"))),)+];
+    };
+}
 
-/// The mark of what runs, still: a ring open on one quarter, with a unit of room around it, so that
-/// no edge is cut as it turns. `state.rs` turns it.
-pub(crate) const SPINNER: &str = "icons/flottille-spinner.svg";
-const SPINNER_SVG: &[u8] = include_bytes!("../assets/icons/spinner.svg");
+drawn![
+    "app-window",
+    "arrow-up",
+    "ask",
+    "bell",
+    "book",
+    "bot",
+    "box",
+    "chart-column",
+    "check",
+    "chevron-left",
+    "chevron-right",
+    "circle-alert",
+    "clock",
+    "copy",
+    "database",
+    "ellipsis",
+    "eye",
+    "file-text",
+    "folder",
+    "git-branch",
+    "globe",
+    "hand",
+    "laptop",
+    "layers",
+    "list",
+    "lock",
+    "lock-open",
+    "mail",
+    "message-square",
+    "monitor",
+    "panel-right-open",
+    "paperclip",
+    "play",
+    "plug",
+    "plus",
+    "prompt",
+    "search",
+    "server",
+    "settings",
+    "sliders-horizontal",
+    "smartphone",
+    "sparkles",
+    "stop",
+    "tablet",
+    "tag",
+    "trash",
+    "undo-2",
+    "x",
+    "zap",
+];
 
-gpui_kit::assets::icon_assets!(
-    Lucide,
-    [
-        CircleArrowUp,
-        GitPullRequest,
-        Network,
-        Ticket,
-        FileText,
-        ScanSearch,
-        Shrink,
-        Plug,
-        Power,
-        LogIn,
-        Blocks,
-        Image,
-        Milestone,
-        Monitor,
-        Laptop,
-        Server,
-        Smartphone,
-        Tablet,
-        Palette,
-        ShieldCheck,
-        UserRound,
-        Globe,
-        Lock,
-        Pin,
-        Bot,
-        CalendarClock,
-        Eye,
-        EyeOff,
-        ArrowRight,
-        Gauge,
-        CircleUserRound,
-        ArrowRightLeft,
-        UsersRound,
-        Route
-    ]
-);
+/// What else is served, by its path.
+const OTHERS: [(&str, &[u8]); 5] = [
+    (SPINNER, include_bytes!("../assets/marks/run.svg")),
+    ("marks/rest.svg", include_bytes!("../assets/marks/rest.svg")),
+    ("marks/them.svg", include_bytes!("../assets/marks/them.svg")),
+    (
+        "marks/blank.svg",
+        include_bytes!("../assets/marks/blank.svg"),
+    ),
+    (BOAT, include_bytes!("../../../assets/brand/mark.svg")),
+];
 
-/// The assets of the window: the icons of the kit, the Lucide icons the window adds and its own
-/// glyphs.
+/// The names the kit asks for that are no file of the list: the drawing that answers each, and how
+/// far it is turned, in degrees.
+const ANSWERS: &[(&str, &str, i32)] = &[
+    ("arrow-down", "arrow-up", 180),
+    ("chevron-down", "chevron-right", 90),
+    ("chevron-up", "chevron-right", -90),
+    ("chevrons-up-down", "chevron-right", 90),
+    ("external-link", "globe", 0),
+    ("file", "file-text", 0),
+    ("key-round", "lock", 0),
+    ("maximize-2", "eye", 0),
+    ("menu", "panel-right-open", 180),
+    ("pencil", "sliders-horizontal", 0),
+    ("quote", "message-square", 0),
+    ("replace", "tag", 0),
+    ("rotate-cw", "undo-2", 0),
+    ("terminal", "app-window", 0),
+    ("triangle-alert", "circle-alert", 0),
+];
+
+/// The names of the kit that have no drawing: the window says those things by their words alone, or
+/// by a mark, and draws none of the kit's components that would ask for one (the two steppers ask
+/// for `minus`). `tests/icons.rs` holds it to that.
+pub const UNDRAWN: [&str; 8] = [
+    "circle-dot",
+    "fold-vertical",
+    "grip-vertical",
+    "minus",
+    "slash",
+    "square",
+    "unlink",
+    "unplug",
+];
+
+/// The assets of the window: its icons, its marks and the boat.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Assets;
 
+fn drawn(name: &str) -> Option<&'static [u8]> {
+    let (_, svg) = DRAWN.iter().find(|(drawn, _)| *drawn == name)?;
+    Some(svg)
+}
+
+/// `svg` turned by `degrees` around the middle of its 24 units.
+fn turned(svg: &[u8], degrees: i32) -> Option<Vec<u8>> {
+    let svg = std::str::from_utf8(svg).ok()?;
+    let (open, rest) = svg.split_at(svg.find("<svg")?);
+    let (root, rest) = rest.split_at(rest.find('>')? + 1);
+    let body = rest.trim_end().strip_suffix("</svg>")?;
+    let whole = format!("{open}{root}<g transform=\"rotate({degrees} 12 12)\">{body}</g></svg>");
+    Some(whole.into_bytes())
+}
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if path == STOP_PATH {
-            return Ok(Some(Cow::Borrowed(STOP_SVG)));
-        }
-        if path == SPINNER {
-            return Ok(Some(Cow::Borrowed(SPINNER_SVG)));
-        }
-        if path == BLANK_PATH {
-            return Ok(Some(Cow::Borrowed(BLANK_SVG)));
-        }
-        if path == LISTENS_PATH {
-            return Ok(Some(Cow::Borrowed(LISTENS_SVG)));
+        if let Some((_, svg)) = OTHERS.iter().find(|(other, _)| *other == path) {
+            return Ok(Some(Cow::Borrowed(svg)));
         }
         if let Some(picture) = crate::project_picture::asset(path) {
             return Ok(Some(picture));
         }
-        match Lucide.load(path)? {
-            Some(found) => Ok(Some(found)),
-            None => Icons.load(path),
+        let name = path
+            .strip_prefix("icons/")
+            .and_then(|name| name.strip_suffix(".svg"));
+        let Some(name) = name else { return Ok(None) };
+        if let Some(svg) = drawn(name) {
+            return Ok(Some(Cow::Borrowed(svg)));
         }
+        let answer = ANSWERS.iter().find(|(asked, ..)| *asked == name);
+        Ok(answer.and_then(|(_, by, degrees)| match degrees {
+            0 => drawn(by).map(Cow::Borrowed),
+            degrees => turned(drawn(by)?, *degrees).map(Cow::Owned),
+        }))
     }
 
     fn list(&self, path: &str) -> Result<Vec<SharedString>> {
-        let mut paths = Icons.list(path)?;
-        paths.extend(Lucide.list(path)?);
-        paths.extend(
-            crate::project_picture::assets()
-                .filter(|own| own.starts_with(path))
-                .map(SharedString::from),
-        );
-        for own in [STOP_PATH, BLANK_PATH, SPINNER, LISTENS_PATH] {
-            if own.starts_with(path) {
-                paths.push(own.into());
-            }
-        }
-        Ok(paths)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn text(icon: Icon) -> String {
-        let bytes = Assets.load(&icon.path()).unwrap().unwrap();
-        String::from_utf8(bytes.into_owned()).unwrap()
-    }
-
-    #[test]
-    fn every_icon_the_window_adds_is_embedded_and_listed() {
-        let listed = Assets.list("").unwrap();
-        for icon in [
-            AGENTS,
-            UPDATE,
-            SHIELD,
-            PULL_REQUEST,
-            TICKET,
-            MILESTONE,
-            PIN,
-            BOT,
-            ROUTINES,
-            GAUGE,
-            LISTENS,
-            STOP,
-            Icon::Lucide("power"),
-            Icon::Lucide("log-in"),
-            device("desktop"),
-            device("laptop"),
-            device("server"),
-            device("phone"),
-            device("tablet"),
-            LOOK,
-            PERSON,
-            LOCK,
-            crate::tree::GLOBE,
-        ] {
-            assert!(
-                Assets.load(&icon.path()).unwrap().is_some(),
-                "{icon:?} is not embedded"
-            );
-            assert!(listed.contains(&icon.path()), "{icon:?} is not listed");
-        }
-        assert!(
-            Assets.load(&Icon::Plus.path()).unwrap().is_some(),
-            "the base set is served too"
-        );
-    }
-
-    #[test]
-    fn every_icon_a_declaration_can_name_is_embedded() {
-        for name in [
-            "file-text",
-            "scan-search",
-            "shrink",
-            "plug",
-            "something-else",
-        ] {
-            let icon = crate::extensions::icon_named(name);
-            assert!(
-                Assets.load(&icon.path()).unwrap().is_some(),
-                "{name}: {icon:?} is not embedded"
-            );
-        }
-    }
-
-    #[test]
-    fn stop_is_a_small_filled_rounded_square_of_flottille_s_own() {
-        let svg = text(STOP);
-        assert!(svg.contains("fill=\"currentColor\""), "{svg}");
-        assert!(!svg.contains("stroke"), "no outline: {svg}");
-        assert!(!svg.contains("<circle"), "no circle: {svg}");
-        assert!(svg.contains("viewBox=\"0 0 24 24\""));
-        let number = |name: &str| -> f32 {
-            let at = svg.find(&format!(" {name}=\"")).unwrap() + name.len() + 3;
-            svg[at..].split('"').next().unwrap().parse().unwrap()
-        };
-        let side = number("width");
-        assert!((side / 24.0 - 0.45).abs() <= 0.03, "about 45 %: {side}");
-        assert!(number("rx") > 0.0, "rounded corners");
-        assert!(
-            (number("x") + side / 2.0 - 12.0).abs() < 0.01
-                && (number("y") + side / 2.0 - 12.0).abs() < 0.01,
-            "centred"
-        );
-    }
-
-    #[test]
-    fn the_circled_stop_of_lucide_is_not_embedded_any_more() {
-        let listed = Assets.list("").unwrap();
-        assert!(!listed.iter().any(|path| path.contains("circle-stop")));
-    }
-
-    #[test]
-    fn the_stop_action_and_the_ended_mark_are_told_apart() {
-        assert_ne!(STOP.path(), Icon::Stopped.path());
-        // A small filled square against a large outlined one.
-        assert!(!text(STOP).contains("stroke"));
-        assert!(text(Icon::Stopped).contains("stroke=\"currentColor\""));
-        assert!(text(Icon::Stopped).contains("fill=\"none\""));
+        let drawn = DRAWN.iter().map(|(name, _)| *name);
+        let icons = drawn.chain(ANSWERS.iter().map(|(asked, ..)| *asked));
+        Ok(icons
+            .map(|name| format!("icons/{name}.svg"))
+            .chain(OTHERS.iter().map(|(other, _)| (*other).to_owned()))
+            .chain(crate::project_picture::assets())
+            .filter(|served| served.starts_with(path))
+            .map(SharedString::from)
+            .collect())
     }
 }

@@ -70,7 +70,7 @@ pub fn routines_entry(count: usize) -> String {
 /// The icons a bot may wear: the kit's, by the name the daemon keeps.
 pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
     ("terminal", "Terminal", Icon::Terminal),
-    ("service", "Server", Icon::Service),
+    ("service", "Server", crate::glyphs::MACHINES),
     ("search", "Search", Icon::Search),
     ("bell", "Bell", Icon::Bell),
     ("key", "Key", Icon::Key),

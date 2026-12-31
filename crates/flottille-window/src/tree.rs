@@ -365,7 +365,7 @@ pub fn session_browsers_id(id: &str) -> ElementId {
 }
 
 /// The globe that says a browser is open.
-pub const GLOBE: gpui_design_system::Icon = gpui_design_system::Icon::Lucide("globe");
+pub const GLOBE: gpui_design_system::Icon = glyphs::GLOBE;
 
 /// The width the globe and its count take on the second line, unfolded.
 const BROWSERS_WIDTH: f32 = 36.;
@@ -588,7 +588,7 @@ impl GroupParts {
                 .entry(
                     group_rename_id(id),
                     crate::rename::RENAME_LABEL,
-                    Some(Icon::Edit),
+                    None,
                     move |window, cx| {
                         let id = rename.clone();
                         renames
@@ -1771,7 +1771,7 @@ impl ProjectNode {
                     .entry(
                         project_open_settings_id(&key),
                         SETTINGS_LABEL,
-                        Some(Icon::Settings),
+                        Some(glyphs::SLIDERS),
                         move |window, cx| {
                             let name = settings_name.clone();
                             settings_of
@@ -1784,7 +1784,7 @@ impl ProjectNode {
                     .entry(
                         project_hide_id(&key),
                         HIDE_LABEL,
-                        Some(glyphs::HIDE),
+                        None,
                         move |window, cx| {
                             let name = name.clone();
                             shell
@@ -2917,7 +2917,7 @@ impl SessionRow {
                         menu = menu.entry(
                             session_rename_id(&id),
                             crate::rename::RENAME_LABEL,
-                            Some(Icon::Edit),
+                            None,
                             move |window, cx| {
                                 let id = id.clone();
                                 shell
@@ -2932,7 +2932,7 @@ impl SessionRow {
                         menu = menu.switch(
                             session_pin_id(&id),
                             crate::session::PIN_ENTRY,
-                            Some(glyphs::PIN),
+                            None,
                             pinned,
                             move |window, cx| {
                                 let id = id.clone();
@@ -2958,7 +2958,7 @@ impl SessionRow {
                             .entry(
                                 session_detach_id(&id),
                                 crate::session::DETACH,
-                                Some(Icon::Detach),
+                                None,
                                 move |_, cx| {
                                     let id = id.clone();
                                     shell.update(cx, |shell, cx| shell.detach_of(&id, cx)).ok();
@@ -3418,11 +3418,11 @@ fn section_heading(
         .into_any_element()
 }
 
-/// How wide the pin after a pinned session's title is.
-const PIN_WIDTH: f32 = 12.;
+/// The most room the words after a pinned session's title take.
+const PIN_ROOM: f32 = 120.;
 
 impl SessionRow {
-    /// The pin after a pinned session's title: it unfolds and fades in as the session is pinned,
+    /// "Kept open" after a pinned session's title: it unfolds and fades in as the session is pinned,
     /// folds away and fades out as it is unpinned, over `PANEL`, its gap with it, the title
     /// sliding as it does.
     fn pin(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<gpui_kit::AnyElement> {
@@ -3442,29 +3442,28 @@ impl SessionRow {
                 .id(session_pinned_id(&self.id))
                 .flex_none()
                 .overflow_hidden()
-                .w(px(PIN_WIDTH * t))
+                .max_w(px(PIN_ROOM * t))
                 .mr(space::SM * t)
                 .opacity(t)
                 .reads(crate::session::PINNED)
-                .child(
-                    gpui_design_system::icon(glyphs::PIN)
-                        .size(px(PIN_WIDTH))
-                        .text_color(p.faint),
-                )
+                .whitespace_nowrap()
+                .text_small()
+                .text_color(p.faint)
+                .child(say!("tree.kept_open"))
                 .test_support()
                 .into_any_element(),
         )
     }
 }
 
-/// The words the pencil of a draft says.
+/// The words the mark of a draft says.
 const DRAFT_SAID: &str = "Draft not sent";
 
 impl SessionRow {
-    /// The pencil of an unsent draft, beside the row's own mark: its ink warms on the pointer.
+    /// The mark of an unsent draft, beside the row's own mark: its ink warms on the pointer.
     fn draft_mark(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        let pencil = hoverable(
+        let mark = hoverable(
             div()
                 .id(ElementId::Name(format!("draft-ink-{}", self.id).into()))
                 .flex()
@@ -3474,7 +3473,7 @@ impl SessionRow {
                 .h(px(MARK)),
             move |element, t| {
                 element.child(
-                    gpui_design_system::icon(Icon::Edit)
+                    gpui_design_system::icon(glyphs::MESSAGE)
                         .size(px(12.))
                         .text_color(mix(p.mute, p.text, t)),
                 )
@@ -3486,7 +3485,7 @@ impl SessionRow {
                 .flex_none()
                 .h(px(MARK))
                 .reads(DRAFT_SAID)
-                .child(pencil),
+                .child(mark),
             DRAFT_SAID,
             MARK,
             window,
@@ -3937,7 +3936,7 @@ impl SessionRow {
                     .child(
                         MachineMark::new(
                             presence,
-                            Icon::Service,
+                            glyphs::MACHINES,
                             p.faint,
                             gpui_design_system::MachineState::Unknown,
                             machine,
@@ -4043,9 +4042,9 @@ fn pull_mark(
 ) -> (Option<Icon>, gpui_kit::Hsla) {
     match pull.mark.as_deref() {
         Some("passing") => (Some(Icon::Check), p.ok),
-        Some("failing") => (Some(Icon::Close), p.fail),
-        Some("stopped") => (Some(Icon::Stopped), p.faint),
-        Some(_) => (Some(Icon::Running), p.run),
+        Some("failing") => (Some(glyphs::FAILED), p.fail),
+        Some("stopped") => (Some(glyphs::RESTS), p.faint),
+        Some(_) => (Some(glyphs::RUNS), p.run),
         None => (None, p.faint),
     }
 }

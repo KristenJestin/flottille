@@ -112,7 +112,7 @@ class TunnelPageTest {
         assertEquals(listOf(false), phone.openedForBrowser)
         rule.onNodeWithTag("browser").assertIsDisplayed()
         rule.onNodeWithTag("browser-page").assertIsDisplayed()
-        says("tunnel:r1", "localhost:41001 → server")
+        says("tunnel:r1", "localhost:41001 to server")
         rule.onNodeWithTag("browser-close").performClick()
         rule.waitForIdle()
         rule.onNodeWithTag("browser-page").assertDoesNotExist()
@@ -126,7 +126,7 @@ class TunnelPageTest {
         rule.onNodeWithTag("run-open:r1").performClick()
         rule.waitForIdle()
         // Open: its row says the tunnel, and none is closed while the page is up.
-        says("tunnel:r1", "localhost:41001 → server")
+        says("tunnel:r1", "localhost:41001 to server")
         assertEquals(emptyList<String>(), phone.closedTunnels)
         rule.onNodeWithTag("browser-close").performClick()
         rule.waitForIdle()

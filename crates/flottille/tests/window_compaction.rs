@@ -390,7 +390,7 @@ fn a_compaction_is_one_line_that_unfolds_to_the_summary(cx: &mut TestAppContext)
 
     let line = label(cx, &format!("row-{at}-notice-summary")).unwrap();
     assert!(
-        line.starts_with("Conversation compacted · 150k → "),
+        line.starts_with("Conversation compacted · from 150k to "),
         "{line}"
     );
     assert!(!present(cx, &format!("row-{at}-notice-text")), "folded");
@@ -795,7 +795,7 @@ fn the_conversation_shows_one_divider_with_the_sizes_and_the_summary_folded(
     let (at, _) = compacted_row(&session, cx).unwrap();
     let line = label(cx, &format!("row-{at}-notice-summary")).unwrap();
     assert!(
-        line.starts_with("Conversation compacted · 192k → "),
+        line.starts_with("Conversation compacted · from 192k to "),
         "{line}"
     );
     assert!(!present(cx, &format!("row-{at}-notice-text")), "folded");

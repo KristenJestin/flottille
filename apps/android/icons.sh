@@ -2,7 +2,7 @@
 # Renders the app's legacy launcher icons (`app/src/main/res/mipmap-*dpi/ic_launcher*.png`) from
 # assets/brand/icon.svg, the one source of the drawing, with rsvg-convert (librsvg), the tool
 # tools/brand.sh uses. The round one is the same icon on a circle. The adaptive icon, the themed
-# layer and the notification's mark are vector drawables, written by hand from assets/brand/mark.svg.
+# layer and the notification's mark are vector drawables, written by hand from assets/brand/android-*.svg.
 # The PNGs are committed; run this again after the brand's icon changes.
 set -euo pipefail
 
@@ -12,9 +12,9 @@ res="$here/app/src/main/res"
 run="$(mktemp -d)"
 trap 'rm -rf "$run"' EXIT
 
-sed 's|<rect width="256" height="256" rx="64.0" fill="\(#[0-9a-f]*\)"/>|<circle cx="128" cy="128" r="128" fill="\1"/>|' \
+sed 's|<rect x="18" y="18" width="72" height="72" rx="16"/>|<circle cx="54" cy="54" r="36"/>|' \
   "$brand/icon.svg" >"$run/icon-round.svg"
-grep -q '<circle' "$run/icon-round.svg" || { echo "icon.svg's ground is no longer a rect: fix icons.sh" >&2; exit 1; }
+grep -q '<circle' "$run/icon-round.svg" || { echo "icon.svg's shape is no longer that rect: fix icons.sh" >&2; exit 1; }
 
 for density in mdpi:48 hdpi:72 xhdpi:96 xxhdpi:144 xxxhdpi:192; do
   folder="$res/mipmap-${density%%:*}"

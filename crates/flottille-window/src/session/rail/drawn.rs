@@ -1198,7 +1198,6 @@ impl Render for SessionRail {
                             .text_detail()
                             .text_color(p.faint)
                             .reads(said.clone())
-                            .child(icon(glyphs::PIN).size(px(FACT_ICON)).text_color(p.faint))
                             .child(said)
                             .test_support()
                             .into_any_element()
@@ -1291,10 +1290,11 @@ impl Render for SessionRail {
                 let key = about.key.clone();
                 let open = about.url.clone().map(|url| {
                     let page = self.page.clone();
-                    Button::icon("rail-about-open", Icon::OpenInEditor, format!("Open {key}"))
-                        .on_click(move |_, _, cx| {
+                    Button::icon("rail-about-open", glyphs::GLOBE, format!("Open {key}")).on_click(
+                        move |_, _, cx| {
                             page.update(cx, |page, _| page.open_link(&url)).ok();
-                        })
+                        },
+                    )
                 });
                 let row = div()
                     .id("rail-about-line")
@@ -1458,7 +1458,7 @@ impl Render for SessionRail {
                                 .text_detail()
                                 .text_color(p.away)
                                 .child(div().w(px(FACT_ICON)).flex_none().child(
-                                    icon(glyphs::PERSON).size(px(FACT_ICON)).text_color(p.away),
+                                    icon(glyphs::THEM).size(px(FACT_ICON)).text_color(p.away),
                                 ))
                                 .child(
                                     div()
@@ -1893,7 +1893,7 @@ impl Render for SessionRail {
                 count > 0,
                 fact_line(
                     "rail-line-memory".to_owned(),
-                    Some(Icon::Text),
+                    Some(glyphs::BOOK),
                     "Memory",
                     said.clone(),
                     div().children(value),
@@ -1913,7 +1913,7 @@ impl Render for SessionRail {
                     });
                     fact_line(
                         "rail-line-account".to_owned(),
-                        Some(Icon::Lucide("circle-user-round")),
+                        None,
                         "Account",
                         said.to_string(),
                         value,

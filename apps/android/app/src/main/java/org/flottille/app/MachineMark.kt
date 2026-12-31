@@ -8,18 +8,17 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import org.flottille.app.ui.Glyph
+import org.flottille.app.ui.Icons
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
 import org.flottille.core.MachineState
@@ -78,7 +77,7 @@ fun MachineMark(member: Member?, badge: Badge, modifier: Modifier = Modifier, si
     )
     val icon = member?.icon.orEmpty()
     Box(modifier.size(size).semantics { if (said.isNotEmpty()) contentDescription = said }, contentAlignment = Alignment.Center) {
-        Canvas(Modifier.size(size * 0.7f)) { drawIcon(icon, ink) }
+        Glyph(Icons.machine(icon), ink, size = size * 0.7f)
         Canvas(Modifier.size(size)) {
             val r = this.size.width * 0.2f
             val c = Offset(this.size.width - r, this.size.height - r)
@@ -110,41 +109,5 @@ fun MachineMark(member: Member?, badge: Badge, modifier: Modifier = Modifier, si
 fun MachineIcon(member: Member?, offline: Boolean, modifier: Modifier = Modifier) {
     val palette = LocalPalette.current
     val ink = if (offline) palette.faint else shadeOf(member?.colour.orEmpty())
-    Canvas(modifier.size(13.dp)) { drawIcon(member?.icon.orEmpty(), ink) }
-}
-
-/** The icons of the member list (`desktop`, `laptop`, `server`, `phone`, `tablet`), on a 24-unit grid. */
-private fun DrawScope.drawIcon(icon: String, ink: Color) {
-    val s = size.width / 24f
-    val line = Stroke(1.8f * s, cap = StrokeCap.Round)
-    fun rect(x: Float, y: Float, w: Float, h: Float, r: Float) =
-        drawRoundRect(ink, Offset(x * s, y * s), Size(w * s, h * s), CornerRadius(r * s), style = line)
-    fun seg(x1: Float, y1: Float, x2: Float, y2: Float) =
-        drawLine(ink, Offset(x1 * s, y1 * s), Offset(x2 * s, y2 * s), 1.8f * s, StrokeCap.Round)
-    when (icon) {
-        "laptop" -> {
-            rect(5f, 5f, 14f, 10f, 1.5f)
-            seg(2f, 19f, 22f, 19f)
-        }
-        "server" -> {
-            rect(4f, 4f, 16f, 7f, 2f)
-            rect(4f, 13f, 16f, 7f, 2f)
-            seg(8f, 7.5f, 8.01f, 7.5f)
-            seg(8f, 16.5f, 8.01f, 16.5f)
-        }
-        "phone" -> {
-            rect(7f, 2.5f, 10f, 19f, 2f)
-            seg(11f, 18.5f, 13f, 18.5f)
-        }
-        "tablet" -> {
-            rect(4f, 3f, 16f, 18f, 2f)
-            seg(11f, 18f, 13f, 18f)
-        }
-        // A desktop, and a member added before icons.
-        else -> {
-            rect(3f, 4f, 18f, 12f, 2f)
-            seg(8f, 20f, 16f, 20f)
-            seg(12f, 16f, 12f, 20f)
-        }
-    }
+    Glyph(Icons.machine(member?.icon.orEmpty()), ink, modifier, size = 13.dp)
 }
