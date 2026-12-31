@@ -680,6 +680,7 @@ mod tests {
             place: None,
             digest: None,
             does: None,
+            deed: None,
         }
     }
 

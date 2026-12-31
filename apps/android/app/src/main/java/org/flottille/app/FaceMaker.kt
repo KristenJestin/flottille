@@ -1,18 +1,11 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -20,7 +13,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
@@ -50,7 +42,6 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.lerp
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -67,8 +58,8 @@ import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Motion
-import org.flottille.app.ui.PageHead
 import org.flottille.app.ui.Radius
+import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Switched
 import org.flottille.app.ui.Type
@@ -175,45 +166,39 @@ internal fun FaceForm(draft: FaceDraft, id: String, enabled: Boolean, onSurprise
 }
 
 /**
- * The page of the family [key], over the form it comes from: the face being chosen, which shows each
- * choice at once, and its options under it. No [key]: it slides away, still drawn from the last one.
+ * The options of the family [key], in a sheet that takes the place of the form it comes from: the face
+ * being chosen, which shows each choice at once, and its options under it. No [key]: it goes down, still
+ * drawn from the last one.
  */
 @Composable
-internal fun FacePage(draft: FaceDraft, id: String, key: String?, role: String, onBack: () -> Unit) {
-    val palette = LocalPalette.current
+internal fun FaceSheet(draft: FaceDraft, id: String, key: String?, role: String, onClose: () -> Unit) {
     var shown by remember { mutableStateOf(key) }
     if (key != null) shown = key
-    AnimatedVisibility(
-        visible = key != null,
-        enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
-        exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
-    ) {
-        val family = FaceChoice.families(draft.look).firstOrNull { it.key == shown } ?: return@AnimatedVisibility
-        BackHandler { onBack() }
-        // It takes every tap: none falls to the sheet under it, whose scrim closes the settings.
-        Column(Modifier.fillMaxSize().background(palette.bg).pointerInput(Unit) { detectTapGestures { } }.testTag("face-page:${family.key}")) {
-            PageHead(onBack, "face-back") {
-                Row(horizontalArrangement = Arrangement.spacedBy(Space.Md), verticalAlignment = Alignment.CenterVertically) {
-                    Label(family.title, style = Type.Title)
-                    Value(family.value, Modifier.weight(1f).testTag("face-chosen"))
-                    Padlock(family, family.key in draft.locked) { draft.turn(family.key) }
-                }
-            }
-            Box(Modifier.fillMaxWidth().padding(vertical = Space.Sm), contentAlignment = Alignment.Center) {
-                Face(id, draft.look, "awake", LARGE)
-            }
-            val options = remember(family.key, draft.look, role) { FaceChoice.options(family.key, draft.look, role) }
-            LazyVerticalGrid(
-                GridCells.Adaptive(TILE),
-                Modifier.weight(1f).testTag("face-grid"),
-                contentPadding = PaddingValues(start = Space.Lg, top = Space.Sm, end = Space.Lg, bottom = 32.dp),
-                horizontalArrangement = Arrangement.spacedBy(Space.Xs),
-                // Room for the word of a hat that is suggested, which hangs under it.
-                verticalArrangement = Arrangement.spacedBy(Space.Md),
-            ) {
-                items(options, key = { it.name }) { option ->
-                    Option(option, Modifier.testTag("face-option:${option.name}")) { draft.choose(family.key, option) }
-                }
+    val families = FaceChoice.families(draft.look)
+    val family = families.firstOrNull { it.key == shown } ?: families.first()
+    Sheet(visible = key != null, title = family.title, tag = "face-page:${family.key}", onClose = onClose) {
+        Row(
+            Modifier.fillMaxWidth().padding(start = Space.Xl, end = Space.Sm),
+            horizontalArrangement = Arrangement.spacedBy(Space.Md),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Value(family.value, Modifier.weight(1f).testTag("face-chosen"))
+            Padlock(family, family.key in draft.locked) { draft.turn(family.key) }
+        }
+        Box(Modifier.fillMaxWidth().padding(vertical = Space.Sm), contentAlignment = Alignment.Center) {
+            Face(id, draft.look, "awake", LARGE)
+        }
+        val options = remember(family.key, draft.look, role) { FaceChoice.options(family.key, draft.look, role) }
+        LazyVerticalGrid(
+            GridCells.Adaptive(TILE),
+            Modifier.weight(1f, fill = false).testTag("face-grid"),
+            contentPadding = PaddingValues(start = Space.Lg, top = Space.Sm, end = Space.Lg, bottom = Space.Lg),
+            horizontalArrangement = Arrangement.spacedBy(Space.Xs),
+            // Room for the word of a hat that is suggested, which hangs under it.
+            verticalArrangement = Arrangement.spacedBy(Space.Md),
+        ) {
+            items(options, key = { it.name }) { option ->
+                Option(option, Modifier.testTag("face-option:${option.name}")) { draft.choose(family.key, option) }
             }
         }
     }

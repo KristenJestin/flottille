@@ -18,13 +18,15 @@ a UniFFI library) for everything that talks to a daemon.
 - `app/`: the screens (Jetpack Compose): joining, the sessions in one list, the machines, Settings.
   They see `Phone` (the module's own types), never the bindings; their tests play it with a fake
   (`app/src/test`, Robolectric). `ui/Tokens.kt` holds the kit's colours, durations and easing.
+  `ui/Pages.kt` and `ui/Sheet.kt` hold how one moves: the pages, the forms, the sheets and the way back.
 - the icon (#1242): `app/src/main/res` holds the adaptive launcher icon and the notification's mark
   (vector drawables of `assets/brand/android-*.svg`) and the legacy PNGs, which `icons.sh` renders from
   `assets/brand/icon.svg`.
 - `version-code.sh`, `apk.sh`: the APK as CI builds it, with the repository's version
   (`docs/releases.md`, "The version"). Never by hand.
 
-- the session page (`SessionPage.kt`, `Cards.kt`, `Pictures.kt`): the conversation live, the composer
+- the session page (`SessionPage.kt`, with its `SessionHeader.kt`, `Conversation.kt`, `Composer.kt`,
+  `Attachments.kt`, `Modes.kt`, `AgentTree.kt`; `Cards.kt`, `Pictures.kt`): the conversation live, the composer
   with pictures (gallery, camera through a `FileProvider`, the share sheet), the ask card, the
   requests, the mode, Stop and the tree read only; `SessionKey` is the one entry point, by machine
   and session id (a notification's intent carries `org.flottille.app.MACHINE` and `AGENT`).

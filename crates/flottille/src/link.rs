@@ -111,6 +111,8 @@ struct Seen {
     offers: Option<Capabilities>,
     /// The accounts of its programs, under the same conditions: none for a machine of before.
     accounts: Option<flottille_link::AccountList>,
+    /// The models of its programs, the same.
+    models: Option<flottille_link::ModelList>,
     /// This machine's sessions and bots whose page is in front there, as it last said over its
     /// link: none once the link ended.
     in_front: Vec<String>,
@@ -131,6 +133,7 @@ impl Seen {
             client: None,
             offers: None,
             accounts: None,
+            models: None,
             in_front: Vec::new(),
             rings_not: false,
             dialling: false,
@@ -235,6 +238,8 @@ pub struct Remote {
     /// The accounts of this machine's programs, while its member is a runner: a message of its own
     /// (`docs/agents.md`, "Accounts").
     accounts: tokio::sync::watch::Sender<Option<flottille_link::AccountList>>,
+    /// The models of this machine's programs, the same.
+    models: tokio::sync::watch::Sender<Option<flottille_link::ModelList>>,
     /// Counts the member lists taken: a watch carried for a device looks again whether the
     /// device is still a member.
     pub(crate) lists: tokio::sync::watch::Sender<u64>,
@@ -405,8 +410,22 @@ fn is_from(theirs: &str, version: (u64, u64, u64)) -> bool {
     })
 }
 
+/// Whether a machine of the build `theirs` reads a list of faces that says the last words of a bot.
+fn knows_last_words(theirs: &str) -> bool {
+    is_from(theirs, (0, 8, 0))
+}
+
+/// `list` without what a build before 0.8 refuses.
+fn without_last_words(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+    for face in &mut list.faces {
+        face.last = None;
+    }
+    list
+}
+
 /// `list` without what a build before 0.7.7 refuses.
-fn without_waits(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+fn without_waits(list: flottille_link::FaceList) -> flottille_link::FaceList {
+    let mut list = without_last_words(list);
     for face in &mut list.faces {
         face.quota = None;
     }
@@ -473,6 +492,15 @@ pub(crate) fn hello() -> Hello {
         .unwrap_or_else(|| Hello::ours(VERSION))
 }
 
+/// Whether a test makes this machine one of before for `method`: in a test build only, those
+/// `FLOTTILLE_TEST_LOCAL_METHODS` lists are refused as a machine that answers them to its own
+/// clients alone refuses them.
+fn local_as_before(method: &str) -> bool {
+    cfg!(debug_assertions)
+        && std::env::var("FLOTTILLE_TEST_LOCAL_METHODS")
+            .is_ok_and(|methods| methods.split(',').any(|local| local == method))
+}
+
 fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -521,6 +549,7 @@ impl Remote {
             coming: tokio::sync::watch::Sender::new(None),
             takes: tokio::sync::watch::Sender::new(None),
             accounts: tokio::sync::watch::Sender::new(None),
+            models: tokio::sync::watch::Sender::new(None),
             lists: tokio::sync::watch::Sender::new(0),
             tunnels: crate::tunnel::Tunnels::default(),
             halt: Arc::new(tokio::sync::watch::Sender::new(false)),
@@ -838,6 +867,7 @@ impl Remote {
             seen.set(PeerState::Online, None);
             seen.link = Some((generation, link.clone(), dialled));
             seen.accounts = None;
+            seen.models = None;
             seen.in_front.clear();
             seen.rings_not = false;
             seen.wait = ROUND;
@@ -911,9 +941,13 @@ impl Remote {
             link.clone(),
             self.faces.subscribe(),
             // A build before 0.7.4 has no face for what is new since, and refuses a list whose
-            // faces say since when; one before 0.7.7, one that says what a bot waits for.
+            // faces say since when; one before 0.7.7, one that says what a bot waits for; one
+            // before 0.8, one that says its last words.
             match &link.theirs().flottille {
-                theirs if knows_waits(theirs) => MachineMessage::Faces,
+                theirs if knows_last_words(theirs) => MachineMessage::Faces,
+                theirs if knows_waits(theirs) => {
+                    |list: flottille_link::FaceList| MachineMessage::Faces(without_last_words(list))
+                }
                 theirs if knows_every_face(theirs) => {
                     |list: flottille_link::FaceList| MachineMessage::Faces(without_waits(list))
                 }
@@ -983,6 +1017,15 @@ impl Remote {
                 name.to_owned(),
                 "what this machine takes: the runs of the routines its bots own there are the \
                  user's",
+            )),
+        ));
+        tokio::spawn(offer(
+            link.clone(),
+            self.models.subscribe(),
+            MachineMessage::Models,
+            Some((
+                name.to_owned(),
+                "the models of this machine's programs: its agents do not see them there",
             )),
         ));
         let (tell, in_front) = tokio::sync::watch::channel(None);
@@ -1181,6 +1224,19 @@ impl Remote {
         Some(flottille_link::AccountList { accounts })
     }
 
+    /// The models of this machine's programs, under the same conditions.
+    fn models_here(
+        &self,
+        listed: Option<&(flottille_link::Members, String)>,
+    ) -> Option<flottille_link::ModelList> {
+        let (members, name) = listed?;
+        let mut members = members.members().iter();
+        let runner = members.any(|member| member.name == *name && member.role == Role::Runner);
+        let daemon = self.daemon().filter(|_| runner)?;
+        let providers = crate::named_models::here(&daemon);
+        Some(flottille_link::ModelList::of(providers))
+    }
+
     /// This machine's live root sessions, light, as `listed` says its member: none unless it is
     /// a runner, and an error when the store cannot be read (what is listed then stays as it was).
     /// It reads the store: called on a blocking thread.
@@ -1232,54 +1288,61 @@ impl Remote {
     /// from the tasks that take links: the list is checked, the projects' files read.
     async fn offer_if_changed(self: &Arc<Self>) {
         let remote = self.clone();
-        let ((offers, accounts), sessions, projects, pilots, routines, (bots, looks, faces, cards)) =
-            crate::timings::spawn_blocking(move || {
-                let listed = remote.listed().ok();
-                // A store that cannot be read says nothing this round: the sessions and their pilots
-                // stay as last said, never an empty list that makes every machine forget them.
-                let sessions = match remote.sessions_here(listed.as_ref()) {
-                    Ok(sessions) => Some(sessions),
-                    Err(error) => {
-                        eprintln!("flottille daemon: the sessions could not be listed: {error}");
-                        None
-                    }
-                };
-                let pilots = sessions.as_ref().map(|sessions| {
-                    sessions
-                        .as_ref()
-                        .zip(remote.daemon())
-                        .map(|(sessions, daemon)| pilots_of(&daemon, sessions))
-                });
-                let routines = sessions.as_ref().map(|sessions| {
-                    sessions
-                        .as_ref()
-                        .zip(remote.daemon())
-                        .map(|(sessions, daemon)| routines_of(&daemon, sessions))
-                });
+        let (
+            (offers, accounts, models),
+            sessions,
+            projects,
+            pilots,
+            routines,
+            (bots, looks, faces, cards),
+        ) = crate::timings::spawn_blocking(move || {
+            let listed = remote.listed().ok();
+            // A store that cannot be read says nothing this round: the sessions and their pilots
+            // stay as last said, never an empty list that makes every machine forget them.
+            let sessions = match remote.sessions_here(listed.as_ref()) {
+                Ok(sessions) => Some(sessions),
+                Err(error) => {
+                    eprintln!("flottille daemon: the sessions could not be listed: {error}");
+                    None
+                }
+            };
+            let pilots = sessions.as_ref().map(|sessions| {
+                sessions
+                    .as_ref()
+                    .zip(remote.daemon())
+                    .map(|(sessions, daemon)| pilots_of(&daemon, sessions))
+            });
+            let routines = sessions.as_ref().map(|sessions| {
+                sessions
+                    .as_ref()
+                    .zip(remote.daemon())
+                    .map(|(sessions, daemon)| routines_of(&daemon, sessions))
+            });
+            (
                 (
-                    (
-                        remote.offers_here(listed.as_ref()),
-                        remote.accounts_here(listed.as_ref()),
-                    ),
-                    sessions,
-                    remote.projects_here(listed.as_ref()),
-                    pilots,
-                    routines,
-                    remote
-                        .daemon()
-                        .map(|daemon| {
-                            (
-                                bots_of(&daemon),
-                                looks_of(&daemon),
-                                faces_of(&daemon),
-                                cards_of(&daemon),
-                            )
-                        })
-                        .unwrap_or_default(),
-                )
-            })
-            .await
-            .unwrap_or_default();
+                    remote.offers_here(listed.as_ref()),
+                    remote.accounts_here(listed.as_ref()),
+                    remote.models_here(listed.as_ref()),
+                ),
+                sessions,
+                remote.projects_here(listed.as_ref()),
+                pilots,
+                routines,
+                remote
+                    .daemon()
+                    .map(|daemon| {
+                        (
+                            bots_of(&daemon),
+                            looks_of(&daemon),
+                            faces_of(&daemon),
+                            cards_of(&daemon),
+                        )
+                    })
+                    .unwrap_or_default(),
+            )
+        })
+        .await
+        .unwrap_or_default();
         let listens = sessions.as_ref().map(|sessions| {
             let daemon = sessions.as_ref().and_then(|_| self.daemon());
             daemon.map(|daemon| crate::listens::listened_here(&daemon))
@@ -1304,6 +1367,11 @@ impl Remote {
         self.accounts.send_if_modified(|current| {
             let changed = *current != accounts;
             *current = accounts;
+            changed
+        });
+        self.models.send_if_modified(|current| {
+            let changed = *current != models;
+            *current = models;
             changed
         });
         if let Some(sessions) = sessions {
@@ -1594,7 +1662,7 @@ impl Remote {
                 "bot.state",
                 json!({"bot": face.bot, "machine": member.name, "state": state,
                     "expression": face.expression, "unread_since": face.unread_since,
-                    "quota_changed": waits}),
+                    "last": face.last, "quota_changed": waits}),
             );
         }
         Ok(json!({}))
@@ -1683,6 +1751,36 @@ impl Remote {
                 .is_some_and(|(at, _, _)| *at == generation)
         {
             seen.accounts = Some(list);
+        }
+        Ok(json!({}))
+    }
+
+    /// The models of the machine of `key`, kept as its accounts are (`took_accounts`).
+    fn took_models(
+        &self,
+        key: &PublicKey,
+        generation: u64,
+        list: flottille_link::ModelList,
+    ) -> Result<Value, String> {
+        let (members, _) = self.listed()?;
+        let member = members
+            .by_machine(key)
+            .ok_or_else(|| "this machine is no member's".to_owned())?;
+        if member.role != Role::Runner {
+            return Err(format!(
+                "{} is a {}: only a runner has models to run on",
+                member.name,
+                member.role.word()
+            ));
+        }
+        list.check()?;
+        if let Some(seen) = self.seen.lock().unwrap().get_mut(key.as_bytes())
+            && seen
+                .link
+                .as_ref()
+                .is_some_and(|(at, _, _)| *at == generation)
+        {
+            seen.models = Some(list);
         }
         Ok(json!({}))
     }
@@ -2273,6 +2371,13 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
                 bot,
                 expression: face.expression.to_owned(),
                 unread_since: face.unread_since,
+                last: face.last.map(|last| flottille_link::LightLast {
+                    // What is not shown as it is would have the whole list refused.
+                    text: (last.text.chars())
+                        .filter(|c| !c.is_control() && !flottille_protocol::hidden::invisible(*c))
+                        .collect(),
+                    at: last.at,
+                }),
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
@@ -2544,6 +2649,10 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "state": state,
                 "expression": expression,
                 "unread_since": face.and_then(|face| face.unread_since),
+                // What it said is as true while its machine is off.
+                "last": (faces.iter())
+                    .find(|face| face.bot == bot.id)
+                    .and_then(|face| face.last.as_ref()),
                 "quota": face
                     .and_then(|face| serde_json::from_str(face.quota.as_deref()?).ok())
                     .unwrap_or(Value::Null),
@@ -3106,6 +3215,18 @@ async fn serve(remote: Arc<Remote>, link: Link, name: String, generation: u64) {
                 }
                 received.answer(answer);
             }
+            Message::Machine(MachineMessage::Models(list)) => {
+                let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
+                let answer = crate::timings::spawn_blocking(move || {
+                    taking.took_models(&key, generation, list)
+                })
+                .await
+                .unwrap_or_else(|_| Err("the models could not be taken".to_owned()));
+                if let Err(why) = &answer {
+                    eprintln!("flottille daemon: the models of {name} were not kept: {why}");
+                }
+                received.answer(answer);
+            }
             Message::Machine(MachineMessage::Coming(list)) => {
                 let (taking, key, list) = (remote.clone(), link.peer(), list.clone());
                 let answer = crate::timings::spawn_blocking(move || {
@@ -3299,6 +3420,7 @@ impl Remote {
         seen.link = None;
         seen.offers = None;
         seen.accounts = None;
+        seen.models = None;
         seen.in_front.clear();
         if let Some(client) = seen.client.take() {
             client.close(&why);
@@ -4596,6 +4718,16 @@ impl Remote {
             .unwrap_or_default()
     }
 
+    /// The models of each program of the machine named `machine`, the same.
+    pub(crate) fn models_of(&self, machine: &str) -> Vec<flottille_link::OfferedModels> {
+        let peers = self.peers().machines;
+        let peer = peers.into_iter().find(|peer| peer.name == machine);
+        let seen = self.seen.lock().unwrap();
+        peer.and_then(|peer| seen.get(peer.key.as_bytes())?.models.clone())
+            .map(|list| list.providers)
+            .unwrap_or_default()
+    }
+
     /// The checked member list this machine keeps, and its own member's name. It reads a file:
     /// not under a lock.
     pub(crate) fn members(&self) -> Result<(flottille_link::Members, String), String> {
@@ -4652,6 +4784,10 @@ impl Remote {
             .unwrap()
             .check(&text, &name, &members, SystemTime::now())
             .map_err(|error| refused(error.to_string()))?;
+        if local_as_before(&accepted.method) {
+            let error = flottille_link::refused_as_local(&accepted.method);
+            return Err(Box::new(refused(error.to_string())));
+        }
         Ok(accepted)
     }
 
@@ -5062,7 +5198,11 @@ pub(crate) async fn forward(
         .await;
         return false;
     };
-    let watch = request["signed"]["method"] == "events.watch";
+    let method = request["signed"]["method"]
+        .as_str()
+        .unwrap_or_default()
+        .to_owned();
+    let watch = method == "events.watch";
     let remote = match remote_of(&daemon) {
         Ok(remote) => remote,
         Err(failure) => {
@@ -5167,7 +5307,7 @@ pub(crate) async fn forward(
     loop {
         match answers.next().await {
             Some(Ok(value)) => {
-                let Ok(message) = serde_json::from_value::<Answer>(value) else {
+                let Ok(mut message) = serde_json::from_value::<Answer>(value) else {
                     continue;
                 };
                 // Only this request's answer, or a watch's events: nothing under another id.
@@ -5179,6 +5319,17 @@ pub(crate) async fn forward(
                     continue;
                 }
                 let failed = message.error.is_some();
+                if let Some(error) = &mut message.error
+                    && flottille_protocol::updates(&method)
+                    && error.message == flottille_link::refused_as_local(&method).to_string()
+                {
+                    // A machine of before is updated by its own clients alone.
+                    error.message = format!(
+                        "{machine} runs Flottille {}, which is not updated from another machine: \
+                         run `flottille update` on {machine}",
+                        number(&link.theirs().flottille)
+                    );
+                }
                 answered = true;
                 if !send(message).await || failed || !watch {
                     return false;
@@ -5621,11 +5772,37 @@ mod tests {
                 expression: "blocked".into(),
                 unread_since: None,
                 quota: Some(json!({"reset_at": 1, "resume": true}).to_string()),
+                last: None,
             }],
         };
         assert_eq!(faces.check(), Ok(()));
         let sent = serde_json::to_string(&without_waits(faces)).unwrap();
         assert!(!sent.contains("quota"), "{sent}");
+    }
+
+    #[test]
+    fn a_bot_s_last_words_are_sent_to_a_machine_that_reads_them_alone() {
+        assert!(knows_last_words("0.8.0-beta.1") && !knows_last_words("0.7.9"));
+        let faces = flottille_link::FaceList {
+            faces: vec![flottille_link::LightFace {
+                bot: "b1".into(),
+                expression: "awake".into(),
+                unread_since: None,
+                quota: Some(json!({"reset_at": 1}).to_string()),
+                last: Some(flottille_link::LightLast {
+                    text: "The tests pass.".into(),
+                    at: 7,
+                }),
+            }],
+        };
+        assert_eq!(faces.check(), Ok(()));
+        let sent = serde_json::to_string(&without_last_words(faces.clone())).unwrap();
+        assert!(
+            !sent.contains("tests pass") && sent.contains("quota"),
+            "{sent}"
+        );
+        let sent = serde_json::to_string(&before(without_waits(faces))).unwrap();
+        assert!(!sent.contains("tests pass"), "{sent}");
     }
 
     #[test]

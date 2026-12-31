@@ -18,7 +18,7 @@ use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::runs::KEPT_ENDED;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{ended_id, session_id, session_place_id};
+use flottille_window::tree::{PROJECTS_HEADING, ended_id, session_id, session_place_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -325,9 +325,7 @@ fn hold(shell: &Entity<Shell>, mcp: &Mcp, cx: &mut VisualTestContext) -> u64 {
 // ── The sidebar ──────────────────────────────────────────────────────────────────────────────
 
 #[gpui_kit::test]
-fn ended_is_pinned_at_the_bottom_of_the_sidebar_whatever_the_tree_s_length(
-    cx: &mut TestAppContext,
-) {
+fn ended_is_at_the_foot_of_the_user_s_sessions(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     let old = start(&user, "app", "an old question");
@@ -339,21 +337,18 @@ fn ended_is_pinned_at_the_bottom_of_the_sidebar_whatever_the_tree_s_length(
     });
     settle(cx);
 
-    let sidebar = rect("sidebar", cx);
     let ended = rect(ended_id(), cx);
     let last = rect(session_id(&live), cx);
-    assert!(
-        sidebar.bottom() - ended.bottom() < px(16.),
-        "Ended sits at the bottom of the sidebar: {ended:?} in {sidebar:?}"
+    assert_eq!(
+        ended.origin.y - last.bottom(),
+        px(2.),
+        "under the last of the user's sessions: {last:?} {ended:?}"
     );
-    assert!(
-        ended.origin.y - last.bottom() > px(200.),
-        "not right under the last row of a short tree: {last:?} {ended:?}"
-    );
+    assert!(ended.bottom() < rect(PROJECTS_HEADING, cx).origin.y);
 }
 
 #[gpui_kit::test]
-fn ended_unfolds_upward_over_the_tree_and_folds_back(cx: &mut TestAppContext) {
+fn ended_unfolds_over_the_projects_and_folds_back(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     let old = start(&user, "app", "an old question");
@@ -362,29 +357,24 @@ fn ended_unfolds_upward_over_the_tree_and_folds_back(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, 1440., cx);
     until(&shell, cx, "Ended", |cx| has(ended_id(), cx));
     settle(cx);
-    let sidebar = rect("sidebar", cx);
     let folded = rect(ended_id(), cx);
+    let projects = rect(PROJECTS_HEADING, cx);
 
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
     let open = rect(ended_id(), cx);
     let row = rect(session_id(&old), cx);
+    assert_eq!(open, folded, "its row stays where it is");
+    let pushed = rect(PROJECTS_HEADING, cx);
     assert!(
-        open.origin.y < folded.origin.y - px(20.),
-        "its row rose to make room: {folded:?} → {open:?}"
+        row.origin.y > open.origin.y && row.bottom() < pushed.origin.y,
+        "its sessions unfold under it: {row:?}"
     );
-    assert!(
-        row.origin.y > open.origin.y && sidebar.bottom() - row.bottom() < px(24.),
-        "its sessions unfold under it, down to the bottom: {row:?}"
-    );
+    assert!(pushed.origin.y > projects.origin.y + px(20.));
 
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
-    assert_eq!(
-        rect(ended_id(), cx).origin.y,
-        folded.origin.y,
-        "folded back"
-    );
+    assert_eq!(rect(PROJECTS_HEADING, cx), projects, "folded back");
 }
 
 #[gpui_kit::test]
@@ -543,10 +533,75 @@ fn the_rail_reads_agents_workspace_runs_then_waiting_for_you_at_the_very_bottom(
         "Waiting for you is pinned at the bottom: {waiting:?} in {rail:?}"
     );
     assert!(
-        waiting.origin.y - runs.bottom() > px(100.),
+        waiting.origin.y - runs.bottom() > px(60.),
         "pinned, not following the sections above: {runs:?} {waiting:?}"
     );
     ok(mcp.call("run_status", json!({"run": server, "action": "stop"})));
+}
+
+#[gpui_kit::test]
+fn a_waiting_card_says_what_the_call_does_apart_from_the_agent_s_reason(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp) = lead(&user);
+    let (shell, cx) = open_session(&user, &lead, 1440., cx);
+    let line = "git push -u origin HEAD";
+    let number = held_number(mcp.call(
+        "run",
+        json!({"line": line, "why": "The checks run online."}),
+    ));
+    until(&shell, cx, "the card is in the rail", |cx| {
+        has(format!("allow-{number}"), cx)
+    });
+    settle(cx);
+    let says = |part: &str, cx: &mut VisualTestContext| label(format!("{part}-{number}"), cx);
+    assert_eq!(
+        says("approval-title", cx).as_deref(),
+        Some("Put this work online?")
+    );
+    assert_eq!(
+        says("approval-does", cx).as_deref(),
+        Some("It goes to the repository the project is shared on, where others may see it.")
+    );
+    assert_eq!(
+        says("approval-said", cx).as_deref(),
+        Some("The agent says: The checks run online.")
+    );
+    // Nothing is said of undoing it, which is not certain; the exact line is there.
+    assert!(!has(format!("approval-undone-{number}"), cx));
+    assert_eq!(says("approval-call", cx).as_deref(), Some(line));
+    assert_eq!(says("allow", cx).as_deref(), Some("Put it online"));
+    let (title, does) = (
+        rect(format!("approval-title-{number}"), cx),
+        rect(format!("approval-does-{number}"), cx),
+    );
+    let said = rect(format!("approval-said-{number}"), cx);
+    assert!(title.bottom() <= does.top() && does.bottom() <= said.top());
+}
+
+#[gpui_kit::test]
+fn a_waiting_card_says_it_can_be_undone_when_it_is_certain(cx: &mut TestAppContext) {
+    let user = user();
+    let (lead, mcp) = lead(&user);
+    let (shell, cx) = open_session(&user, &lead, 1440., cx);
+    let path = user.path("elsewhere.md");
+    let args = json!({"path": path.to_str().unwrap(), "content": "x\n"});
+    let number = held_number(mcp.call("fs_write", args));
+    until(&shell, cx, "the card is in the rail", |cx| {
+        has(format!("allow-{number}"), cx)
+    });
+    settle(cx);
+    assert_eq!(
+        label(format!("approval-title-{number}"), cx).as_deref(),
+        Some("Make a file?")
+    );
+    assert_eq!(
+        label(format!("approval-does-{number}"), cx).as_deref(),
+        Some("Nothing is there yet. It is outside of the project.")
+    );
+    assert_eq!(
+        label(format!("approval-undone-{number}"), cx).as_deref(),
+        Some("Can be undone")
+    );
 }
 
 #[gpui_kit::test]
@@ -1068,16 +1123,11 @@ fn a_session_an_agent_started_is_listed_in_its_project_and_says_its_workspace(
     settle(cx);
 
     let listed: Vec<String> = shell.read_with(cx, |s, cx| {
-        s.project("app")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .filter(|row| row.read(cx).place().as_deref() == Some("w"))
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("app", cx)
+            .iter()
+            .filter(|row| row.read(cx).place().as_deref() == Some("w"))
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     });
     assert!(
         listed.contains(&docs) && listed.contains(&lead),

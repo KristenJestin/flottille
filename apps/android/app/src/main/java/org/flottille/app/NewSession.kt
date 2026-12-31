@@ -4,8 +4,15 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.saveable.listSaver
+import androidx.compose.runtime.saveable.rememberSaveable
+import org.flottille.app.ui.FormHead
+import org.flottille.app.ui.LocalPages
+import org.flottille.app.ui.OnBack
+import org.flottille.app.ui.Page
 import org.flottille.app.ui.Radius
 import org.flottille.core.StartPlace
 import androidx.compose.animation.AnimatedContent
@@ -25,7 +32,6 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -45,7 +51,6 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.unit.dp
 import java.time.ZoneId
 import kotlinx.coroutines.launch
 import org.flottille.app.ui.ButtonKind
@@ -61,7 +66,6 @@ import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
 import org.flottille.app.ui.Said
-import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
 import org.flottille.app.ui.Type
 import org.flottille.core.ListedProject
@@ -75,16 +79,30 @@ import org.flottille.core.StartChoices
 /** The modes a session starts in, as the session page names them. */
 private val StartModes = listOf("ask" to "Ask", "auto" to "Auto", "full" to "Full")
 
+/** A session to start: the form [NewSession][org.flottille.core.NewSession] comes of. */
+data object NewSessionPage : Page {
+    override val rises get() = true
+
+    @Composable
+    override fun Content(back: () -> Unit) {
+        val app = LocalApp.current
+        val pages = LocalPages.current
+        NewSessionForm(app.phone, app.view, app.zone, onClose = back) { machine, agent ->
+            app.onOpenSession(machine, agent)
+            pages.openInstead(SessionKey(machine, agent))
+        }
+    }
+}
+
 /**
  * **New session** (#1768): a project of any machine first (searchable, each with its machine's
  * mark, the most recent first), then what the window's composer asks, with its defaults: the
  * agent, the mode, where (the project's folder or a workspace) and the first message. The session
  * starts through the window's own method on the project's machine ([Phone.start]); [onStarted]
- * opens it. What the machine refuses, and a machine that is off, is said in the sheet.
+ * opens it in the form's place. What the machine refuses, and a machine that is off, is said in the form.
  */
 @Composable
-fun NewSessionSheet(
-    visible: Boolean,
+private fun NewSessionForm(
     phone: Phone,
     view: PhoneView,
     zone: ZoneId,
@@ -92,24 +110,20 @@ fun NewSessionSheet(
     onStarted: (machine: String, agent: String) -> Unit,
 ) {
     val context = LocalContext.current
-    var project by remember { mutableStateOf<ListedProject?>(null) }
-    var query by remember { mutableStateOf("") }
+    var project by rememberSaveable(stateSaver = ProjectSaver) { mutableStateOf<ListedProject?>(null) }
+    var query by rememberSaveable { mutableStateOf("") }
     // What Full's confirmation applies, to the form that asked: none while it is not asked.
     var confirmFull by remember { mutableStateOf<(() -> Unit)?>(null) }
-    // Each opening starts from the list: the last form leaves with its project.
-    var opened by remember { mutableStateOf(false) }
-    LaunchedEffect(visible) {
-        if (visible) {
-            project = null
-            query = ""
-        }
-        opened = visible
-    }
-    // Back goes from the form to the list, then closes.
-    Sheet(visible = visible, title = "New session", tag = "new-session-sheet", onClose = onClose, onBack = { if (project != null) project = null else onClose() }) {
+    // A viewer starts nothing.
+    LaunchedEffect(view.role) { if (view.role == "viewer") onClose() }
+    // Back goes from the project's form to the list, then closes.
+    OnBack(enabled = project != null) { project = null }
+    Column(Modifier.fillMaxSize().testTag("new-session-sheet")) {
+        FormHead("New session", onClose)
         // From the list to the form and back, the one sliding over the other.
         AnimatedContent(
             targetState = project,
+            modifier = Modifier.weight(1f),
             transitionSpec = {
                 val forward = targetState != null
                 (slideInHorizontally(Motion.spec(Motion.PANEL)) { if (forward) it / 4 else -it / 4 } + fadeIn(Motion.spec(Motion.PANEL))) togetherWith
@@ -121,11 +135,11 @@ fun NewSessionSheet(
                 Projects(view, zone, query, { query = it }) { project = it }
             } else {
                 // A form of its own per project: an answer for another project never lands here.
-                val form = remember(chosen) { FormState().apply { message = Drafts(context)[Drafts.start(chosen)] } }
+                val form = rememberSaveable(chosen, saver = FormState.Saver) { FormState().apply { message = Drafts(context)[Drafts.start(chosen)] } }
                 Form(
                     phone, view, zone, chosen, form,
-                    // One that slides away, the last one's as the sheet opens again included, says nothing.
-                    speaks = opened && chosen == project,
+                    // One that slides away says nothing.
+                    speaks = chosen == project,
                     onBack = { project = null },
                     onFull = { confirmFull = { form.mode = "full" } },
                     onStarted = onStarted,
@@ -167,7 +181,31 @@ private class FormState {
     val bases = mutableStateMapOf<String, String>()
     var creating by mutableStateOf(false)
     var workspaceRefused by mutableStateOf<String?>(null)
+
+    companion object {
+        /** What the user chose and typed, through a rotation and the end of the process: the rest is asked again. */
+        val Saver = listSaver<FormState, Any?>(
+            save = { listOf(it.agent, it.mode, it.workspace, it.message, it.making, it.workspaceName, it.branch, HashMap(it.bases)) },
+            restore = { saved ->
+                FormState().apply {
+                    agent = saved[0] as String
+                    mode = saved[1] as String
+                    workspace = saved[2] as String?
+                    message = saved[3] as String
+                    making = saved[4] as Boolean
+                    workspaceName = saved[5] as String
+                    branch = saved[6] as String
+                    (saved[7] as Map<*, *>).forEach { (path, base) -> bases[path as String] = base as String }
+                }
+            },
+        )
+    }
 }
+
+private val ProjectSaver = listSaver<ListedProject?, Any>(
+    save = { if (it == null) emptyList() else listOf(it.machine, it.name, it.last) },
+    restore = { (machine, name, last) -> ListedProject(machine as String, name as String, last as Long) },
+)
 
 /** Every project of every machine, the most recent first, and the field that searches them by name or machine. */
 @Composable
@@ -190,7 +228,7 @@ private fun Projects(view: PhoneView, zone: ZoneId, query: String, onQuery: (Str
             tag = "new-session-none",
             failed = false,
         )
-        LazyColumn(Modifier.fillMaxWidth().heightIn(max = 420.dp)) {
+        LazyColumn(Modifier.fillMaxWidth().weight(1f, fill = false)) {
             items(shown, key = { "${it.machine}:${it.name}" }) { listed ->
                 val known = machines[listed.machine]
                 val source = remember { MutableInteractionSource() }
@@ -266,8 +304,9 @@ private fun Form(
             val choices = phone.startChoices(project.machine, project.name)
             form.choices = choices
             form.unread = null
-            form.agent = choices.agent
-            form.mode = choices.mode
+            // Asked again after a rotation: what was chosen stays.
+            if (form.agent.isEmpty()) form.agent = choices.agent
+            if (form.mode.isEmpty()) form.mode = choices.mode
         } catch (refused: PhoneException) {
             form.unread = refused.why
         }
@@ -307,7 +346,7 @@ private fun Form(
             // The height follows what arrives and leaves, the gap with it.
             .animateContentSize(Motion.spec(Motion.PANEL))
             .verticalScroll(rememberScrollState())
-            .padding(horizontal = Space.Lg),
+            .padding(start = Space.Lg, end = Space.Lg, bottom = Space.Lg),
         verticalArrangement = Arrangement.spacedBy(Space.Md),
     ) {
         Entrance(0) {

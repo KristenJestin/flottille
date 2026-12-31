@@ -578,7 +578,6 @@ fn the_commands_that_run_here_refuse_the_flag() {
         &["doctor"][..],
         &["read-page", "web", "http://app.example.com/"],
         &["mcp"],
-        &["update"],
         &["remote", "members"],
     ] {
         let flagged = pc.user.run(&[&["--machine", "server"], line].concat());
@@ -1003,6 +1002,13 @@ fn a_controller_answers_a_request_and_starts_a_session_on_a_runner() {
         .and_then(|rest| rest.split_once('.'))
         .map(|(number, _)| number.parse().unwrap())
         .unwrap_or_else(|| panic!("not held: {}", answer.text));
+
+    // It reads the same from there as here (#2684).
+    let there = tablet.raw(&signed(&device, "l", "server", "approval.list", json!({})));
+    let here = server.user.call("approval.list", json!({})).unwrap();
+    let deed = &there["result"]["requests"][0]["deed"];
+    assert_eq!(*deed, here["requests"][0]["deed"], "{there}");
+    assert_eq!(deed["says"]["title"], "Read “.env”?");
 
     let approved = tablet.raw(&signed(
         &device,

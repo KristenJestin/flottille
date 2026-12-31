@@ -87,11 +87,8 @@ impl Shell {
             }
         }
         self.read_bots(cx);
-        let selected = match &self.selected {
-            Some(Selection::Bot(id)) => Some(id.clone()),
-            _ => None,
-        };
         self.offer_bots(cx);
+        let selected = self.selected_bot();
         let pictures = self.bot_pictures.clone();
         let listed = bots.clone();
         self.bots_section.update(cx, |section, cx| {
@@ -127,6 +124,23 @@ impl Shell {
             self.open(Selection::Bot(made), window, cx);
         }
         self.reopen_now(window, cx);
+    }
+
+    /// The bot whose line shows the page open: its own page, or that of a session it launched, which
+    /// has no line of its own in the list.
+    pub(super) fn selected_bot(&self) -> Option<String> {
+        match &self.selected {
+            Some(Selection::Bot(id)) => Some(id.clone()),
+            Some(Selection::Session(_)) => {
+                let row = self.highlighted()?;
+                let found = self
+                    .snapshot
+                    .session(&row)
+                    .or(self.snapshot.elsewhere(&row))?;
+                Some(self.snapshot.bot_that_launched(found)?.id.clone())
+            }
+            _ => None,
+        }
     }
 
     /// Reads on its machine what no list says of a bot, once: its picture, and the role of a bot
@@ -219,6 +233,7 @@ impl Shell {
             waiting,
             status,
             home,
+            sessions: self.bot_sessions.get(&bot.id).cloned(),
         }
     }
 

@@ -346,7 +346,7 @@ fn an_unconfigured_project_beside_another_machine_s_project_of_its_name_is_one_r
     });
 
     // Refresh after refresh, the group of the other machine stays the one node it was, never
-    // the row with no file, and each session is under one row only.
+    // the row with no file, and each session has one line.
     let group = shell.read_with(cx, |s, _| s.project("app").map(|node| node.entity_id()));
     assert!(group.is_some(), "the project app has a row");
     for _ in 0..30 {
@@ -358,22 +358,18 @@ fn an_unconfigured_project_beside_another_machine_s_project_of_its_name_is_one_r
                 !node.read(cx).unconfigured(),
                 "the other machine's project is no project without its file"
             );
-            let held: Vec<String> = node
-                .read(cx)
-                .sessions(cx)
-                .iter()
-                .map(|row| row.read(cx).id().to_owned())
-                .collect();
+            let rows = s.sessions_in("app", cx);
+            let listed = |id: &str| rows.iter().filter(|row| row.read(cx).id() == id).count();
             assert_eq!(
-                held,
-                std::slice::from_ref(&there),
-                "it holds the server's session only"
+                (listed(&there), listed(&here)),
+                (1, 1),
+                "each session is one line of the list"
             );
         });
     }
     assert!(
         present(cx, session_id(&here)),
-        "this machine's session is under the row with no file"
+        "this machine's session is in the list, its project's file gone"
     );
     // The row with no file is a node of its own, with ids of its own, beside the group's, said as
     // this machine's.
@@ -390,17 +386,6 @@ fn an_unconfigured_project_beside_another_machine_s_project_of_its_name_is_one_r
         assert_ne!(Some(gone.entity_id()), group);
         assert!(gone.read(cx).unconfigured());
         assert_eq!(gone.read(cx).apart(), Some("pc"), "it says whose it is");
-        let held: Vec<String> = gone
-            .read(cx)
-            .sessions(cx)
-            .iter()
-            .map(|row| row.read(cx).id().to_owned())
-            .collect();
-        assert_eq!(
-            held,
-            std::slice::from_ref(&here),
-            "it holds this machine's session only"
-        );
     });
     // Both rows have a menu; only the row with no file has Remove in it.
     cx.update(|window, cx| window.right_click(project_id("app"), cx));
@@ -439,15 +424,10 @@ fn an_unconfigured_project_beside_another_machine_s_project_is_one_row_each_by_m
         assert_ne!(theirs.entity_id(), ours.entity_id());
         assert!(!theirs.read(cx).unconfigured());
         assert!(ours.read(cx).unconfigured());
-        let ids = |node: &Entity<flottille_window::tree::ProjectNode>| -> Vec<String> {
-            node.read(cx)
-                .sessions(cx)
-                .iter()
-                .map(|row| row.read(cx).id().to_owned())
-                .collect()
-        };
-        assert_eq!(ids(theirs), std::slice::from_ref(&there));
-        assert_eq!(ids(ours), std::slice::from_ref(&here));
+        // Each session under its own machine's heading.
+        let own = s.sidebar().read(cx).own().read(cx);
+        assert_eq!(own.ids_on("pc", cx), std::slice::from_ref(&here));
+        assert_eq!(own.ids_on("server", cx), std::slice::from_ref(&there));
     });
 }
 

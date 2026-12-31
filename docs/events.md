@@ -676,10 +676,11 @@ that was made, changed or removed there, when it is one bot, and is left out oth
 
 ### `bot.state`
 
-`{"bot", "state", "expression", "unread_since"}`, and `machine` for a bot of another machine, with
+`{"bot", "state", "expression", "unread_since", "last"}`, and `machine` for a bot of another machine, with
 `quota_changed`, whether what it waits for (`quota` of `bot.list`) is another:
 `working`, `at_rest` or `offline`, the expression its face shows and when the
-newest message not seen came, whatever the expression, else `null` (`docs/protocol.md`, "The bot
+newest message not seen came, whatever the expression, else `null`, and the last thing it said to
+the user (`docs/protocol.md`, "The bot
 methods"). Said when one
 changes: something of the bot's that waits for the user (a question, a request held for them, a
 vault entry asked) that comes or is settled, a message of it that comes or is seen, a session it
@@ -1487,6 +1488,7 @@ then: nothing was done, and it waits for them again as this event says it.
 | `kind` | `call`, or `action` (a change of the project an agent asked for) (`docs/protocol.md`). |
 | `says` | What it does, in words, one sentence each; empty for a `call`. |
 | `judgement` | The judge's verdict when one was asked in Auto (it asked, or failed); else `null`. |
+| `deed` | What it does, as Flottille states it (`docs/protocol.md`, "A request's deed"). |
 | `held_by` | `user`, or the id of the agent that holds it. |
 | `forwards`, `state`, `decision`, `created_at`, `decided_at` | As in `approval.list` (`docs/protocol.md`). |
 | `routine` | Present on a request of a run a bot leads: the routine it is asked for, `{"id", "name"}`. |

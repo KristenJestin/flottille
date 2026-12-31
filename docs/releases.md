@@ -831,11 +831,11 @@ is the old one or the new one, never half of one.
   and is started again on demand. A session waiting for its user with its process kept does not hold
   it back either: it is resumed after the restart as after any restart, its conversation kept.
   Choosing Check only or Never while the restart waits cancels it (the user's own **Restart when
-  idle** stays). While it waits, the top bar's button has the hollow dot and says `0.4.5-beta.7 will
+  idle** stays). While it waits, the update's button has the hollow dot and says `0.4.5-beta.7 will
   be installed when idle`, as its popover's state line and the Update row do; after the restart the
   window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where it always is. A download
   that fails waits for the next check.
-- **The window says it**: the update's button of the top bar, left of Search, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
+- **The window says it**: the update's button, beside the window's name at the head of the list, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable, Beta or Next, in the segmented control of the Channel row, with the line **Next is the
   version after the stable one, built on every change** under it: choosing one remembers it, as
@@ -883,6 +883,9 @@ is the old one or the new one, never half of one.
   resumed as after any daemon restart). Restart when idle: the daemon restarts itself once idle (as
   Install when idle reads it), this once, at once when nothing runs; `flottille update --when-idle`
   stages and asks the same.
+- **From another machine** (`flottille --machine server update`): the same download, check and
+  Restart when idle, asked of that machine by a `runner` of the user's (`docs/remote.md`, "The
+  version").
   A newer build installed at the daemon's path while it ran is offered the same way (Restart to
   update, never a Download it would refuse). A restart that cannot start the daemon again leaves
   why, which the next daemon says in the section.
@@ -936,7 +939,7 @@ requests, grouped by scope, were unreadable to the one it is for.
   keeps them. With the check for updates off the daemon makes no request, and What's new says the
   notes were not read, with **Check again** (also for a read that failed: offline, GitHub); a
   user's `flottille changes --since` reads them whatever the setting.
-- **The mark**: at the first start of a newer version, the update's button of the top bar says
+- **The mark**: at the first start of a newer version, the update's button says
   it with an ink dot (`What's new in 0.4: since 0.4.0-beta.103`), and its popover has a row
   **What's new in 0.4 · since 0.4.0-beta.103** with a dot. The button unfolds and fades in, folds
   away and fades out, and is the only thing that happens: What's new opens when the row is clicked,
@@ -957,7 +960,7 @@ requests, grouped by scope, were unreadable to the one it is for.
   sections enter one after another, the fold opens and closes, hover and press fade; the scrim
   fades and the dialog fades and rises, the other way when it closes. Escape, a click outside and
   the close button close it, the focus going back to what had it, and the user is on the page
-  they were on: it is no page and no place of the history. It opens from the top bar's popover,
+  they were on: it is no page and no place of the history. It opens from that button's popover,
   from Settings, General, Version (stacked over Settings), from the quick switcher's action
   **What's new** and from the link `whats-new` (the place a window names to open first).
 - **Found again**: Settings, General, Version has a **What's new** line, **Since 0.4.0-beta.103**,

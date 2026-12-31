@@ -91,6 +91,8 @@ mod window_hidden_projects;
 mod window_instance;
 #[path = "../window_link.rs"]
 mod window_link;
+#[path = "../window_list.rs"]
+mod window_list;
 #[path = "../window_long_history.rs"]
 mod window_long_history;
 #[path = "../window_machines.rs"]

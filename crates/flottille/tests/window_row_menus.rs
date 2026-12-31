@@ -244,9 +244,8 @@ fn the_menu_holds_the_same_entries_as_before(cx: &mut TestAppContext) {
             .find(|p| p.read(cx).name() == "app")
             .expect("the project's row")
             .clone();
-        let session = project
-            .read(cx)
-            .sessions(cx)
+        let session = s
+            .sessions_in("app", cx)
             .into_iter()
             .find(|row| row.read(cx).id() == id)
             .expect("the session's row");

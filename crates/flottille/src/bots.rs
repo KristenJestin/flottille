@@ -14,6 +14,7 @@ use std::sync::Arc;
 use base64::Engine as _;
 use flottille_core::agent::{Agent, AgentState, Choices, GateMode};
 use flottille_core::bot::{self, Bot, BotState, FaceStyle, Look, Models, Scope};
+use flottille_core::notification;
 use flottille_core::project::Project;
 use flottille_core::store::{AgentChange, Next, now_ms};
 
@@ -335,7 +336,7 @@ pub fn shown(daemon: &Daemon, bot: &Bot) -> Value {
     shown_as(
         daemon,
         bot,
-        expressions(daemon, std::slice::from_ref(&bot.id))[0],
+        expressions(daemon, std::slice::from_ref(&bot.id)).remove(0),
     )
 }
 
@@ -344,6 +345,7 @@ fn shown_as(daemon: &Daemon, bot: &Bot, face: Shows) -> Value {
     shown["state"] = face.state.as_str().into();
     shown["expression"] = face.expression.into();
     shown["unread_since"] = face.unread_since.into();
+    shown["last"] = last_json(face.last.as_ref());
     shown["appearance"] = bot.look.appearance();
     shown["quota"] = quota(daemon, &bot.id);
     shown
@@ -358,18 +360,70 @@ pub fn quota(daemon: &Daemon, id: &str) -> Value {
     }
 }
 
-/// What a bot is said to be: its state, what its face shows, and, for a message the user has not
-/// seen, when the newest one came.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What a bot is said to be: its state, what its face shows, for a message the user has not seen,
+/// when the newest one came, and the last thing it said to them.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Shows {
     pub state: BotState,
     pub expression: &'static str,
     pub unread_since: Option<u64>,
+    pub last: Option<LastSaid>,
+}
+
+/// The last thing a bot said to the user, a message or a question: its first words, plain and
+/// masked, and when.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LastSaid {
+    pub text: String,
+    pub at: u64,
+}
+
+/// `last` of a bot, as `bot.list` and `bot.state` say it.
+pub fn last_json(last: Option<&LastSaid>) -> Value {
+    last.map_or(
+        Value::Null,
+        |last| json!({"text": last.text, "at": last.at}),
+    )
+}
+
+/// The most characters of [`LastSaid`]: more than a line of a list shows, and what goes to the
+/// user's other machines.
+pub const LAST_SAID: usize = 120;
+
+/// The last thing the bot `id` said to the user, with `tell` or as a question of its.
+fn last_said(daemon: &Daemon, id: &str) -> Option<LastSaid> {
+    let last = |name: &str, most: usize| {
+        daemon
+            .read(|store| store.last_agent_events(id, name, most))
+            .unwrap_or_default()
+    };
+    let told = last(crate::bot_tell::TOLD, 1).into_iter().next();
+    // A question of its to another bot is none of the user's.
+    let asked = last("agent.asked", 5)
+        .into_iter()
+        .find(|event| event.data["to"] == "user");
+    let event = told
+        .into_iter()
+        .chain(asked)
+        .max_by_key(|event| event.seq)?;
+    let text = match event.name.as_str() {
+        crate::bot_tell::TOLD => {
+            // Its start alone: this is read at each step of the bot.
+            let text = event.data["text"].as_str().unwrap_or_default();
+            notification::preview(&text.chars().take(LAST_SAID * 5).collect::<String>())
+        }
+        _ => notification::asks(&flottille_core::question::of(&event.data)),
+    };
+    Some(LastSaid {
+        text: notification::cut(&text, LAST_SAID),
+        at: event.at,
+    })
+    .filter(|last| !last.text.is_empty())
 }
 
 /// What the face of the bot `id` of this machine shows now (`expression` of a bot).
 pub fn expression(daemon: &Daemon, id: &str) -> &'static str {
-    expressions(daemon, &[id.to_owned()])[0].expression
+    expressions(daemon, &[id.to_owned()]).remove(0).expression
 }
 
 /// Each bot of this machine with what its face shows now (`expression` of a bot).
@@ -423,6 +477,7 @@ fn expressions(daemon: &Daemon, ids: &[String]) -> Vec<Shows> {
                 expression: moment.expression(),
                 // Whatever the face shows: a message told in a turn is not seen for it.
                 unread_since: unread.get(id).copied(),
+                last: last_said(daemon, id),
             }
         })
         .collect()
@@ -2599,6 +2654,46 @@ pub fn without_bot_children(daemon: &Daemon, agents: &mut Vec<Agent>) {
     }
 }
 
+/// What the settings of the bot `caller` say its sessions, or its helpers, run on: the provider (its
+/// own when they name none), the model and the effort. `None` for one that is no bot of this machine.
+#[allow(clippy::type_complexity)]
+pub(crate) fn launches_on(
+    daemon: &Daemon,
+    caller: &Agent,
+    session: bool,
+) -> Option<(Option<String>, Option<String>, Option<String>)> {
+    let models = of_record(daemon, &caller.id)?.models;
+    if session {
+        let effort = models.sessions_effort;
+        return Some((models.sessions_provider, models.sessions, effort));
+    }
+    let on = models.helpers_provider.as_ref().unwrap_or(&caller.provider);
+    let model = models.helpers.or_else(|| smallest(daemon, on));
+    Some((models.helpers_provider, model, models.helpers_effort))
+}
+
+/// What a launch of the bot `id` runs on when it names nothing, for its guide.
+pub(crate) fn chosen_said(daemon: &Daemon, id: &str) -> Option<String> {
+    let caller = daemon.read(|store| store.agent(id)).ok().flatten()?;
+    let said = |session: bool| {
+        let (provider, model, effort) = launches_on(daemon, &caller, session)?;
+        let provider = provider.unwrap_or_else(|| caller.provider.clone());
+        Some(match model {
+            Some(model) => {
+                let effort = effort.as_deref();
+                crate::providers::named(daemon, &provider, Some(&model), effort).to_string()
+            }
+            None => format!("{provider}, its usual model"),
+        })
+    };
+    Some(format!(
+        "With provider, model and effort left out, the user's choice now: a session on {}; a \
+         helper on {}.",
+        said(true)?,
+        said(false)?
+    ))
+}
+
 /// The smallest model of `provider`, while this machine's provider offers it: what a bot's agent
 /// runs on when the bot has no helpers' model.
 pub fn smallest(daemon: &Daemon, provider: &str) -> Option<String> {
@@ -2748,12 +2843,13 @@ fn say_state(daemon: &Daemon, id: &str) {
 fn say<'a>(daemon: &Daemon, now: impl IntoIterator<Item = (&'a String, Shows)>) {
     let mut said = daemon.bots.said.lock().unwrap();
     for (id, now) in now {
-        if said.insert(id.clone(), now) != Some(now) {
+        if said.get(id) != Some(&now) {
             let _ = daemon.emit(
                 "bot.state",
                 json!({"bot": id, "state": now.state.as_str(), "expression": now.expression,
-                    "unread_since": now.unread_since}),
+                    "unread_since": now.unread_since, "last": last_json(now.last.as_ref())}),
             );
+            said.insert(id.clone(), now);
         }
     }
 }
@@ -2978,6 +3074,11 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
         Ok(asked) => asked,
         Err(refused) => return refused,
     };
+    let place = own_place(daemon, "");
+    let (provider, model) = (asked.provider.as_deref(), asked.model.as_deref());
+    if let Some(why) = crate::named_models::refusal_in(daemon, &place, provider, model) {
+        return Outcome::Refused(format!("refused: {why}"));
+    }
     let look = asked.look.unwrap_or(Look::Colour(CREATED_LOOK.into()));
     if matches!(look, Look::Picture(_)) {
         return Outcome::Invalid(
@@ -3072,10 +3173,11 @@ mod tests {
         // says of the dates the user gives took 1,100 more, some 270 cached tokens a call: a bot
         // that is not told to set a date leaves it in its notebook, and misses it. `follow` (#2780),
         // listed short, took 700 more: a bot that does not know of the user's calendar asks for it
-        // nowhere else. A change
+        // nowhere else. What a launch says of its model (#2786) took the last hundred, on the line of
+        // the version before this one. A change
         // that grows them past the bound is seen here: weigh what it adds against
         // what every call of every bot pays for it.
-        const BOUND: usize = 64_000;
+        const BOUND: usize = 64_100;
         let provider = &crate::claude::PROVIDER;
         let mut tools = provider.tools(true, false, true, true, true);
         tools.push(format!("{}memory", provider.tool_prefix));

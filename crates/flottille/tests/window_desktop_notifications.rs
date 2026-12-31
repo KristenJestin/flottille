@@ -530,14 +530,14 @@ fn a_bot_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
 
-    // Its card is in the rail, Deny and Allow, and Allow answers it.
+    // Its card is in the rail, Deny and the action, which answers it.
     until(&shell, cx, "the card's Allow", |cx| {
         allow_of(number, cx).is_some()
     });
     settle(cx);
     assert!(!has("toast-1", cx), "the page in sight rings no toast");
     let allow = allow_of(number, cx).unwrap();
-    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Allow"));
+    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Let it read"));
     assert!(has(allow.replace("allow-", "deny-"), cx), "Deny beside it");
     cx.update(|window, cx| window.click(allow, cx));
     until(&shell, cx, "the request was allowed", |_| {
@@ -571,7 +571,7 @@ fn a_session_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
     settle(cx);
     assert!(!has("toast-1", cx), "the page in sight rings no toast");
     let allow = allow_of(number, cx).unwrap();
-    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Allow"));
+    assert_eq!(label(allow.clone(), cx).as_deref(), Some("Let it read"));
     assert!(has(allow.replace("allow-", "deny-"), cx), "Deny beside it");
     cx.update(|window, cx| window.click(allow, cx));
     until(&shell, cx, "the request was allowed", |_| {
