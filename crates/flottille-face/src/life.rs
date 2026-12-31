@@ -3460,6 +3460,7 @@ mod tests {
                 let Drawing {
                     head,
                     eyes,
+                    eye_rgb,
                     glints,
                     mouth,
                     rgb: _,
@@ -3480,6 +3481,7 @@ mod tests {
                     front,
                 } = drawing;
                 assert_eq!(fit, [1.0, 0.0]);
+                assert_eq!(eye_rgb, [EYE_INK; 2], "dark, as before");
                 assert!(back.is_empty() && over.is_empty() && front.is_empty());
                 assert!(under.iter().chain(&within).all(Vec::is_empty));
                 assert!(!head.is_empty() && eyes.iter().all(|eye| !eye.is_empty()));
