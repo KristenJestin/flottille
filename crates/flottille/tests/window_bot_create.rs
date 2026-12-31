@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
-use gpui_kit::test::TestQueryExt as _;
+use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
@@ -139,4 +139,38 @@ fn a_created_bot_says_once_who_created_it_on_its_page(cx: &mut TestAppContext) {
     let found = cx.update(|window, _| window.find_all_by_label("Created by Ada").len());
     assert_eq!(found, 1);
     assert!(top_of(cx, "Created by Ada") < top_of(cx, "Watch the nightly build."));
+}
+
+/// The bot asked for has no words of the daemon's: its card says the call itself, its name and its
+/// role in it, which nothing else on the card does (#2684).
+#[gpui_kit::test]
+fn a_bot_asked_for_is_read_whole_on_its_card(cx: &mut TestAppContext) {
+    let user = user();
+    let mcp = ada(&user);
+    let bot = user.call("bot.list", json!({})).unwrap()["bots"][0]["id"].clone();
+    user.call(
+        "bot.set",
+        json!({"bot": bot, "mode": "ask", "default": true}),
+    )
+    .unwrap();
+    let held = mcp.call(
+        "bot_create",
+        json!({"name": "Nova", "instructions": "Watch the nightly build."}),
+    );
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(size(px(1440.), px(1600.)));
+    let call = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            window
+                .try_find("approval-call-1")
+                .and_then(|found| found.label().map(str::to_owned))
+        })
+    };
+    until(&shell, cx, "the card and its call", |cx| call(cx).is_some());
+    let said = call(cx).unwrap();
+    assert!(
+        said.contains("Nova") && said.contains("Watch the nightly build."),
+        "{said}"
+    );
 }

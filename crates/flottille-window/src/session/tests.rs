@@ -504,6 +504,8 @@ fn a_decided_card_folds_into_one_line() {
         kind: "call".into(),
         says: Vec::new(),
         asked: Some("Read .env".into()),
+        stated: None,
+        said: None,
         call: None,
         why: None,
         source: None,

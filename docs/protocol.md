@@ -5076,6 +5076,29 @@ for a `call`). `judgement` is the judge's verdict when one was asked in Auto, el
 `{"by", "verdict", "reason"}`, `by` the provider and model that judged (`claude haiku`),
 `verdict` `ask` or `failed` (it could not decide: `reason` says why), `reason` its sentence.
 
+**A request's deed** (#2684). `deed` is what the call does, as Flottille reads it (`docs/tools.md`,
+"What a request says"); `null` for a request asked before it was kept:
+
+```json
+{"code": "delete", "files": 214, "git": false, "undone": false,
+ "says": {"title": "Delete 214 files?", "does": "Everything in the folder “out” is deleted. Git does not keep what is there now.", "button": "Delete them"}}
+```
+
+`code` is of a closed list, with the values of its kind beside it: `put_online` (`push`: `add`,
+`overwrite` or `remove`),
+`publish`, `commit`, `install` (`into` `project` or `computer`, `packages`, `package`), `delete`
+(`files`, `more` when there are more than that, `git`, `history` when a `.git` folder goes with them), `change_file` (`name`, `new`, `git`), `read`
+(`name`, `secrets` for a place where some are kept), `write_server` (`host`, `file`, `delete`, `entry`,
+`headers`), `read_page` (`host`, `entry`,
+`headers`), `connection` (`name`, `action`), `send`, `read_session`, `project`, `about`,
+`workspace`, `service`, `routine`, `session`, `bot`, `connections`, `pull_request`, `checks`,
+`ticket` (each with its `action` when it is known; `pull_request` with its `verdict` or `waived`, `bot`
+with its `mode` in Full), and `unknown`. `outside` is there for what is outside of the project. A value that is not known is left
+out. `git` says that git keeps all (`true`) or none (`false`) of the files as they are. `lasts` is
+`exception` or `leave` when allowing it lifts a rule for longer than the call. `says` is the English: a client shows
+it for a `code` it does not know. `undone` is `true` only when it is certain. No word of the agent's
+is in it: its reason is `call.why`, shown under its name.
+
 #### `approval.list`
 
 `{"tree"?, "cursor"?}`. `{"requests": [...], "waiting", "more", "cursor"?}`, `waiting` how many wait in all, those left out

@@ -1733,6 +1733,7 @@ async fn with_agent(
         let judgement: Option<Judgement> =
             serde_json::from_value(launch.asked["judgement"].clone()).unwrap_or_default();
         let shown = call_shown(daemon, &launch, &asked, &masks);
+        let deed = crate::gate::deeds::tool("agent_launch", "", &shown).to_json();
         let request = Request {
             number: 0,
             agent: agent.id.clone(),
@@ -1757,6 +1758,7 @@ async fn with_agent(
             place: Some(format!("workspace {workspace}")),
             digest: None,
             does: None,
+            deed: Some(deed),
         };
         let (request, _) = daemon
             .write(|store| {

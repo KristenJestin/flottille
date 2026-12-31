@@ -740,7 +740,7 @@ mod tests {
                 "masked_cut",
                 "secrets_of",
                 "judged_off",
-                "decided",
+                "as_the_gate",
                 "with_services",
                 "remote_refs",
                 "performed",

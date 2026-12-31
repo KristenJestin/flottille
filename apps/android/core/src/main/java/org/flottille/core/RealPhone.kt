@@ -375,6 +375,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 sessionMachine = it.sessionMachine, arguments = it.arguments.map { a -> Argument(a.name, a.value) },
                 missing = it.missing, words = it.words, losses = it.losses.map { l -> Loss(l.heading, l.cause, l.lines) },
                 allLosses = it.allLosses.map { l -> Loss(l.heading, l.cause, l.lines) }, cut = it.cut,
+                title = it.title, does = it.does, button = it.button, undone = it.undone, saysWho = it.saysWho, said = it.said,
             )
         },
         tunnels = tunnels.map { it.toTunnel() },

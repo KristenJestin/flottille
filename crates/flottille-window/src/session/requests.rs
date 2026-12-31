@@ -13,6 +13,7 @@ use super::waiting::{Origin, RequestKey};
 use super::words::name_of;
 use crate::conversation::{Block, VaultAsk};
 use crate::session_link::Request;
+use flottille_protocol::deeds::Who;
 use flottille_protocol::words::{forwarded, judged, sentences, source as source_line};
 
 impl SessionPage {
@@ -301,6 +302,16 @@ impl SessionPage {
             kind: request.map_or_else(|| "call".to_owned(), |r| r.kind.clone()),
             says: request.map(|r| r.says.clone()).unwrap_or_default(),
             asked: request.map(Request::asked),
+            stated: request.and_then(|r| r.stated.clone()),
+            said: request.and_then(|r| {
+                let reason = flottille_protocol::deeds::reason(&r.call)?;
+                let title = self.said_name(&r.agent);
+                let who = match r.agent == self.opened.id {
+                    true => self.bot_name().map_or(Who::Agent, Who::Bot),
+                    false => Who::Session(&title),
+                };
+                Some((flottille_protocol::deeds::says(who), reason.to_owned()))
+            }),
             call: request.map(Request::call_line),
             why: request.map(|r| {
                 let forwards: Vec<String> = r
