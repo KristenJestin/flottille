@@ -133,7 +133,7 @@ fn every_event_the_sources_name_is_in_the_contract() {
         })
         .collect();
     let files = [
-        "md", "toml", "log", "pdf", "sock", "rs", "token", "why", "sh",
+        "md", "toml", "log", "pdf", "sock", "rs", "token", "why", "sh", "gradle",
     ];
     let mut families: HashSet<String> = events
         .iter()
