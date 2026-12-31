@@ -118,6 +118,20 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     settle(shell, cx);
 }
 
+/// Chooses the model `key` (`<provider>-<model>`) of the choice `id`, and closes its panel.
+fn choose_model(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, key: &str) {
+    click(shell, cx, &format!("{id}-model"));
+    let provider = key.split('-').next().unwrap();
+    let side = format!("{id}-provider-{provider}");
+    until(shell, cx, "the providers", |cx| shown(cx, &side));
+    click(shell, cx, &side);
+    let line = format!("{id}-model-{key}");
+    until(shell, cx, &line, |cx| shown(cx, &line));
+    click(shell, cx, &line);
+    cx.simulate_keystrokes("escape");
+    settle(shell, cx);
+}
+
 /// The space between the bottom of `above` and the top of `below`.
 fn gap(cx: &mut VisualTestContext, above: &str, below: &str) -> f32 {
     let a = bounds(cx, above).unwrap_or_else(|| panic!("{above} drawn"));
@@ -570,12 +584,11 @@ fn the_models_are_chosen_with_the_model_choice_and_say_what_the_default_is(
     for picker in ["new-bot-bot-model-model", "new-bot-sessions-model-model"] {
         assert_eq!(
             label(cx, picker).as_deref(),
-            Some("Claude · fake-small · recommended"),
+            Some("Claude · fake-small · Low"),
             "{picker}"
         );
     }
-    click(&shell, cx, "new-bot-bot-model-model");
-    click(&shell, cx, "new-bot-bot-model-model-claude-fake-large");
+    choose_model(&shell, cx, "new-bot-bot-model", "claude-fake-large");
     named_ada(&shell, cx);
     click(&shell, cx, "new-bot-create");
     let bot = created(&user);
@@ -599,8 +612,7 @@ fn the_settings_change_the_bots_own_model(cx: &mut TestAppContext) {
     ] {
         assert!(shown(cx, picker), "{picker}");
     }
-    click(&shell, cx, "bot-settings-bot-model-model");
-    click(&shell, cx, "bot-settings-bot-model-model-claude-fake-large");
+    choose_model(&shell, cx, "bot-settings-bot-model", "claude-fake-large");
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "its model kept", |_| {
         user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["models"]["bot"] == "fake-large"
@@ -613,10 +625,15 @@ fn the_settings_choose_the_bots_account_beside_its_model(cx: &mut TestAppContext
     let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
-    assert!(
-        !shown(cx, "bot-settings-account"),
-        "one account: nothing to choose"
-    );
+    let picker = "bot-settings-bot-model-model";
+    let word = "bot-settings-bot-model-account";
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, picker).is_some_and(|said| said.contains("fake-small"))
+    });
+    click(&shell, cx, picker);
+    assert!(!shown(cx, word), "one account: nothing is said of it");
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
 
     for name in ["work", "spare"] {
         let folder = user.path(&format!("claude-{name}"));
@@ -635,33 +652,62 @@ fn the_settings_choose_the_bots_account_beside_its_model(cx: &mut TestAppContext
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&id, window, cx)
     });
-    until(&shell, cx, "the accounts", |cx| {
-        shown(cx, "bot-settings-account")
-    });
     settle(&shell, cx);
-    none_overlaps(
-        cx,
-        &[
-            "bot-settings-bot-model-model",
-            "bot-settings-account",
-            "bot-settings-sessions-model-model",
-        ],
+    none_overlaps(cx, &[picker, "bot-settings-sessions-model-model"]);
+    click(&shell, cx, picker);
+    until(&shell, cx, "the accounts", |cx| shown(cx, word));
+    assert_eq!(label(cx, word).as_deref(), Some("First account"));
+    click(&shell, cx, word);
+    // One signed out says so, and is not taken.
+    let spare = "bot-settings-bot-model-account-spare";
+    assert_eq!(
+        label(cx, &format!("{spare}-line")).as_deref(),
+        Some("Not signed in")
     );
-    let used = |cx: &mut VisualTestContext| label(cx, "bot-settings-account-used");
-    assert_eq!(used(cx).as_deref(), Some("First account · not known yet"));
-    click(&shell, cx, "bot-settings-account");
-    click(&shell, cx, "bot-settings-account-spare");
-    assert_eq!(used(cx).as_deref(), Some("not signed in"));
-    // Refused where it is: the dialog stays, saying why.
-    click(&shell, cx, "bot-settings-save");
-    until(&shell, cx, "the refusal", |cx| {
-        label(cx, "bot-settings-error").is_some_and(|why| why.contains("not signed in"))
-    });
-    click(&shell, cx, "bot-settings-account");
-    click(&shell, cx, "bot-settings-account-work");
-    assert_eq!(used(cx).as_deref(), Some("not known yet"));
+    click(&shell, cx, spare);
+    assert!(shown(cx, spare), "still on the accounts");
+    click(&shell, cx, "bot-settings-bot-model-account-work");
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert!(label(cx, picker).unwrap().ends_with(" · work"));
+    assert_eq!(
+        label(cx, "bot-settings-change").as_deref(),
+        Some("It goes on there with its next turn, at once when something waits.")
+    );
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "its account kept", |_| {
+        user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["account"] == "work"
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_bot_runs_on_the_account_chosen_with_its_model(cx: &mut TestAppContext) {
+    let user = user();
+    let first = user.path("home/.claude");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::write(first.join(".credentials.json"), "{}").unwrap();
+    let folder = user.path("claude-work");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join(".credentials.json"), "{}").unwrap();
+    user.call(
+        "provider.add_account",
+        json!({"provider": "claude", "name": "work", "folder": folder}),
+    )
+    .unwrap();
+    let (shell, cx) = window(&user, cx);
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, "new-bot-bot-model-model").is_some_and(|said| said.contains("fake-small"))
+    });
+    click(&shell, cx, "new-bot-bot-model-model");
+    click(&shell, cx, "new-bot-bot-model-account");
+    click(&shell, cx, "new-bot-bot-model-account-work");
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    let id = created(&user)["id"].as_str().unwrap().to_owned();
+    until(&shell, cx, "it is given its account", |_| {
         user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["account"] == "work"
     });
 }
@@ -873,13 +919,13 @@ fn the_efforts_chosen_with_the_models_are_sent(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_new_bot(&shell, cx);
+    click(&shell, cx, "new-bot-bot-model-model");
     until(&shell, cx, "the efforts known", |cx| {
         shown(cx, "new-bot-bot-model-effort")
     });
-    // It unfolds beside the model once the efforts are known: clicked once it is in place.
-    settle(&shell, cx);
-    click(&shell, cx, "new-bot-bot-model-effort");
     click(&shell, cx, "new-bot-bot-model-effort-high");
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
     named_ada(&shell, cx);
     click(&shell, cx, "new-bot-create");
     let bot = created(&user);
@@ -972,21 +1018,16 @@ fn the_settings_offer_every_provider_and_show_the_bots_own_while_new_sessions_ar
     let pickers = ["bot", "sessions", "helpers"].map(|of| format!("bot-settings-{of}-model-model"));
     for picker in &pickers {
         until(&shell, cx, "its own provider's model", |cx| {
-            label(cx, picker).as_deref() == Some("Claude · fake-small · recommended")
+            label(cx, picker).as_deref() == Some("Claude · fake-small · Low")
         });
     }
     for picker in &pickers {
-        click(&shell, cx, picker);
-        for model in [
-            "claude-fake-small",
-            "claude-fake-large",
-            "opencode-open-large",
-        ] {
-            let option = format!("{picker}-{model}");
-            until(&shell, cx, &option, |cx| shown(cx, &option));
-        }
-        click(&shell, cx, &format!("{picker}-opencode-open-large"));
-        assert_eq!(label(cx, picker).as_deref(), Some("OpenCode · open-large"));
+        let id = picker.strip_suffix("-model").unwrap();
+        choose_model(&shell, cx, id, "claude-fake-large");
+        choose_model(&shell, cx, id, "claude-fake-small");
+        choose_model(&shell, cx, id, "opencode-open-large");
+        let said = label(cx, picker).unwrap();
+        assert!(said.starts_with("OpenCode · open-large"), "{said}");
     }
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "its providers kept", |_| {
@@ -1007,16 +1048,10 @@ fn a_new_bot_is_made_on_the_provider_chosen_with_its_model(cx: &mut TestAppConte
     until(&shell, cx, "the models known", |cx| {
         label(cx, "new-bot-bot-model-model").is_some_and(|said| said.contains("fake-small"))
     });
-    click(&shell, cx, "new-bot-bot-model-model");
-    until(&shell, cx, "OpenCode's models", |cx| {
-        shown(cx, "new-bot-bot-model-model-opencode-open-large")
-    });
-    click(&shell, cx, "new-bot-bot-model-model-opencode-open-large");
+    choose_model(&shell, cx, "new-bot-bot-model", "opencode-open-large");
     // Its sessions, left alone, follow it.
-    assert_eq!(
-        label(cx, "new-bot-sessions-model-model").as_deref(),
-        Some("OpenCode · open-small · recommended")
-    );
+    let said = label(cx, "new-bot-sessions-model-model").unwrap();
+    assert!(said.starts_with("OpenCode · open-small"), "{said}");
     named_ada(&shell, cx);
     click(&shell, cx, "new-bot-create");
     let models = created(&user)["models"].clone();
@@ -1046,9 +1081,13 @@ fn what_a_change_of_model_does_is_said_under_the_choice_while_it_differs(cx: &mu
     };
     let choose = |cx: &mut VisualTestContext, model: &str| {
         click(&shell, cx, picker);
+        let provider = model.split('-').next().unwrap();
+        let side = format!("bot-settings-bot-model-provider-{provider}");
+        click(&shell, cx, &side);
         let option = format!("{picker}-{model}");
         until(&shell, cx, &option, |cx| shown(cx, &option));
         cx.update(|window, cx| window.click(ElementId::Name(option.into()), cx));
+        cx.simulate_keystrokes("escape");
         let mut heights = Vec::new();
         for _ in 0..60 {
             step(&shell, cx);

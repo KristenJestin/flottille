@@ -1145,6 +1145,7 @@ fn two_starts_in_one_project_answered_out_of_order_each_land_on_their_page(
             project: "atlas".into(),
             target: Target::Main,
             pick: Pick::default(),
+            account: None,
             message: "Fix the login now".into(),
             images: Vec::new(),
             texts: Vec::new(),

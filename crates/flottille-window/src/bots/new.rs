@@ -1,5 +1,7 @@
 //! The dialog that makes a bot.
 
+use std::rc::Rc;
+
 use gpui_design_system::{Button, Field, space};
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -9,7 +11,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::form::{
-    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, ask_providers, kept_scope, mode_radios,
+    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, See, ask_providers, kept_scope, mode_radios,
     model_field, providers_of, role_field, scope_fields, starts_on, suggests,
 };
 use super::look::{LookChoice, LookKind, Looks, faces_of, look_row, section, sections};
@@ -42,6 +44,8 @@ pub struct NewBot {
     /// The model it runs on and the one of its sessions.
     bot_model: ModelPick,
     sessions_model: ModelPick,
+    /// The account it runs on, `None` for the default one of its provider.
+    account: Option<String>,
     /// The machine chosen, by its name; `None` for this one.
     machine: Option<String>,
     there: ReadThere,
@@ -98,6 +102,7 @@ impl NewBot {
             mode: None,
             bot_model: ModelPick::default(),
             sessions_model: ModelPick::default(),
+            account: None,
             machine: None,
             there: ReadThere::default(),
             error: None,
@@ -146,6 +151,7 @@ impl NewBot {
         if self.machine != machine {
             self.bot_model = ModelPick::default();
             self.sessions_model = ModelPick::default();
+            self.account = None;
         }
         if self.there.on(machine.as_deref())
             && let Some(machine) = &machine
@@ -249,7 +255,17 @@ impl NewBot {
     }
 
     fn set_bot_model(&mut self, model: ModelPick, cx: &mut Context<Self>) {
+        // An account is its provider's: another one starts on its default one.
+        let providers = self.there.providers(&self.shell, cx);
+        if self.bot_model_shown(&providers).provider != model.provider {
+            self.account = None;
+        }
         self.bot_model = model;
+        cx.notify();
+    }
+
+    fn set_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
+        self.account = account;
         cx.notify();
     }
 
@@ -274,6 +290,7 @@ impl NewBot {
         self.mode = None;
         self.bot_model = ModelPick::default();
         self.sessions_model = ModelPick::default();
+        self.account = None;
         self.name
             .update(cx, |field, cx| field.set_value("", window, cx));
         self.role
@@ -352,6 +369,7 @@ impl NewBot {
                 let then = Then::Created {
                     sent,
                     provider: params["models"]["bot_provider"].as_str().map(str::to_owned),
+                    account: self.account.clone(),
                     machine: machine.clone(),
                     asked: self.form.ask(()),
                 };
@@ -439,6 +457,13 @@ impl Render for NewBot {
         });
         // One under the other: side by side, a model's name would be cut.
         let bot_model = self.bot_model_shown(&providers);
+        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
+        let closes = cx.entity().downgrade();
+        let leaves = move |window: &mut Window, cx: &mut App| {
+            closes.update(cx, |this, cx| this.close(cx)).ok();
+            to_providers(window, cx);
+        };
+        let see: See = Rc::new(leaves.clone());
         let first = model_field(
             "new-bot-bot-model".into(),
             "Model of the bot",
@@ -448,16 +473,12 @@ impl Render for NewBot {
                 own: None,
                 follows: false,
                 only: None,
+                see: see.clone(),
             },
             Self::set_bot_model,
+            Some((self.account.clone(), Self::set_account)),
             cx,
         );
-        let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
-        let closes = cx.entity().downgrade();
-        let leaves = move |window: &mut Window, cx: &mut App| {
-            closes.update(cx, |this, cx| this.close(cx)).ok();
-            to_providers(window, cx);
-        };
         let models = vec![
             div()
                 .flex()
@@ -475,8 +496,10 @@ impl Render for NewBot {
                     own: bot_model.provider.clone(),
                     follows: true,
                     only: None,
+                    see,
                 },
                 Self::set_sessions_model,
+                None,
                 cx,
             ),
         ];

@@ -380,7 +380,7 @@ The two jobs:
   - **The archive**: `flottille-<version>-x86_64-linux.tar.gz` (`tools/package.sh`), one folder
     `flottille-<version>/` holding `flottille` (the window included), `LICENSE` and
     `LICENSE-fonts.txt` (the SIL Open Font License of Figtree, DM Mono and Geist, the fonts the
-    window carries), `LICENSE-icons.txt` (those of the icons it draws, MIT and ISC) and
+    window carries), `LICENSE-icons.txt` (those of the icons and the marks it draws, MIT and ISC) and
     `share/`: the desktop entry and the icon (`packaging/linux/`, see "The launcher entry"), and its
     SHA-256 sum beside it, `<archive>.sha256`, as `sha256sum --check` reads it. The same files
     give the same archive: no owner, no time of the build.

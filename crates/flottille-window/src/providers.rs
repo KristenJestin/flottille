@@ -549,17 +549,28 @@ impl Providers {
             for model in listed {
                 let levels: Vec<&String> =
                     crate::composer::levels(model.efforts.as_deref().unwrap_or_default()).collect();
+                let maker = flottille_protocol::makers::maker(&model.id);
+                let label = model.label();
+                // Its maker is said beside it.
+                let name = match (&maker, label.rsplit_once('/')) {
+                    (Some(_), Some((_, name))) => name.to_owned(),
+                    _ => label,
+                };
                 let mut entry = ModelEntry::new(
                     provider.name.clone(),
                     provider.title.clone(),
                     Some(model.id.clone().into()),
                     if projects == Some((provider.name.as_str(), model.id.as_str())) {
-                        format!("{} · the project's", model.label())
+                        format!("{name} · the project's")
                     } else {
-                        model.label()
+                        name
                     },
                 )
-                .efforts(levels.iter().copied().cloned());
+                .efforts(levels.iter().copied().cloned())
+                .efforts_titled(crate::model_choice::effort_said);
+                if let Some(maker) = maker {
+                    entry = entry.maker(maker.name, crate::brands::mark(&maker.key));
+                }
                 // The effort it runs with when none is chosen: what its provider said, else the
                 // middle one, as the daemon applies it.
                 if let Some(effort) = model

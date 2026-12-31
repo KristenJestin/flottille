@@ -392,22 +392,27 @@ the wrong code first).
     and a link under it, **Use Settings' value**. On the global page, one line names the
     projects that do otherwise (`notes-app turns it off`, `acme-shop runs Security too`), each
     a link, and only when there is one.
-15. **One way to choose a model**: `ModelChoice`, wherever a model is chosen (the judge, the
-    compaction's summary, each of Review's checks, what comes later). One select, its entries
-    `<provider> · <model>` grouped by provider, with the effort in a narrow select beside it when
-    the model has efforts. **No select of the window has a row named "default"**, for a model or an
-    effort: it opens on the value that applies, selected as if chosen and marked `recommended`
-    (`Claude · Opus 5.5 · recommended`, `high · recommended`), and choosing it back clears the
-    choice (it keeps following the provider, or the feature's rule); in a project, the first
-    option is `As in Settings`; a model Flottille picked is the one chosen, marked `picked` until
-    its notice is seen. A choice that is not a model (the compaction's `The
-    session's own agent`) comes before the models. "No model" is never an entry: a feature is
-    turned off by its switch. A program that is enabled and cannot start has no entry, and is said
-    under the choice (`src/not_ready.rs`): `Codex · not ready: <why>`, with the way to its row in
-    Settings, folding away once it is ready. Nothing is chosen in its place. Under it, one line of cost
-    ("Each decision is a turn of this model, on your own quota."). Several choices in a row are
-    one card with a line each and the compact select on the right, the default and the cost said
-    once under the card, never stacked full-width selects.
+15. **One way to choose a model**: `ModelChoice` (or its button alone, `ModelPicker`), wherever a
+    model is chosen (a new session, a running one, a bot, its sessions and its helpers, a routine, the
+    judge, the compaction's summary, each of Review's checks, the memory's writer, what comes later).
+    One button says the model, its effort and its provider by its mark; it opens a search over
+    everything, the providers by their marks, the models of the one looked at, and the effort at the foot.
+    Looking at a provider chooses nothing. **No choice of the window has a row named "default"**, for
+    a model or an effort: it opens on the value that applies, chosen and marked `recommended`, and
+    choosing it back clears the choice (it keeps following the provider, or the feature's rule); in a
+    project, the first line is `As in Settings`; a model Flottille picked is the one chosen, marked
+    `picked` until its notice is seen. A choice that is not a model (the compaction's `The session's own
+    agent`) comes before the models. "No model" is never an entry: a feature is turned off by its
+    switch. No sentence of ours is under a model. **A provider that cannot be used stays in sight**, paler,
+    and says why in the place of its models, with the way to its row in Settings; one that is enabled and
+    cannot start is also said under the choice (`src/not_ready.rs`), folding away once it is ready.
+    Nothing is chosen in its place. **The account** is a word at the right of its provider's name, where
+    the choice may name one (a new session, a running one, a bot's own model) and only once there are two; their list
+    takes the place of the models. What every choice offers besides its models comes from
+    `src/model_choice.rs` (`dressed`), never from a screen: **[test]**
+    `each_place_that_chooses_a_model_takes_the_one_choice`. Under it, one line of cost ("Each decision
+    is a turn of this model, on your own quota."). Several choices in a row are one card with a line each
+    and the compact button on the right, the cost said once under the card.
 16. **A text stays in its card.** What the user or an agent wrote wraps inside its frame, never
     cut and never past an edge: a text in a flex row has `flex_1` or `min_w_0` (a long word is as
     wide as its letters until it does), and a row that hugs its content right-aligned is a flex
@@ -458,13 +463,13 @@ The components that hold them:
 | `Segmented::new(id, label, choices, chosen)` | at most four choices, never in a dialog; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
 | `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; `.searchable(label)` for a list too long to look through (the sounds): a search field above the options, which filters them by title and `.group(g)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
-| `ModelPicker::new(id, chosen)` | provider, model and effort in one menu, one label (`Provider · Model · effort`): `.models(entries)`, `.effort(e)`, `.on_choose(f)`; ids `<id>-provider-<key>`, `<id>-model-<provider>-<model>`, `<id>-effort-<level>`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
+| `ModelPicker::new(id, chosen)` | rule 15's button and its panel: `.models(entries)`, `.providers(..)`, `.words(..)`, `.effort(e)`, `.account(a)`, `.on_choose(f)`, `.on_account(f)`, `.on_see(f)`; ids `<id>-search`, `<id>-provider-<key>`, `<id>-model-<provider>-<model>` (its `-note`, its `-end`), `<id>-effort-<level>`, `<id>-account`, `<id>-account-<key>`, `<id>-lacks`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
 | `Drawer::detail(id, view, cx)` | a run's detail: 520 px from the right, no scrim, Escape closes; `.show(window, cx)` |
 | `Card::new().id(id).block(Block)` | a card whose separators are drawn only between blocks with content |
 | `ListCard::new(id).row(ListRow)` | rule 7's list; `.scrolling(&ScrollHandle, max_height)` makes a long one scroll inside its card (the screen keeps the handle: it holds the place and takes it back to the top); `ListRow` has `.mono()`, `.tag(t)`, `.line(l)`, `.more(Entity<Menu>)` (its clicks stay its own), `.below(el)` (labelled values, a reason under the title); `.item(id, placement, row)` draws a row of a `Listing` in its `Item`; a search's result has `.pieces(..)` (what matched, in the accent), `.marked(bool)` (the row the keys move to, its fill moving over `HOVER`) and `.on_enter(f)` (the pointer entered it) |
 | `Tabs::new(id, label, chosen).tab(key, words)`, `.counted(key, words, count)`, `.on_choose(f)` | a page of sections shown one at a time (Settings, the project's settings, the project page): as many tabs as sections, a count after the name of a list, the marker slides to the tab chosen over `PANEL`; the page draws the chosen section alone, inside an `enter` that plays again as it is chosen again |
 | `Subpage::new(id, label)` | rule 13: a list that opens, in place of itself and inside its tab, the page of one of its rows. `.entry(key, icon, title, tag, line)` draws a row of a `ListCard` (its icon, its name, its state as a tag, said once: `On`, `Off`, `2 on`, and its one line, what it is for, never its state); `.open(Option<key>)`, `.on_open(f)`, `.page(el)`. Above the open page, a path line, `Features / Review`, whose first word is a link back to the list, as Escape is. The page enters sliding from the right while the list leaves to the left, over `PANEL` with a fade; going back does the reverse. The tab keeps the page open while another tab is shown, and a link (a notice, a mode's "unavailable" line, an action of the quick switcher) opens `Settings › Features › Review` directly with the setting in view; ids `<id>-<key>`, `<id>-back` |
-| `ModelChoice::new(id, label, choice)` | rule 15: `.follows()` where nothing chosen is a rule (the first recommended model applies, and choosing it back clears), `ModelEntry::recommended()` and `.proposes(effort)` for the values that apply, `.effort(Option<effort>)`, `.compact()` for a line of a card, `.cost(line)`, `.inherited(gives)` in a project (its first option `As in Settings`), `.on_choose(f)`; the options come from the providers enabled and ready, their models and efforts as the daemon knows them |
+| `ModelChoice::new(id, label, choice)` | rule 15 with its label: the button is `<id>-model`, the panel's ids are `ModelPicker`'s; `.follows()` where nothing chosen is a rule (the first recommended model applies, and choosing it back clears), `ModelEntry::recommended()` and `.proposes(effort)` for the values that apply, `.effort(Option<effort>)`, `.compact()` for a line of a card, `.cost(line)`, `.inherited(gives)` in a project (its first line `As in Settings`), `.on_choose(f)`; given to `model_choice::dressed` for the providers, their marks (`src/brands.rs`) and the words |
 | `Skeleton::new(id)` | rule 11: `.w(px)` (all the room without), `.h(px)` (12 px without), a block in the faint fill that pulses once every `PULSE`, in its own small view; `awaiting(id, pending, skeleton, content)` crossfades it into the content |
 | `Progress::new(id, share)`, `Progress::indeterminate(id)`, `.w(px)` | a download or a transfer: a bar 6 px high (all the room without `.w`) whose fill eases to each new share over `PANEL` and never goes back (a lower reading is ignored: a new transfer has a new id), or, with no known size, a stripe that travels along it; reduced motion jumps the fill and stops the stripe; at rest it asks for no frame; `<id>` is the bar, `<id>-fill` the fill or the stripe. The amount received and Cancel are the screen's (`Button::quiet`, text in `p.mute`) |
 | `EmptyLine::new(id, Icon, text)` | an empty list; `.action(Button)` |

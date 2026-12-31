@@ -708,6 +708,7 @@ fn bare_control(
     on_line: Option<&OnLine>,
 ) -> Option<AnyElement> {
     let (rule, _) = setting.default_said(providers);
+    let listed = registry.downgrade();
     let (registry, name, project_name, setting_of) = (
         registry.downgrade(),
         name.to_owned(),
@@ -775,8 +776,15 @@ fn bare_control(
                 SharedString::from(id.to_owned()),
                 setting.label.clone(),
                 chosen,
-            )
-            .compact();
+            );
+            let see = move |window: &mut gpui_kit::Window, cx: &mut App| {
+                let shell = listed.read_with(cx, |listed, _| listed.shell.clone());
+                if let Ok(shell) = shell {
+                    crate::not_ready::opens_providers(shell)(window, cx);
+                }
+            };
+            let offered = crate::model_choice::offered(providers, None);
+            let choice = crate::model_choice::dressed(choice, offered, see).compact();
             let choice = match on_line {
                 None => choice.hint(setting.hint.clone()),
                 Some(line) => choice.unlabelled(line.name.clone()).disabled(line.disabled),

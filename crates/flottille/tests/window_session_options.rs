@@ -210,8 +210,14 @@ fn the_session_composer_offers_the_model_and_effort_of_its_provider_only(cx: &mu
         has("session-agent-picker-model-claude-fake-large", cx)
     });
     assert!(has("session-agent-picker-model-claude-fake-small", cx));
-    assert!(has("session-agent-picker-provider-claude", cx));
-    assert!(!has("session-agent-picker-provider-opencode", cx));
+    assert_eq!(
+        label("session-agent-picker-models-label", cx).as_deref(),
+        Some("Claude")
+    );
+    assert!(
+        !has("session-agent-picker-providers", cx),
+        "one provider: no column of them"
+    );
     cx.update(|window, cx| window.click("session-agent-picker-model-claude-fake-large", cx));
     eventually("the model is set on the agent", || {
         shown(&user, &id)["taken"]["model"] == "fake-large"
@@ -227,7 +233,7 @@ fn the_session_composer_offers_the_model_and_effort_of_its_provider_only(cx: &mu
         shown(&user, &id)["taken"]["effort"] == "high"
     });
     until(&shell, cx, "the picker says the new effort", |cx| {
-        effort_said(cx) == "high"
+        effort_said(cx) == "High"
     });
     settle(cx);
     assert_eq!(
@@ -360,7 +366,7 @@ fn a_change_made_from_the_command_line_shows_in_the_session_s_pickers(cx: &mut T
         settle(cx);
         options(&shell, &id, cx).read_with(cx, |o, _| o.shown().contains("fake-large"))
             && said(cx).contains("fake-large")
-            && effort_said(cx) == "high"
+            && effort_said(cx) == "High"
             && !marked(cx)
     });
 }
@@ -605,7 +611,7 @@ fn a_new_session_with_no_effort_chosen_shows_its_effort_by_name(cx: &mut TestApp
         !effort_said(cx).is_empty()
     });
 
-    assert_eq!(effort_labels(cx)[0], "high");
+    assert_eq!(effort_labels(cx)[0], "High");
     assert_no_effort_reads_default(cx);
 }
 
@@ -630,7 +636,7 @@ fn a_resumed_session_shows_its_effort_by_name(cx: &mut TestAppContext) {
         !effort_said(cx).is_empty()
     });
 
-    assert_eq!(effort_labels(cx)[0], "high");
+    assert_eq!(effort_labels(cx)[0], "High");
     assert_no_effort_reads_default(cx);
 }
 
@@ -656,7 +662,7 @@ fn a_model_switch_that_drops_the_effort_shows_the_new_effort_by_name(cx: &mut Te
         "the new model's effort is said by its name",
         |cx| {
             settle(cx);
-            effort_labels(cx)[0] == "max"
+            effort_labels(cx)[0] == "Max"
         },
     );
     assert_no_effort_reads_default(cx);

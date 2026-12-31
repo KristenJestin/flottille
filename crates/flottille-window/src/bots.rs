@@ -201,6 +201,8 @@ pub enum Then {
     Created {
         sent: Value,
         provider: Option<String>,
+        /// The account chosen, which the bot is given once it is made: `bot.create` takes none.
+        account: Option<String>,
         machine: Option<String>,
         asked: For,
     },

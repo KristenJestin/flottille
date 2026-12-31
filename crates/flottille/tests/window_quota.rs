@@ -508,22 +508,29 @@ fn the_bar_of_a_limited_bot_leads_to_its_account(cx: &mut TestAppContext) {
     settle(cx);
     cx.update(|window, cx| window.click("limit-account", cx));
     until(&shell, cx, "its settings", |cx| {
-        present(cx, "bot-settings-account")
+        present(cx, "bot-settings-bot-model-model")
     });
     settle(cx);
     let (title, field, save) = cx.update(|window, _| {
         let bounds = |id: &'static str| window.find(id).bounds();
         (
             bounds("bot-settings-models-section-title"),
-            bounds("bot-settings-account"),
+            bounds("bot-settings-bot-model-model"),
             bounds("bot-settings-save"),
         )
     });
     assert!(title.top() > px(0.), "in sight: {title:?}");
     assert!(field.bottom() < save.top(), "in sight: {field:?}, {save:?}");
-    cx.update(|window, cx| window.click("bot-settings-account", cx));
+    for id in [
+        "bot-settings-bot-model-model",
+        "bot-settings-bot-model-account",
+    ] {
+        cx.update(|window, cx| window.click(id, cx));
+        settle(cx);
+    }
+    cx.update(|window, cx| window.click("bot-settings-bot-model-account-work", cx));
     settle(cx);
-    cx.update(|window, cx| window.click("bot-settings-account-work", cx));
+    cx.simulate_keystrokes("escape");
     settle(cx);
     cx.update(|window, cx| window.click("bot-settings-save", cx));
 
@@ -858,6 +865,38 @@ fn the_bar_s_menu_has_the_session_go_on_on_another_account(cx: &mut TestAppConte
     });
     settle(cx);
     assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
+}
+
+#[gpui_kit::test]
+fn the_account_of_a_session_is_chosen_with_its_model(cx: &mut TestAppContext) {
+    let user = user();
+    account(&user, "home");
+    let id = start_only(&user, "good morning");
+    eventually("its first turn", || {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        shown["agent"]["state"] == "idle"
+    });
+    let (shell, cx) = window(&user, cx);
+    open_session(&shell, &id, cx);
+    until(&shell, cx, "its picker", |cx| {
+        visible(cx, "session-agent-picker")
+    });
+    settle(cx);
+    cx.update(|window, cx| window.click("session-agent-picker", cx));
+    until(&shell, cx, "its account", |cx| {
+        settle(cx);
+        visible(cx, "session-agent-picker-account")
+    });
+    cx.update(|window, cx| window.click("session-agent-picker-account", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("session-agent-picker-account-home", cx));
+
+    until(&shell, cx, "its page says where it goes", |cx| {
+        account_said(cx).is_some_and(|said| said.ends_with("Claude · home with its next turn"))
+    });
+    settle(cx);
+    let said = label(cx, "session-agent-picker").unwrap();
+    assert!(said.ends_with(" · home"), "{said}");
 }
 
 #[gpui_kit::test]

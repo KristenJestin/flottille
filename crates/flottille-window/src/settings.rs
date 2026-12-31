@@ -562,6 +562,15 @@ impl SettingsPage {
         &self.travelled
     }
 
+    /// A choice of a model of this page, with what every one offers besides its models.
+    fn dressed(&self, choice: gpui_design_system::ModelChoice) -> gpui_design_system::ModelChoice {
+        crate::model_choice::dressed(
+            choice,
+            crate::model_choice::offered(&self.providers, None),
+            crate::not_ready::opens_providers(self.shell.clone()),
+        )
+    }
+
     pub fn accounts(&self) -> &Entity<crate::accounts::AccountsSection> {
         &self.accounts
     }
@@ -622,7 +631,10 @@ impl SettingsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<(&'static str, AnyElement)> {
-        let models = self.providers.model_entries();
+        let models = (
+            self.providers.model_entries(),
+            crate::model_choice::offered(&self.providers, None),
+        );
         let offered: Vec<crate::extensions::Listed> = self
             .registry(cx)
             .map(|registry| registry.read(cx).list().to_vec())
