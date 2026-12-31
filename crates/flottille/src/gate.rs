@@ -6043,6 +6043,14 @@ fn sensitive_names(path: &Path) -> Option<String> {
     })
 }
 
+/// Whether a path of a project names a secret, by these lists: a sensitive place, or a key.
+pub fn is_a_secret(path: &Path) -> bool {
+    let key = path
+        .file_name()
+        .is_some_and(|name| KEY_NAMES.iter().any(|key| same_name(key.as_ref(), name)));
+    key || sensitive_names(path).is_some()
+}
+
 /// The login's place a path names along its parts, if any.
 fn credential_names(path: &Path) -> Option<String> {
     let parts = parts_of(path);

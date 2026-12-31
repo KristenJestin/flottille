@@ -922,6 +922,7 @@ impl Shell {
                 self.refresh_project(cx);
             }
         }
+        self.show_awaited(window, cx);
     }
 
     /// While a project's page of another machine waits for that machine's first read, its pane

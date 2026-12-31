@@ -25,6 +25,7 @@ use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::mode::ModeSwitch;
 use crate::not_ready::{not_ready, opens_providers};
 use crate::providers::{Provider, Providers};
+use crate::sentences::say;
 use crate::settings::Reveal;
 
 /// What a toast says when the daemon starts no session, or the composer waits for a picture.
@@ -375,20 +376,32 @@ impl Composer {
         let typed = !self.draft_now(cx).is_empty();
         self.keeping.answered(found.clone());
         match found {
-            Some(Draft { text, pictures, .. }) if !typed => {
-                let restored = self
-                    .attached
-                    .restore_with(&text, pictures, Default::default(), cx);
-                self.tokens
-                    .update(cx, |field, cx| field.set_value(restored, window, cx).ok());
-                let end = self.field.read(cx).value().len();
-                self.field
-                    .update(cx, |field, cx| field.set_selected_range(end..end, cx));
-                self.has_text = !self.field.read(cx).value().trim().is_empty();
-                cx.notify();
-            }
+            Some(draft) if !typed => self.show_draft(draft, window, cx),
             _ if typed => self.draft_changed(cx),
             _ => {}
+        }
+    }
+
+    fn show_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        let Draft { text, pictures, .. } = draft;
+        let restored = self
+            .attached
+            .restore_with(&text, pictures, Default::default(), cx);
+        self.tokens
+            .update(cx, |field, cx| field.set_value(restored, window, cx).ok());
+        let end = self.field.read(cx).value().len();
+        self.field
+            .update(cx, |field, cx| field.set_selected_range(end..end, cx));
+        self.has_text = !self.field.read(cx).value().trim().is_empty();
+        cx.notify();
+    }
+
+    /// What was written for a session before its project was made, taken by a composer still
+    /// empty.
+    pub fn take_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
+        if !draft.is_empty() && self.draft_now(cx).is_empty() {
+            self.show_draft(draft, window, cx);
+            self.draft_changed(cx);
         }
     }
 
@@ -1168,6 +1181,23 @@ impl Composer {
                     if let Some(form) = form {
                         form.update(cx, |form, cx| form.open_for_composer(window, cx));
                     }
+                    cx.notify();
+                })),
+        );
+        // Another project to start it in: what is written here goes there.
+        items.push(
+            MenuItem::new("place-choice-new-project", say!("new_project.menu"))
+                .leading(Icon::Plus)
+                .on_click(Self::handler(cx, |this, window, cx| {
+                    this.menu = None;
+                    let (draft, shell) = (this.draft_now(cx), this.shell.clone());
+                    window.defer(cx, move |window, cx| {
+                        shell
+                            .update(cx, |shell, cx| {
+                                shell.add_project_for_session(draft, window, cx)
+                            })
+                            .ok();
+                    });
                     cx.notify();
                 })),
         );

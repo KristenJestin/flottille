@@ -10871,7 +10871,7 @@ fn the_project_at_the_root_of_the_picked_folder_is_named_after_its_folder(cx: &m
         "the daemon names the root `.`"
     );
     assert_eq!(
-        text_of("add-project-repository-0", cx).as_deref(),
+        text_of("add-project-holds", cx).as_deref(),
         Some("shop"),
         "the window names it after its folder"
     );
@@ -10926,7 +10926,7 @@ fn typing_a_folder_and_pausing_shows_what_it_holds_without_a_click(cx: &mut Test
     let detected = form.read_with(cx, |f, _| f.detected().cloned().unwrap());
     assert_eq!(detected.name, "beta");
     assert_eq!(
-        text_of("add-project-repository-0", cx).as_deref(),
+        text_of("add-project-holds", cx).as_deref(),
         Some("beta"),
         "what it holds is shown under the field"
     );
@@ -11015,7 +11015,7 @@ fn add_project_is_disabled_until_a_usable_result(cx: &mut TestAppContext) {
     };
     assert_eq!(
         text_of("add-project-next", cx).as_deref(),
-        Some("Add project")
+        Some("Add this project")
     );
 
     // Nothing typed, then typed but not yet answered: a click does nothing.
