@@ -72,12 +72,15 @@ impl Works {
         match self {
             Self::Everywhere => ALL_PROJECTS.into(),
             Self::In(projects) => match projects.as_slice() {
-                [] => say!("bot.where.none").into(),
+                [] => say!("bot_page.where.none").into(),
                 [one] => one.name.clone().into(),
-                [one, two] => say!("bot.where.two", one = one.name, two = two.name).into(),
-                [first, more @ ..] => {
-                    say!("bot.where.more", first = first.name, others = more.len()).into()
-                }
+                [one, two] => say!("bot_page.where.two", one = one.name, two = two.name).into(),
+                [first, more @ ..] => say!(
+                    "bot_page.where.more",
+                    first = first.name,
+                    others = more.len()
+                )
+                .into(),
             },
         }
     }
@@ -290,7 +293,7 @@ impl SessionPage {
                 },
                 cx,
             )
-            .label(say!("bot.work"))
+            .label(say!("bot_page.work"))
         }));
     }
 
@@ -556,7 +559,7 @@ fn work_button(
         .px(step::SNUG)
         .rounded(radius::CONTROL)
         .cursor_pointer()
-        .aria_label(say!("bot.work"))
+        .aria_label(say!("bot_page.work"))
         .aria_expanded(open)
         .child(
             div()
@@ -572,7 +575,7 @@ fn work_button(
                             .top(px(-5.5))
                             .right(px(-6.5))
                             .opacity(waits)
-                            .reads(say!("bot.waits"))
+                            .reads(say!("bot_page.waits"))
                             .child(Badge::alert())
                             .test_support(),
                     )
@@ -605,6 +608,6 @@ fn work_button(
     let button = div().id("bot-rail-toggle-tip").flex_none().child(button);
     match bubble_open {
         true => button.into_any_element(),
-        false => tipped(button, say!("bot.work"), 32., window, cx).into_any_element(),
+        false => tipped(button, say!("bot_page.work"), 32., window, cx).into_any_element(),
     }
 }

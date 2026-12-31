@@ -149,7 +149,7 @@ mode:
   ask_open: "Every call to judge comes to you. A command can still read the environment your other programs were started with."
   auto_open: "The judge allows a call or asks you. A command can still read the environment your other programs were started with."
 
-bot:
+bot_page:
   work: "Its work"
   waits: "Waiting for you"
   where:

@@ -1190,7 +1190,7 @@ impl Render for SessionPage {
                 self.bot.as_ref().and_then(|head| {
                     let machine = head.bot.machine.as_deref()?;
                     (head.bot.state == "offline").then(|| {
-                        say!("bot.off.title", machine = machine, bot = head.bot.name).into()
+                        say!("bot_page.off.title", machine = machine, bot = head.bot.name).into()
                     })
                 }),
                 move |said| crate::bots::off_card(said, machines, p),

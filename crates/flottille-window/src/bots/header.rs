@@ -293,11 +293,11 @@ pub(crate) fn off_card(said: SharedString, shell: WeakEntity<Shell>, p: Palette)
                     div()
                         .text_detail()
                         .text_color(p.mute)
-                        .child(say!("bot.off.meanwhile")),
+                        .child(say!("bot_page.off.meanwhile")),
                 ),
         )
         .child(
-            Button::quiet("bot-off-machines", say!("bot.off.machines")).on_click(
+            Button::quiet("bot-off-machines", say!("bot_page.off.machines")).on_click(
                 move |_, window, cx| {
                     shell
                         .update(cx, |shell, cx| {
@@ -338,7 +338,7 @@ pub(crate) fn works(page: WeakEntity<SessionPage>, cx: &mut Context<Popover>) ->
             let (Some(name), Some(works)) = (page.bot_name(), page.works()) else {
                 return div().into_any_element();
             };
-            let (title, faint) = (say!("bot.where.title", name = name), palette(cx).faint);
+            let (title, faint) = (say!("bot_page.where.title", name = name), palette(cx).faint);
             let shell = page.shell();
             let rows: Vec<_> = works
                 .projects()
@@ -368,7 +368,7 @@ pub(crate) fn works(page: WeakEntity<SessionPage>, cx: &mut Context<Popover>) ->
                 page.bot_id().unwrap_or_default().to_owned(),
                 popover.clone(),
             );
-            let change = ListRow::new("bot-where-change", say!("bot.where.change"))
+            let change = ListRow::new("bot-where-change", say!("bot_page.where.change"))
                 .leading(icon(crate::glyphs::SLIDERS).size(PICTURE).text_color(faint))
                 .on_click(move |_, window, cx| {
                     close(&closes, window, cx);
@@ -399,7 +399,7 @@ pub(crate) fn works(page: WeakEntity<SessionPage>, cx: &mut Context<Popover>) ->
         cx,
     )
     .align(Align::Start)
-    .label(say!("bot.where.label"))
+    .label(say!("bot_page.where.label"))
 }
 
 /// The side of a project's picture, and of what stands in its place.
