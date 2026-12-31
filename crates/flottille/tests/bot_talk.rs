@@ -938,3 +938,159 @@ fn a_request_a_new_session_goes_on_with_keeps_the_mode_of_who_asked() {
     std::fs::write(user.path("fake/release"), "").unwrap();
     eventually("its end", || !held(&hers, "Lyra"));
 }
+
+/// Waits until the page of each of `ids` says `line` of the exchange.
+fn says(user: &User, ids: &[&String], line: &str) {
+    for id in ids {
+        eventually(&format!("a page that says {line}"), || {
+            exchange(user, id).0 == line
+        });
+    }
+}
+
+fn exchange(user: &User, id: &str) -> (String, String) {
+    common::exchange(&user.call("agent.show", json!({"agent": id})).unwrap())
+}
+
+#[test]
+fn what_another_bot_writes_says_how_to_answer_it_and_that_last_words_reach_nobody() {
+    let user = user();
+    let (_, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, _) = bot(&user, "Grace", "ask", json!("all"));
+
+    passed(&write(&his, "Grace", "The release is out."));
+
+    eventually("Grace's message", || received(&user, &grace).len() == 1);
+    let body = &received(&user, &grace)[0];
+    let (head, said) = body.split_once("\n\n").unwrap();
+    let how = head.lines().nth(1).unwrap_or_default();
+    assert!(how.contains("bot_send to Ada, only if"), "{body}");
+    assert!(
+        how.contains("the end of your turn reaches neither it nor the user"),
+        "{body}"
+    );
+    assert_eq!(said, "The release is out.");
+}
+
+#[test]
+fn a_message_read_and_not_answered_is_said_on_both_pages_until_an_answer_comes() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, hers) = bot(&user, "Grace", "ask", json!("all"));
+
+    passed(&write(&his, "Grace", "The release is out."));
+
+    let both = [&ada, &grace];
+    says(&user, &both, "Ada to Grace · 1 message · read, no answer");
+    assert_eq!(
+        exchange(&user, &ada).1,
+        "Ada (read, no answer): The release is out."
+    );
+
+    // Answered later, it says it no more; and what answers waits for no answer itself.
+    passed(&write(&hers, "Ada", "I saw it."));
+    says(&user, &both, "Ada to Grace · 2 messages");
+    idle(&user, &ada);
+    std::thread::sleep(Duration::from_millis(500));
+    says(&user, &both, "Ada to Grace · 2 messages");
+}
+
+#[test]
+fn a_message_to_a_bot_in_a_turn_waits_to_be_read_then_is_read() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, _) = bot(&user, "Grace", "ask", json!("all"));
+    user.call("bot.send", json!({"bot": grace, "message": "Hold on."}))
+        .unwrap();
+    working_on(&user, &grace, "Hold on.");
+
+    passed(&write(&his, "Grace", "Hold on: the release is out."));
+
+    let both = [&ada, &grace];
+    says(&user, &both, "Ada to Grace · 1 message · waits to be read");
+    passed(&write(&his, "Grace", "And the site too."));
+    says(
+        &user,
+        &both,
+        "Ada to Grace · 2 messages · 2 wait to be read",
+    );
+
+    // Each is read in a turn of its own.
+    std::fs::write(user.path("fake/release"), "").unwrap();
+    eventually("both read and over", || {
+        events(&user, &ada, "bot.talk_settled").len() == 4
+    });
+    says(&user, &both, "Ada to Grace · 2 messages · read, no answer");
+    let mut said: Vec<String> = events(&user, &ada, "bot.talk_settled")
+        .iter()
+        .map(|said| json!([said["read"], said["answered"]]).to_string())
+        .collect();
+    said.sort();
+    assert_eq!(
+        said,
+        ["[true,false]", "[true,false]", "[true,null]", "[true,null]"]
+    );
+}
+
+#[test]
+fn a_message_refused_at_a_usage_limit_waits_to_be_read_until_it_is_over() {
+    let (user, grace, _) = refused_at_the_limit(json!([]));
+    says(
+        &user,
+        &[&grace],
+        "Ada to Grace · 1 message · waits to be read",
+    );
+
+    user.call("test.advance", json!({"ms": 3 * 3600 * 1000 + 5 * 60_000}))
+        .unwrap();
+    working_on(&user, &grace, GO_ON);
+    says(&user, &[&grace], "Ada to Grace · 1 message");
+    finish(&user, &grace);
+
+    says(
+        &user,
+        &[&grace],
+        "Ada to Grace · 1 message · read, no answer",
+    );
+}
+
+#[test]
+fn a_message_that_asks_nothing_is_not_reminded() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, _) = bot(&user, "Grace", "ask", json!("all"));
+
+    passed(&write(&his, "Grace", "The release is out."));
+
+    let both = [&ada, &grace];
+    says(&user, &both, "Ada to Grace · 1 message · read, no answer");
+    std::thread::sleep(Duration::from_millis(500));
+    // Her first message and this one: no turn more, and nothing said to the user for her.
+    assert_eq!(events(&user, &grace, "agent.prompted").len(), 2);
+    assert_eq!(events(&user, &ada, "agent.prompted").len(), 1);
+    assert_eq!(events(&user, &grace, "agent.told").len(), 1);
+}
+
+#[test]
+fn a_message_its_reader_was_removed_before_it_read_is_not_received() {
+    let user = user();
+    let (ada, his) = bot(&user, "Ada", "ask", json!("all"));
+    let (grace, _) = bot(&user, "Grace", "ask", json!("all"));
+    user.call("bot.send", json!({"bot": grace, "message": "Hold on."}))
+        .unwrap();
+    working_on(&user, &grace, "Hold on.");
+    passed(&write(&his, "Grace", "The release is out."));
+    says(
+        &user,
+        &[&ada],
+        "Ada to Grace · 1 message · waits to be read",
+    );
+
+    user.call("bot.remove", json!({"bot": grace})).unwrap();
+
+    says(&user, &[&ada], "Ada to Grace · 1 message");
+    assert_eq!(
+        exchange(&user, &ada).1,
+        "Ada (not received): The release is out."
+    );
+}

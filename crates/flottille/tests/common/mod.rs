@@ -1747,3 +1747,18 @@ pub fn open_rail_menu(cx: &mut gpui_kit::VisualTestContext) {
     });
     cx.update(|window, cx| window.right_click(row, cx));
 }
+
+/// The one exchange between two bots that `shown`, the answer of `agent.show`, holds, as every
+/// client folds it: its line, and the whole of it.
+pub fn exchange(shown: &Value) -> (String, String) {
+    use flottille_protocol::talk::{SETTLED, TALKED, Talk};
+    let mut talk = Talk::default();
+    for event in shown["events"].as_array().into_iter().flatten() {
+        match event["name"].as_str() {
+            Some(TALKED) => talk.add(&event["data"]),
+            Some(SETTLED) => talk.settle(&event["data"]),
+            _ => {}
+        }
+    }
+    (talk.line(), talk.whole())
+}

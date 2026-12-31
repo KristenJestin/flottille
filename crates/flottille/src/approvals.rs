@@ -705,6 +705,7 @@ async fn decide(
                 request.tool
             ),
         };
+        let body = body + &crate::bot_models::told_denied(daemon, &request);
         store_answer(daemon, &request, "refused", &body);
     } else if request.tool == "connections" {
         // A connection's write is waited for, as the user's own Save is: the answer says whether
@@ -1253,7 +1254,7 @@ async fn performed(
             let lasts = read["lasts"].as_str();
             let starts = gate::deeds::allowed_first(read, &first);
             let now = mcp::deed(daemon, &grant, tool, &arguments, &starts, lasts).await;
-            mcp::whole_with(&now, &masks) == *read
+            crate::bot_models::same_deed(read, &mcp::whole_with(&now, &masks))
         }
         None => true,
     };
@@ -1463,6 +1464,11 @@ async fn performed(
             };
             return refused_or_asked_again(daemon, request, why).await;
         }
+        // Sent, and held again by the machine it runs on, whose gate judges it there.
+        Outcome::Held(why) if gate::for_other_model(&request.reasons) => (
+            "done",
+            format!("Request #{number} ({tool}) {approved}, and Flottille sent it: {why}"),
+        ),
         Outcome::Invalid(why) | Outcome::Held(why) => {
             let (word, body, _) = not_executed(why);
             (word, body)

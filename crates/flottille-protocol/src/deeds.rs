@@ -121,6 +121,26 @@ impl Deed {
         self
     }
 
+    /// What a bot starts, on a model its user did not give it: the model first, and `what` it is for,
+    /// then the `usual` one of `whose`. `model`: `None` for one that cannot be said.
+    pub fn on_other_model(
+        mut self,
+        model: Option<&str>,
+        what: &str,
+        whose: &str,
+        usual: &str,
+    ) -> Deed {
+        self.title = match model {
+            Some(model) => format!("Use {model} for {what}?"),
+            None => format!("Use another model for {what}?"),
+        };
+        self.does = format!(
+            "It is not in the models you gave this bot: the usual one of {whose} is {usual}. {}",
+            self.does
+        );
+        self
+    }
+
     /// `{"code", …values, "undone", "says": {"title", "does", "button"}}`.
     pub fn to_json(&self) -> Value {
         let mut deed = self.values.clone();

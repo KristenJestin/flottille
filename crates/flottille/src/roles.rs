@@ -308,8 +308,8 @@ pub fn bot_instructions(rules: &Rules, about: &About, folder: &Path, role_text: 
     }
     let mut text = format!(
         "{shared}\n\n---\n\n{}\n\n{BOUNDARY}\n\nYou work for no project: your own folder is \
-         {}. You act on the projects of your scope through the sessions you launch; a call \
-         that acts in a project names it, unless your scope has only one.",
+         {}. You act on projects through sessions you launch; a call acting in one names it, \
+         unless your scope has only one. Your face: `face.png` there.",
         BOT.template.trim_end(),
         folder.display()
     );

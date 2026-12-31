@@ -6,6 +6,7 @@
 //! which nothing that reads the user's messages reads. Each message is an event of both
 //! conversations (`bot.talked`), and the exchange is counted from those: one that goes on with
 //! nothing of the user nor of a task between stops, and the bot that started it tells the user.
+//! What became of each, read or not, answered or not, is said in both too (`bot.talk_settled`).
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -261,6 +262,9 @@ pub struct Said {
     pub from: String,
     pub to: String,
     pub text: String,
+    /// Its writer's machine is told what becomes of it; one of before says nothing of it.
+    #[serde(default)]
+    pub follows: bool,
 }
 
 impl Said {
@@ -384,6 +388,7 @@ fn next(daemon: &Daemon, me: &Bot, peer: &Peer, text: String) -> Result<Said, St
         from: me.name.clone(),
         to: peer.name.clone(),
         text,
+        follows: !playing_no_reads(),
     };
     let talked = daemon
         .read(|store| store.last_agent_events_with(&me.id, TALKED, &peer.id, LOOKED_AT))
@@ -462,14 +467,187 @@ fn recorded(daemon: &Daemon, bot: &str, name: &str, data: Value) -> Result<(), S
 /// A message of the bot `said.writer` that waited for another machine left: taken there, or never
 /// to be. Said in its conversation, after the message itself.
 pub fn settled(daemon: &Arc<Daemon>, said: Said, taken: bool) {
+    left(daemon, said, json!({"taken": taken}));
+}
+
+/// The same, taken by a machine that says later when it is read.
+pub fn taken_unread(daemon: &Arc<Daemon>, said: Said) {
+    left(daemon, said, json!({"taken": true, "unread": true}));
+}
+
+fn left(daemon: &Arc<Daemon>, said: Said, mut data: Value) {
     let daemon = daemon.clone();
     tokio::spawn(async move {
         let writing = writing_of(&said.writer);
         let _after_it_is_kept = writing.lock().await;
-        let data = json!({"agent": said.writer, "exchange": said.exchange,
-            "message": said.message, "taken": taken});
+        data["agent"] = said.writer.as_str().into();
+        data["exchange"] = said.exchange.into();
+        data["message"] = said.message.into();
         // A bot removed meanwhile has no conversation.
         let _ = recorded(&daemon, &said.writer, SETTLED, data);
+    });
+}
+
+/// Whether a test plays a machine of before what becomes of a bot's message was said (0.7.9): in a
+/// test build, when `FLOTTILLE_TEST_NO_BOT_READS` is set.
+pub fn playing_no_reads() -> bool {
+    cfg!(debug_assertions) && std::env::var_os("FLOTTILLE_TEST_NO_BOT_READS").is_some()
+}
+
+/// What became of a message given to its reader, as [`SETTLED`] says it.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+pub struct Became {
+    /// `false` when its reader was removed before it read it.
+    taken: bool,
+    /// `false` when it waits to be read again: its turn was refused by a usage limit, or failed.
+    read: bool,
+    /// Once the turn that read it is over: whether a message went back, or none was to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answered: Option<bool>,
+}
+
+/// What happens to the bot that messages were given to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Now {
+    /// A turn of its starts.
+    Starts,
+    /// A turn of its ended.
+    Ended,
+    /// It is being removed.
+    Removed,
+}
+
+/// Says in both conversations what became of the other bots' messages to the bot `bot`, when `now`
+/// changes it.
+pub fn follow(daemon: &Arc<Daemon>, bot: &str, now: Now) {
+    let changed = daemon.read(|store| changed(store, bot, now));
+    for (said, became) in changed.unwrap_or_default() {
+        let mut data = json!(became);
+        data["agent"] = bot.into();
+        data["exchange"] = said["exchange"].clone();
+        data["message"] = said["message"].clone();
+        if let Err(error) = recorded(daemon, bot, SETTLED, data) {
+            eprintln!("flottille daemon: bot {bot}: {error}");
+        }
+        let (Some(writer), Some(message)) = (said["writer"].as_str(), said["message"].as_str())
+        else {
+            continue;
+        };
+        let peers = others(daemon, bot).unwrap_or_default();
+        match peers.iter().find(|peer| peer.id == writer) {
+            Some(Peer { there: None, .. }) => settle(daemon, writer, bot, message, became),
+            Some(Peer {
+                there: Some((key, name, _)),
+                ..
+            }) if said["follows"] == true => {
+                crate::across::tell_became(daemon, (key, name), (bot, writer), message, &became);
+            }
+            // Removed since, or on a machine of before.
+            _ => {}
+        }
+    }
+}
+
+/// The messages to `bot`, as its conversation holds them, whose state `now` changes, each with it.
+/// Those whose turn is over are settled for good.
+fn changed(store: &Store, bot: &str, now: Now) -> flottille_core::Result<Vec<(Value, Became)>> {
+    let given = store.last_deliveries_of(bot, KIND, LOOKED_AT)?;
+    if given.is_empty() {
+        return Ok(Vec::new());
+    }
+    let talked = store.last_agent_events(bot, TALKED, LOOKED_AT)?;
+    // Each is said a few times at most.
+    let settled = store.last_agent_events(bot, SETTLED, 4 * LOOKED_AT)?;
+    let refused = now == Now::Ended && store.quota_wait(bot)?.is_some_and(|wait| wait.waits());
+    let mut changed = Vec::new();
+    for said in talked.iter().rev().map(|event| &event.data) {
+        if said["unread"] != true || said["writer"] == bot {
+            continue;
+        }
+        let last = settled
+            .iter()
+            .map(|event| &event.data)
+            .find(|last| last["message"] == said["message"]);
+        if last.is_some_and(|last| last["answered"].is_boolean()) {
+            continue;
+        }
+        let was_read = last.is_some_and(|last| last["read"] == true);
+        let id = format!(
+            "{KIND}-{}-{}-",
+            said["writer"].as_str().unwrap_or_default(),
+            said["message"].as_str().unwrap_or_default()
+        );
+        let Some(delivery) = given.iter().find(|delivery| delivery.id.starts_with(&id)) else {
+            continue;
+        };
+        let queued = delivery.state == "queued";
+        if !queued && !matches!(delivery.state.as_str(), "sending" | "sent") {
+            continue;
+        }
+        let became = match now {
+            Now::Removed if queued => Became {
+                taken: false,
+                read: false,
+                answered: None,
+            },
+            Now::Removed => continue,
+            _ if queued || refused => match was_read {
+                true => Became {
+                    taken: true,
+                    read: false,
+                    answered: None,
+                },
+                false => continue,
+            },
+            Now::Starts if was_read => continue,
+            Now::Starts => Became {
+                taken: true,
+                read: true,
+                answered: None,
+            },
+            Now::Ended => Became {
+                taken: true,
+                read: true,
+                answered: Some(
+                    // An answer waits for none.
+                    said["answers"] == true
+                        || talked.iter().any(|other| {
+                            other.data["exchange"] == said["exchange"]
+                                && other.data["writer"] == bot
+                                && other.data["n"].as_u64() > said["n"].as_u64()
+                        }),
+                ),
+            },
+        };
+        changed.push((said.clone(), became));
+    }
+    Ok(changed)
+}
+
+/// Says in the conversation of the bot `writer` what became of its message `message` to the bot
+/// `reader`, after the message itself.
+pub fn settle(daemon: &Arc<Daemon>, writer: &str, reader: &str, message: &str, became: Became) {
+    let daemon = daemon.clone();
+    let [writer, reader, message] = [writer, reader, message].map(str::to_owned);
+    tokio::spawn(async move {
+        let writing = writing_of(&writer);
+        let _after_it_is_kept = writing.lock().await;
+        let talked = daemon
+            .read(|store| store.last_agent_events_with(&writer, TALKED, &reader, LOOKED_AT))
+            .unwrap_or_default();
+        let Some(said) = talked
+            .iter()
+            .map(|event| &event.data)
+            .find(|said| said["message"] == message.as_str() && said["writer"] == writer.as_str())
+        else {
+            return;
+        };
+        let mut data = json!(became);
+        data["agent"] = writer.as_str().into();
+        data["exchange"] = said["exchange"].clone();
+        data["message"] = message.into();
+        // A bot removed meanwhile has no conversation.
+        let _ = recorded(&daemon, &writer, SETTLED, data);
     });
 }
 
@@ -772,8 +950,9 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
         .any(|event| event.data["message"] == said.message.as_str());
     if !kept {
         // Before it is delivered: its answer counts it.
-        let mode = json!({"writer_mode": from.mode.as_str()});
-        keep(daemon, &to.id, &from.id, said, mode).map_err(NotTaken::Failed)?;
+        let more = json!({"writer_mode": from.mode.as_str(), "unread": !playing_no_reads(),
+            "answers": answers});
+        keep(daemon, &to.id, &from.id, said, more).map_err(NotTaken::Failed)?;
     }
     let record = daemon.read(|store| store.agent(&to.id)).map_err(failed)?;
     if let Some(record) = record.filter(|record| record.state.is_final())
@@ -795,8 +974,20 @@ pub fn receive(daemon: &Arc<Daemon>, to: &Bot, from: &Writer, said: &Said) -> Re
         true => String::new(),
         false => format!(" ({})", which.join(", ")),
     };
+    // Once the exchange stopped, an answer is refused.
+    let how = match stopped.is_none() {
+        true => format!(
+            "\nAnswer with {SEND} to {}, only if it asks for something or you owe it a word: what \
+             you write at the end of your turn reaches neither it nor the user.",
+            match twin {
+                true => &from.id,
+                false => &said.from,
+            }
+        ),
+        false => String::new(),
+    };
     let mut body = format!(
-        "From the bot {}{which}, a colleague, not the user. Its scope: {}. Its mode: {}.\n\n{}",
+        "From the bot {}{which}, a colleague, not the user. Its scope: {}. Its mode: {}.{how}\n\n{}",
         said.from,
         from.scope.said(),
         from.mode.as_str(),
@@ -873,6 +1064,8 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
     };
     let name = &peer.name;
     let mut waits = false;
+    // Whether what becomes of it will be said.
+    let mut unread = said.follows;
     let sent = match &peer.there {
         None => {
             let to = match daemon.read(|store| store.bot(&peer.id)) {
@@ -898,9 +1091,12 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             use crate::across::Written;
             match crate::across::write_to_bot(daemon, &me.id, (key, machine), &peer.id, &said).await
             {
-                Written::Taken => format!("Sent to {name}, on {machine}."),
+                Written::Taken { follows } => {
+                    unread &= follows;
+                    format!("Sent to {name}, on {machine}.")
+                }
                 Written::Kept(waiting) => {
-                    waits = true;
+                    (waits, unread) = (true, false);
                     let more = match waiting {
                         0 | 1 => String::new(),
                         waiting => format!(" ({waiting} wait)"),
@@ -915,7 +1111,8 @@ pub async fn send(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
             }
         }
     };
-    if let Err(error) = keep(daemon, &me.id, &peer.id, &said, json!({"waits": waits})) {
+    let more = json!({"waits": waits, "unread": unread});
+    if let Err(error) = keep(daemon, &me.id, &peer.id, &said, more) {
         eprintln!("flottille daemon: bot {}: {error}", me.id);
     }
     Outcome::Done(match said.stopped(&me.id) {
@@ -1030,6 +1227,7 @@ mod tests {
             from: "Ada".into(),
             to: "Grace".into(),
             text: "Is it merged?".into(),
+            follows: true,
         }
     }
 

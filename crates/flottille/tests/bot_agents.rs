@@ -237,6 +237,10 @@ fn a_model_and_an_effort_given_to_its_child_win_over_the_bots_defaults() {
     let user = user();
     project(&user);
     let id = bot(&user, "auto");
+    // One of those the user gave it for its helpers: no other starts unasked.
+    let models = json!({"helpers_models": [{"model": "fake-small"}, {"model": "fake-large"}]});
+    user.call("bot.set", json!({"bot": id, "models": models}))
+        .unwrap();
     let mcp = talked_to(&user, &id);
 
     let asked = mcp.call(
