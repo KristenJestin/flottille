@@ -1196,7 +1196,8 @@ fn served(daemon: &Arc<Daemon>, grant: &Grant, call: Call) -> Result<String, Ref
             crate::link::offer_again(daemon);
             Ok(format!(
                 "{}\nEvery program of the user's machines is listened to for {} minutes from now, \
-                 to find a name: have the user do the thing once, then call heard again.{}",
+                 to find a name: {WAY_OUT}; the user does the thing once, then you call heard \
+                 again.{}",
                 lately_said(None).unwrap_or_else(|| "Nothing was heard lately.".to_owned()),
                 LOOK.as_secs() / 60,
                 deaf_said()
@@ -1272,6 +1273,10 @@ fn done(what: &str, listen: Option<Listen>) -> String {
     }
 }
 
+/// Where a bot finds a name when it has none: the program, then what was heard, then the user.
+const WAY_OUT: &str = "ask the program first, run {\"line\": \"<its command> events --json\"}, \
+    then heard, and only then the user";
+
 const EVENTS_ASKED: &str = "say which of its events wake you: events is \"all\", every one it \
     announces, or a list of names, [\"Finished\"]";
 
@@ -1287,11 +1292,10 @@ fn asked(grant: &Grant, call: &Call, was: Asked) -> Result<Asked, String> {
     }
     let program = call.program.clone().unwrap_or(was.program);
     if !names_a_program(&program) {
-        return Err(
+        return Err(format!(
             "program is the name it announces under, two words or more separated by dots \
-             (app.timer), of letters, digits and _: heard finds it"
-                .to_owned(),
-        );
+                 (app.timer), of letters, digits and _: {WAY_OUT}"
+        ));
     }
     let events = match &call.events {
         None => was.events,
@@ -1409,9 +1413,8 @@ fn unheard_said(program: &str) -> String {
 
 /// What was heard of `program` lately, for the names of its events.
 fn known(program: &str) -> String {
-    lately_said(Some(program)).unwrap_or_else(|| {
-        "Nothing was heard of that program lately: heard helps to check its name.".to_owned()
-    })
+    lately_said(Some(program))
+        .unwrap_or_else(|| format!("Nothing was heard of that program lately: {WAY_OUT}."))
 }
 
 /// What was heard lately, of one program or of all, as data.

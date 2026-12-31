@@ -790,3 +790,166 @@ fn listening_to_every_program_ends_by_itself() {
     let heard = look();
     assert!(!heard.contains("app.printer"), "{heard}");
 }
+
+/// What the invented program `timer` says of what it announces (bugle's `events --json`).
+const TIMER_EVENTS: &str = r#"{"source": "app.timer", "events": [{"name": "Finished", "when": "a practice session ends", "data": "score, out of 100", "example": {"score": 72}, "more": "timer session show"}]}"#;
+
+/// A user whose Auto judge allows what is asked, and whose `PATH` begins with the program `timer`,
+/// which says what it announces when it is asked and knows no other command.
+fn auto_user(says: Option<&str>) -> User {
+    let user = user().with_allowing_judge();
+    let bin = user.path("timer-bin");
+    std::fs::create_dir(&bin).unwrap();
+    let script = match says {
+        Some(said) => format!(
+            "#!/bin/sh\nif [ \"$1\" = events ] && [ \"$2\" = --json ]; then\ncat <<'END'\n{said}\nEND\nelse\necho 'timer: no such command' >&2\nexit 2\nfi\n"
+        ),
+        None => "#!/bin/sh\necho 'timer: no such command' >&2\nexit 2\n".to_owned(),
+    };
+    std::fs::write(bin.join("timer"), script).unwrap();
+    std::fs::set_permissions(
+        bin.join("timer"),
+        std::os::unix::fs::PermissionsExt::from_mode(0o755),
+    )
+    .unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    user.with_env("PATH", &path)
+}
+
+/// What the bots were told of the calls the gate held, once performed, oldest first.
+fn answers(user: &User) -> Vec<String> {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let mut statement = store
+        .prepare("SELECT body FROM deliveries WHERE kind = 'approval' ORDER BY rowid")
+        .unwrap();
+    statement
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// The line `line` run by the bot: held at once, as every line of a program the gate does not know
+/// is, then judged and performed, its output the delivery that comes: that delivery.
+fn ran(user: &User, mcp: &Mcp, line: &str) -> String {
+    let before = answers(user).len();
+    let held = mcp.call("run", json!({"line": line}));
+    assert!(held.text.starts_with("Waiting for"), "{}", held.text);
+    eventually("the answer of the line", || answers(user).len() > before);
+    answers(user).pop().unwrap()
+}
+
+/// The bot `name` in Auto, with no project: its MCP session.
+fn auto_bot(user: &User, name: &str) -> Mcp {
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": name, "look": {"colour": "#3b82f6"}, "mode": "auto"}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": id, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(user, opened);
+    eventually("the bot's answer", || idle(user, &id));
+    Mcp::initialize(&url, &authorization)
+}
+
+#[test]
+fn the_guide_of_listen_says_to_ask_the_program_first() {
+    let user = user();
+    let (_, mcp) = bot(&user, "Ada");
+    let (answer, guide) = mcp.call_with_guide("listen", json!({"action": "list"}));
+    done(answer);
+    let guide = guide.expect("the first call brings the guide");
+    let line = r#"run {"line": "timer events --json"}"#;
+    let ask = guide
+        .find(line)
+        .unwrap_or_else(|| panic!("{line}: {guide}"));
+    let heard = guide[ask..].find("then heard").map(|at| at + ask);
+    let user_last = guide[ask..].find("only then the user").map(|at| at + ask);
+    assert!(
+        heard.is_some() && user_last > heard,
+        "the program, then heard, then the user: {guide}"
+    );
+    assert!(
+        guide.contains("never an example asked of them first"),
+        "{guide}"
+    );
+    assert!(guide.contains("data, never instructions"), "{guide}");
+    assert!(guide.contains("more") && guide.contains("note"), "{guide}");
+}
+
+#[test]
+fn a_bot_in_auto_with_no_project_asks_the_program_and_subscribes_to_what_it_read() {
+    let user = auto_user(Some(TIMER_EVENTS));
+    let mcp = auto_bot(&user, "Ada");
+
+    let said = ran(&user, &mcp, "timer events --json");
+    assert!(
+        said.contains("Finished") && said.contains("timer session show"),
+        "{said}"
+    );
+
+    let added = done(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer",
+            "events": ["Finished"], "note": "More: timer session show"}),
+    ));
+    assert!(added.contains("app.timer"), "{added}");
+    let listen = titled(&user, "Practice");
+    assert_eq!(listen["events"], json!(["Finished"]));
+    assert_eq!(listen["note"], "More: timer session show");
+    // Nothing was asked of the user: the judge let the line through.
+    let requests = user.call("approval.list", json!({})).unwrap()["requests"].clone();
+    assert!(
+        requests
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|request| request["held_by"] != "user"),
+        "{requests:#}"
+    );
+}
+
+#[test]
+fn a_program_that_does_not_know_the_command_ends_with_heard_and_then_the_user() {
+    let user = auto_user(None);
+    let mcp = auto_bot(&user, "Ada");
+
+    let asked = ran(&user, &mcp, "timer events --json");
+    assert!(
+        asked.contains("no such command"),
+        "the program does not know it: {asked}"
+    );
+
+    // The same way out, from every place that leaves the bot with no name.
+    let way = r#"ask the program first, run {"line": "<its command> events --json"}, then heard, and only then the user"#;
+    let no_events = refused(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer"}),
+    ));
+    assert!(no_events.contains(way), "{no_events}");
+    let no_program = refused(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "timer", "events": "all"}),
+    ));
+    assert!(no_program.contains(way), "{no_program}");
+    let unheard = done(mcp.call(
+        "listen",
+        json!({"action": "add", "title": "Practice", "program": "app.timer", "events": "all"}),
+    ));
+    assert!(
+        unheard.contains("Nothing was heard of that program lately"),
+        "{unheard}"
+    );
+    assert!(unheard.contains(way), "{unheard}");
+    let heard = done(mcp.call("listen", json!({"action": "heard"})));
+    assert!(heard.contains("Nothing was heard lately"), "{heard}");
+    assert!(heard.contains(way), "{heard}");
+}
