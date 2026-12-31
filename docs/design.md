@@ -1461,7 +1461,8 @@ English. Screens of the milestone "The window":
 
 - the head of the list at the left: the logo and the window's name, the **update's button**, New bot
   ("+"), then a search field; Settings, Machines and Services are one icon each at the list's foot
-  (#2679). In a narrow window, whose list is a drawer, a bar over the page holds them all. The update's button (an arrow up,
+  (#2679). No bar is over the page, whatever the window's width: the list closes to its faces there
+  (below, "The list closed"). The update's button (an arrow up,
   an icon button of the kit) is beside the name and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
@@ -1498,9 +1499,9 @@ English. Screens of the milestone "The window":
   (#2625; `flottille notifications` and the phone list them): each is seen where it is.
   What waits for the user is on the row of its session (`NEEDS YOU`), of the session that leads it
   or of its bot, on its page, and rings (§11). Two places would hide it, and do not: a project or a bot
-  hidden on this machine is back in the sidebar while something of it waits, and in a narrow window,
-  whose sidebar is a drawer, the button that opens it has the count of what waits, on every machine
-  (`The list · 2 need you`). A bot's message lights its row, a routine's result is counted on its
+  hidden on this machine is back in the sidebar while something of it waits, and in the closed list
+  the dot is on the bot's face, and on the button of the user's sessions, on every machine, whose
+  tooltip counts them (`Your sessions · 2 need you`). A bot's message lights its row, a routine's result is counted on its
   tab and its project's row, a usage limit is in the sidebar's lines and on the rows that wait for
   it, a connection's state on its row in Settings. A pull request, a ticket and a pause are said by
   their session's row alone. **What no row and no page says is a toast that stays** until the user
@@ -1564,6 +1565,21 @@ English. Screens of the milestone "The window":
   (`sessions_open`, `projects_open`). Two lines are always 2 px apart (`design::list::BETWEEN`). When
   the list has no room for everything, the sessions alone give way, down to a third of the window's
   height, and scroll within: the projects stay in sight; past that the whole list scrolls.
+  **The list closed** (#2680): its edge (a line comes under the pointer) or `Ctrl B` closes it to
+  76 px and opens it, which the daemon keeps (`list-closed`); an open dialog or list keeps the key.
+  Under 760 px it closes by itself, with no edge, and opens again with the room. It keeps the bots'
+  faces, in their column, with the orange dot of what waits, the ink dot of what is new and the ring
+  of a machine that is off on the corner of each; under the logo the update's button, New bot and the
+  search's icon, one under the other; and one button for each of the rest: the **usage limits**
+  several wait on (while there are some), **Your sessions** (one dot for them all: orange when one
+  waits, ink when one has something new, blue when one works, its tooltip counting them) and
+  **Projects** (four tiles, the pictures of the first four). Each opens beside it, in a panel, what the
+  open list has under its heading, whole: the ended sessions, the "⋯" of the projects, the "+" as its
+  last line, every row's menu. A page one goes to or a dialog one asks for closes the panel. Settings,
+  Machines and Services are one under the other at its foot. Each line says its name in a tooltip and
+  to a screen reader. The width moves over `PANEL`; as it closes, the words fade over `HOVER` where
+  they are, never cut nor sent to the line, then the buttons come (after `PRESS`, over `MODAL`), and
+  the other way as it opens (`slide.rs`, one entity each part of the list reads).
   **Your sessions** are the user's own (below), of every project, **in one flat list**, those of every
   machine of the user together; one a bot launched is a line of its bot's page and none here, until
   its bot is removed. A row is its title alone, 34 px high, until it has more to say: a workspace,
@@ -2535,13 +2551,14 @@ English. Screens of the milestone "The window":
   was), else to the window, so that the keyboard works at once. A page that really is a destination (a project's
   settings from "Set up Jira API access", Settings from a notice) is a navigation, and opens no
   dialog;
-- narrow and portrait windows: the rail, then the left tree, become drawers.
+- narrow and portrait windows: the rail becomes a drawer under 1,240 px, the pages have narrow sides
+  under 860 px, and the list at the left closes to its faces under 760 px.
 - a history of the pages shown (project pages, sessions with the agent shown in them, settings),
   as a browser keeps one: it lives as long as the window and is not stored. The mouse's back and
   forward buttons and `Alt+Left` / `Alt+Right` move in it; an open list, modal or drawer takes
   the button first and closes; a page that no longer exists is skipped.
-- **what survives a close of the window** (#1070): the draft of each composer, and what the
-  sidebar has folded, both kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
+- **what survives a close of the window** (#1070): the draft of each composer, what the
+  sidebar has folded and whether it is closed to its faces, all kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
   same in every window of the machine. A draft is the text a session's composer or a project's
   first message holds and did not send, with its pictures (the picture strip and the markers'

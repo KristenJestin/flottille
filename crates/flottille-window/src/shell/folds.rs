@@ -2,7 +2,8 @@
 
 use std::time::Duration;
 
-use gpui_kit::Context;
+use gpui_design_system::keys_held;
+use gpui_kit::{Context, Window};
 
 use super::Shell;
 use crate::actions::Command;
@@ -68,6 +69,7 @@ impl Shell {
             rails: last.rails.clone(),
             limits: last.limits.clone(),
             sections: last.sections.clone(),
+            closed: last.closed,
             asks: last.asks.clone(),
             machines: match by_machine {
                 true => self
@@ -83,6 +85,42 @@ impl Shell {
                 .map(|group| group.read(cx).is_open())
                 .or(self.kept.ended),
         }
+    }
+
+    /// Closes the list at the left to its faces, or opens it: its edge, or Ctrl B. The daemon keeps
+    /// it. A narrow window has no room for it open, and an open dialog or list keeps the keys.
+    pub fn toggle_list(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.slide.read(cx).can_open() || keys_held(cx) {
+            return;
+        }
+        self.list_closed = !self.list_closed;
+        let closed = self.list_closed;
+        self.slide
+            .update(cx, |slide, cx| slide.choose(closed, false, cx));
+        self.perform_here(Command::WindowSet {
+            key: crate::kept::LIST_CLOSED.to_owned(),
+            value: match closed {
+                true => serde_json::json!(true),
+                false => serde_json::Value::Null,
+            },
+        });
+    }
+
+    /// The list as the daemon kept it: closed or open at once, with nothing that moves.
+    pub(super) fn list_as_kept(&mut self, closed: bool, cx: &mut Context<Self>) {
+        let was = self.slide.read(cx).is_closed();
+        self.list_closed = closed;
+        self.slide
+            .update(cx, |slide, cx| slide.choose(closed, true, cx));
+        if self.slide.read(cx).is_closed() != was {
+            self.sidebar.update(cx, |sidebar, cx| sidebar.jump(cx));
+        }
+    }
+
+    /// Closes the panel of the closed list that is open.
+    pub(super) fn close_panels(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.close_panels(window, cx));
     }
 
     /// A node of the sidebar was folded or unfolded, or one is gone: the daemon keeps what is
@@ -119,6 +157,7 @@ impl Shell {
         value.sections = asked.sections.clone();
         value.asks = asked.asks.clone();
         value.limits = asked.limits.clone();
+        value.closed = asked.closed;
         match result {
             Written::Kept => {
                 self.kept_failures = 0;

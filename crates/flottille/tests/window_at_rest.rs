@@ -12,7 +12,7 @@ use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
 use flottille_window::shell::Selection;
 use flottille_window::state::PULSE_SPAN;
-use flottille_window::tree::session_id;
+use flottille_window::tree::{Part, session_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
@@ -1659,7 +1659,7 @@ fn the_window_draws_no_frame_at_rest_with_something_that_waits_counted(cx: &mut 
         {"say": "Waiting."}]}]}));
     idle_session(&user);
     let (shell, cx) = window(&user, cx);
-    // Its sidebar a drawer, the button that opens it has the count.
+    // Its list closed, the button of its sessions has the count.
     cx.simulate_resize(gpui_kit::size(px(700.), px(900.)));
     until(&shell, cx, "the question is counted", |cx| {
         shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
@@ -1671,6 +1671,35 @@ fn the_window_draws_no_frame_at_rest_with_something_that_waits_counted(cx: &mut 
         (0, 0),
         "(frames drawn, frames asked)"
     );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_with_the_list_closed_and_a_panel_beside_it(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    let id = idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the session is known", |cx| {
+        shell.read_with(cx, |s, _| s.session(&id).is_some())
+    });
+    settle(&shell, cx);
+    cx.simulate_keystrokes("ctrl-b");
+    settle(&shell, cx);
+    let still = "(frames drawn, frames asked)";
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{still}, closed");
+
+    cx.update(|window, cx| window.click(Part::Sessions.button_id(), cx));
+    settle(&shell, cx);
+    assert!(cx.update(|window, _| window.try_find(session_id(&id)).is_some()));
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "{still}, its sessions open"
+    );
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{still}, closed again");
 }
 
 #[gpui_kit::test]

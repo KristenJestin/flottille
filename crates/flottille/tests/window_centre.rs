@@ -13,7 +13,7 @@ use common::User;
 use flottille_core::notification::New;
 use flottille_core::store::{Store, now_ms};
 use flottille_window::Shell;
-use flottille_window::tree::session_id;
+use flottille_window::tree::{Part, session_id};
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -379,23 +379,23 @@ fn the_list_has_no_bell(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_narrow_window_counts_what_waits_on_the_button_of_its_sidebar(cx: &mut TestAppContext) {
+fn a_narrow_window_counts_what_waits_on_the_button_of_its_sessions(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = lead(&user);
     let (shell, cx) = window(&user, cx);
     cx.simulate_resize(size(px(700.), px(900.)));
-    until(&shell, cx, "the sidebar is a drawer", |cx| {
-        label("open-tree", cx).as_deref() == Some("The list")
+    until(&shell, cx, "the list is closed", |cx| {
+        label(Part::Sessions.button_id(), cx).as_deref() == Some("Your sessions")
     });
 
     let number = hold(&mcp);
     until(&shell, cx, "the button counts the request", |cx| {
-        label("open-tree", cx).as_deref() == Some("The list · 1 needs you")
+        label(Part::Sessions.button_id(), cx).as_deref() == Some("Your sessions · 1 needs you")
     });
 
     user.call("approval.deny", json!({"number": number}))
         .unwrap();
     until(&shell, cx, "answered, it counts nothing", |cx| {
-        label("open-tree", cx).as_deref() == Some("The list")
+        label(Part::Sessions.button_id(), cx).as_deref() == Some("Your sessions")
     });
 }

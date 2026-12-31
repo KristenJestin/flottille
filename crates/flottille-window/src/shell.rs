@@ -1,4 +1,4 @@
-//! The window's frame: the list at the left (under a top bar while it is a drawer) and the main area
+//! The window's frame: the list at the left, open or closed to its faces, and the main area
 //! showing the open page. It follows the daemon through the [`link`](crate::link) and draws
 //! again only the parts a change touches.
 
@@ -33,7 +33,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui_design_system::{Drawer, Side, ToastStack, Type, dismiss_top_overlay, keys_held, palette};
+use gpui_design_system::{ToastStack, Type, dismiss_top_overlay, keys_held, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
@@ -64,6 +64,7 @@ use crate::rules::RulesEditor;
 use crate::session::{Follow, Reply, SessionPage};
 use crate::session_link::PullRequest;
 use crate::settings::SettingsPage;
+use crate::slide::Slide;
 use crate::tree::{EndedNode, MachineNode, ProjectNode, SessionRow, Sidebar};
 use crate::update_bar::{RESTART_DIALOG, RestartAsk, UpdateBar};
 use crate::vault::VaultSection;
@@ -80,8 +81,10 @@ use switcher::Switcher;
 
 /// Below this width the session page's rail becomes a drawer from the right.
 pub const WIDE: f32 = 1240.;
-/// Below this width the left tree becomes a drawer from the left.
+/// Below this width a page has narrow sides.
 pub const NARROW: f32 = 860.;
+/// Below this width the list at the left closes to its faces by itself.
+pub const CLOSES: f32 = 760.;
 /// How often the times ago are looked at; a row is drawn again only when its text changes.
 const CLOCK: Duration = Duration::from_secs(30);
 /// How often at most an input at the window is told to the daemon: well within the 2 minutes the
@@ -94,7 +97,7 @@ pub enum Layout {
     Wide,
     /// The rail is a drawer.
     Medium,
-    /// The rail and the tree are drawers.
+    /// The rail is a drawer, and the pages have narrow sides.
     Narrow,
 }
 
@@ -222,7 +225,10 @@ pub struct Shell {
     top: Entity<TopBar>,
     sidebar: Entity<Sidebar>,
     main: Entity<MainArea>,
-    left: Entity<Drawer>,
+    /// How far the list is closed to its faces, which each of its parts reads.
+    slide: Entity<Slide>,
+    /// The user closed it, whatever room the window has: what the daemon keeps.
+    list_closed: bool,
     /// The results of the user's actions, at the bottom right, above everything.
     toasts: Entity<ToastStack>,
     /// The dialog of an agent's request to write a connection, opened from its card.
@@ -632,14 +638,16 @@ impl Shell {
             local.clone(),
             this.clone(),
         ));
-        let sidebar = cx.new(|cx| Sidebar::new(this.clone(), cx));
+        let slide = cx.new(|_| Slide::default());
         let modals = cx.new(|_| Modals::new());
         {
             let (this, host) = (this.clone(), modals.downgrade());
+            let panels = this.clone();
             let handle = window.window_handle();
             crate::dialogs::on_change(
                 std::rc::Rc::new(move |change, cx| {
                     let open = crate::dialogs::any_open(cx);
+                    let opened = change.open;
                     let Ok(page) = this.update(cx, |shell, _| {
                         shell.hold_update(open);
                         shell.place()
@@ -653,6 +661,12 @@ impl Shell {
                     }
                     handle
                         .update(cx, |_, window, cx| {
+                            // A dialog asked from a panel of the closed list takes its place.
+                            if opened {
+                                panels
+                                    .update(cx, |shell, cx| shell.close_panels(window, cx))
+                                    .ok();
+                            }
                             host.update(cx, |host, cx| host.changed(change, page, window, cx))
                         })
                         .ok();
@@ -696,7 +710,8 @@ impl Shell {
             cx.new(|_| crate::whats_new::WhatsNew::new(this))
         };
         let update = cx.new(|cx| UpdateBar::new(version.clone(), whats_new.clone(), cx));
-        let top = cx.new(|_| TopBar::new(this.clone(), update));
+        let top = cx.new(|cx| TopBar::new(this.clone(), update, slide.clone(), cx));
+        let sidebar = cx.new(|cx| Sidebar::new(this.clone(), top.clone(), slide.clone(), cx));
         let restart_ask = cx.new(|cx| RestartAsk::new(version.clone(), cx));
         modals.update(cx, |modals, cx| {
             modals.add_view(RESTART_DIALOG, &restart_ask, RestartAsk::is_open, cx);
@@ -712,14 +727,6 @@ impl Shell {
             let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
             cx.new(|cx| MainArea::new(this, settings, services, cx))
         };
-        let left = cx.new(|_| {
-            Drawer::new(
-                "tree-drawer",
-                Side::Left,
-                design::list::WIDTH,
-                sidebar.clone(),
-            )
-        });
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
         let run_params = cx.new(|_| crate::run_params::RunParams::new());
@@ -781,7 +788,8 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| GroupName::new(this, window, cx))
         };
-        let bots_section = cx.new(|_| crate::bots::BotsSection::new(this.clone()));
+        let bots_section =
+            cx.new(|cx| crate::bots::BotsSection::new(this.clone(), slide.clone(), cx));
         let new_bot = {
             let this = this.clone();
             cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
@@ -904,7 +912,8 @@ impl Shell {
             top,
             sidebar,
             main,
-            left,
+            slide,
+            list_closed: false,
             toasts,
             connection_request,
             modals,
@@ -1100,7 +1109,6 @@ impl Shell {
         if !self.switcher.read(cx).is_open() && keys_held(cx) {
             return;
         }
-        self.left.update(cx, |drawer, cx| drawer.close(cx));
         self.switcher
             .update(cx, |switcher, cx| switcher.toggle(window, cx));
     }
@@ -1182,8 +1190,9 @@ impl Shell {
         &self.toasts
     }
 
-    pub fn left_drawer(&self) -> &Entity<Drawer> {
-        &self.left
+    /// How far the list at the left is closed to its faces.
+    pub fn slide(&self) -> &Entity<Slide> {
+        &self.slide
     }
 
     pub fn project(&self, name: &str) -> Option<&Entity<ProjectNode>> {
@@ -1217,19 +1226,22 @@ impl Shell {
     }
 
     fn relayout(&mut self, first: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let layout = Layout::of(window.viewport_size().width);
+        let width = window.viewport_size().width;
+        let layout = Layout::of(width);
+        let closes = f32::from(width) < CLOSES;
+        if self.slide.read(cx).can_open() == closes {
+            self.close_panels(window, cx);
+        }
+        let full = match layout {
+            Layout::Wide => design::list::WIDTH,
+            Layout::Medium | Layout::Narrow => design::list::WIDTH_MEDIUM,
+        };
+        self.slide
+            .update(cx, |slide, cx| slide.fit(closes, full, first, cx));
         if layout == self.layout && !first {
             return;
         }
         self.layout = layout;
-        if layout != Layout::Narrow {
-            self.left.update(cx, |drawer, cx| drawer.close(cx));
-        }
-        let drawer = layout == Layout::Narrow;
-        self.top.update(cx, |top, cx| top.set_menu(drawer, cx));
-        let head = (!drawer).then(|| self.top.clone());
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_head(head, cx));
         self.main.update(cx, |main, cx| main.set_layout(layout, cx));
         cx.notify();
     }
@@ -1318,30 +1330,22 @@ impl Render for Shell {
         let (judge_notice, compaction_notice) =
             (judge_notice.is_some(), compaction_notice.is_some());
         let p = palette(cx);
-        let side = match self.layout {
-            Layout::Wide => Some(design::list::WIDTH),
-            Layout::Medium => Some(design::list::WIDTH_MEDIUM),
-            Layout::Narrow => None,
-        };
         let body = div()
             .flex_1()
             .min_h_0()
             .w_full()
             .relative()
             .flex()
-            .when_some(side, |d, width| {
-                d.child(
-                    div()
-                        .flex_none()
-                        .w(width)
-                        .h_full()
-                        .border_r_1()
-                        .border_color(p.line)
-                        .child(self.sidebar.clone()),
-                )
-            })
-            .child(div().flex_1().min_w_0().h_full().child(self.main.clone()))
-            .when(side.is_none(), |d| d.child(self.left.clone()));
+            // The list has a width of its own, which moves as it closes.
+            .child(
+                div()
+                    .flex_none()
+                    .h_full()
+                    .border_r_1()
+                    .border_color(p.line)
+                    .child(self.sidebar.clone()),
+            )
+            .child(div().flex_1().min_w_0().h_full().child(self.main.clone()));
         div()
             .id("shell")
             .track_focus(&self.focus)
@@ -1394,6 +1398,11 @@ impl Render for Shell {
                     this.toggle_switcher(window, cx);
                     return;
                 }
+                if event.keystroke.key == "b" && event.keystroke.modifiers == Modifiers::control() {
+                    cx.stop_propagation();
+                    this.toggle_list(window, cx);
+                    return;
+                }
                 // What is selected in a session's conversation goes to its composer (#1933),
                 // unless a dialog or a list holds the keys.
                 if event.keystroke.key == "q"
@@ -1440,8 +1449,6 @@ impl Render for Shell {
                     }
                 }
             }))
-            // While the list is a column, its head is this one's.
-            .when(side.is_none(), |d| d.child(self.top.clone()))
             .child(body)
             .when_some(notices[0].clone(), |d, text| {
                 d.child(self.notice_card(true, judge_notice, text, cx))

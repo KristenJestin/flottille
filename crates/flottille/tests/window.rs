@@ -30,7 +30,7 @@ use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
 use flottille_window::shell::{Layout, Selection};
 use flottille_window::state::{Mark, icon_id, mark_id};
-use flottille_window::tree::{project_id, session_id};
+use flottille_window::tree::{Part, project_id, session_id};
 use gpui_design_system::Icon;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
@@ -600,7 +600,7 @@ fn when_the_daemon_is_restarted_the_window_reconnects_and_catches_up_without_a_g
 }
 
 #[gpui_kit::test]
-fn below_860_the_tree_is_a_drawer_opened_by_the_menu_button(cx: &mut TestAppContext) {
+fn a_narrow_window_has_its_list_closed_to_its_faces_and_its_rail_a_drawer(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     let id = start(&user, "atlas", None, "On a portrait screen");
@@ -608,32 +608,34 @@ fn below_860_the_tree_is_a_drawer_opened_by_the_menu_button(cx: &mut TestAppCont
     until(&shell, cx, "the session is known", |cx| {
         shell.read_with(cx, |s, _| s.session(&id).is_some())
     });
+    settle(cx);
     assert_eq!(shell.read_with(cx, |s, _| s.layout()), Layout::Narrow);
-    cx.update(|window, cx| window.render_frame(cx));
     assert!(
         cx.update(|window, _| window.try_find(session_id(&id)).is_none()),
-        "the tree is not drawn beside the page"
+        "the rows are not drawn beside the page"
     );
-    cx.update(|window, cx| window.click("open-tree", cx));
-    gpui_design_system_advance(cx);
+    let button = Part::Sessions.button_id();
+    cx.update(|window, cx| window.click(button.clone(), cx));
+    settle(cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
+    settle(cx);
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Session(id))
+        Some(Selection::Session(id.clone()))
     );
-    let drawer = shell.read_with(cx, |s, _| s.left_drawer().clone());
     assert!(
-        !drawer.read_with(cx, |d, _| d.is_open()),
-        "a choice closes the drawer"
+        cx.update(|window, _| window.try_find(session_id(&id)).is_none()),
+        "a choice closes the panel"
     );
 
-    // Wider again: the tree is beside the page, the rail of a session a drawer.
+    // Wider again: the list is open beside the page, the rail of a session a drawer.
     cx.simulate_resize(size(px(1000.), px(800.)));
     until(&shell, cx, "the layout follows the width", |cx| {
         shell.read_with(cx, |s, _| s.layout()) == Layout::Medium
     });
-    cx.update(|window, cx| window.render_frame(cx));
-    assert!(cx.update(|window, _| window.try_find("open-tree").is_none()));
+    settle(cx);
+    assert!(cx.update(|window, _| window.try_find(session_id(&id)).is_some()));
+    assert!(cx.update(|window, _| window.try_find(button).is_none()));
     assert!(cx.update(|window, _| window.try_find("open-rail").is_some()));
     cx.simulate_resize(size(px(1300.), px(800.)));
     until(&shell, cx, "three columns", |cx| {
@@ -654,7 +656,8 @@ fn the_narrow_session_opens_its_rail_with_a_panel_icon_labelled_session_details(
     until(&shell, cx, "the session is known", |cx| {
         shell.read_with(cx, |s, _| s.session(&id).is_some())
     });
-    cx.update(|window, cx| window.click("open-tree", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click(Part::Sessions.button_id(), cx));
     settle(cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
     until(&shell, cx, "the session's page is open", |cx| {
@@ -1857,12 +1860,12 @@ fn open_session_through<'a>(
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(user, connect, width, cx);
     until(&shell, cx, "the session is in the tree", |cx| {
-        cx.update(|window, _| window.try_find(session_id(lead)).is_some())
+        shell.read_with(cx, |s, _| s.session(lead).is_some())
     });
     // Its row unfolds into the tree: it is there to be clicked once it has.
     settle(cx);
-    if width < 860. {
-        cx.update(|window, cx| window.click("open-tree", cx));
+    if width < flottille_window::shell::CLOSES {
+        cx.update(|window, cx| window.click(Part::Sessions.button_id(), cx));
         settle(cx);
     }
     cx.update(|window, cx| window.click(session_id(lead), cx));
@@ -7780,20 +7783,27 @@ fn forward_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
     );
 }
 
+/// Whether the projects are open beside the closed list.
+fn panel_is_open(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| {
+        s.sidebar().read(cx).panel_is_open(Part::Projects, cx)
+    })
+}
+
 #[gpui_kit::test]
-fn back_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
+fn back_with_a_panel_of_the_closed_list_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 700., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("open-tree", cx));
+    cx.update(|window, cx| window.click(Part::Projects.button_id(), cx));
     settle(cx);
-    assert!(shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(panel_is_open(&shell, cx));
 
     navigate_at(gpui_kit::NavigationDirection::Back, 500., cx);
-    assert!(!shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(!panel_is_open(&shell, cx));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into()))
@@ -7860,19 +7870,21 @@ fn alt_right_with_a_modal_open_closes_it_and_goes_nowhere(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn alt_left_with_the_tree_drawer_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext) {
+fn alt_left_with_a_panel_of_the_closed_list_open_closes_it_and_goes_nowhere(
+    cx: &mut TestAppContext,
+) {
     let user = user();
     project(&user, "atlas");
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 700., cx);
     open_project(&shell, "atlas", cx);
     open_project(&shell, "bravo", cx);
-    cx.update(|window, cx| window.click("open-tree", cx));
+    cx.update(|window, cx| window.click(Part::Projects.button_id(), cx));
     settle(cx);
-    assert!(shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(panel_is_open(&shell, cx));
 
     cx.simulate_keystrokes("alt-left");
-    assert!(!shell.read_with(cx, |s, cx| s.left_drawer().read(cx).is_open()));
+    assert!(!panel_is_open(&shell, cx));
     assert_eq!(
         selected(&shell, cx),
         Some(Selection::Project("bravo".into()))

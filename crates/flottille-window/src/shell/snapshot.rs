@@ -318,6 +318,7 @@ impl Shell {
                         cx,
                     )
                 });
+                self.list_as_kept(folds.closed, cx);
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.

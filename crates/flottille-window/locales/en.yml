@@ -41,10 +41,19 @@ list:
   services: "Services"
   updating: "Updating the store…"
   finishing: "Restarting in a moment…"
-  open: "The list"
-  open_waiting:
-    one: "The list · %{count} needs you"
-    other: "The list · %{count} need you"
+  open: "Open the list (Ctrl B)"
+  close: "Close the list (Ctrl B)"
+  limits: "Usage limits"
+  bot_there: "%{name} on %{machine}"
+  sessions_waiting:
+    one: "Your sessions · %{count} needs you"
+    other: "Your sessions · %{count} need you"
+  sessions_new:
+    one: "Your sessions · %{count} has something new"
+    other: "Your sessions · %{count} have something new"
+  sessions_working:
+    one: "Your sessions · %{count} works"
+    other: "Your sessions · %{count} work"
 
 bot_page:
   sessions: "Sessions"

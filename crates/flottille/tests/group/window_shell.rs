@@ -93,6 +93,8 @@ mod window_instance;
 mod window_link;
 #[path = "../window_list.rs"]
 mod window_list;
+#[path = "../window_list_closed.rs"]
+mod window_list_closed;
 #[path = "../window_long_history.rs"]
 mod window_long_history;
 #[path = "../window_machines.rs"]

@@ -1,6 +1,11 @@
 //! The list at the left: the bots (`bots/list.rs`), the user's own sessions in one flat list, the one
 //! that moved last on top, with the ended ones folded at their foot, then the projects, each with
 //! its picture. Every row is its own view, so one session changing redraws its row and nothing else.
+//! Closed (`tree/closed.rs`), it keeps the bots' faces, and a button for each of the others.
+
+mod closed;
+
+pub use closed::{OwnSays, Part, edge_id};
 
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius};
@@ -15,8 +20,8 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{ENTER, PANEL};
 use gpui_design_system::{
     Button, Fold, Icon, Item, Listing, MachineMark, MarkSize, Menu, Progress, ReorderGroup,
-    Reorderable, TreeRow, changed, changing, fade, growing, hoverable, meta, palette, presence,
-    presence_of, space, tipped, tipped_when_cut, turning,
+    Reorderable, Toast, TreeRow, changed, changing, fade, growing, hoverable, meta, palette,
+    presence, presence_of, space, tipped, tipped_when_cut, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -33,7 +38,8 @@ use crate::sentences::say;
 use crate::session::end_sentence;
 use crate::session_link::PullRequest;
 use crate::shell::{Selection, Shell, TopBar};
-use flottille_core::leads::{Kind, Part};
+use crate::slide::{At, Slide};
+use flottille_core::leads::{Kind, Part as LedPart};
 use flottille_protocol::usage_limits::{AccountLine, Room};
 
 /// The levels of Flottille's left tree: what a row stands for, drawn with the parts of the tree
@@ -616,10 +622,14 @@ impl GroupParts {
 
 /// The list at the left: its head (the window's name, the update, New bot, the search), the bots, the
 /// user's sessions with the ended ones at their foot, the projects, and at its own foot what opens
-/// Settings, Machines and Services. In a narrow window it is a drawer, whose head and foot are the
-/// top bar's.
+/// Settings, Machines and Services. It closes to its faces, by hand or in a narrow window.
 pub struct Sidebar {
     shell: WeakEntity<Shell>,
+    /// How far it is closed.
+    slide: Entity<Slide>,
+    panels: closed::Panels,
+    /// What the user's sessions say together, on their button.
+    own_says: OwnSays,
     projects: Vec<Entity<ProjectNode>>,
     /// The rows as drawn: a project that went folds away before it is gone. Fed in the order the
     /// daemon lists them, never the user's: a row the user moved is the reorderable list's to
@@ -650,8 +660,8 @@ pub struct Sidebar {
     /// How many times the daemon said how they were left: what it says is drawn as it is, with no
     /// motion, which the ids of what folds hold.
     restored: usize,
-    /// What heads it, while the list is a column of the window.
-    head: Option<Entity<TopBar>>,
+    /// What heads it.
+    head: Entity<TopBar>,
     /// The Projects header's "⋯": Group by machine, offered once there are machines to group by.
     arrange: Option<Entity<Menu>>,
     /// What each group's heading holds, by the group's id: its menu and the mark it shows
@@ -683,9 +693,18 @@ pub struct Sidebar {
 }
 
 impl Sidebar {
-    pub fn new(shell: WeakEntity<Shell>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shell: WeakEntity<Shell>,
+        head: Entity<TopBar>,
+        slide: Entity<Slide>,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.observe(&slide, |_, _, cx| cx.notify()).detach();
         Self {
             shell,
+            slide,
+            panels: closed::Panels::new(cx),
+            own_says: OwnSays::default(),
             own: cx.new(|_| OwnSessions::default()),
             own_scroll: ScrollHandle::new(),
             own_needed: Pixels::ZERO,
@@ -693,7 +712,7 @@ impl Sidebar {
             own_open: true,
             projects_open: true,
             restored: 0,
-            head: None,
+            head,
             projects: Vec::new(),
             list: Listing::default(),
             arranged: Arranged::default(),
@@ -722,15 +741,6 @@ impl Sidebar {
         &self.limits
     }
 
-    /// Gives it its head and its foot (`head`), or takes them away: they are the top bar's while the
-    /// list is a drawer.
-    pub(crate) fn set_head(&mut self, head: Option<Entity<TopBar>>, cx: &mut Context<Self>) {
-        if self.head != head {
-            self.head = head;
-            cx.notify();
-        }
-    }
-
     /// The user's own sessions, as the list draws them.
     pub fn own(&self) -> &Entity<OwnSessions> {
         &self.own
@@ -743,6 +753,22 @@ impl Sidebar {
             self.own_needed = needed;
             cx.notify();
         }
+        self.say_own(cx);
+    }
+
+    /// What one of the user's sessions says changed: their button says them all.
+    pub fn say_own(&mut self, cx: &mut Context<Self>) {
+        let says = OwnSays::of(self.own.read(cx), cx);
+        if self.own_says != says {
+            self.own_says = says;
+            cx.notify();
+        }
+    }
+
+    /// The list is as it was left, open or closed: what folds with it is there at once.
+    pub(crate) fn jump(&mut self, cx: &mut Context<Self>) {
+        self.restored += 1;
+        cx.notify();
     }
 
     /// Whether the user's sessions are unfolded, and the projects.
@@ -799,7 +825,7 @@ impl Sidebar {
             let open = self.limits_open.contains(row.key);
             let part =
                 |part: &str| ElementId::Name(format!("limit-line-{part}-{}", row.key).into());
-            let said = format!("{}: {}, {}", line.title, line.who, line.when);
+            let said = limit_said(line);
             let small = |id: ElementId, text: &str| {
                 changing(id, text.to_owned(), move |text| {
                     div()
@@ -1121,10 +1147,19 @@ impl Sidebar {
 
     /// The daemon answered what was asked of `session` from a row: a refusal is said.
     pub fn answered(&mut self, session: &str, refused: Option<String>, cx: &mut Context<Self>) {
-        if self.asked.remove(session) && refused.is_some() {
-            self.refused = refused.map(SharedString::from);
-            cx.notify();
+        if !self.asked.remove(session) {
+            return;
         }
+        let Some(refused) = refused.map(SharedString::from) else {
+            return;
+        };
+        // Closed, the list has no room for a line of words.
+        if self.slide.read(cx).is_closed() {
+            gpui_design_system::toast(Toast::failure(refused), cx);
+            return;
+        }
+        self.refused = Some(refused);
+        cx.notify();
     }
 
     /// What the daemon refused of what was asked from a row.
@@ -1145,6 +1180,11 @@ impl Sidebar {
             cx.notify();
         }
     }
+}
+
+/// The line of a usage limit in words.
+fn limit_said(line: &AccountLine) -> String {
+    format!("{}: {}, {}", line.title, line.who, line.when)
 }
 
 /// The rows of a level inside their frames: one that comes rises, one that goes folds away.
@@ -1374,33 +1414,61 @@ impl Sidebar {
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        // Shown by machine, the projects' list folds away and the machines' sections come in, and
-        // back.
-        let projects = self.project_list(cx);
-        let sectioned: &[Entity<MachineNode>] = match self.by_machine {
-            true => &self.sections,
-            false => &[],
+        let at = Slide::at(&self.slide, window, cx);
+        // Closed, the rows are drawn by the panels alone, once they have folded away here.
+        let rows = !at.shut || (at.closed < 1. && !self.panels.any_open(cx));
+        // The words of the open list keep its width as it closes: they fade where they are.
+        let wide = |block: gpui_kit::Div| block.flex_none().w(at.inside_open()).opacity(at.words);
+        let (projects, sections) = match rows {
+            true => self.project_rows(cx),
+            false => (div().into_any_element(), Vec::new()),
         };
-        let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
-        let limits = self.limit_lines(window, cx);
+        let limits = match rows {
+            true => self.limit_lines(window, cx),
+            false => Vec::new(),
+        };
         let ended = self.ended.clone().map(|(group, present)| {
             presence(
                 "sidebar-ended",
-                present && self.own_open,
+                present && self.own_open && !at.shut,
                 div()
                     .id("ended-footer")
                     .pt(design::list::BETWEEN)
-                    .child(group)
+                    .when(rows, |foot| foot.child(group))
                     .test_support(),
             )
         });
-        let sessions = self.own_heading(window, cx);
-        let own = self.own_block(window, cx);
-        let headed = self.projects_heading(window, cx);
-        let places = self
-            .head
-            .is_some()
-            .then(|| crate::shell::places(&self.shell));
+        let sessions = (at.words > 0.).then(|| self.own_heading(window, cx));
+        let own = rows.then(|| self.own_block(at, window, cx));
+        let headed = (at.words > 0.).then(|| self.projects_heading(window, cx));
+        // A section's heading, and its button in its place once the list is closed.
+        let heading = |part: Part, heading: Option<gpui_kit::AnyElement>| {
+            div()
+                .relative()
+                .flex_none()
+                .h(design::step::WIDE + design::list::HEADING)
+                .children(
+                    heading.map(|heading| wide(div()).absolute().top_0().left_0().child(heading)),
+                )
+                .when(at.marks > 0., |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(design::step::WIDE)
+                            .left_0()
+                            .child(self.button(part, at)),
+                    )
+                })
+        };
+        let sessions = heading(Part::Sessions, sessions);
+        let headed = heading(Part::Projects, headed);
+        let limited = presence(
+            "limits-closed",
+            at.shut && !self.limits.is_empty(),
+            self.button(Part::Limits, at),
+        );
+        let feet = self.feet(at);
+        let edge = self.edge(at, window, cx);
         let count = self.ending.as_ref().map_or(self.said, |(_, count)| *count);
         let this = cx.entity().downgrade();
         let modal = crate::dialogs::modal(
@@ -1429,17 +1497,17 @@ impl Render for Sidebar {
             .shell
             .upgrade()
             .map(|shell| shell.read(cx).bots_section().clone());
-        div()
-            .id("sidebar")
+        // What is wider than the list as it closes is cut by its side, and the edge is past it.
+        let list = div()
             .size_full()
-            .bg(p.side)
+            .overflow_hidden()
             .pt(design::step::SNUG)
             .pl(design::step::SNUG)
             .pr(space::SM)
             .pb(space::SM)
             .flex()
             .flex_col()
-            .children(self.head.clone())
+            .child(self.head.clone())
             .child(
                 // The sessions alone give way when all of it has no room, down to a share of the
                 // window: what is under them stays in sight. Past that, the whole scrolls.
@@ -1451,7 +1519,12 @@ impl Render for Sidebar {
                     .flex()
                     .flex_col()
                     // A usage limit several wait on is said over them all.
-                    .child(div().flex_none().children(limits))
+                    .child(div().flex_none().child(limited))
+                    .child(div().flex_none().child(presence(
+                        ElementId::Name(format!("sidebar-limits-{}", self.restored).into()),
+                        !at.shut,
+                        wide(div()).children(limits),
+                    )))
                     .child(div().flex_none().children(bots))
                     .child(div().flex_none().child(presence(
                         "sidebar-loading",
@@ -1459,18 +1532,17 @@ impl Render for Sidebar {
                         crate::loading::sidebar(),
                     )))
                     .child(sessions)
-                    .child(own)
-                    .child(div().flex_none().children(ended))
+                    .children(own)
+                    .child(wide(div()).children(ended))
                     .child(headed)
                     .child(
-                        div()
+                        wide(div())
                             .id(projects_fold_id())
-                            .flex_none()
                             .child(presence(
                                 ElementId::Name(
                                     format!("sidebar-projects-{}", self.restored).into(),
                                 ),
-                                self.projects_open,
+                                self.projects_open && !at.shut,
                                 div().child(projects).child(lines(sections)),
                             ))
                             .test_support(),
@@ -1478,7 +1550,7 @@ impl Render for Sidebar {
             )
             .child(presence_of(
                 "sidebar-refused-line",
-                self.refused.clone(),
+                self.refused.clone().filter(|_| !at.shut),
                 move |line| {
                     div()
                         .id("sidebar-refused")
@@ -1492,15 +1564,15 @@ impl Render for Sidebar {
                         .into_any_element()
                 },
             ))
-            .children(places.map(|places| {
-                div()
-                    .flex_none()
-                    .pt(space::SM)
-                    .flex()
-                    .justify_center()
-                    .gap(design::list::BETWEEN)
-                    .children(places)
-            }))
+            .child(feet);
+        div()
+            .id("sidebar")
+            .relative()
+            .h_full()
+            .w(at.width() - design::list::BORDER)
+            .bg(p.side)
+            .child(list)
+            .children(edge)
             .child(modal)
             .test_support()
     }
@@ -1510,6 +1582,45 @@ impl Render for Sidebar {
 const SESSIONS_SHARE: f32 = 1. / 3.;
 
 impl Sidebar {
+    /// The projects' list and the machines' sections: shown by machine, the first folds away and the
+    /// others come in, and back.
+    fn project_rows(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> (gpui_kit::AnyElement, Vec<gpui_kit::AnyElement>) {
+        let projects = self.project_list(cx).into_any_element();
+        let sectioned: &[Entity<MachineNode>] = match self.by_machine {
+            true => &self.sections,
+            false => &[],
+        };
+        let sections = framed(&mut self.section_list, sectioned, "tree-machine", cx);
+        (projects, sections)
+    }
+
+    /// Settings, the machines and the services at its foot: side by side in its middle, one under the
+    /// other once it is closed.
+    fn feet(&self, at: At) -> impl IntoElement + use<> {
+        let places = crate::shell::places(&self.shell);
+        let step = design::BUTTON + design::list::BETWEEN;
+        let all = step * (places.len() - 1) as f32 + design::BUTTON;
+        let first = (at.inside() - all) / 2.;
+        let places = places.into_iter().enumerate().map(|(place, button)| {
+            let past = step * place as f32;
+            div()
+                .absolute()
+                .left(at.between(first + past, px(0.)))
+                .top(space::SM + at.between(px(0.), past))
+                .w(at.between(design::BUTTON, design::list::INSIDE_CLOSED))
+                .child(button.full_width())
+        });
+        div()
+            .relative()
+            .flex_none()
+            .w_full()
+            .h(space::SM + at.between(design::BUTTON, all))
+            .children(places.collect::<Vec<_>>())
+    }
+
     fn own_heading(&mut self, window: &mut Window, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
         let shell = self.shell.clone();
         let new = Button::icon("new-session", Icon::Plus, say!("list.new_session")).on_click(
@@ -1578,12 +1689,13 @@ impl Sidebar {
     /// The user's sessions in their block, which folds with its heading.
     fn own_block(
         &mut self,
+        at: At,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let shown = fade(
             ElementId::Name(format!("sessions-folds-{}", self.restored).into()),
-            self.own_open,
+            self.own_open && !at.shut,
             PANEL,
             window,
             cx,
@@ -1596,15 +1708,20 @@ impl Sidebar {
             self.own_full = laid;
         }
         let full = self.own_full.max(kept);
-        let block = div()
-            .id(sessions_scroll_id())
-            .overflow_y_scroll()
-            .track_scroll(&self.own_scroll)
-            .min_h_0()
-            .opacity(shown)
-            .child(self.own.clone())
-            .test_support();
+        // Once its words are gone, no row is drawn while what is under it comes up.
+        let block = (at.words > 0.).then(|| {
+            div()
+                .id(sessions_scroll_id())
+                .overflow_y_scroll()
+                .track_scroll(&self.own_scroll)
+                .min_h_0()
+                .opacity(shown)
+                .child(self.own.clone())
+                .test_support()
+        });
         let frame = scrolls_alone(&self.own_scroll, &self.shell)
+            .w(at.inside_open())
+            .opacity(at.words)
             .flex()
             .flex_col();
         match shown < 1. {
@@ -1612,7 +1729,7 @@ impl Sidebar {
             true => frame.flex_none().h(full * shown),
             false => frame.flex_shrink_1().min_h(kept),
         }
-        .child(block)
+        .children(block)
     }
 }
 
@@ -2572,8 +2689,8 @@ pub struct SessionRow {
     key_shown: SharedString,
     /// What it says of the sessions it leads, while it leads one (`flottille_core::leads`), and
     /// the last it said, which stays drawn while it folds away.
-    summary: Option<Vec<Part>>,
-    summary_shown: Vec<Part>,
+    summary: Option<Vec<LedPart>>,
+    summary_shown: Vec<LedPart>,
     shell: WeakEntity<Shell>,
 }
 
@@ -2636,11 +2753,11 @@ impl SessionRow {
     }
 
     /// What it says of the sessions it leads; `None` while it leads none.
-    pub fn summary(&self) -> Option<&[Part]> {
+    pub fn summary(&self) -> Option<&[LedPart]> {
         self.summary.as_deref()
     }
 
-    pub fn set_summary(&mut self, summary: Option<Vec<Part>>, cx: &mut Context<Self>) {
+    pub fn set_summary(&mut self, summary: Option<Vec<LedPart>>, cx: &mut Context<Self>) {
         if self.summary != summary {
             if let Some(parts) = &summary {
                 self.summary_shown = parts.clone();
@@ -3854,7 +3971,7 @@ impl SessionRow {
     /// of what it says, the whole fading as its words change.
     fn summary_line(
         &self,
-        parts: Vec<Part>,
+        parts: Vec<LedPart>,
         shown: f32,
         p: &gpui_design_system::Palette,
     ) -> gpui_kit::AnyElement {
