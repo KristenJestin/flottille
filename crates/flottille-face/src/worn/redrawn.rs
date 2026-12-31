@@ -10,7 +10,8 @@ mod hats;
 mod outfit;
 
 use super::{
-    Fill, How, OnHead, P, Rgb, Spots, clamp01, ellipse, fill, held, lerp, mix, place, unlike,
+    Fill, How, MouthBox, OnHead, P, Rgb, SKIN, Spots, clamp01, ellipse, fill, held, lerp, mix,
+    place, unlike,
 };
 use crate::geometry::smooth;
 use crate::life::{Shape, curves};
@@ -279,9 +280,8 @@ fn beard(dress: &Dress, head: &Shape, c: Rgb, spots: &Spots) -> Vec<Fill> {
         if short { dress.ink } else { stubble(c, 0.27) },
     )];
     if short {
-        let [(left, _), (right, _)] = spots.eyes;
-        let at = [16.0 + (left[0] + right[0] - 32.0) * 0.6, mouth + 0.15];
-        let lips = place(&ellipse(2.9, 1.55), at, 0.0, 1.0, 1.0);
+        let (at, [across, down]) = spots.mouth.skin;
+        let lips = place(&ellipse(across, down), at, 0.0, 1.0, 1.0);
         out.push(fill(smooth(&lips), c));
     }
     grown(out, [16.0, mouth], k)
@@ -360,7 +360,10 @@ pub(crate) fn fit(top: Top, mark: Mark, dress: &Dress, head: &Shape) -> [f64; 2]
         mouth_y: head.mouth_y,
         k: 1.0,
         little: false,
-        mouth: super::MouthBox::default(),
+        mouth: MouthBox {
+            skin: ([16.0, head.mouth_y], SKIN),
+            ..MouthBox::default()
+        },
         turn: 0.0,
     };
     let how = How {

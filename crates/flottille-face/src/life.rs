@@ -5,8 +5,8 @@
 //! it: each expression's own, mixed from the mouth on screen as the eyes are.
 
 use super::acts::{Act, Acts, BACK_KEYS, KEYS, Key, POSE_KEYS, Playing};
-use super::composed;
-use super::geometry::{circle, fit_glint, grow, smooth};
+use super::composed::{self, white};
+use super::geometry::{circle, fit_glint, grow, oval_within, smooth};
 use super::look::{Beard, Eyes, Glasses, Hair, HairColour, Mark, Outfit, Spacing, Style, Top};
 use super::model::{
     CLOSED_WEIGHT, DONE, Detail, EYE_ANGLE, EYE_INK, EYE_POINTS, ExpressionDef, Eye, Form,
@@ -754,9 +754,11 @@ pub struct Sketch {
     blink: [f64; 2],
     shape: Shape,
     rgb: Rgb,
-    /// The mouth, and its share, while it shows or its mark follows it.
+    /// The mouth, and its share, while it shows or its mark or its beard follows it.
     mouth: Option<(Mouth, f64)>,
     eyes: EyeLook,
+    /// How much of done's face it has.
+    done: f64,
     /// How far the upper lids hang.
     hang: f64,
     /// What is on the head, how far it trails and is thrown up, and how far it stands up.
@@ -818,9 +820,10 @@ pub struct Drawing {
     /// The head's colour, 0–255 sRGB, and the opacity of the whole face.
     pub rgb: [f64; 3],
     pub alpha: f64,
-    /// Each eye as filled and stroked, and its glints with their white's opacity (none once
-    /// faded out) and their eye.
+    /// Each eye as filled and stroked, its colour (white, or the ink of one that is dark), and its
+    /// glints with their white's opacity (none once faded out) and their eye.
     pub eyes: [Vec<P>; 2],
+    pub eye_rgb: [Rgb; 2],
     pub glints: Vec<(Vec<P>, f64, usize)>,
     /// What the lids leave of each eye, inside its stroke: what a glint is fitted to.
     pub visible: [Vec<P>; 2],
@@ -828,8 +831,9 @@ pub struct Drawing {
     pub mouth: Vec<P>,
     pub mouth_alpha: f64,
     /// What is on the head, behind it; its mark and what is on it, over it; and with each eye, what
-    /// is under it (a brow, lashes) and in it (an iris); then what is over the eyes and the mouth (a
-    /// hat's brim, the rims of glasses). None on a face that wears nothing.
+    /// is under it (a brow, lashes, its lids) and in it (a pupil, an iris); then what is over the
+    /// eyes and the mouth (a hat's brim, the rims of glasses). None on a face of before that wears
+    /// nothing.
     pub back: Vec<Fill>,
     pub over: Vec<Fill>,
     pub front: Vec<Fill>,
@@ -856,7 +860,7 @@ pub struct Layer<'a> {
 }
 
 impl Drawing {
-    /// Whether anything is drawn beside the head, the eyes and the mouth.
+    /// Whether anything is drawn beside the head, the eyes and the mouth: the lids of a new face are.
     pub fn wears(&self) -> bool {
         let eyes = self.under.iter().chain(&self.within);
         let mut fills = eyes.chain([&self.back, &self.over, &self.front]);
@@ -894,7 +898,7 @@ impl Drawing {
             out.push(Layer {
                 part: "eye",
                 outlines: vec![&eye[..]],
-                rgb: EYE_INK,
+                rgb: self.eye_rgb[slot],
                 alpha: 1.0,
             });
             put(&mut out, "within", &self.within[slot]);
@@ -1866,14 +1870,18 @@ impl Life {
                 trail = self.spring.trail(t, tilt, hop, self.loose);
             }
         }
+        let dress = self.new.map(|new| new.dress(t, still));
+        let bearded = dress.is_some_and(|dress| dress.beard.0 == Beard::Short);
         Sketch {
             pose,
             eye,
             blink,
             shape,
             rgb,
-            mouth: (share > 0.0 || mark.0.follows_the_mouth()).then_some((self.mouth_now, share)),
+            mouth: (share > 0.0 || mark.0.follows_the_mouth() || bearded)
+                .then_some((self.mouth_now, share)),
             eyes,
+            done,
             hang: match eyes[LID] > 0.0 {
                 true if still => eyes[LID] * self.hang.to,
                 true => eyes[LID] * self.hang.value(t),
@@ -1883,7 +1891,7 @@ impl Life {
             trail,
             perk,
             mark,
-            dress: self.new.map(|new| new.dress(t, still)),
+            dress,
             fit: if still {
                 self.fit.to
             } else {
@@ -1949,18 +1957,24 @@ impl Life {
         let stroke = |lid: f64| lerp(q(Key::Weight), CLOSED_WEIGHT, lid) * d.weight;
         let widest = stroke(lids[0].max(lids[1]));
         let round = formed(&forms(Eye::Round, 1.0), to_square, to_almond);
+        let whites = sketch.dress.is_some();
+        let (larger, follows) = match whites {
+            true => (white::GROW, white::FOLLOWS),
+            false => (1.0, [1.6, 1.3, 1.0]),
+        };
         let half = eye_shape.iter().fold((f64::MAX, f64::MIN), |(lo, hi), p| {
             (lo.min(p[0]), hi.max(p[0]))
         });
-        // Each eye's outline, the place its glints are put from and its radii, and what a brow
-        // follows: its upper lid as the expression has it, before the blink.
+        // Each eye's outline, the place its glints are put from and its radii, what a brow follows (its
+        // upper lid as the expression has it, before the blink), and the ball behind its lids.
         let mut eyes = [-1.0, 1.0].map(|side: f64| {
             let slot = usize::from(side > 0.0);
             let own = |keys: [Key; 2]| q(keys[slot]);
-            let size = (1.0 + q(Key::Grow)) * (1.0 + odd * side) * d.eye;
+            let size = (1.0 + q(Key::Grow)) * (1.0 + odd * side) * d.eye * larger;
             let ([x, y], narrow) = straight(side);
-            let cx = x + gx * 1.6 + own([Key::LagL, Key::LagR]);
-            let cy = y + gy * 1.3 + q(Key::Drop) + own([Key::EyL, Key::EyR]);
+            let cx = x + gx * follows[0] + own([Key::LagL, Key::LagR]);
+            let sinks = q(Key::Drop) * follows[2];
+            let cy = y + gy * follows[1] + sinks + own([Key::EyL, Key::EyR]);
             // A lid that lifts: this eye goes towards the open one.
             let lifts = clamp01(own([Key::OpL, Key::OpR]));
             let mut open = mix_points(eye_shape, &round, lifts);
@@ -2004,7 +2018,15 @@ impl Life {
                 ]
             });
             let ry = rx * 1.03 * tall / wide * (1.0 - lid);
-            (outline, centre, rx * narrow, ry, upper)
+            let past = widest * 0.35;
+            let high = 3.6 / 3.5 * rx * tall / wide + past;
+            let [_, top, _, low] = worn::bounds(&outline);
+            let ball = Ball {
+                at: [cx, cy + sink],
+                radii: [rx * narrow + past, high],
+                open: clamp01((low - top) / (2.0 * high)),
+            };
+            (outline, centre, rx * narrow, ry, upper, ball)
         });
         // Whatever the head and the gaze, the eyes stay inside the outline: both slide back by what
         // would leave it.
@@ -2017,8 +2039,9 @@ impl Life {
                 }
             }
         }
-        for (outline, centre, _, _, upper) in &mut eyes {
+        for (outline, centre, _, _, upper, ball) in &mut eyes {
             centre[0] -= over;
+            ball.at[0] -= over;
             for p in outline.iter_mut().chain(upper) {
                 p[0] -= over;
             }
@@ -2097,7 +2120,7 @@ impl Life {
         }
         let mut under: [Vec<Fill>; 2] = Default::default();
         let mut within: [Vec<Fill>; 2] = Default::default();
-        for (slot, (outline, _, _, _, upper)) in eyes.iter().enumerate() {
+        for (slot, (outline, _, _, _, upper, _)) in eyes.iter().enumerate() {
             let side = if slot == 0 { -1.0 } else { 1.0 };
             if mark == Mark::Brows {
                 // A band over the upper lid, whatever the lid does: it slopes with it, and sinks a
@@ -2190,12 +2213,52 @@ impl Life {
             }
         }
 
+        let (mut under, mut within) = (under.map(drawn), within.map(drawn));
+        let mut eye_rgb = [EYE_INK; 2];
         let mut glints = Vec::new();
         let mut visible: [Vec<P>; 2] = Default::default();
         let mut inked: [Vec<P>; 2] = Default::default();
-        for (slot, (outline, [cx, cy], rx, ry, _)) in eyes.iter().enumerate() {
-            let (lid, outline) = (lids[slot], smooth(outline));
+        for (slot, (controls, [cx, cy], rx, ry, _, ball)) in eyes.iter().enumerate() {
+            let (lid, outline) = (lids[slot], smooth(controls));
             inked[slot] = grow(&outline, stroke(lid).max(0.1));
+            // Just finished, its eyes smile: one dark arch each, with the light of a dark eye.
+            let smiles = clamp01(sketch.done * 1.6);
+            if whites {
+                // What the lids leave of the ball is white; nearly shut, it is one dark line.
+                let [from, over] = white::SHUT;
+                let seen = smoothstep((ball.open - from) / over) * (1.0 - smiles);
+                eye_rgb[slot] = [0, 1, 2].map(|i| lerp(EYE_INK[i], white::PAPER[i], seen));
+                let of = |sizes: [f64; 2]| sizes[usize::from(!little)];
+                // The lids are the head's skin: they end where it does.
+                let skin = ball.radii.map(|r| r + of(white::RIM));
+                under[slot].push(Fill {
+                    points: oval_within(&worn.head, ball.at, skin),
+                    rgb: greyed([0, 1, 2].map(|i| lerp(own[i], EYE_INK[i], white::SHADE))),
+                    alpha: 1.0,
+                });
+                if seen > 0.001 {
+                    let side = if slot == 0 { -1.0 } else { 1.0 };
+                    let [_, top, _, low] = worn::bounds(controls);
+                    let (at, radii) = ball.pupil([gx, gy], side, of(white::PUPIL), [top, low]);
+                    let points = oval_within(&outline, at, radii);
+                    if !points.is_empty() {
+                        let pupil = Fill {
+                            points,
+                            rgb: EYE_INK,
+                            alpha: seen,
+                        };
+                        within[slot].insert(0, pupil);
+                    }
+                    if d.glint > 0.0 {
+                        let light = [0, 1].map(|i| at[i] + radii[i] * white::LIGHT_AT[i]);
+                        let r = radii[0] * of(white::LIGHT);
+                        let light = oval_within(&outline, light, [r; 2]);
+                        if !light.is_empty() {
+                            glints.push((light, white::LIGHT_OPACITY * seen, slot));
+                        }
+                    }
+                }
+            }
 
             // The glints: up and right on the round eye, sliding a little against the gaze,
             // smaller as the lids close, fitted to what the lids leave of the eye
@@ -2208,7 +2271,8 @@ impl Life {
             }
             let open = (1.0 - lid).powf(glint::LID_POWER);
             let show = if d.glint > 0.0 {
-                glint::OPACITY * amount * clamp01(open * 3.0)
+                let dark = if whites { smiles } else { 1.0 };
+                glint::OPACITY * amount * clamp01(open * 3.0) * dark
             } else {
                 0.0
             };
@@ -2247,6 +2311,7 @@ impl Life {
             rgb,
             alpha: clamp01(q(Key::Alpha)),
             eyes: inked,
+            eye_rgb,
             glints,
             visible,
             mouth,
@@ -2254,8 +2319,8 @@ impl Life {
             back: worn.back,
             over: worn.over,
             front: worn.front,
-            under: under.map(drawn),
-            within: within.map(drawn),
+            under,
+            within,
             blink: blink[0].max(blink[1]),
             translate: [q(Key::Hx) + yaw * 0.9, q(Key::Bob) + pitch * 0.6],
             roll,
@@ -2263,6 +2328,34 @@ impl Life {
             base: shape.base,
             fit: sketch.fit,
         }
+    }
+}
+
+/// The ball of an eye, behind its lids: its middle, its radii, and how much of its height the lids
+/// leave open.
+struct Ball {
+    at: P,
+    radii: [f64; 2],
+    open: f64,
+}
+
+impl Ball {
+    /// The middle and the radii of the pupil that looks at `gaze`, `size` of the ball, in the eye of
+    /// that `side` whose lids are at the heights `lids`: it stays in what they leave open, never a
+    /// sliver of black under one.
+    fn pupil(&self, gaze: [f64; 2], side: f64, size: f64, lids: [f64; 2]) -> (P, [f64; 2]) {
+        let [wide, high] = self.radii;
+        let a = wide.min(high) * size;
+        let c = a * white::TALLER;
+        let room = |radius: f64| (radius - a - white::ROOM).max(0.0);
+        let x = self.at[0] + (gaze[0] - side * white::CROSS) * room(wide);
+        let y = self.at[1] + gaze[1] * room(high) * white::DOWN;
+        let ([top, low], keep) = (lids, white::KEEP * c);
+        let y = match low - top > 2.0 * keep {
+            true => y.clamp(top + keep, low - keep),
+            false => (top + low) / 2.0,
+        };
+        ([x, y], [a, c])
     }
 }
 

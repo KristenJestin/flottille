@@ -1278,8 +1278,8 @@ chosen, large, over the grids that choose it ("Choosing a face").
 A colour of the palette is drawn in its own shade, the same in every theme. Any other colour
 (`#rrggbb`) is drawn by one rule, the face model's `free_shade`: its
 hue and saturation kept, its lightness (HSL's) held between 0.45 and 0.72, the band every shade
-of the palette is in (`FREE_LIGHTNESS`). Darker, the near-black eyes would sink into the head;
-lighter, the white glints would. As the palette's, the shade is one for every theme; an icon on a
+of the palette is in (`FREE_LIGHTNESS`). Darker, the near-black mouth and shut eyes would sink into the
+head; lighter, the white of the eyes would. As the palette's, the shade is one for every theme; an icon on a
 free colour takes the same shade, light enough for its dark glyph. The look keeps the colour as
 picked.
 
@@ -1303,6 +1303,12 @@ goes less far (its hop by 0.38, its tilt by 0.42), a change goes straight to its
 the mouth opens less (asking's "o" too), each eye has one glint whatever the size, and the acts are
 slower and further apart.
 
+**Its eyes are white** (#2809, `white` in `composed.rs`), with a dark pupil and its light; those of before
+stay dark. Behind each eye is a ball in the head's colour, 7 % darker: the lids, which end where the head
+does. What they leave open is white. The pupil carries the gaze, the eye hardly moves, and it is cut with its light by
+the outline the lids leave (`oval_within` in `geometry.rs`), concave or not. Nearly shut, asleep, or just
+finished (a smile of the eyes), an eye has no white: it is the dark line or arch it was.
+
 **What tells one bot from another** is drawn by the model beside the head, the colour and the mouth
 (`look.rs`), from the validated prototype: nine heads; five eyes, with how far apart they are, lashes and
 eyebrows as choices of their own; five heads of hair in five colours, the beard's and the brows' too;
@@ -1316,9 +1322,11 @@ keeps ("Its look"). A look that is chosen always has a temper, `calm` when nothi
   **A hat sits on the brow of any head** (`worn/redrawn/hats.rs`): what it covers of the head is cut
   away. It takes other inks on a head too near its own.
 - **Hair is a piece of its own** (`hair.rs`): it follows the outline of any head, and under a hat only what
-  comes out of it is left. Glasses are over the eyes, a beard leaves the mouth free, and an outfit
-  (`outfit.rs`) is cloth cut from the foot of the head, its neck under the mouth, which goes down with a
-  mouth that opens.
+  comes out of it is left. Glasses are over the eyes. A beard leaves the mouth free, in a patch of skin
+  round the mouth as it is drawn (`skin` in `worn.rs`), which it never leaves. An outfit (`outfit.rs`) is
+  cloth cut from the foot of the head, its neck under the mouth, which goes down with a mouth that opens;
+  what lies on it (a collar, a tie, buttons) goes with the middle of a body that turns and stays put at its
+  sides (`Cloth::lie`).
 - A face is set in the box of a plain one so that all it wears shows, at rest in every expression and on
   every head: lower, then smaller when that is not enough, one size through all its expressions
   (`fit` in `worn/redrawn.rs`, told from what it wears; a table for a face of before).

@@ -88,11 +88,18 @@ impl Cloth {
         }
     }
 
-    /// A shape said from the neck's middle.
-    fn put(&mut self, mut points: Vec<P>, rgb: Rgb) {
-        for [x, y] in &mut points {
-            (*x, *y) = (*x + self.x, *y + self.neck);
-        }
+    /// Where what lies on the cloth is, `x` from the middle of the body and `y` from the neck: it goes
+    /// with the middle of a body that turns and stays put at its sides, never past them.
+    fn lie(&self, x: f64, y: f64) -> P {
+        let y = (self.neck + y).min(self.foot - 0.15);
+        let w = self.half(y.max(self.ends)).max(1e-6);
+        let along = 1.0 - (x.abs() / w).min(1.0).powi(2);
+        [16.0 + held(x + (self.x - 16.0) * along, -w, w), y]
+    }
+
+    /// A shape that lies on it.
+    fn put(&mut self, points: Vec<P>, rgb: Rgb) {
+        let points = points.into_iter().map(|[x, y]| self.lie(x, y)).collect();
         self.out.push(fill(points, rgb));
     }
 }
@@ -189,7 +196,8 @@ pub(super) fn outfit(outfit: Outfit, head: &Shape, c: Rgb, spots: &Spots) -> Vec
                 );
             }
             for x in [-1.6, 1.6] {
-                on.put(oval(x, tall * 0.72, 0.62, 0.62), COPPER);
+                let [x, y] = on.lie(x, tall * 0.72);
+                on.out.push(fill(oval(x, y, 0.62, 0.62), COPPER));
             }
         }
         Outfit::Apron => {
@@ -198,11 +206,12 @@ pub(super) fn outfit(outfit: Outfit, head: &Shape, c: Rgb, spots: &Spots) -> Vec
             on.band(0.0, 0.14, CREAM);
             let w = on.half(on.foot - 2.0);
             let b = (7.8 / w).min(0.74);
-            let (n, y) = (on.neck, on.foot - 1.6);
+            let y = on.foot - 1.6;
+            // The bib lies on the cloth as its straps do.
+            let [left, right] = [-b, b].map(|b| on.lie(b * on.half(y), tall * 0.36));
             on.wrap(cloth, y, |x| {
-                let bib = n + tall * 0.36;
-                trace![M(x(-1.0), y) Q(x(-b), y - 0.2, x(-b), bib) L(x(b), bib)
-                    Q(x(b), y - 0.2, x(1.0), y)]
+                trace![M(x(-1.0), y) Q(left[0], y - 0.2, left[0], left[1])
+                    L(right[0], right[1]) Q(right[0], y - 0.2, x(1.0), y)]
             });
             for s in SIDES {
                 on.put(
