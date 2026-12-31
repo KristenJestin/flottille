@@ -1455,7 +1455,8 @@ pub const BOT_LAUNCH: Definition = Definition {
         \"session\", \"task\": 3, \"title\": \"Login\", \"brief\": \"...\", \"workspace\": \
         \"login\"} machine: of project machines. account, provider, model, effort: left out, \
         the user's choice; only if they ask, model with provider. base, required with \
-        new_workspace or machine: \"base branch\", \"as it is\" (main) or a branch.",
+        new_workspace or machine: \"base branch\", \"as it is\" (main) or a branch. \
+        project: one of your scope.",
     read_only: false,
     idempotent: false,
     destructive: false,
