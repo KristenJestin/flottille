@@ -535,6 +535,12 @@ impl Shell {
     /// What the window keeps under `key` when it is one of a bot's rail (whether it is open, or
     /// which of its sections are) or of a question's card (that it is folded).
     pub(super) fn own_key_kept(&self, key: &str) -> Option<serde_json::Value> {
+        if key == crate::kept::LIST_CLOSED {
+            return Some(match self.list_closed {
+                true => serde_json::json!(true),
+                false => serde_json::Value::Null,
+            });
+        }
         if let Some(bot) = crate::kept::rail_bot(key) {
             let open = self.rails.get(bot).copied().unwrap_or(true);
             return Some(serde_json::json!(open));

@@ -117,6 +117,13 @@ impl UpdateBar {
     }
 }
 
+impl UpdateBar {
+    /// Whether its button is there: something is to be said of the update, or its panel is open.
+    pub fn is_wanted(&self, cx: &App) -> bool {
+        mark_of(&self.version, &self.whats_new, cx).is_some() || self.popover.read(cx).is_open()
+    }
+}
+
 /// The popover and the bar say again what `model` says.
 fn follow<T: 'static>(
     cx: &mut Context<UpdateBar>,
@@ -165,8 +172,7 @@ fn news_of(whats_new: &Entity<WhatsNew>, cx: &App) -> Option<News> {
 
 impl Render for UpdateBar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let wanted = mark_of(&self.version, &self.whats_new, cx).is_some()
-            || self.popover.read(cx).is_open();
+        let wanted = self.is_wanted(cx);
         let now = cx.background_executor().now();
         if wanted != self.wanted {
             self.wanted = wanted;

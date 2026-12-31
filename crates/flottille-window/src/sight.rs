@@ -72,6 +72,7 @@ pub(crate) fn in_sight(id: impl Into<ElementId>, content: impl IntoElement) -> I
         placed: None,
         asks: None,
         returns: None,
+        tall: None,
     }
 }
 
@@ -84,9 +85,17 @@ pub(crate) struct InSight {
     placed: Option<Placed>,
     asks: Option<Rc<Cell<bool>>>,
     returns: Option<Returns>,
+    tall: Option<Pixels>,
 }
 
 impl InSight {
+    /// How tall it is, as far as is known before it is built: a column that comes back whole then
+    /// builds the rows in sight alone, and not all of them once to measure them.
+    pub(crate) fn tall(mut self, tall: Pixels) -> Self {
+        self.tall = Some(tall);
+        self
+    }
+
     /// Keeps where the row is in `placed`, built or not.
     pub(crate) fn placed(mut self, placed: Placed) -> Self {
         self.placed = Some(placed);
@@ -184,10 +193,11 @@ impl RenderOnce for InSight {
         let key = ElementId::NamedChild(Arc::new(self.id), "sight".into());
         // Cells, not the entity's own state: what is found while a frame is drawn changes no view
         // that read it.
+        let tall = self.tall;
         let kept = window
             .use_keyed_state(key, cx, |_, cx| {
                 Rc::new(Kept {
-                    out: Cell::new(None),
+                    out: Cell::new(tall),
                     cut: Cell::new(None),
                     came: Cell::new(None),
                     focus: cx.focus_handle(),
