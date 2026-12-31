@@ -30,7 +30,7 @@ when you start: these move every week.
 |---|---|---|
 | Claude Code | **Flottille's own bridge**, `flottille bridge claude` (Rust, inside Flottille's binary), below. The official adapter `@agentclientprotocol/claude-agent-acp` (TypeScript, on the official Claude Agent SDK) is not used. | `claude` 2.1.295 (the adapter was 0.95.0, on Agent SDK 0.3.309) |
 | Codex | **Flottille's own bridge**, `flottille bridge codex` (Rust, inside Flottille's binary), in front of `codex app-server` on stdio. The adapter `@agentclientprotocol/codex-acp` (TypeScript, drives `codex app-server`; `CODEX_PATH`, `CODEX_CONFIG`) is not used. | `codex` 0.162.0 and 0.162.1 (the adapter was 2.2.2; Hemera patched 1.12.0) |
-| OpenCode | native `opencode acp` | 1.19.0 |
+| OpenCode | native `opencode acp` | 1.19.0; errors and retries seen on 2.7.0 too |
 | Gemini CLI | native `gemini --acp` | 0.65.0 |
 
 Claude Code itself (2.1.295) has no native ACP mode; Codex (0.162.0) neither. The Codex bridge
@@ -174,6 +174,20 @@ What `opencode acp` says while its model's provider refuses it, read in its sour
   is in the server's `session.error` only (`error.data.statusCode`), said before the prompt's answer.
 - **A cancel** (`session/cancel`) ends the wait of a retry at once: the prompt is answered
   `cancelled`.
+
+2.7.0 says it otherwise (seen on the published program, its model on loopback):
+
+- `opencode acp` takes no `--port`: it prints its help and ends with 1. Its server is a process of its
+  own (`opencode serve --stdio`), in a process group of its own, that ends when its agent does.
+- **A request tried again** is said over ACP, a `session_info_update` with
+  `_meta["opencode/retry"]`: `{"attempt": 2, "nextRetryAt": "2026-…Z", "error": {"type":
+  "provider.rate-limit", "message": "…", "status": 429, "retryAfterMs": 7200000}}`.
+- **A request given up on** ends the prompt with an error whose `data` is `{"service": "session",
+  "errorName": "provider.quota", "status": 402, "retryAfterMs": 7200000}`: `-32003` for a quota,
+  `-32603` for the rest, `-32000` for a sign-in. `errorName` is one of `provider.*`.
+- **A session it does not have** refuses `session/resume` and `session/load` with `-32602` and `data`
+  `{"sessionId"}`, as one made in another folder does. 1.19.6 answers `-32603`, `data` `{"service":
+  "session"}`, and opens in the folder it was made in a session given another one.
 
 ## Use of a subscription
 

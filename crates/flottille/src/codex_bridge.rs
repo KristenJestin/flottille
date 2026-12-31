@@ -1213,8 +1213,13 @@ pub fn read_limits(folders: &codex::Folders, limit: Duration) -> Result<Value, S
     Ok(limit_windows(&read?["rateLimits"]))
 }
 
-/// A `codex app-server` started bare for a few requests of the daemon's, with a time limit.
+/// A `codex app-server` started bare for a few requests of the daemon's, with a time limit; or, for the
+/// start check of OpenCode, its ACP agent, which speaks the same way.
 pub struct Server {
+    /// What is started, for a sentence.
+    name: &'static str,
+    /// It speaks ACP, each message with its `jsonrpc`.
+    acp: bool,
     program: PathBuf,
     group: crate::children::Group,
     stdin: Option<std::process::ChildStdin>,
@@ -1241,7 +1246,7 @@ impl Server {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        Server::spawn(&mut command, limit)
+        Server::spawn("codex", &mut command, limit)
             .map_err(|e| format!("cannot start {}: {e}", program.display()))
     }
 
@@ -1250,13 +1255,28 @@ impl Server {
         command: &mut std::process::Command,
         limit: Duration,
     ) -> std::io::Result<Server> {
-        let mut server = Server::spawn(command, limit)?;
+        let mut server = Server::spawn("codex", command, limit)?;
         server.watched = true;
         Ok(server)
     }
 
-    /// The app server `command` starts, its input and its output piped.
-    fn spawn(command: &mut std::process::Command, limit: Duration) -> std::io::Result<Server> {
+    /// The ACP agent `name` that `command` starts, all it says kept.
+    pub fn acp(
+        name: &'static str,
+        command: &mut std::process::Command,
+        limit: Duration,
+    ) -> std::io::Result<Server> {
+        let mut server = Server::spawn(name, command, limit)?;
+        (server.watched, server.acp) = (true, true);
+        Ok(server)
+    }
+
+    /// The server `command` starts, its input and its output piped.
+    fn spawn(
+        name: &'static str,
+        command: &mut std::process::Command,
+        limit: Duration,
+    ) -> std::io::Result<Server> {
         use std::io::BufRead;
         let mut group = crate::children::Group::spawn(command)?;
         let stdin = group.child().stdin.take().expect("piped");
@@ -1273,6 +1293,8 @@ impl Server {
             }
         });
         Ok(Server {
+            name,
+            acp: false,
             program: command.get_program().into(),
             group,
             stdin: Some(stdin),
@@ -1287,15 +1309,20 @@ impl Server {
 
     pub fn write(&mut self, message: Value) -> Result<(), String> {
         use std::io::Write;
-        let stdin = self.stdin.as_mut().ok_or("codex went")?;
+        let name = self.name;
+        let stdin = self.stdin.as_mut().ok_or_else(|| format!("{name} went"))?;
         writeln!(stdin, "{message}")
             .and_then(|()| stdin.flush())
-            .map_err(|e| format!("codex went: {e}"))
+            .map_err(|e| format!("{name} went: {e}"))
     }
 
     fn send(&mut self, method: &str, params: Value) -> Result<u64, String> {
         self.sent += 1;
-        self.write(json!({"id": self.sent, "method": method, "params": params}))?;
+        let mut request = json!({"id": self.sent, "method": method, "params": params});
+        if self.acp {
+            request["jsonrpc"] = "2.0".into();
+        }
+        self.write(request)?;
         Ok(self.sent)
     }
 
@@ -1305,8 +1332,8 @@ impl Server {
             .deadline
             .saturating_duration_since(std::time::Instant::now());
         let message = self.answers.recv_timeout(left).map_err(|e| match e {
-            RecvTimeoutError::Timeout => "codex did not answer in time".to_owned(),
-            RecvTimeoutError::Disconnected => "codex ended before it answered".to_owned(),
+            RecvTimeoutError::Timeout => format!("{} did not answer in time", self.name),
+            RecvTimeoutError::Disconnected => format!("{} ended before it answered", self.name),
         })?;
         if message["method"] == "configWarning" {
             self.ignored.add(codex::Ignored::of(&message["params"]));
@@ -1340,11 +1367,16 @@ impl Server {
         }
     }
 
-    /// The request sent, and its answer's result.
+    /// The request sent, and its answer's result. What an ACP agent asks meanwhile (a permission) is
+    /// refused.
     pub fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         let id = self.send(method, params)?;
         loop {
             let message = self.next()?;
+            if self.acp && message["method"].is_string() && !message["id"].is_null() {
+                self.write(json!({"jsonrpc": "2.0", "id": message["id"], "error": {
+                    "code": NOT_FOUND, "message": "Flottille takes no request here"}}))?;
+            }
             if message["id"] == id && message.get("method").is_none() {
                 return match message["error"]["message"].as_str() {
                     Some(error) => Err(error.to_owned()),

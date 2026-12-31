@@ -2907,7 +2907,7 @@ async fn process(
     command
         .envs(launch.env.iter().map(|(name, value)| (name, value)))
         .args(&launch.args)
-        .current_dir(&agent.folder)
+        .current_dir(&launch.folder)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -2970,6 +2970,8 @@ async fn process(
         idle_release(),
         server,
         launch.server,
+        launch.watch,
+        &launch.folder,
     )
     .await;
     recorder.said();
@@ -3082,6 +3084,25 @@ async fn process(
             turns.running = false;
             turns.queued.clear();
             Ok(compacted_session(daemon, &agent.id, *compacted))
+        }
+        Ok(Exit::Breached { session, tool }) => {
+            stop(&mut child, pid).await;
+            if crate::opencode::breach(&daemon.paths, &session, &tool) {
+                // Its row, and where a model is chosen, are read again.
+                let said = json!({"name": provider.name, "checking": false});
+                let _ = daemon.emit("provider.checking", said);
+                Err(format!(
+                    "{} ran {tool}, a tool of its own, which its bare mode shuts off: the turn was \
+                     ended, and no agent runs on it until it is checked again",
+                    provider.title
+                ))
+            } else {
+                Err(format!(
+                    "{} ran {tool}, a tool of its own that you accepted: Flottille does not control \
+                     it, so the turn was ended, and its session cannot go on",
+                    provider.title
+                ))
+            }
         }
         Err(reason) => {
             stop(&mut child, pid).await;
