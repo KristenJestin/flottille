@@ -10,7 +10,7 @@
 //! What moves: the blocks enter staggered; the first figures wait behind a skeleton (`awaiting`);
 //! the way in and the way back fade in; a figure that changes fades (`changing`); the bars grow in,
 //! and those not pointed at fade ([`chart`]); the rows of each list unfold, fold away and slide
-//! (`Listing`), their bars easing; a task and the weeks unfold (`presence`, `Disclosure`).
+//! (`Listing`), their bars easing; a task and the weeks unfold (`presence`, `Unfolding`).
 
 pub mod chart;
 pub mod figures;
@@ -22,9 +22,9 @@ use std::time::{Duration, Instant};
 
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Card, Disclosure, EmptyState, Icon, ListCard, ListRow, Listing, Section, Segmented,
-    Select, SelectOption, Skeleton, TextStep, awaiting, changing, enter, icon, palette, presence,
-    presence_of, space, turning,
+    Button, Card, EmptyState, Icon, ListCard, ListRow, Listing, Section, Segmented, Select,
+    SelectOption, Skeleton, TextStep, Unfolding, awaiting, changing, enter, icon, palette,
+    presence, presence_of, space, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -1789,7 +1789,9 @@ impl UsagePage {
                 .size(px(12.))
                 .text_color(p.faint)
                 .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turned)));
+            // Beside the two lines of the task, which stay where they are as it unfolds.
             let figure = div()
+                .pt(step::SNUG)
                 .flex()
                 .items_center()
                 .gap(space::SM)
@@ -1844,14 +1846,14 @@ impl UsagePage {
                 .children(opens);
             let picture = mark(&key, Mark::Project(task.project.clone()), window, cx);
             let row = ListRow::new(id(&key), task.title.clone())
-                .leading_wide(picture)
+                .leading_wide(div().pt(step::SNUG).child(picture))
                 .trailing(figure)
                 .below(div().child(line).child(presence(
                     id(format!("{key}-body")),
                     open,
                     explained,
                 )))
-                .decorate(move |row| row.aria_expanded(open))
+                .decorate(move |row| row.items_start().aria_expanded(open))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if !this.open_tasks.remove(&task_key) {
                         this.open_tasks.insert(task_key.clone());
@@ -1926,22 +1928,21 @@ impl UsagePage {
             .child(table)
             .child(place("usage-calls", why));
         let this = cx.entity().downgrade();
-        let fold = Disclosure::new(
-            "used-weeks",
-            say!("settings.subjects.usage.weeks"),
-            self.weeks_open,
-        )
-        .body(body)
-        .on_toggle(move |open, _, cx| {
-            this.update(cx, |this, cx| {
-                this.weeks_open = open;
-                cx.notify();
-            })
-            .ok();
-        });
+        let title = say!("settings.subjects.usage.weeks");
+        let fold = Unfolding::new("used-weeks", self.weeks_open)
+            .label(title)
+            .line(div().text_heading().child(title))
+            .body(body)
+            .on_toggle(move |open, _, cx| {
+                this.update(cx, |this, cx| {
+                    this.weeks_open = open;
+                    cx.notify();
+                })
+                .ok();
+            });
         Card::new()
             .id("used-weeks-card")
-            .child(div().p(step::WIDE).child(fold))
+            .child(div().p(step::TIGHT).child(fold))
             .into_any_element()
     }
 

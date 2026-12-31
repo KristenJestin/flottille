@@ -15,7 +15,7 @@ use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::accesskit::Action as Asked;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, Role, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{AppContext as _, Entity, Role, TestAppContext, VisualTestContext, px, size};
 use jiff::civil::Date;
 use jiff::{Timestamp, ToSpan as _, Zoned};
 use serde_json::{Value, json};
@@ -187,7 +187,14 @@ fn on_usage<'a>(
         cx.set_global(SettingsAsPage(true));
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
-    let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
+    // Inside gpui-kit's root, as `flottille window` opens it: Tab is its.
+    let mut shell = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let made = cx.new(|cx| Shell::new_polled(connect, window, cx));
+        shell = Some(made.clone());
+        gpui_kit::base::Root::new(made, window, cx)
+    });
+    let shell = shell.unwrap();
     // High enough for the whole of it.
     cx.simulate_resize(size(px(1440.), px(3000.)));
     until(&shell, cx, "the daemon is read", |cx| {
