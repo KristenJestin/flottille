@@ -91,6 +91,8 @@ pub struct Session<'a> {
     /// The name of the bot it works for: a session a bot launched (`docs/bots.md`, "The sessions
     /// it launches"), whose `about` is then empty, since the bot is the one that talks to the user.
     pub for_bot: Option<&'a str>,
+    /// It is a run of a routine, whose result goes with `routine_result` alone.
+    pub run: bool,
 }
 
 /// What the instructions say of the agent's place: `place` is `main`, or `workspace <name>`.
@@ -174,6 +176,18 @@ fn works_for_bot(title: &str, bot: &str, place: &str) -> String {
     said
 }
 
+/// [`works_for_bot`] for the run of a routine the bot owns (`docs/bots.md`, "Its routines"): its
+/// result is its routine's, and its end.
+fn runs_for_bot(title: &str, bot: &str) -> String {
+    format!(
+        "Your task: {title}. You work for the bot {bot}, whose routine this session is a run of: \
+         your result goes to {bot} with routine_result, never with report, your questions to \
+         {bot} with ask, and {bot} reads nothing else you write. The user is not the one you \
+         work for: the user may look in or write to you, but you do not address them. When the \
+         user writes to you, answer them, as any session does."
+    )
+}
+
 /// One instruction file found for the project layer: its heading and its text.
 pub struct File {
     pub heading: String,
@@ -224,6 +238,7 @@ pub fn instructions(role: &Role, session: &Session, files: &[File]) -> String {
             said
         }
         Some(title) => match session.for_bot {
+            Some(bot) if session.run => runs_for_bot(title, bot),
             Some(bot) => works_for_bot(title, bot, session.place),
             None => format!(
                 "Your task: {title}. Your parent launched you for it; you never talk to the user."
@@ -436,6 +451,7 @@ mod tests {
             about: &NO_ABOUT,
             title_rule: None,
             for_bot: None,
+            run: false,
         }
     }
 

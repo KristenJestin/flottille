@@ -171,7 +171,8 @@ pub fn waits_for(daemon: &Daemon, session: &Agent, asks: &Asks) -> Option<String
 /// idle turns again; a plain turn with nothing to wait for counts, and the one after the reminder
 /// wakes the bot. One that waits for something is not idle ([`waits_for`]).
 pub fn turn_ended(daemon: &Arc<Daemon>, session: &Agent, stop_reason: &str) {
-    if !led_by_bot(daemon, session) {
+    // A run of its routine is reminded of its result, and its end said, by its routine.
+    if !led_by_bot(daemon, session) || crate::routines::speaks_by_result(daemon, session) {
         return;
     }
     if asked_or_reported(daemon, &session.id) {
@@ -308,6 +309,21 @@ pub fn remind_idle(daemon: &Arc<Daemon>) {
     }
 }
 
+/// The bot `pilot` (of this machine, or the stand-in here of one of another) leads `session`, the
+/// run of its routine that starts now, as a session it started: by its following here, or by a
+/// launch here its machine is told of.
+pub fn leads_run(
+    daemon: &Arc<Daemon>,
+    pilot: &str,
+    session: &Agent,
+    routine: &flottille_core::routine::Routine,
+) -> Result<(), String> {
+    match crate::across::is_stand_in(pilot) {
+        true => crate::across::lead_run(daemon, pilot, session, routine),
+        false => crate::subscriptions::lead(daemon, pilot, session),
+    }
+}
+
 /// Whether the user's message `kind` taken by `session` starts its count of idle turns again: a
 /// session a bot leads keeps counting while the user talks to it, and the wake says what they
 /// wrote.
@@ -339,6 +355,16 @@ pub fn release(daemon: &Arc<Daemon>, session: &Agent, bot: &str) {
     crate::tree::questions_to_user(daemon, session, bot, None);
     crate::across::released(daemon, session);
     let _ = daemon.write(|store| store.release_session(&session.id).map(|()| ((), None)));
+    // What it asks the user stood on the bot's page, which goes: it stands on its own from now on.
+    for request in daemon
+        .read(|store| store.pending_requests(approval::USER))
+        .unwrap_or_default()
+        .iter()
+        .filter(|request| crate::tree::root_of(daemon, &request.agent) == session.id)
+    {
+        let source = format!("request:{}", request.number);
+        let _ = daemon.read(|store| store.move_notification(&source, &session.id));
+    }
 }
 
 /// The kind of what a session is told when a bot leads it from now on, or no more (#2127): its

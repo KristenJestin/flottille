@@ -218,6 +218,10 @@ pub enum MachineMessage {
     /// the receiver beside its sessions. A message of its own for the reason of `projects`.
     /// Answered `{}`, or refused.
     Coming(crate::ComingList),
+    /// What the sender takes beyond what every build of its protocol does (`docs/remote.md`, "The
+    /// version"): sent when a link is made, kept by the receiver beside its sessions, while it is
+    /// off too. A machine of before says none, and refuses it alone. Answered `{}`, or refused.
+    Takes(crate::Takes),
     /// The accounts of the sender's programs, as its user sees them (`docs/agents.md`, "Accounts"):
     /// sent by a runner when a link is made and again when they change, kept by the receiver while
     /// the link lasts, for its agents to name one. A message of its own for the reason of
