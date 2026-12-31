@@ -81,6 +81,11 @@ pub const RUNS: Icon = Icon::Asset(SPINNER);
 pub const RESTS: Icon = Icon::Asset("marks/rest.svg");
 /// The mark of what waits for someone else.
 pub const THEM: Icon = Icon::Asset("marks/them.svg");
+/// The logos of the forges and the trackers (`assets/logos/README.md`).
+pub const GITHUB: Icon = Icon::Asset("logos/github.svg");
+pub const GITLAB: Icon = Icon::Asset("logos/gitlab.svg");
+pub const JIRA: Icon = Icon::Asset("logos/jira.svg");
+pub const BITBUCKET: Icon = Icon::Asset("logos/bitbucket.svg");
 /// Nothing, in the place of an icon: the words beside it stay in line with those of the others.
 pub const BLANK: Icon = Icon::Asset("marks/blank.svg");
 
@@ -152,7 +157,7 @@ drawn![
 ];
 
 /// What else is served, by its path.
-const OTHERS: [(&str, &[u8]); 5] = [
+const OTHERS: [(&str, &[u8]); 9] = [
     (SPINNER, include_bytes!("../assets/marks/run.svg")),
     ("marks/rest.svg", include_bytes!("../assets/marks/rest.svg")),
     ("marks/them.svg", include_bytes!("../assets/marks/them.svg")),
@@ -161,6 +166,19 @@ const OTHERS: [(&str, &[u8]); 5] = [
         include_bytes!("../assets/marks/blank.svg"),
     ),
     (BOAT, include_bytes!("../../../assets/brand/mark.svg")),
+    (
+        "logos/github.svg",
+        include_bytes!("../assets/logos/github.svg"),
+    ),
+    (
+        "logos/gitlab.svg",
+        include_bytes!("../assets/logos/gitlab.svg"),
+    ),
+    ("logos/jira.svg", include_bytes!("../assets/logos/jira.svg")),
+    (
+        "logos/bitbucket.svg",
+        include_bytes!("../assets/logos/bitbucket.svg"),
+    ),
 ];
 
 /// The names the kit asks for that are no file of the list: the drawing that answers each, and how

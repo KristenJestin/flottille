@@ -243,7 +243,8 @@ pub enum Command {
         mode: String,
     },
     /// Adds an account of the program of `provider`, removes one, or chooses the one new sessions start on
-    /// (`provider.add_account`, `provider.remove_account`, `provider.set_account`).
+    /// (`provider.add_account`, `provider.remove_account`, `provider.set_account`), or names it
+    /// (`provider.rename_account`).
     AccountWrite {
         provider: String,
         write: AccountWrite,
@@ -632,13 +633,13 @@ pub enum Command {
     /// One program's check, run by its daemon (`signin.list` of that program alone, #1315).
     SignInCheck(String),
     /// A program's own sign-in, started by its daemon (`signin.start`).
-    SignInStart(String),
-    /// The code the user pasted for that program's sign-in (`signin.code`), sent once.
-    SignInCode(String, PastedCode),
-    /// A program's sign-in stopped (`signin.cancel`).
-    SignInCancel(String),
+    SignInStart(Login),
+    /// The code the user pasted for that sign-in (`signin.code`), sent once.
+    SignInCode(Login, PastedCode),
+    /// A sign-in stopped (`signin.cancel`).
+    SignInCancel(Login),
     /// A program's own sign-out, confirmed (`signin.sign_out`).
-    SignOut(String),
+    SignOut(Login),
     /// The vault's entries, their metadata (`vault.list`).
     Vault,
     /// The keys of Flottille's features, their metadata and state (`key.list`).
@@ -1133,12 +1134,51 @@ impl ClaudeKind {
     }
 }
 
+/// Whose sign-in it is: a program's, on its first account or on one the user added
+/// (`docs/protocol.md`, "The sign-in methods").
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct Login {
+    pub program: String,
+    /// The name of an added one; none for the first.
+    pub account: Option<String>,
+}
+
+impl Login {
+    /// The program's, on its first account.
+    pub fn first(program: &str) -> Login {
+        Login {
+            program: program.to_owned(),
+            account: None,
+        }
+    }
+
+    /// What the daemon is given: an added account is named, and a daemon of before knows none.
+    fn params(&self) -> Value {
+        match &self.account {
+            Some(account) => json!({"program": self.program, "account": account}),
+            None => json!({"program": self.program}),
+        }
+    }
+}
+
 /// A change to the accounts of a program, as the daemon takes it (`docs/agents.md`, "Accounts").
 #[derive(Clone, Debug, PartialEq)]
 pub enum AccountWrite {
-    Add { name: String, folder: String },
-    Remove { name: String },
-    Choose { name: String },
+    Add {
+        name: String,
+        folder: String,
+    },
+    Remove {
+        name: String,
+    },
+    Choose {
+        name: String,
+    },
+    /// Has it shown by another name; its own stays its key.
+    Rename {
+        name: String,
+        shown: String,
+    },
 }
 
 /// A change to a project's skills, as the daemon takes it: a skill is a path or a text.
@@ -1611,12 +1651,12 @@ pub enum Outcome {
     },
     /// What a program's sign-in said it needs, or why it did not start.
     SignInStarted {
-        program: String,
+        login: Login,
         answer: Result<Value, String>,
     },
     /// A code, a cancel or a sign-out (`what`) was done, or refused with why.
     SignInAnswered {
-        program: String,
+        login: Login,
         what: &'static str,
         refused: Option<String>,
     },
@@ -3537,15 +3577,15 @@ fn sign_in_step(
     connect: &Connect,
     method: &str,
     what: &'static str,
-    program: String,
+    login: Login,
     time: Duration,
 ) -> Outcome {
-    let refused = match ask_alone(connect, method, json!({"program": program}), time) {
+    let refused = match ask_alone(connect, method, login.params(), time) {
         Ok(Ok(_)) => None,
         Ok(Err(why)) | Err(why) => Some(why),
     };
     Outcome::SignInAnswered {
-        program,
+        login,
         what,
         refused,
     }
@@ -3685,6 +3725,10 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 AccountWrite::Choose { name } => (
                     "provider.set_account",
                     json!({"provider": provider, "name": name}),
+                ),
+                AccountWrite::Rename { name, shown } => (
+                    "provider.rename_account",
+                    json!({"provider": provider, "name": name, "shown": shown}),
                 ),
             };
             let written = match ask_alone(connect, method, params, bounds.quick) {
@@ -4452,42 +4496,30 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
             .and_then(|listed| listed),
             program,
         },
-        Command::SignInStart(program) => Outcome::SignInStarted {
-            answer: ask_alone(
-                connect,
-                "signin.start",
-                json!({"program": program}),
-                bounds.quick,
-            )
-            .and_then(|started| started),
-            program,
+        Command::SignInStart(login) => Outcome::SignInStarted {
+            answer: ask_alone(connect, "signin.start", login.params(), bounds.quick)
+                .and_then(|started| started),
+            login,
         },
-        Command::SignInCode(program, PastedCode(code)) => {
-            let refused = match ask_alone(
-                connect,
-                "signin.code",
-                json!({"program": program, "code": code}),
-                bounds.quick,
-            ) {
+        Command::SignInCode(login, PastedCode(code)) => {
+            let mut params = login.params();
+            params["code"] = json!(code);
+            let refused = match ask_alone(connect, "signin.code", params, bounds.quick) {
                 Ok(Ok(_)) => None,
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::SignInAnswered {
-                program,
+                login,
                 what: "code",
                 refused,
             }
         }
-        Command::SignInCancel(program) => {
-            sign_in_step(connect, "signin.cancel", "cancel", program, bounds.quick)
+        Command::SignInCancel(login) => {
+            sign_in_step(connect, "signin.cancel", "cancel", login, bounds.quick)
         }
-        Command::SignOut(program) => sign_in_step(
-            connect,
-            "signin.sign_out",
-            "sign_out",
-            program,
-            bounds.quick,
-        ),
+        Command::SignOut(login) => {
+            sign_in_step(connect, "signin.sign_out", "sign_out", login, bounds.quick)
+        }
         Command::Vault => {
             let read = crate::providers::next_read();
             let listed = ask_alone(connect, "vault.list", json!({}), bounds.quick);

@@ -18,7 +18,7 @@ use sha2::{Digest, Sha256};
 
 use crate::accounts::Keeps;
 use crate::claude::BOUNDARY;
-use crate::providers::{self, Env, MCP_SERVER, Program, Provider};
+use crate::providers::{self, Env, MCP_SERVER, Program, Provider, WhyNot};
 
 /// A tool call waiting on a run sends nothing for a while: Codex's MCP limit must outlast it.
 const TOOL_WAIT_SEC: u64 = 600;
@@ -265,10 +265,10 @@ pub fn link_login(link: &Path, login: &Path) -> std::io::Result<()> {
 }
 
 /// Not ready while the machine has Codex settings of its own.
-fn unready() -> Option<String> {
+fn unready() -> Option<(WhyNot, String)> {
     let folder = std::env::var_os("FLOTTILLE_CODEX_MACHINE_SETTINGS")
         .map_or_else(|| PathBuf::from(MACHINE_SETTINGS), PathBuf::from);
-    machine_settings(&folder)
+    machine_settings(&folder).map(|why| (WhyNot::MachineSettings, why))
 }
 
 fn machine_settings(folder: &Path) -> Option<String> {

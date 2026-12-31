@@ -1780,7 +1780,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 38] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
     (
         "extensions/connection_request.rs",
         "answered",
@@ -1852,6 +1852,12 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 38] = [
         "open_tracker",
         "self.lend_open = false;",
         "a fold, as it opens",
+    ),
+    (
+        "accounts.rs",
+        "open",
+        "self.kept_open = false;",
+        "a fold, as the form opens",
     ),
     (
         "vault.rs",

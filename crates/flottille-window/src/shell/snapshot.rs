@@ -372,13 +372,9 @@ impl Shell {
             Update::VaultChanged => self.actions.send(Command::Vault),
             Update::KeysChanged => self.actions.send(Command::FeatureKeys),
             Update::BotChanged(id) => self.bot_changed(&id, cx),
-            Update::ProgramSignIn {
-                program,
-                state,
-                why,
-            } => {
+            Update::ProgramSignIn { login, state, why } => {
                 let section = self.settings.read(cx).sign_in().clone();
-                section.update(cx, |section, cx| section.changed(&program, &state, why, cx));
+                section.update(cx, |section, cx| section.changed(&login, &state, why, cx));
             }
             Update::SignIn { said, name, why } => {
                 let section = self.settings.read(cx).connections().clone();

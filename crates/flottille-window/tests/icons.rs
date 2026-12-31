@@ -297,7 +297,7 @@ fn a_mark_of_a_maker_is_a_file_of_ours_in_one_colour() {
 }
 
 /// A source, its licence (SPDX), the file that holds its text and how that text starts.
-const SOURCES: [(&str, &str, &str, &str); 5] = [
+const SOURCES: [(&str, &str, &str, &str); 6] = [
     (
         "flottille",
         "AGPL-3.0-only",
@@ -323,6 +323,12 @@ const SOURCES: [(&str, &str, &str, &str); 5] = [
         "ISC License",
     ),
     (
+        "simple-icons",
+        "CC0-1.0",
+        "assets/logos/README.md",
+        "# The logos of the forges and the trackers",
+    ),
+    (
         "lobe-icons",
         "MIT",
         "assets/brands/licences/lobe-icons.txt",
@@ -335,6 +341,7 @@ fn a_licence_for_each_file() {
     let mut found = Vec::new();
     files(&root().join("assets/icons"), "svg", &mut found);
     files(&root().join("assets/marks"), "svg", &mut found);
+    files(&root().join("assets/logos"), "svg", &mut found);
     files(&root().join("assets/brands"), "svg", &mut found);
     for path in found {
         let svg = fs::read_to_string(&path).unwrap();

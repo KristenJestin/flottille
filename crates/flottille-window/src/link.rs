@@ -161,10 +161,10 @@ pub enum Update {
     /// The settings of the bot of that id changed on its machine, from any client: its picture and
     /// its role are read again.
     BotChanged(String),
-    /// A program's own sign-in or sign-out moved (`signin.changed`): its name, its state and,
+    /// A program's own sign-in or sign-out moved (`signin.changed`): whose it is, its state and,
     /// when it failed, Flottille's sentence of why; never what the program printed.
     ProgramSignIn {
-        program: String,
+        login: crate::actions::Login,
         state: String,
         why: Option<String>,
     },
@@ -1116,7 +1116,10 @@ fn settings_changed(event: &Event) -> Option<Update> {
         "key.changed" => Update::KeysChanged,
         "bot.updated" => Update::BotChanged(event.data["bot"]["id"].as_str()?.to_owned()),
         "signin.changed" => Update::ProgramSignIn {
-            program: text("program").unwrap_or_default(),
+            login: crate::actions::Login {
+                program: text("program").unwrap_or_default(),
+                account: text("account"),
+            },
             state: text("state").unwrap_or_default(),
             why: text("why"),
         },

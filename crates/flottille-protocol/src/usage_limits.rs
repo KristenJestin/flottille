@@ -66,6 +66,21 @@ impl Clock<'_> {
         self.dated(at, true)
     }
 
+    /// The same where there is less still: its hour within a day, its weekday within a week
+    /// (`Sun`), else its date (`27 Dec`).
+    pub fn when_brief(&self, at: u64) -> String {
+        const DAY: u64 = 24 * 3_600_000;
+        let day = self.moment(at).day();
+        if at < self.now + DAY {
+            return self.hour(at);
+        }
+        if day - self.moment(self.now).day() < 7 {
+            return weekday(day)[..3].to_owned();
+        }
+        let (of_month, month) = day_and_month(day);
+        format!("{of_month} {}", &month[..3])
+    }
+
     /// The day whole whatever the day: what is stored, and read any day after.
     pub fn whole(&self, at: u64) -> String {
         self.day(at, false)
@@ -659,6 +674,13 @@ mod tests {
         assert_eq!(utc().when(SUNDAY - 3 * DAY), "tomorrow 13:00");
         assert_eq!(utc().when(SUNDAY), "Sunday 27 December, 13:00");
         assert_eq!(utc().when_short(SUNDAY), "Sun 27 Dec, 13:00");
+        assert_eq!(utc().when_brief(NOW + HOUR), "11:42");
+        assert_eq!(
+            utc().when_brief(NOW + 20 * HOUR),
+            utc().hour(NOW + 20 * HOUR)
+        );
+        assert_eq!(utc().when_brief(SUNDAY), "Sun");
+        assert_eq!(utc().when_brief(SUNDAY + 7 * DAY), "3 Jan");
         // Stored, it is read any day after: never `tomorrow`.
         assert_eq!(utc().whole(SUNDAY - 3 * DAY), "Thursday 24 December, 13:00");
         // Midnight is in the reader's zone, and so are the hours.

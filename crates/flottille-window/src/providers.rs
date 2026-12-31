@@ -57,6 +57,9 @@ pub struct Provider {
     pub ready: bool,
     /// A clause after its name saying why its agents cannot run, as the daemon says it.
     pub why: Option<String>,
+    /// What that is about, by a word of the daemon's (`docs/protocol.md`, `provider.list`); none
+    /// from a daemon of before.
+    pub why_kind: Option<String>,
     pub warnings: Vec<String>,
     /// The warnings the daemon told are about a sign-in (`warning_kinds`): the one the composer
     /// says, where the user can act on it. Empty from a daemon that tells no kinds.
@@ -185,6 +188,7 @@ impl Provider {
             enabled: entry["enabled"] == true,
             ready: entry["ready"] == true,
             why: text(&entry["why"]),
+            why_kind: text(&entry["why_kind"]),
             warnings: warnings.clone(),
             sign_in_warnings: warnings
                 .into_iter()
@@ -248,7 +252,7 @@ impl Provider {
 
     /// Why it is not ready, in the daemon's words: its clause may end with how to change a file, and
     /// stops before it.
-    fn reason(&self) -> Option<&str> {
+    pub(crate) fn reason(&self) -> Option<&str> {
         let why = self.why.as_deref()?;
         let why = why.strip_prefix("is not ready: ").unwrap_or(why);
         why.split(" (").next()

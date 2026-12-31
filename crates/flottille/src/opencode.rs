@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 use crate::accounts::Keeps;
 use crate::claude::BOUNDARY;
 use crate::opencode_check;
-use crate::providers::{self, Env, Program, Provider};
+use crate::providers::{self, Env, Program, Provider, WhyNot};
 
 /// Where the machine's administrator sets OpenCode's settings for everyone (on macOS, where they are
 /// elsewhere, no OpenCode agent runs); `FLOTTILLE_OPENCODE_MACHINE_SETTINGS` names another folder, for
@@ -100,17 +100,16 @@ pub static PROVIDER: Provider = Provider {
 /// has routes that run commands, by its environment alone, and a confined command reads that there.
 /// It would have its commands run by OpenCode, which nothing confines. Elsewhere, none runs while the
 /// machine has OpenCode settings of its own.
-fn unready() -> Option<String> {
+fn unready() -> Option<(WhyNot, String)> {
     if crate::confine::ENVIRONMENTS_OPEN {
-        return Some(
-            "is not ready on macOS yet: a confined command could read the password of the server \
-             OpenCode runs for itself, and run what it wants through it. Use Claude or Codex there"
-                .into(),
-        );
+        let why = "is not ready on macOS yet: a confined command could read the password of the \
+                   server OpenCode runs for itself, and run what it wants through it. Use Claude \
+                   or Codex there";
+        return Some((WhyNot::System, why.into()));
     }
     let folder = std::env::var_os("FLOTTILLE_OPENCODE_MACHINE_SETTINGS")
         .map_or_else(|| PathBuf::from(MACHINE_SETTINGS), PathBuf::from);
-    machine_settings(&folder)
+    machine_settings(&folder).map(|why| (WhyNot::MachineSettings, why))
 }
 
 /// Whether a variable of the daemon's environment stays out of OpenCode's (`docs/agents.md`).
