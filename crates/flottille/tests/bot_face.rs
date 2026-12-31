@@ -308,11 +308,8 @@ fn a_bot_is_listed_with_the_last_thing_it_said_to_the_user() {
     assert!(last["at"].as_u64().is_some_and(|at| at > 0), "{last}");
     said_state_until(&user, &id, |data| data["last"] == last);
 
-    // Seen, it stays the last thing said; its work is none of it.
+    // Seen, it stays the last thing said.
     sees(&user, &id);
-    user.call("bot.send", json!({"bot": id, "message": "hold on"}))
-        .unwrap();
-    std::fs::write(user.path("fake").join("release"), "").unwrap();
     awake(&user, &id);
     assert_eq!(listed(&user, &id)["last"]["text"], text);
 

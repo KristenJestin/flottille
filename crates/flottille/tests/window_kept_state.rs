@@ -835,8 +835,8 @@ fn a_folded_section_stays_folded_after_reopening(
     });
     assert_eq!(
         sidebar(&user)["projects"],
-        json!({"app": false}),
-        "the folds of the window of before stay, but for a project that is no more"
+        json!({"app": false, "gone": false}),
+        "the folds of the window of before stay"
     );
 
     let (shell, cx) = window(&user, second);

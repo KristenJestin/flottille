@@ -182,7 +182,7 @@ fn the_ended_section_never_grows_past_its_maximum_height(cx: &mut TestAppContext
     // Eight rows at most, below 35% of the sidebar's height.
     let section = bounds(cx, ended_scroll_id());
     assert!(
-        section.size.height > px(0.) && section.size.height <= px(8. * 28. + 8.),
+        section.size.height > px(0.) && section.size.height <= px(8. * 36.),
         "about eight rows: {section:?}"
     );
     let first = bounds(cx, session_id(&ids[ENDED - 1]));

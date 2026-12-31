@@ -377,7 +377,7 @@ fn two_sessions(user: &User) -> (String, Mcp, String) {
 }
 
 #[gpui_kit::test]
-fn a_blocked_root_keeps_its_place(cx: &mut TestAppContext) {
+fn a_blocked_root_keeps_its_place_and_unfolds_its_second_line(cx: &mut TestAppContext) {
     let user = user();
     project(&user);
     let (id, mcp, other) = two_sessions(&user);
@@ -393,21 +393,19 @@ fn a_blocked_root_keeps_its_place(cx: &mut TestAppContext) {
         blocked(&shell, cx) == [id.clone()]
     });
 
-    // No row moves by itself: on every frame of the change, both rows stay where they were.
+    // No row moves by itself: on every frame of the change, both are in the order they were, and
+    // the one under it goes down by what its second line takes, no more.
+    let mut last = full;
     for _ in 0..40 {
         after(cx, Duration::from_millis(16));
         assert_eq!(listed(&shell, cx), [id.clone(), other.clone()]);
-        assert_eq!(
-            frame(&shell, &id, cx),
-            Some((place, full)),
-            "it keeps its place"
-        );
-        assert_eq!(
-            top(&shell, &other, cx),
-            below,
-            "the other row keeps its own"
-        );
+        let (at, height) = frame(&shell, &id, cx).expect("its row");
+        assert_eq!(at, place, "it keeps its place");
+        assert!(height >= last, "it unfolds: {last} then {height}");
+        assert!((top(&shell, &other, cx) - below - (height - full)).abs() < 0.6);
+        last = height;
     }
+    assert_eq!((full, last), (34., 43.), "one line, then two");
 
     // Its mark and its second line say the wait.
     let (mark, waits, scope) = shell.read_with(cx, |s, cx| {
@@ -692,13 +690,13 @@ fn a_blocked_row_says_who_it_waits_for_on_its_second_line(cx: &mut TestAppContex
     project(&user);
     let (other, _) = start(&user, "write the readme");
     let (id, mcp) = start(&user, "open the docs pull request");
-    // A row of its project is two lines high: a blocked row keeps that height.
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the other row", |cx| {
         label(cx, session_id(&other)).is_some()
     });
     settle(cx);
-    let (_, two_lines) = frame(&shell, &other, cx).expect("the other row");
+    let (_, one_line) = frame(&shell, &other, cx).expect("the other row");
+    assert_eq!(one_line, 34., "nothing to say but its title");
 
     wait_for_maya(&user, &id, &mcp);
     until(&shell, cx, "its row", |cx| {
@@ -714,10 +712,7 @@ fn a_blocked_row_says_who_it_waits_for_on_its_second_line(cx: &mut TestAppContex
             .and_then(|found| found.label().map(str::to_owned))
     });
     assert_eq!(says.as_deref(), Some("waits for Maya · review of #12"));
-    assert_eq!(
-        frame(&shell, &id, cx).map(|(_, height)| height),
-        Some(two_lines)
-    );
+    assert_eq!(frame(&shell, &id, cx).map(|(_, height)| height), Some(43.));
 }
 
 #[gpui_kit::test]

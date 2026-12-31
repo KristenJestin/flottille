@@ -4889,6 +4889,7 @@ mod tests {
             .own_sessions(&[])
             .into_iter()
             .chain(snapshot.ended_sessions())
+            .filter(|session| session.project == "app")
             .map(|session| session.id.clone())
             .collect();
         ids.sort();

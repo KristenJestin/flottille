@@ -4382,9 +4382,17 @@ fn the_window_draws_only_the_faces_frames_on_a_face_bots_session_once_its_bot_re
         .unwrap()
         .to_owned();
     let (shell, cx) = window(&user, cx);
+    // Its row is in the page of its bot.
+    let row = flottille_window::bots::bot_row_id(&bot);
+    until(&shell, cx, "its bot's line", |cx| {
+        cx.update(|window, _| window.try_find(row.clone()).is_some())
+    });
+    the_page_comes(&shell, false, cx);
+    cx.update(|window, cx| window.click(row, cx));
     until(&shell, cx, "its session's row", |cx| {
         cx.update(|window, _| window.try_find(session_id(&id)).is_some())
     });
+    the_page_comes(&shell, false, cx);
     cx.update(|window, cx| window.click(session_id(&id), cx));
 
     // Its turn ends: the bot rests, and the face on the row is awake.

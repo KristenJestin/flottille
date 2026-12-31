@@ -361,7 +361,7 @@ fn a_toast_waits_for_the_end_of_do_not_disturb(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_top_bar_has_no_bell(cx: &mut TestAppContext) {
+fn the_list_has_no_bell(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = lead(&user);
     hold(&mcp);
@@ -371,13 +371,11 @@ fn the_top_bar_has_no_bell(cx: &mut TestAppContext) {
     });
     settle(cx);
     assert!(!has("bell", cx) && !has("bell-list", cx));
-    // The settings are the last of the bar: at its end, with no gap where the bell was.
-    let settings = rect("settings", cx);
-    let end = cx.update(|window, _| window.viewport_size().width);
-    assert!(
-        end - settings.right() <= px(16.),
-        "{settings:?} in a window of {end:?}"
-    );
+    // Three places at its foot, side by side in its middle, with no gap where a bell would be.
+    let foot = ["settings", "machines", "services"].map(|id| rect(id, cx));
+    for pair in foot.windows(2) {
+        assert_eq!(pair[1].left() - pair[0].right(), px(2.), "{foot:?}");
+    }
 }
 
 #[gpui_kit::test]
@@ -387,17 +385,17 @@ fn a_narrow_window_counts_what_waits_on_the_button_of_its_sidebar(cx: &mut TestA
     let (shell, cx) = window(&user, cx);
     cx.simulate_resize(size(px(700.), px(900.)));
     until(&shell, cx, "the sidebar is a drawer", |cx| {
-        label("open-tree", cx).as_deref() == Some("Projects")
+        label("open-tree", cx).as_deref() == Some("The list")
     });
 
     let number = hold(&mcp);
     until(&shell, cx, "the button counts the request", |cx| {
-        label("open-tree", cx).as_deref() == Some("Projects · 1 needs you")
+        label("open-tree", cx).as_deref() == Some("The list · 1 needs you")
     });
 
     user.call("approval.deny", json!({"number": number}))
         .unwrap();
     until(&shell, cx, "answered, it counts nothing", |cx| {
-        label("open-tree", cx).as_deref() == Some("Projects")
+        label("open-tree", cx).as_deref() == Some("The list")
     });
 }

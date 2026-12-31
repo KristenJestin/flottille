@@ -58,17 +58,8 @@ impl Shell {
         let (sessions_open, projects_open) = self.sidebar.read(cx).sections_open();
         Folds {
             // A project holds no session any more: these are the folds of a window of before,
-            // which are kept for it, but for those of a project that is no more.
-            projects: last
-                .projects
-                .iter()
-                .filter(|(name, _)| {
-                    let name = name.strip_prefix(crate::tree::GONE).unwrap_or(name);
-                    (self.snapshot.projects.iter().any(|p| p.name == name))
-                        || self.snapshot.unconfigured.iter().any(|p| p.name == name)
-                })
-                .map(|(name, open)| (name.clone(), *open))
-                .collect(),
+            // which are kept for it as they are.
+            projects: last.projects.clone(),
             on_machines: last.on_machines.clone(),
             sessions_open: said_folded(sessions_open, last.sessions_open),
             projects_open: said_folded(projects_open, last.projects_open),

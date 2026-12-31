@@ -18,7 +18,7 @@ use flottille_window::conversation::Block;
 use flottille_window::link::Connect;
 use flottille_window::runs::KEPT_ENDED;
 use flottille_window::session::SessionPage;
-use flottille_window::tree::{ended_id, session_id, session_place_id};
+use flottille_window::tree::{PROJECTS_HEADING, ended_id, session_id, session_place_id};
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Bounds, Entity, Pixels, TestAppContext, VisualTestContext, px, size};
@@ -325,9 +325,7 @@ fn hold(shell: &Entity<Shell>, mcp: &Mcp, cx: &mut VisualTestContext) -> u64 {
 // ── The sidebar ──────────────────────────────────────────────────────────────────────────────
 
 #[gpui_kit::test]
-fn ended_is_pinned_at_the_bottom_of_the_sidebar_whatever_the_tree_s_length(
-    cx: &mut TestAppContext,
-) {
+fn ended_is_at_the_foot_of_the_user_s_sessions(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     let old = start(&user, "app", "an old question");
@@ -339,21 +337,18 @@ fn ended_is_pinned_at_the_bottom_of_the_sidebar_whatever_the_tree_s_length(
     });
     settle(cx);
 
-    let sidebar = rect("sidebar", cx);
     let ended = rect(ended_id(), cx);
     let last = rect(session_id(&live), cx);
-    assert!(
-        sidebar.bottom() - ended.bottom() < px(16.),
-        "Ended sits at the bottom of the sidebar: {ended:?} in {sidebar:?}"
+    assert_eq!(
+        ended.origin.y - last.bottom(),
+        px(2.),
+        "under the last of the user's sessions: {last:?} {ended:?}"
     );
-    assert!(
-        ended.origin.y - last.bottom() > px(200.),
-        "not right under the last row of a short tree: {last:?} {ended:?}"
-    );
+    assert!(ended.bottom() < rect(PROJECTS_HEADING, cx).origin.y);
 }
 
 #[gpui_kit::test]
-fn ended_unfolds_upward_over_the_tree_and_folds_back(cx: &mut TestAppContext) {
+fn ended_unfolds_over_the_projects_and_folds_back(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "app");
     let old = start(&user, "app", "an old question");
@@ -362,29 +357,24 @@ fn ended_unfolds_upward_over_the_tree_and_folds_back(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, 1440., cx);
     until(&shell, cx, "Ended", |cx| has(ended_id(), cx));
     settle(cx);
-    let sidebar = rect("sidebar", cx);
     let folded = rect(ended_id(), cx);
+    let projects = rect(PROJECTS_HEADING, cx);
 
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
     let open = rect(ended_id(), cx);
     let row = rect(session_id(&old), cx);
+    assert_eq!(open, folded, "its row stays where it is");
+    let pushed = rect(PROJECTS_HEADING, cx);
     assert!(
-        open.origin.y < folded.origin.y - px(20.),
-        "its row rose to make room: {folded:?} → {open:?}"
+        row.origin.y > open.origin.y && row.bottom() < pushed.origin.y,
+        "its sessions unfold under it: {row:?}"
     );
-    assert!(
-        row.origin.y > open.origin.y && sidebar.bottom() - row.bottom() < px(24.),
-        "its sessions unfold under it, down to the bottom: {row:?}"
-    );
+    assert!(pushed.origin.y > projects.origin.y + px(20.));
 
     cx.update(|window, cx| window.click(ended_id(), cx));
     settle(cx);
-    assert_eq!(
-        rect(ended_id(), cx).origin.y,
-        folded.origin.y,
-        "folded back"
-    );
+    assert_eq!(rect(PROJECTS_HEADING, cx), projects, "folded back");
 }
 
 #[gpui_kit::test]

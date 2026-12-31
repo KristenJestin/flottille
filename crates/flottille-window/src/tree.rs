@@ -3294,8 +3294,17 @@ impl Render for SessionRow {
                 when,
             ))
             .into_any_element();
-        if self.says_more() {
-            row = row.second(self.second_line(window, cx));
+        // Its second line fades out where it is, then its row takes the height of its title.
+        let told = fade(
+            ElementId::Name(format!("session-line-fade-{}", self.id).into()),
+            self.says_more(),
+            PANEL,
+            window,
+            cx,
+        );
+        if self.says_more() || told > 0. {
+            let line = self.second_line(window, cx);
+            row = row.second(div().min_w_0().opacity(told).child(line));
         }
         // A session whose machine is off fades its ink, and takes it back when the machine is.
         let greyed = fade(

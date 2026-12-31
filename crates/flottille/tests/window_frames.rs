@@ -194,6 +194,12 @@ fn an_agent_at_work_does_not_ask_for_a_frame_at_each_event(cx: &mut TestAppConte
             shell.main().read(cx).session_page().is_some()
         })
     });
+    // The pointer leaves its row: a hover that fades is not what is counted here.
+    cx.simulate_mouse_move(
+        gpui_kit::point(px(1279.), px(799.)),
+        None,
+        Default::default(),
+    );
     settle(&shell, cx);
     let page = page_of(&shell, cx);
 

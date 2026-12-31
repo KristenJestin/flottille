@@ -6259,10 +6259,13 @@ fn drawn_table(
     frame(cx);
     settle(cx);
     let palette = cx.update(|_, cx| gpui_design_system::palette(cx));
+    // The page alone: a project's picture, in the list, has colours of its own.
     let quads = cx.update(|window, _| {
+        let list = window.find("sidebar").bounds().scale(window.scale_factor());
         window
             .painted_quads()
             .iter()
+            .filter(|q| q.bounds.center().x > list.right())
             .filter_map(|q| q.background.as_solid())
             .collect()
     });

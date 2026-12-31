@@ -102,12 +102,15 @@ fn tools_of(user: &User, id: &str) -> Mcp {
     Mcp::initialize(&url, &authorization)
 }
 
-/// A session the bot launches with no task of its own, its first turn over: its id.
+/// A session the bot launches for a task it adds, its first turn over: its id.
 fn launched(user: &User, mcp: &Mcp, title: &str) -> String {
+    let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
+    assert!(!added.error, "{}", added.text);
+    let words = added.text.strip_prefix("Task ").expect("the task's id");
+    let task: u64 = words.split_whitespace().next().unwrap().parse().unwrap();
     let answer = mcp.call(
         "agent_launch",
-        json!({"kind": "session", "project": "app", "base": "as it is", "title": title,
-            "brief": "Look at the login."}),
+        json!({"kind": "led", "task": task, "title": title, "brief": "Look at the login."}),
     );
     assert!(!answer.error, "{}", answer.text);
     let id = user.call("agent.list", json!({})).unwrap()["agents"]
@@ -121,6 +124,14 @@ fn launched(user: &User, mcp: &Mcp, title: &str) -> String {
         .to_owned();
     eventually("its first turn ends", || state(user, &id) == "idle");
     id
+}
+
+/// No task holds a session, as for those launched before a bot had tasks.
+fn no_task_holds_any(user: &User) {
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    store.busy_timeout(Duration::from_secs(5)).unwrap();
+    let held = store.execute("UPDATE bot_tasks SET sessions = '[]'", []);
+    assert!(held.unwrap() > 0);
 }
 
 fn window<'a>(
@@ -354,15 +365,14 @@ fn two_hundred_sessions_and_forty_projects_scroll_with_no_row_built_out_of_sight
     let user = user();
     let (shell, cx) = filled(&user, cx, (200, 40, 3));
     let drawn = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| {
-            let own = s.sidebar().read(cx).own().read(cx);
-            own.sessions()
-                .filter(|row| row.read(cx).renders() > 0)
+        cx.update(|window, _| {
+            (0..200)
+                .filter(|at| window.try_find(session_id(&format!("s{at:03}"))).is_some())
                 .count()
         })
     };
     let built = drawn(cx);
-    assert!(built < 80, "{built} of 200 rows were built");
+    assert!((9..60).contains(&built), "{built} of 200 rows are built");
     let renders = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             let own = s.sidebar().read(cx).own().read(cx);
@@ -418,6 +428,7 @@ fn a_bot_s_session_with_no_task_is_found_in_its_page_and_no_line_of_the_list(
     let mine = started(&user, "app", "hello");
     let over = launched(&user, &mcp, "An old one");
     user.call("agent.stop", json!({"agent": over})).unwrap();
+    no_task_holds_any(&user);
 
     let (shell, cx) = window(&user, cx, (1440., 900.));
     until(&shell, cx, "the user's session", |cx| {
@@ -563,7 +574,8 @@ fn its_head_and_its_foot_open_what_they_say(cx: &mut TestAppContext) {
     });
     settle(&shell, cx);
     let list = bounds(cx, "sidebar");
-    assert_eq!(list.size.width, px(272.));
+    // Its edge is in its width.
+    assert_eq!(list.size.width, px(272. - 1.));
     assert_eq!(list.top(), px(0.), "no bar over it");
     for id in [
         "top-search",
@@ -599,7 +611,7 @@ fn a_medium_window_has_a_narrower_list_and_a_narrow_one_a_bar_over_its_drawer(
         present(cx, project_id("app"))
     });
     settle(&shell, cx);
-    assert_eq!(bounds(cx, "sidebar").size.width, px(236.));
+    assert_eq!(bounds(cx, "sidebar").size.width, px(236. - 1.));
 
     cx.simulate_resize(size(px(700.), px(900.)));
     settle(&shell, cx);
