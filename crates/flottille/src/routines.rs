@@ -827,6 +827,19 @@ fn run_mode(daemon: &Daemon, routine: &Routine) -> String {
     }
 }
 
+/// The bot that carries a run of `routine`, and leads its session: the one that owns it, of this
+/// machine or of another. `None` for a routine no bot owns, whose run is the user's.
+fn carrier(daemon: &Daemon, routine: &Routine) -> Option<String> {
+    routine.bot.clone().filter(|bot| {
+        // The stand-in of one that is long gone may be forgotten, and the machine of one that did
+        // not say it leads a run would lose what the run asks: the run is then the user's.
+        matches!(daemon.read(|store| store.agent(bot)), Ok(Some(_)))
+            && bot.split_once('@').is_none_or(|(_, machine)| {
+                crate::link::takes(daemon, machine, flottille_link::RUN_LED)
+            })
+    })
+}
+
 /// Why the session of a run did not start.
 enum NotStarted {
     Paused,
@@ -873,7 +886,7 @@ async fn session(
     let last = daemon
         .read(|store| store.routine_last_result(&routine.id, run.id))
         .map_err(|error| error.to_string())?;
-    let message = told(routine, last.as_ref(), run.trigger.as_deref());
+    let carrier = carrier(daemon, routine);
     let new = agents::New {
         id: None,
         workspace: None,
@@ -881,7 +894,7 @@ async fn session(
         role,
         parent: None,
         title: Some(routine.name.clone()),
-        brief: message.clone(),
+        brief: told(routine, last.as_ref(), run.trigger.as_deref()),
         provider: routine.provider.clone(),
         model: routine.model.clone(),
         effort: routine.effort.clone(),
@@ -889,14 +902,15 @@ async fn session(
             routine::ASK => GateMode::Ask,
             _ => GateMode::Auto,
         }),
-        launched_by: None,
-        led: false,
+        led: carrier.is_some(),
+        launched_by: carrier.clone(),
+        // The routine's own until the user writes to it: no row of the user's sessions.
+        routine: Some(routine.id.clone()),
         launched: None,
-        account: None,
+        // The one its due time was judged on (`quota_reset`), whoever carries it.
+        account: Some(crate::accounts::active_tree(&daemon.paths).map_err(|f| f.message)?),
     };
     let mut agent = agents::made_of(daemon, ready, new).map_err(|f| f.message)?;
-    // The routine's own until the user writes to it: no row of the user's sessions.
-    agent.routine = Some(routine.id.clone());
     // Only a routine's session gives a result, at the end of its tools.
     let provider = providers::of(&agent)?;
     agent.tools.push(format!("{}{TOOL}", provider.tool_prefix));
@@ -914,18 +928,11 @@ async fn session(
             .read(|store| store.set_read_only(&agent.id))
             .map_err(|error| error.to_string())?;
     }
-    // The digest of its project's memory goes just before its message.
-    let (id, key) = (agent.id.clone(), format!("brief-{}-0", agent.id));
-    crate::memory::digest::give_then(daemon, &agent, move |daemon| {
-        deliveries::deliver(
-            daemon,
-            &id,
-            "user",
-            Some(key),
-            &message,
-            approval::BETWEEN_TURNS,
-        );
-    });
+    // Before its first message, so that whatever its first turn asks goes to the bot.
+    if let Some(carrier) = &carrier {
+        crate::bot_sessions::leads_run(daemon, carrier, &agent, routine)?;
+    }
+    tree::brief(daemon, &agent);
     Ok((agent, routine.clone()))
 }
 
@@ -1186,6 +1193,44 @@ pub fn turn_ended(daemon: &Arc<Daemon>, agent: &flottille_core::agent::Agent, st
 /// The tool only a routine's session has.
 pub const TOOL: &str = "routine_result";
 
+/// The outcome of the run `session` is, when a bot leads it: `None` for any other session, one of
+/// a routine nobody owns and one whose bot was removed among them.
+fn led_outcome(daemon: &Daemon, session: &Agent) -> Option<String> {
+    // Read first: most sessions are no run.
+    let run = daemon
+        .read(|store| store.routine_run_of(&session.id))
+        .ok()??;
+    crate::bot_sessions::led_by_bot(daemon, session).then_some(run.outcome)
+}
+
+/// Whether `session` is a run a bot leads whose only word to it is its questions and its result
+/// ([`ran`]): from its start until its result. One whose work goes on after it, or that failed
+/// without one, is from then on as any session the bot leads.
+pub fn speaks_by_result(daemon: &Daemon, session: &Agent) -> bool {
+    led_outcome(daemon, session).is_some_and(|outcome| {
+        [routine::RUNNING, routine::SOMETHING, routine::NOTHING].contains(&outcome.as_str())
+    })
+}
+
+/// Whether the end of `session`, a run a bot leads, is said by its run's ([`ran`]), and not once
+/// more as the end of a session: always but for one whose work went on after its result.
+pub fn ends_by_result(daemon: &Daemon, session: &Agent) -> bool {
+    led_outcome(daemon, session).is_some_and(|outcome| outcome != routine::GOES_ON)
+}
+
+/// The routine the bot `bot` asks the user something for, `{id, name}`: that of `session`, a run it
+/// leads here or on another machine. `None` when it is no such run.
+pub fn asked_for(daemon: &Daemon, bot: &str, session: &str) -> Option<Value> {
+    let leads = |agent: &Agent| agent.led && agent.launched_by.as_deref() == Some(bot);
+    match daemon.read(|store| store.agent(session)).ok()? {
+        Some(agent) if !leads(&agent) => None,
+        Some(agent) => daemon
+            .read(|store| store.asks_for_routine(&agent.id))
+            .ok()?,
+        None => crate::across::run_elsewhere(daemon, bot, session),
+    }
+}
+
 /// Whether the session is a routine's run.
 pub fn is_run(daemon: &Daemon, session: &str) -> bool {
     daemon
@@ -1443,9 +1488,7 @@ pub fn result(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
         ran(daemon, &routine, &ended);
     }
     Outcome::Done(match asked.goes_on {
-        true => "Your result is kept and said to the user; your session stays open as any \
-                 session."
-            .into(),
+        true => "Your result is kept and said; your session stays open as any session.".into(),
         false => "Your result is kept. Your session ends with this turn: end it now.".into(),
     })
 }

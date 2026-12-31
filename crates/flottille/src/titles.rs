@@ -220,6 +220,12 @@ pub fn session_title(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcom
     {
         return refused;
     }
+    if by == BY_AGENT && crate::routines::speaks_by_result(daemon, &agent) {
+        return Outcome::Refused(
+            "refused: this session is a run of a routine and goes by its name: do not title it"
+                .to_owned(),
+        );
+    }
     let title = match checked(&asked.title) {
         Ok(title) => crate::mcp::masked(&title, &grant.place),
         Err(why) => return Outcome::Invalid(format!("refused: {why}")),

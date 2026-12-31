@@ -349,6 +349,11 @@ pub fn source<'a>(
     format!("{line} · #{number}")
 }
 
+/// For which routine a run asks what a card shows, said by Flottille over the agent's own words.
+pub fn for_routine(name: &str) -> String {
+    format!("For its routine “{name}”")
+}
+
 /// What the Auto judge said of a request, `verdict` being `failed` when it could not decide.
 pub fn judged(by: &str, verdict: &str, reason: &str) -> String {
     match verdict {

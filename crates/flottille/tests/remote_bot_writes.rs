@@ -16,6 +16,7 @@ use crate::remote_launch::{
 
 use std::time::{Duration, Instant};
 
+use crate::common::mcp::Mcp;
 use flottille_core::store::Store;
 use serde_json::{Value, json};
 
@@ -419,6 +420,327 @@ fn a_routine_a_bot_makes_on_another_machine_is_its_own_and_wakes_it() {
         .find(|prompt| prompt.contains("2 pages to review"))
         .unwrap();
     assert!(woken.contains("Your routine"), "{woken}");
+}
+
+/// The routine `pages` the bot of pc makes in `site` of the server, whose run asks a question and,
+/// answered, gives its result; or asks a leave: the bot, its MCP session and the run's session.
+fn run_there(pc: &Machine, server: &Machine, prompt: &str) -> (String, Mcp, String) {
+    std::fs::write(site(server).join(".env"), "KEY=1\n").unwrap();
+    script(
+        server,
+        json!([
+            {"when": "Check every link", "do": [
+                {"hold": "ask"},
+                {"mcp": {"tool": "ask", "arguments": {"question": "Skip the archive?"}}},
+                {"say": "I asked."}]},
+            {"when": "Look for the key", "do": [
+                {"hold": "ask"},
+                {"mcp": {"tool": "fs_read", "arguments": {"path": ".env"}}},
+                {"say": "I asked to read it."}]},
+            {"when": "Yes, skip it.", "do": [
+                {"mcp": {"tool": "routine_result", "arguments": {"summary": "12 links alive"}}}]},
+            {"when": "[flottille:approval]", "do": [
+                {"mcp": {"tool": "routine_result", "arguments": {"summary": "The key is there"}}}]}
+        ]),
+    );
+    let (id, mcp) = bot(pc, "full", json!(["app", "site"]));
+    passed(&mcp.call(
+        "routine",
+        json!({"action": "create", "project": "site", "name": "pages",
+            "schedule": "every day 07:00", "prompt": prompt}),
+    ));
+    let run = server
+        .user
+        .call("routine.run", json!({"routine": "pages"}))
+        .unwrap();
+    let session = run["run"]["session"].as_str().unwrap().to_owned();
+    (id, mcp, session)
+}
+
+/// The bound of a bot's message holds across machines: the bot in Auto on pc, its run in Full on the
+/// server.
+#[test]
+fn what_a_bot_writes_to_its_run_on_another_machine_is_done_in_the_bot_s_mode_at_most() {
+    let (_hub, pc, server) = machines();
+    let next = json!({"mcp": {"tool": "ask", "arguments": {"question": "What is next?"}}});
+    let write = |file: &str| json!({"mcp": {"tool": "fs_write", "arguments": {"path": file, "content": "A=1\n"}}});
+    script(
+        &server,
+        json!([
+            {"when": "Keep the settings in order", "do": [next]},
+            {"when": "Write the first file.", "do": [write(".env.first"), next]},
+            {"when": "(fs_write)", "do": [write(".env.second"), next]}
+        ]),
+    );
+    let (id, mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let held = mcp.call(
+        "routine",
+        json!({"action": "create", "project": "site", "name": "pages", "mode": "auto",
+            "schedule": "every day 07:00", "prompt": "Keep the settings in order"}),
+    );
+    assert!(done(&held).contains("request #"), "{}", held.text);
+    let allow = || {
+        let number = server.requests()[0]["number"].clone();
+        server
+            .user
+            .call("approval.approve", json!({"number": number}))
+            .unwrap();
+    };
+    allow();
+    eventually("the routine", || {
+        server
+            .user
+            .call("routine.show", json!({"routine": "pages"}))
+            .is_ok()
+    });
+    let run = server
+        .user
+        .call("routine.run", json!({"routine": "pages"}))
+        .unwrap();
+    let session = run["run"]["session"].as_str().unwrap().to_owned();
+    prompted(&pc, "What is next?");
+    server
+        .user
+        .call("agent.mode", json!({"agent": session, "mode": "full"}))
+        .unwrap();
+    pc.user
+        .call("bot.set", json!({"bot": id, "mode": "auto"}))
+        .unwrap();
+    let wrote = |file: &str| site(&server).join(file).exists();
+
+    // With no judge, Auto asks the user for the message: they allow it, not what the run does of it.
+    let sent = mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Write the first file."}),
+    );
+    assert!(sent.text.contains("request #"), "{}", sent.text);
+    // A session it leads is written to on its own machine's leave.
+    let number = pc.requests()[0]["number"].clone();
+    pc.user
+        .call("approval.approve", json!({"number": number}))
+        .unwrap();
+    // The server may ask for the message too, which is no more a leave for what the run does.
+    eventually("the card", || {
+        let requests = server.requests();
+        for its in requests
+            .iter()
+            .filter(|request| request["agent"] != session.as_str())
+        {
+            let _ = server
+                .user
+                .call("approval.approve", json!({"number": its["number"]}));
+        }
+        requests
+            .iter()
+            .any(|request| request["agent"] == session.as_str())
+    });
+    assert!(!wrote(".env.first"), "Full would have let it through");
+    allow();
+    eventually("its own mode again", || wrote(".env.second"));
+    assert!(wrote(".env.first"));
+}
+
+/// A bot's machine that did not say it leads runs, one of before: the run is the user's, as it was
+/// before, and nothing it asks is lost.
+#[test]
+fn a_run_of_a_bot_on_a_machine_of_before_is_the_user_s_and_its_result_wakes_the_bot() {
+    // What pc says it takes is refused on the server, as if it never said it.
+    let server = server_user(allowing())
+        .with_fake_gh()
+        .with_env("FLOTTILLE_TEST_UNKNOWN_MESSAGES", "takes");
+    let (_hub, pc, server, _, _) = machines_with(server);
+    let (id, _mcp, session) = run_there(&pc, &server, "Check every link");
+    assert!(server.agent(&session)["led_by"].is_null());
+
+    it_asks(&server);
+
+    let asked = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_agent_events(&session, "agent.asked", 1)
+            .unwrap()
+    };
+    eventually("its question", || !asked().is_empty());
+    let asked = asked().remove(0);
+    assert_eq!(asked.data["to"], "user", "{}", asked.data);
+    assert!(asked.data["routine"].is_null(), "{}", asked.data);
+    server
+        .user
+        .call(
+            "agent.answer",
+            json!({"agent": session, "question": asked.seq,
+                "answers": [{"text": "Yes, skip it."}]}),
+        )
+        .unwrap();
+    prompted(&pc, "12 links alive");
+    assert_eq!(told(&pc, &id, "routine-ran").len(), 1);
+    assert_eq!(prompts_with(&pc, "run-led"), 0);
+    assert!(told(&pc, &id, "run-led").is_empty());
+}
+
+/// Lets the run of the server ask.
+fn it_asks(server: &Machine) {
+    std::fs::write(server.user.path("fake/ask"), "").unwrap();
+}
+
+fn outcome(server: &Machine) -> Value {
+    server
+        .user
+        .call("routine.show", json!({"routine": "pages"}))
+        .unwrap()["runs"][0]["outcome"]
+        .clone()
+}
+
+/// The bodies of the deliveries of `kind` stored for `agent` on `machine`.
+fn told(machine: &Machine, agent: &str, kind: &str) -> Vec<String> {
+    Store::open_read_only(&machine.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_deliveries(agent, 64)
+        .unwrap()
+        .into_iter()
+        .filter(|delivery| delivery.kind == kind)
+        .map(|delivery| delivery.body)
+        .collect()
+}
+
+#[test]
+fn a_run_on_another_machine_asks_its_bot_which_answers_it_and_is_woken_once_at_its_end() {
+    let (_hub, pc, server) = machines();
+    let (id, mcp, session) = run_there(&pc, &server, "Check every link");
+    assert_eq!(server.agent(&session)["bot"], id.as_str());
+
+    it_asks(&server);
+
+    prompted(&pc, "Skip the archive?");
+    // What the bot asks the user of it names its routine, as on one machine.
+    passed(&mcp.call(
+        "ask",
+        json!({"question": "Skip the archive of the site?", "run": session}),
+    ));
+    let asked = Store::open_read_only(&pc.user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .last_agent_events(&id, "agent.asked", 1)
+        .unwrap();
+    assert_eq!(asked[0].data["routine"]["name"], "pages");
+    passed(&mcp.call(
+        "session_send",
+        json!({"session": session, "text": "Yes, skip it."}),
+    ));
+    eventually("the run's result", || outcome(&server) == "something");
+    prompted(&pc, "12 links alive");
+    a_while();
+    assert_eq!(told(&pc, &id, "routine-ran").len(), 1);
+    let woken = told(&pc, &id, "session-turn-ended");
+    assert_eq!(woken.len(), 1, "{woken:?}");
+}
+
+#[test]
+fn a_leave_of_a_run_on_another_machine_names_its_routine_and_tells_its_bot_without_waking_it() {
+    let (_hub, pc, server) = machines();
+    let (id, _mcp, session) = run_there(&pc, &server, "Look for the key");
+
+    it_asks(&server);
+
+    eventually("the leave asked", || !server.requests().is_empty());
+    let request = server.requests().remove(0);
+    assert_eq!(request["agent"], session.as_str(), "{request}");
+    assert_eq!(request["routine"]["name"], "pages", "{request}");
+    // The bot's machine knows the run as its own: its page lists what it asks.
+    eventually("the run known on pc", || {
+        let launched = pc.user.call("remote.launches", json!({})).unwrap();
+        launched["launches"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|launch| launch["agent"] == session.as_str() && launch["caller"] == id.as_str())
+    });
+    eventually("the bot told", || {
+        told(&pc, &id, "session-request-answered")
+            .iter()
+            .any(|told| told.contains("waits for the user"))
+    });
+    assert!(told(&pc, &id, "session-turn-ended").is_empty());
+    server
+        .user
+        .call("approval.approve", json!({"number": request["number"]}))
+        .unwrap();
+    prompted(&pc, "The key is there");
+}
+
+#[test]
+fn a_run_asks_the_user_while_its_bot_s_machine_is_off_and_the_bot_is_told_once_it_is_back() {
+    let (_hub, pc, server) = machines();
+    let (id, _mcp, session) = run_there(&pc, &server, "Check every link");
+    off(&pc);
+    offline(&server, "pc");
+
+    it_asks(&server);
+
+    let store = || {
+        Store::open_read_only(&server.user.path("state/flottille/flottille.db"))
+            .unwrap()
+            .last_agent_events(&session, "agent.asked", 1)
+            .unwrap()
+    };
+    eventually("its question", || !store().is_empty());
+    let asked = store().remove(0);
+    assert_eq!(asked.data["to"], "user", "{}", asked.data);
+    assert_eq!(asked.data["routine"]["name"], "pages", "{}", asked.data);
+    server
+        .user
+        .call(
+            "agent.answer",
+            json!({"agent": session, "question": asked.seq,
+                "answers": [{"text": "Yes, skip it."}]}),
+        )
+        .unwrap();
+    eventually("the run's result", || outcome(&server) == "something");
+    on(&pc);
+    eventually("its result once back", || {
+        told(&pc, &id, "routine-ran").len() == 1
+    });
+}
+
+#[test]
+fn a_leave_asked_while_the_bot_s_machine_is_off_waits_for_the_user_naming_its_routine() {
+    let (_hub, pc, server) = machines();
+    let (_id, _mcp, _session) = run_there(&pc, &server, "Look for the key");
+    off(&pc);
+    offline(&server, "pc");
+
+    it_asks(&server);
+
+    eventually("the leave asked", || !server.requests().is_empty());
+    let request = server.requests().remove(0);
+    assert_eq!(request["routine"]["name"], "pages", "{request}");
+    server
+        .user
+        .call("approval.approve", json!({"number": request["number"]}))
+        .unwrap();
+    eventually("the run's result", || outcome(&server) == "something");
+
+    // What pc said it takes is known while it is off: the next run is led by its bot too.
+    let next = server
+        .user
+        .call("routine.run", json!({"routine": "pages"}))
+        .unwrap();
+    let session = next["run"]["session"].as_str().unwrap();
+    assert!(server.agent(session)["led_by"].is_string());
+}
+
+#[test]
+fn a_bot_removed_releases_its_run_on_another_machine_which_stays_the_user_s() {
+    let (_hub, pc, server) = machines();
+    let (id, _mcp, session) = run_there(&pc, &server, "Look for the key");
+    it_asks(&server);
+    eventually("the leave asked", || !server.requests().is_empty());
+
+    pc.user.call("bot.remove", json!({"bot": id})).unwrap();
+
+    eventually("the run released", || {
+        server.agent(&session)["led_by"].is_null()
+    });
+    assert_eq!(server.requests().len(), 1);
 }
 
 #[test]

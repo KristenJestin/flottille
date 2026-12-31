@@ -389,7 +389,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                         waiting,
                         cursor.as_deref(),
                         |request| crate::fits::made_at(request.number, ""),
-                        Request::to_json,
+                        |request| card(&daemon, request),
                     );
                     let mut answer = crate::fits::answer("requests", page);
                     answer["waiting"] = count.into();
@@ -413,13 +413,16 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
                 .into_iter()
                 .partition(|request| request.state == RequestState::Pending);
             let count = waiting.len();
-            let mut requests: Vec<Value> = waiting.iter().map(Request::to_json).collect();
+            let mut requests: Vec<Value> = waiting
+                .iter()
+                .map(|request| card(&daemon, request))
+                .collect();
             let mut more = crate::fits::fit(&mut requests, 0, crate::fits::Keep::First);
             let mut room = crate::fits::PAGE_BYTES
                 .saturating_sub(requests.iter().map(|r| r.to_string().len() + 1).sum());
             let mut after = Vec::new();
             for request in decided.iter().rev() {
-                let said = request.to_json();
+                let said = card(&daemon, request);
                 let size = said.to_string().len() + 1;
                 if more || size > room {
                     more = true;
@@ -523,6 +526,16 @@ async fn decide_steps(
         crate::workspaces::chosen_teardown(&workspace, Some(&steps))?;
     }
     decide(daemon, number, Decision::Once, discard, Some(steps), words).await
+}
+
+/// A request as a client's card reads it: with the `routine` it is asked for (`{id, name}`), when a
+/// run a bot leads asks it, so that the card names it whatever its session is called.
+fn card(daemon: &Daemon, request: &Request) -> Value {
+    let mut said = request.to_json();
+    if let Ok(Some(routine)) = daemon.read(|store| store.asks_for_routine(&request.agent)) {
+        said["routine"] = routine;
+    }
+    said
 }
 
 /// The refusal of an answer to words the request no longer says, with what it says now.

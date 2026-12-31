@@ -1401,6 +1401,7 @@ async fn start(daemon: &Arc<Daemon>, mut asked: AgentRun) -> Answer {
             launched_by: None,
             led: false,
             launched: None,
+            routine: None,
             account,
         },
     )
@@ -1450,6 +1451,8 @@ pub struct New {
     pub launched_by: Option<String>,
     /// That agent leads it (`led`) rather than handing it over.
     pub led: bool,
+    /// The routine it is a run of, by its id.
+    pub routine: Option<String>,
     /// An extension launches it (`docs/extensions.md`, "Agents an extension launches"): its
     /// instructions and tools are the extension's, never the workspace's files.
     pub launched: Option<Launched>,
@@ -1735,6 +1738,7 @@ pub fn made(
             about: &about,
             title_rule: title_rule.as_deref(),
             for_bot: for_bot.as_deref(),
+            run: new.routine.is_some(),
         },
         &files,
     );
@@ -1797,7 +1801,7 @@ pub fn made(
         launched_by: new.launched_by,
         led: new.led,
         detached_from: None,
-        routine: None,
+        routine: new.routine,
         titled_by: None,
         account: accounts.account,
         other_accounts: accounts.others,

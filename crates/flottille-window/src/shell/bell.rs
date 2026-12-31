@@ -444,7 +444,7 @@ impl Shell {
         let told = rang.kind == "told";
         let bot = rang.session.as_deref().and_then(|session| {
             self.snapshot
-                .bot_of_session(machine.as_deref(), session)
+                .bot_told_of(machine.as_deref(), session, &rang.kind)
                 .map(|bot| bot.id.clone())
                 .or_else(|| told.then(|| own_id(session, machine.as_deref()).to_owned()))
         });
@@ -522,7 +522,7 @@ impl Shell {
         if let Some(session) = rang.session {
             let shell = cx.entity().downgrade();
             // A routine's run is read on its result page, not in the conversation.
-            let routine = (rang.kind == "routine" && machine.is_none())
+            let routine = (rang.kind == "routine" && machine.is_none() && bot.is_none())
                 .then(|| (session.clone(), rang.title));
             let opens = match bot {
                 Some(bot) => Selection::Bot(bot),
@@ -622,7 +622,7 @@ impl Shell {
             }
             waiting += 1;
             if let Some(bot) = (item.session.as_deref())
-                .and_then(|session| self.snapshot.bot_of_session(machine, session))
+                .and_then(|session| self.snapshot.bot_told_of(machine, session, &item.kind))
             {
                 *questions.entry(bot.id.clone()).or_default() += 1;
             }
@@ -690,7 +690,7 @@ impl Shell {
                     shell.update(cx, |shell, _| shell.open_link(&link)).ok();
                 });
             } else if let Some(session) = item.session.clone() {
-                let bot = (self.snapshot).bot_of_session(machine.as_deref(), &session);
+                let bot = (self.snapshot).bot_told_of(machine.as_deref(), &session, &item.kind);
                 let opens = match bot {
                     Some(bot) => Selection::Bot(bot.id.clone()),
                     None => Selection::Session(session),

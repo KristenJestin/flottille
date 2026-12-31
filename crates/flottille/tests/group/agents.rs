@@ -65,6 +65,8 @@ mod bot_provider;
 mod bot_questions;
 #[path = "../bot_reads.rs"]
 mod bot_reads;
+#[path = "../bot_routine_runs.rs"]
+mod bot_routine_runs;
 #[path = "../bot_routines.rs"]
 mod bot_routines;
 #[path = "../bot_rules.rs"]
