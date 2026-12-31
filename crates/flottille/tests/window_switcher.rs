@@ -1655,8 +1655,14 @@ fn what_could_be_reached_from_it_still_can(cx: &mut TestAppContext) {
         Some(Selection::ProjectSettings("harbor".into()))
     );
     leave(&shell, cx);
+    // A line of Connections has the same name: the page comes first, the line is found besides.
     go(&shell, cx, "services");
     assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    listed(&shell, cx, "settings services");
+    assert_eq!(
+        marked(&shell, cx),
+        Some(setting_key("connections", "Services"))
+    );
     go(&shell, cx, "login-fix");
     assert_eq!(selected(&shell, cx), Some(Selection::Project("app".into())));
     go(&shell, cx, "release notes");

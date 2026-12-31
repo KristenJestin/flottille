@@ -1372,7 +1372,8 @@ fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
         let name = (hit.line.name)();
         Found {
             key: setting_key(hit.subject.key, name),
-            score: hit.score + whole(&hit.pieces),
+            // Of two of one name, a page comes before a line of one.
+            score: hit.score + whole(&hit.pieces).saturating_sub(1),
             title: name.to_owned(),
             pieces: hit.pieces,
             line: path_of(hit.subject, &subjects).to_string(),
