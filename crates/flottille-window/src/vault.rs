@@ -1286,7 +1286,11 @@ impl VaultSection {
                 ElementId::Name(format!("share-to-{machine}").into()),
                 SharedString::from(machine.clone()),
             )
-            .leading(icon(Icon::Service).size(px(14.)).text_color(faint))
+            .leading(
+                icon(crate::glyphs::MACHINES)
+                    .size(px(14.))
+                    .text_color(faint),
+            )
             .line("Online")
             .on_click(window.listener_for(this, move |this, _, _, cx| this.share_to(&to, cx)));
             list = list.item(
@@ -1313,7 +1317,7 @@ impl VaultSection {
                     presence(
                         "vault-share-none-block",
                         none,
-                        EmptyLine::new("vault-share-none", Icon::Service, NO_MACHINE),
+                        EmptyLine::new("vault-share-none", crate::glyphs::MACHINES, NO_MACHINE),
                     )
                     .space(space::MD),
                 )
@@ -1500,7 +1504,7 @@ impl VaultSection {
             .collect();
         let toggle = this.clone();
         let dropdown = Dropdown::new("vault-groups", "Existing groups")
-            .leading(Icon::Lucide("folder"))
+            .leading(Icon::Folder)
             .open(self.groups_open && !groups.is_empty())
             .on_toggle(move |_, cx| {
                 toggle
@@ -1830,7 +1834,7 @@ impl VaultSection {
         if items.is_empty() {
             items.push(
                 MenuItem::new("vault-use-add-none", "No other connection")
-                    .leading(Icon::Lucide("plug"))
+                    .leading(crate::glyphs::PLUG)
                     .disabled(match servers.is_empty() {
                         true => "No connection is declared",
                         false => "Every connection uses it already",
@@ -2393,8 +2397,8 @@ fn use_title(bound: &str) -> String {
 
 fn use_icon(bound: &str) -> Icon {
     match bound.starts_with("connection:") {
-        true => Icon::Lucide("plug"),
-        false => Icon::Lucide("key-round"),
+        true => crate::glyphs::PLUG,
+        false => crate::glyphs::LOCK,
     }
 }
 

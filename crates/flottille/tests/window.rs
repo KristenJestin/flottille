@@ -2145,7 +2145,7 @@ fn selecting_a_worker_shows_its_conversation_with_no_composer_and_nothing_can_se
 
     match &blocks(&page, cx)[0] {
         Block::Message { from, text, .. } => {
-            assert_eq!(from, "the conversation → build the form");
+            assert_eq!(from, "the conversation to build the form");
             assert!(text.contains("HANG and build the form"), "{text}");
         }
         other => panic!("the brief comes first, not {other:?}"),
@@ -6825,7 +6825,7 @@ fn no_visible_text_of_a_session_holds_lead(cx: &mut TestAppContext) {
     });
     settle(cx);
     let child = labels(&page, cx);
-    assert_eq!(child[0], "the conversation → build the form");
+    assert_eq!(child[0], "the conversation to build the form");
     said.extend(child);
     let (bar, back) = page.read_with(cx, |p, _| p.read_only_text()).unwrap();
     assert_eq!(
@@ -12705,10 +12705,11 @@ fn the_setup_s_move_up_and_down_are_in_the_row_s_menu_and_do_nothing_at_the_ends
     });
     settle(cx);
 
-    // No button of its own on the row: the moves are words in its "⋯", beside the grip.
+    // No button of its own on the row: the moves are words in its "⋯". The line itself is held
+    // to move it.
     cx.update(|window, _| {
         assert!(window.try_find("setup-up-1").is_none());
-        assert!(window.find("setup-grip-1").visible());
+        assert!(window.try_find("setup-grip-1").is_none());
     });
     let before = steps_listed(&shell, cx);
     for (number, entry) in [(1, "setup-up-1"), (2, "setup-down-2")] {

@@ -35,6 +35,7 @@ use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
+use crate::sentences::say;
 
 /// The ids of its dialogs in the window's host.
 pub const KEEP_MODAL: &str = "memory-keep-form";
@@ -1289,20 +1290,26 @@ impl MemorySettings {
                 &kind.name,
                 cx,
                 move |_, menu| {
-                    let menu = menu.entry("memory-type-edit", "Edit", Some(Icon::Edit), {
-                        let edited = edited.clone();
-                        move |window, cx| {
-                            edit.update(cx, |this, cx| {
-                                // As it was read last, not as it was when the menu was made.
-                                let mut kinds = this.kinds.iter().flatten();
-                                if let Some(kind) = kinds.find(|kind| kind.name == edited).cloned()
-                                {
-                                    this.open_type(Some(kind), window, cx);
-                                }
-                            })
-                            .ok();
-                        }
-                    });
+                    let menu = menu.entry(
+                        "memory-type-edit",
+                        say!("common.change"),
+                        Some(crate::glyphs::SLIDERS),
+                        {
+                            let edited = edited.clone();
+                            move |window, cx| {
+                                edit.update(cx, |this, cx| {
+                                    // As it was read last, not as it was when the menu was made.
+                                    let mut kinds = this.kinds.iter().flatten();
+                                    if let Some(kind) =
+                                        kinds.find(|kind| kind.name == edited).cloned()
+                                    {
+                                        this.open_type(Some(kind), window, cx);
+                                    }
+                                })
+                                .ok();
+                            }
+                        },
+                    );
                     match can_be_retired {
                         false => menu,
                         true => menu.danger("memory-type-retire", "Retire…", move |_, cx| {

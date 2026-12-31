@@ -55,7 +55,6 @@
   --wd-top-height: 40px; /* `TopBar::render`: h(px(40.)) */
   --wd-sidebar-width: 280px; /* `SIDEBAR` */
   --wd-logo-tile: 20px; /* `TopBar::render`: size(px(20.)) */
-  --wd-logo-mark: 12px; /* `logo(p.on_acc).size(px(12.))` */
   --wd-search-height: 26px; /* `top-search`: h(px(26.)) */
 
   /* --- Rows: flottille-ui rows.rs, tree.rs. */

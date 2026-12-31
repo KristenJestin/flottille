@@ -774,21 +774,21 @@ private fun SessionLine(
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    // A pinned session's pin follows its words: it unfolds and fades in, folds away
+                    // "Kept open" follows a pinned session's words: it unfolds and fades in, folds away
                     // and fades out, its gap with it.
                     AnimatedVisibility(
                         session.pinned,
                         enter = fadeIn(Motion.spec(Motion.PANEL)) + expandHorizontally(Motion.spec(Motion.PANEL)),
                         exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
                     ) {
-                        Glyph(
-                            Icons.Pin,
-                            palette.faint,
+                        Label(
+                            KEPT_OPEN,
                             Modifier
                                 .padding(start = Space.Sm)
                                 .testTag("pinned:$id")
                                 .semantics { contentDescription = PINNED },
-                            size = 14.dp,
+                            style = Type.Small,
+                            color = palette.faint,
                         )
                     }
                 }

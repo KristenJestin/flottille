@@ -568,7 +568,7 @@ fn the_open_tunnel_shows_in_its_row_and_closes(cx: &mut TestAppContext) {
 
     assert_eq!(
         label(cx, &format!("tunnel-{id}")).as_deref(),
-        Some(format!("localhost:{local} → server").as_str())
+        Some(format!("localhost:{local} to server").as_str())
     );
     assert_eq!(
         label(cx, &format!("tunnel-{id}-close")).as_deref(),
@@ -960,7 +960,7 @@ fn the_tunnels_of_another_machine_are_listed(cx: &mut TestAppContext) {
     );
     assert_eq!(
         label(cx, &format!("tunnels-row-{id}")).as_deref(),
-        Some(format!("localhost:{local} → server").as_str())
+        Some(format!("localhost:{local} to server").as_str())
     );
     assert_eq!(
         label(cx, &format!("tunnels-row-{id}-close")).as_deref(),

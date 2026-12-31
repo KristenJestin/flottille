@@ -724,7 +724,6 @@ impl CommandsSection {
     }
 
     fn row(&mut self, info: &CommandInfo, cx: &mut Context<Self>) -> ListRow {
-        let p = palette(cx);
         let name = info.name.clone();
         let menu = self.menu(&name, cx);
         let waits = self.unread.is_awaited(&name, cx);
@@ -733,7 +732,6 @@ impl CommandsSection {
             SharedString::from(format!("/{name}")),
         )
         .mono()
-        .leading(icon(Icon::Slash).size(px(14.)).text_color(p.faint))
         .line(SharedString::from(info.description.clone()))
         .more(menu)
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -965,7 +963,7 @@ impl Render for CommandsSection {
                             empty,
                             EmptyLine::new(
                                 "no-commands",
-                                Icon::Slash,
+                                Icon::Terminal,
                                 "No command yet. Start from a template (open the pull requests, \
                                  merge a stack, close a workspace) or write your own.",
                             ),

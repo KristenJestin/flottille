@@ -482,12 +482,12 @@ fn a_workspace_with_a_ticket_offers_change_and_unlink(cx: &mut TestAppContext) {
     );
     assert_eq!(
         labelled(cx, "workspace-unlink-ticket-label").as_deref(),
-        Some("Unlink the ticket")
+        Some("Leave the ticket")
     );
 }
 
 #[gpui_kit::test]
-fn every_row_of_a_workspace_menu_has_an_icon_of_its_own(cx: &mut TestAppContext) {
+fn an_icon_of_a_workspace_menu_is_on_one_row_alone(cx: &mut TestAppContext) {
     let user = user();
     let (lead, _) = lead(&user);
     with_ticket_and_pull(&user);
@@ -507,14 +507,14 @@ fn every_row_of_a_workspace_menu_has_an_icon_of_its_own(cx: &mut TestAppContext)
         page.rail().read(cx).workspace_menu().read(cx).entries()
     });
     assert!(rows.len() >= 4, "{rows:?}");
-    let mut icons: Vec<_> = rows.iter().map(|(_, _, icon)| *icon).collect();
-    assert!(
-        icons.iter().all(Option::is_some),
-        "an icon on every row: {rows:?}"
-    );
+    // Leaving the ticket would take the drawing of the row above it: its words are alone (#2673).
+    let bare: Vec<_> = rows.iter().filter(|(_, _, icon)| icon.is_none()).collect();
+    assert_eq!(bare.len(), 1, "{rows:?}");
+    assert_eq!(bare[0].1.to_string(), "Leave the ticket");
+    let mut icons: Vec<_> = rows.iter().filter_map(|(_, _, icon)| *icon).collect();
     icons.sort_by_key(|icon| format!("{icon:?}"));
     icons.dedup();
-    assert_eq!(icons.len(), rows.len(), "no two rows share an icon");
+    assert_eq!(icons.len(), rows.len() - 1, "no two rows share an icon");
 }
 
 /// Stops the agent, and waits until the window knows its session ended.

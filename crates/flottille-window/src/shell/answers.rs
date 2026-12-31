@@ -16,7 +16,7 @@ use crate::sentences::say;
 fn hidden_said(name: &str, show: impl Fn(&mut Window, &mut App) + 'static) -> Toast {
     Toast::success(say!("shell.hidden", name = name))
         .detail(say!("shell.hidden_where"))
-        .icon(crate::glyphs::HIDE)
+        .icon(crate::glyphs::SHOW)
         .undo(say!("common.undo"), show)
 }
 

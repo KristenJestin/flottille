@@ -171,6 +171,7 @@ fn the_exact_claude_code_options_are_sent() {
         "project",
         "routine",
         "wake",
+        "follow",
         "report",
         "ask",
         "session_send",

@@ -49,7 +49,7 @@ pub enum Mark {
     Hollow,
     /// A clock: waits for something outside, nothing for the user to do.
     Clock,
-    /// A person's silhouette: waits on someone else.
+    /// Three dots: waits on someone else.
     Person,
     /// A check in a round.
     Check,
@@ -388,7 +388,7 @@ impl Render for StateIcon {
                 .size(size(glyph(Mark::Clock)))
                 .text_color(p.pend)
                 .into_any_element(),
-            Mark::Person => gpui_design_system::icon(crate::glyphs::PERSON)
+            Mark::Person => gpui_design_system::icon(crate::glyphs::THEM)
                 .size(size(glyph(Mark::Person)))
                 .text_color(p.away)
                 .into_any_element(),

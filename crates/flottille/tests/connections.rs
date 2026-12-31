@@ -1129,7 +1129,7 @@ fn a_new_version_with_the_same_tools_moves_the_pin_without_cutting_off() {
         .unwrap();
     assert_eq!(
         entry["text"],
-        "almanac 1.0.0 → 1.1.0, nothing changed in what it gives agents"
+        "almanac went from 1.0.0 to 1.1.0, nothing changed in what it gives agents"
     );
     // The pin is the new one: the same server starts again with no new notice.
     restart(&user, "almanac");

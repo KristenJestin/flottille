@@ -760,7 +760,7 @@ impl Render for ProjectPage {
                         (self.shell.clone(), self.name.clone(), path.clone());
                     let chip = Chip::new(
                         ElementId::Name(format!("repository-chip-{path}").into()),
-                        Icon::Repository,
+                        Icon::Folder,
                         SharedString::from(label),
                     )
                     .on_click(move |_, window, cx| {
@@ -783,7 +783,7 @@ impl Render for ProjectPage {
                 .action(
                     "project-settings",
                     "Settings",
-                    Some(Icon::Settings),
+                    Some(crate::glyphs::SLIDERS),
                     move |window, cx| {
                         let selection = Selection::ProjectSettings(name.clone());
                         shell

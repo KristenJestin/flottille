@@ -63,7 +63,7 @@ pub fn menu(
         menu.entry(
             entry("settings"),
             SETTINGS_ENTRY,
-            Some(Icon::Settings),
+            Some(crate::glyphs::SLIDERS),
             move |window, cx| {
                 settings
                     .update(cx, |shell, cx| shell.open_bot_settings(&a, window, cx))
@@ -73,7 +73,7 @@ pub fn menu(
         .entry(
             entry("notebook"),
             NOTEBOOK_ENTRY,
-            Some(Icon::File),
+            Some(crate::glyphs::FILE),
             move |_, cx| {
                 notebook
                     .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
@@ -93,7 +93,7 @@ pub fn menu(
         .entry(
             entry("memory"),
             MEMORY_ENTRY,
-            Some(Icon::Text),
+            Some(crate::glyphs::BOOK),
             move |_, cx| {
                 memory
                     .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
@@ -103,7 +103,7 @@ pub fn menu(
         .entry(
             entry("done"),
             crate::done::ENTRY,
-            Some(Icon::Clock),
+            Some(Icon::Check),
             move |_, cx| {
                 done.update(cx, |shell, cx| shell.open_bot_done(&d, cx))
                     .ok();
@@ -119,16 +119,11 @@ pub fn menu(
                     .ok();
             },
         )
-        .entry(
-            entry("default"),
-            MARK_DEFAULT,
-            Some(Icon::Check),
-            move |_, cx| {
-                default
-                    .update(cx, |shell, cx| shell.mark_default_bot(&b, cx))
-                    .ok();
-            },
-        )
+        .entry(entry("default"), MARK_DEFAULT, None, move |_, cx| {
+            default
+                .update(cx, |shell, cx| shell.mark_default_bot(&b, cx))
+                .ok();
+        })
         // This machine's view alone, as a project's row has it (#2101); a bot hidden, its page
         // opened from a notification or the switcher, is shown again from the same entry.
         .entry(
@@ -138,10 +133,7 @@ pub fn menu(
                 false => crate::tree::HIDE_LABEL,
             },
             // "Show its work" has the eye: this machine's own icon tells this one apart.
-            Some(match hidden {
-                true => crate::glyphs::device("desktop"),
-                false => crate::glyphs::HIDE,
-            }),
+            hidden.then(|| crate::glyphs::device("desktop")),
             move |window, cx| {
                 hide.update(cx, |shell, cx| match shell.is_bot_hidden(&h) {
                     true => shell.show_bot(&h, window, cx),
@@ -224,13 +216,12 @@ pub fn header(
     let avatar = face.unwrap_or_else(|| avatar(bot, PAGE_AVATAR, picture, waiting, window, cx));
     let fade = changed(&"bot-title".into(), &name, window, cx);
     let id = bot.id.clone();
-    let settings = Button::icon(bot_settings_button_id(), Icon::Settings, "Settings").on_click(
-        move |_, window, cx| {
+    let settings = Button::icon(bot_settings_button_id(), crate::glyphs::SLIDERS, "Settings")
+        .on_click(move |_, window, cx| {
             shell
                 .update(cx, |shell, cx| shell.open_bot_settings(&id, window, cx))
                 .ok();
-        },
-    );
+        });
     div()
         .id("bot-header")
         .flex()

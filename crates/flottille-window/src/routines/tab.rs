@@ -33,6 +33,7 @@ use crate::design::{Scale as _, radius};
 use crate::extensions::Then as Extension;
 use crate::opening::{For, OPENING, forget_edit};
 use crate::providers::next_read;
+use crate::sentences::say;
 use crate::session::{MarkdownText, said_at};
 use crate::shell::Selection;
 
@@ -149,8 +150,8 @@ impl RoutinesTab {
                 Menu::new("routine-more", "More", cx)
                     .entry(
                         "routine-edit",
-                        "Edit",
-                        Some(Icon::Edit),
+                        say!("common.change"),
+                        Some(crate::glyphs::SLIDERS),
                         move |window, cx| {
                             edit.update(cx, |tab, cx| tab.edit(window, cx)).ok();
                         },
@@ -726,7 +727,7 @@ impl RoutinesTab {
                         .right(px(-2.))
                         .size(px(8.))
                         .rounded_full()
-                        .bg(p.acc.opacity(shown))
+                        .bg(p.text.opacity(shown))
                         .test_support(),
                 )
             })
@@ -962,10 +963,9 @@ impl RoutinesTab {
                 .action(
                     "routine-pause",
                     if routine.paused { "Resume" } else { "Pause" },
-                    Some(if routine.paused {
-                        Icon::Restart
-                    } else {
-                        Icon::Stopped
+                    Some(match routine.paused {
+                        true => Icon::Play,
+                        false => crate::glyphs::STOP,
                     }),
                     move |_, cx| {
                         pause_tab
@@ -997,22 +997,22 @@ impl RoutinesTab {
             })
             .space(LINE_GAP)
         };
-        // Its bot holds it: the key of who owns it, not the pen of who wrote it.
+        // Its bot holds it.
         let owned_by = by(
             "routine-owned-by",
-            Icon::Key,
+            crate::glyphs::BOT,
             "Owned by",
             routine.bot.clone(),
         );
         let made_by = by(
             "routine-made-by",
-            Icon::Edit,
+            crate::glyphs::BLANK,
             "Made by",
             routine.made_by.clone(),
         );
         let edited_by = by(
             "routine-edited-by",
-            Icon::Edit,
+            crate::glyphs::BLANK,
             "Edited by",
             routine.edited_by.clone(),
         );
@@ -1039,7 +1039,7 @@ impl RoutinesTab {
             ))
             .child(fact(
                 "routine-mode",
-                Icon::Terminal,
+                crate::glyphs::SHIELD,
                 "Mode",
                 format!(
                     "{} · {}",
@@ -1049,7 +1049,7 @@ impl RoutinesTab {
             ))
             .child(fact(
                 "routine-agent",
-                Icon::Service,
+                crate::glyphs::PROGRAM,
                 "Agent",
                 routine.agent(),
             ))
@@ -1207,7 +1207,7 @@ impl RoutinesTab {
         let session = run.session.clone();
         let session_block = match session {
             Some(session) => Button::secondary("result-open-session", "Open the session")
-                .leading(Icon::OpenInEditor)
+                .leading(crate::glyphs::SESSION)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.open_session(session.clone(), window, cx)
                 }))
@@ -1332,7 +1332,7 @@ impl RoutinesTab {
                         shell.update(cx, |shell, cx| shell.open_address(None, &link, cx));
                     }
                 })
-                .trailing(icon(Icon::OpenInEditor).text_color(p.faint));
+                .trailing(icon(crate::glyphs::GLOBE).text_color(p.faint));
         }
         enter(
             ElementId::Name(format!("result-enter-item-{run}-{}", item.id).into()),
@@ -1373,7 +1373,7 @@ impl RoutinesTab {
             let mut lines = stack(LINE_GAP)
                 .child(line(
                     "result-status-state",
-                    Icon::Running,
+                    crate::glyphs::SESSION,
                     "Session",
                     status.state.clone(),
                 ))
@@ -1385,13 +1385,13 @@ impl RoutinesTab {
                 ))
                 .child(line(
                     "result-status-pull",
-                    Icon::Repository,
+                    crate::glyphs::PULL_REQUEST,
                     "Pull request",
                     pull,
                 ))
                 .child(line(
                     "result-status-requests",
-                    Icon::Warning,
+                    crate::glyphs::SHIELD,
                     "Requests",
                     requests,
                 ));

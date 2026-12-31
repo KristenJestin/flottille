@@ -10,6 +10,7 @@
 use crate::a11y::Told as _;
 use crate::design::{Scale as _, line_of, radius, size_of};
 use crate::glyphs;
+use crate::sentences::say;
 use crate::state::{AgentState, StateIcon, Status};
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
@@ -397,15 +398,14 @@ impl CommandOutput {
     }
 }
 
-/// What a command's ending is drawn with: an icon, its ink and its words. The shape says it as
+/// What a command's ending is drawn with: its mark, its ink and its words. The shape says it as
 /// well as the colour.
 pub fn mark_of(ending: Ending, p: &Palette) -> (Icon, Hsla, String) {
     let (mark, ink) = match ending {
-        Ending::Running => (Icon::Running, p.run),
+        Ending::Running => (glyphs::RUNS, p.run),
         Ending::Exited(0) => (Icon::Check, p.ok),
-        Ending::Exited(_) | Ending::Killed(_) => (Icon::Close, p.fail),
-        Ending::Stopped(_) => (Icon::Stopped, p.faint),
-        Ending::Interrupted => (Icon::Interrupted, p.faint),
+        Ending::Exited(_) | Ending::Killed(_) => (glyphs::FAILED, p.fail),
+        Ending::Stopped(_) | Ending::Interrupted => (glyphs::RESTS, p.faint),
     };
     (mark, ink, ending.said())
 }
@@ -722,7 +722,7 @@ fn run_mark(
     if let Some(readiness) = row.readiness() {
         // Where no spinner turns (the drawer), the running mark stands for it.
         let spinner = spinner.unwrap_or_else(|| {
-            icon(Icon::Running)
+            icon(glyphs::RUNS)
                 .size(px(12.))
                 .text_color(p.run)
                 .into_any_element()
@@ -907,11 +907,7 @@ pub fn address_link(
                 .child(SharedString::from(shown))
                 .test_support(),
         )
-        .child(
-            icon(Icon::OpenInEditor)
-                .size(px(size_of(step) - 1.))
-                .flex_none(),
-        )
+        .child(icon(glyphs::GLOBE).size(px(size_of(step) - 1.)).flex_none())
         .presses({
             let url = url.clone();
             move |_, _, cx| {
@@ -2154,11 +2150,9 @@ impl Render for CommandPanel {
             let (restart, stop) = actions("run-drawer");
             let expand = {
                 let panel = cx.entity().downgrade();
-                Button::icon("run-drawer-expand", Icon::Expand, "Expand").on_click(
-                    move |_, _, cx| {
-                        panel.update(cx, |panel, cx| panel.expand(cx)).ok();
-                    },
-                )
+                Button::quiet("run-drawer-expand", say!("runs.open")).on_click(move |_, _, cx| {
+                    panel.update(cx, |panel, cx| panel.expand(cx)).ok();
+                })
             };
             div()
                 .flex_none()

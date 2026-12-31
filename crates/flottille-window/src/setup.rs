@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use flottille_core::project::{OnFailure, SetupStep, TeardownStep};
 use gpui_design_system::{
     Button, CheckState, Checkbox, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing,
-    Menu, Modal, Section, Select, SelectOption, Toast, icon, palette, presence, space, toast,
+    Menu, Modal, Section, Select, SelectOption, Toast, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -119,7 +119,7 @@ pub fn where_said(step: &SetupStep) -> String {
     parts.join(" · ")
 }
 
-/// A step being dragged by its grip: its number, and what it shows under the pointer.
+/// A step being dragged by its line: its number, and what it shows under the pointer.
 #[derive(Clone)]
 pub struct Dragged {
     pub number: usize,
@@ -954,24 +954,13 @@ impl SetupSection {
             number,
             words: words.clone(),
         };
-        let grip = div()
-            .id(self.id(&format!("setup-grip-{number}")))
-            .cursor_grab()
-            .child(icon(Icon::Grip).size(px(14.)).text_color(p.faint))
-            .on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
-            .test_support();
-        let lead = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .child(grip)
-            .child(
-                div()
-                    .w(px(16.))
-                    .mono_small()
-                    .text_color(p.faint)
-                    .child(SharedString::from(number.to_string())),
-            );
+        let lead = div().flex().items_center().gap(space::SM).child(
+            div()
+                .w(px(16.))
+                .mono_small()
+                .text_color(p.faint)
+                .child(SharedString::from(number.to_string())),
+        );
         let this = cx.entity().downgrade();
         let waits = self.unread.is_awaited(STEPS, cx)
             && self.next.as_ref().is_some_and(|(next, ..)| *next == number);
@@ -980,11 +969,13 @@ impl SetupSection {
             .line(SharedString::from(line))
             .more(menu)
             .decorate(move |row| {
-                row.on_drop(move |dragged: &Dragged, _, cx| {
-                    let from = dragged.number;
-                    this.update(cx, |this, cx| this.move_step(from, number, cx))
-                        .ok();
-                })
+                // The line itself is held to move it.
+                row.on_drag(dragged, |dragged, _, _, cx| cx.new(|_| dragged.clone()))
+                    .on_drop(move |dragged: &Dragged, _, cx| {
+                        let from = dragged.number;
+                        this.update(cx, |this, cx| this.move_step(from, number, cx))
+                            .ok();
+                    })
             })
             .on_click(cx.listener(move |this, _, window, cx| this.open(Some(number), window, cx)));
         said_opening(row, waits)

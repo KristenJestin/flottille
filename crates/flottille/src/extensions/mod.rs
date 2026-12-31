@@ -9,6 +9,7 @@ pub(crate) mod guidance;
 mod review;
 
 pub use connections::command::ConnectionAction;
+pub(crate) use connections::http_client;
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};

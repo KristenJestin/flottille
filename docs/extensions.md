@@ -1328,7 +1328,7 @@ browser is opened by the client the user asked from, with the system's default h
   `client_id` is not part of what trust is given to: changing it asks for no review.
 
 **Shared with another machine** (#833, `docs/remote.md`, "Connections"). An `https://` connection
-goes to another machine of the user's, a runner, with **Share with…** in its row's menu (or
+goes to another machine of the user's, a runner, with **Copy to a machine…** in its row's menu (or
 `flottille connection share <name> --machine <m>`): its declaration, and the vault entries it names
 when the user turns on **Share its vault entries too** in the dialog, which lists the runners
 online. A command, an `http://` URL and an `https://` URL of this machine are this machine's own and

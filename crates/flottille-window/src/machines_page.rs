@@ -13,7 +13,7 @@ use std::collections::HashMap;
 
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, RadioChoices, Section, Select,
+    Button, Field, ListCard, ListRow, Listing, Menu, Modal, RadioChoices, Section, Select,
     SelectOption, Swatch, Swatches, Switch, Toast, changed, changing, enter, fade, palette,
     presence, presence_of, space, tipped_when_cut, toast,
 };
@@ -939,7 +939,7 @@ impl MachinesSection {
             let mut menu = Menu::new(id, "More", cx).entry(
                 ElementId::Name(format!("member-rename-{renamed}").into()),
                 "Rename",
-                Some(Icon::Edit),
+                None,
                 move |window, cx| {
                     renaming
                         .update(cx, |this, cx| this.ask_rename(renamed.clone(), window, cx))
@@ -952,7 +952,7 @@ impl MachinesSection {
             menu = menu.entry(
                 ElementId::Name(format!("member-look-{looked}").into()),
                 "Change look…",
-                Some(crate::glyphs::LOOK),
+                Some(crate::glyphs::SLIDERS),
                 move |_, cx| {
                     looking
                         .update(cx, |this, cx| this.ask_look(looked.clone(), cx))

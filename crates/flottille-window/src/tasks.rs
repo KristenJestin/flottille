@@ -1780,8 +1780,13 @@ fn restart_field(
 /// What a task or a service needs, as a row says it under its line: `Needs mongo, redis`.
 pub(crate) fn needs_line(id: ElementId, needs: &[String]) -> LabelledLine {
     let said = needs.join(", ");
-    LabelledLine::new(id, Icon::Service, "Needs", SharedString::from(said.clone()))
-        .child(SharedString::from(said))
+    LabelledLine::new(
+        id,
+        crate::glyphs::SERVICE,
+        "Needs",
+        SharedString::from(said.clone()),
+    )
+    .child(SharedString::from(said))
 }
 
 /// The services a task or a service needs, chosen from those of the machine with a picker of
@@ -2055,7 +2060,7 @@ impl Render for TasksSection {
             .count(count.to_string())
             .sentence(
                 "Command lines the project runs: tests, builds, servers. Agents run them by \
-                 name; you run them from a place's ▶ on the project page.",
+                 name; you run them with a place's Run on the project page.",
             )
             .action(
                 Button::secondary("add-task", "New task")

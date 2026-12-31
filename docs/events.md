@@ -522,7 +522,19 @@ goes, the daemon's reading of `url` as a connection's login reads it, in ASCII; 
 `takes_username`. `vault.ask_joined` is another
 agent's ask while it is open: `agent`, `ask` (the request's number), `project`, `name`, `why`.
 `vault.ask_answered`, an event of the agent that opened it, closes it: `ask`, `project`, `name`,
-`outcome` (`set` or `dismissed`). Never a secret.
+`outcome` (`set` or `dismissed`). Never a secret. A request to follow an address (`docs/follows.md`, "Who
+follows") is the same event, its `proposal` `follow` and its `follow` `{"id", "kind", "machine", "on"}`: the
+address, `null` for one whose link the user gives, and the machine that reads it, its key and its name, `null` for
+this one; `name` is the address's. Its `outcome` is `accepted` or `dismissed`.
+
+### `follow.changed`, `follow.lost`, `follow.back`
+
+A followed address (`docs/follows.md`), by its id, `follow`: never its link. `follow.changed`: it was
+added, changed or removed, who follows it changed, or a read found something new; a client reads
+`follow.list` or `follow.show` again. A read that found nothing says nothing. `follow.lost`: it answers no
+more, `name`, `why` (a code) and `since`; `follow.back`: it answers again, or its link was changed or it was
+removed, `name`. The notification centre makes one row of kind `incident` of the first and resolves it with
+the second.
 
 ### `notifications.changed`
 

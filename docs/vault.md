@@ -347,6 +347,10 @@ an entry to the vault, not a request with rules of its own.
 The secret goes from the form's field to the keyring as any secret set from the window: it never
 reaches the agent, an event, a log or an error.
 
+**An agent's request to follow an address** (`docs/follows.md`, "Who follows") takes this very path, with
+nothing of an entry: the user lets it follow the address, or gives its link, a secret the daemon alone reads.
+Its name is no entry's, and neither closes nor holds the other.
+
 ## Proposing an edit of an entry
 
 An entry may be almost right: its URL points to a page with no login form, its username is wrong,

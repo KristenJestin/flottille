@@ -13,9 +13,8 @@ use gpui_design_system::color::mix;
 use gpui_design_system::follow_theme;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Chosen, EmptyLine, Field, Icon, Item, Listing, ModelChoice, ModelEntry, Section,
-    Segmented, Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of, space,
-    toast,
+    Button, Chosen, EmptyLine, Field, Item, Listing, ModelChoice, ModelEntry, Section, Segmented,
+    Select, SelectOption, Switch, Toast, fade, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -1406,7 +1405,7 @@ impl AllSettings {
             let id = ElementId::Name(format!("all-connection-{}-row", connection.name).into());
             card = card.child(Item::new(id, placement, switch).gap(space::MD));
         }
-        let none = EmptyLine::new("all-connections-none", Icon::Lucide("plug"), NO_CONNECTION);
+        let none = EmptyLine::new("all-connections-none", crate::glyphs::PLUG, NO_CONNECTION);
         let kept = (!shown.naming_an_entry.is_empty())
             .then(|| SharedString::from(names_an_entry(&shown.naming_an_entry.join(", "))));
         let mute = palette(cx).mute;

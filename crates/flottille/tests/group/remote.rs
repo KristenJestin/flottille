@@ -85,6 +85,8 @@ mod remote_deliveries;
 mod remote_done;
 #[path = "../remote_files.rs"]
 mod remote_files;
+#[path = "../remote_follows.rs"]
+mod remote_follows;
 #[path = "../remote_ghosts.rs"]
 mod remote_ghosts;
 #[path = "../remote_hub.rs"]

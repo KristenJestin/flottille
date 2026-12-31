@@ -32,12 +32,19 @@ measured on a 16-core Linux machine with a 165 Hz screen. Keep them; they cost a
 - Build cost: a release build from scratch takes 8 to 14 minutes at `nice -n 19` with 6 jobs and
   up to 1 GB of memory for GPUI alone; incremental builds take about 5 s. Binary about 55 MB
   (embed only the icons used: `gpui_kit::assets::icon_assets!(Icons, [Play, …])`).
-  The kit knows no app: its `Icons` serves the base set of `Icon`, and an app adds its
-  own. Another Lucide icon is `Icon::Lucide("name")`, a glyph of the app's own `Icon::Asset(path)`
-  (stroked) or `Icon::Filled(path)` (solid, drawn larger); the app's assets serve their files
-  beside `Icons`. Flottille's are in `crates/flottille-window/src/glyphs.rs` (`Assets`; the stop
-  glyph, a small filled square Lucide does not draw, is an SVG of
-  `crates/flottille-window/assets/icons/`, embedded with `include_bytes!`).
+  The kit knows no app: its `Icons` serves the base set of `Icon`, and an app's assets may answer
+  the same names with its own drawings. Flottille's do (`crates/flottille-window/src/glyphs.rs`,
+  `Assets`), and serve nothing else: **a closed list of 49 icons** in two tones, the second at 20 %,
+  an SVG each in `crates/flottille-window/assets/icons/`, their licences beside them. Every file says
+  its source and its licence on its first line. A name of the kit that is no file of the list is
+  answered by one, turned at most (`ANSWERS`: a chevron that points down is the one that points right,
+  turned), or has no drawing (`UNDRAWN`): the window then says it by its words, and uses neither
+  stepper of the kit, which draw a minus. Another icon is `Icon::Lucide("name")`, of the list alone:
+  **a new one is validated by the maintainer first**, then added with its file. A **state** is no
+  icon but a mark, told by its shape (`assets/marks/`: `RUNS`, `RESTS`, `THEM`, and those of
+  `state.rs`); a sign is never a character typed in its place, an arrow, a cross, a tick, a chevron.
+  The phone draws the same files (`apps/android/…/ui/Icons.kt`). **[test]** `tests/icons.rs`,
+  `window_rules.rs`, the phone's `IconsTest`.
   An app tells the kit its name, its themes and the desktops whose theme it follows at `init`
   (`Identity`); the window's is `flottille_window::identity(env)`: Flottille, its own theme
   (`flottille`) and Omarchy (the kit's default `omarchy` feature). The parts that know agents
@@ -194,8 +201,9 @@ the wrong code first).
    page or a row: it is a "Remove…" item of a "⋯" menu, last. A label never repeats a name the
    title already says.
    A "⋯" menu (`Menu`) is as wide as its longest label: an entry is one line, cut only when it
-   could not fit the window; every entry has an icon of its own (the menu refuses two entries
-   with the same one; the destructive entry's is the bin), the labels start at one x, and an entry
+   could not fit the window; an entry has an icon of its own, or none where its words say it
+   better (the menu refuses two entries with the same one; the destructive entry's is the bin), the
+   labels start at one x, and an entry
    offers only what applies (a second, fainter line may say what it acts on, never wrapped).
    **[test]** the kit's `tests/menus.rs`.
    A row's menu (the sidebar's sessions, projects and group headings, the Agents panel's rows)
