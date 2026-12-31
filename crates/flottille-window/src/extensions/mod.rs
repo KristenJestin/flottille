@@ -1190,6 +1190,7 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
 pub fn icon_named(name: &str) -> Icon {
     match name {
         "scan-search" => glyphs::SHOW,
+        "globe" => glyphs::GLOBE,
         "shrink" => glyphs::BLANK,
         _ => glyphs::PLUG,
     }
