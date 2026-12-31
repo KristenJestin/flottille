@@ -107,12 +107,18 @@ fn skin(points: &[P; EYE_POINTS], ink: f64, at: P, drop: f64) -> (P, [f64; 2]) {
     // Then so much larger that no point of a mouth that is long and bent leaves it. The oval, drawn
     // smooth, is a little within its two halves.
     const WITHIN: f64 = 0.985;
-    let needs = points.iter().map(|[x, y]| {
-        let (u, v) = ((x - at[0]) / across, (y - at[1]) / down);
-        let far = u.hypot(v).max(1e-6);
-        far + ink * (u / across).hypot(v / down) / far
-    });
-    let k = needs.fold(0.0, f64::max) / WITHIN;
+    let mut k: f64 = 0.0;
+    for [x, y] in points {
+        let far = |x: f64, y: f64| ((x - at[0]) / across).hypot((y - at[1]) / down);
+        // The ink goes round the point: few are so near the edge that it matters which way.
+        if far(*x, *y) + ink / down > WITHIN {
+            for way in 0..16 {
+                let (s, c) = (f64::from(way) * PI / 8.0).sin_cos();
+                k = k.max(far(x + ink * c, y + ink * s));
+            }
+        }
+    }
+    let k = k / WITHIN;
     (at, [across, down].map(|r| r * k.max(1.0)))
 }
 

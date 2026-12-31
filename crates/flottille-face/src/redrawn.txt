@@ -127,6 +127,7 @@ fill 2a5c68 1 11.49 6.25 12.05 10.18 2.2
 fill 2a5c68 1 15.72 6.15 16.28 10.05 2.18
 fill 2a5c68 1 19.95 6.25 20.51 10.18 2.2
 fill 2a5c68 1 24.18 6.35 24.74 10.31 2.22
+light ffffff 0.95 9.96 13.53 11.27 14.84 1.35
 light ffffff 0.95 22.28 13.53 23.59 14.84 1.35
 w head=hexagon colour=red eyes=tall spacing=normal lashes=lashes brows=none hair=fringe hair_colour=blond top=sailor mark=none glasses=none beard=none outfit=jersey temper=shy expression=awake size=128
 at 0 0.678 -1.05 0.994 0.99
@@ -1610,6 +1611,7 @@ fill 4b84e7 1 18.39 12.54 26.37 20.88 52.23
 eye fafbfd 1 18.95 13.88 25.82 17.84 24.44
 fill 111318 1 19.84 13.88 24.65 17.84 16.86
 mouth 111318 1 14.4 23.07 17.6 23.62 0.68
+light ffffff 0.95 9.88 14.41 11.19 15.72 1.35
 light ffffff 0.95 22.37 14.41 23.68 15.72 1.35
 w head=hexagon colour=red eyes=calm spacing=close lashes=lashes brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=awake size=22
 at 0 -0.038 1.176 1 1
@@ -1649,6 +1651,7 @@ fill 52a055 1 18.28 10.19 26.72 18.83 57.31
 eye fafbfd 1 18.83 13.2 26.16 15.69 17.49
 fill 111318 1 19.79 13.2 24.9 15.69 12.25
 mouth 111318 1 14.4 21.07 17.6 21.62 0.68
+light ffffff 0.95 9.78 13.2 11.18 14.16 1.12
 light ffffff 0.95 22.47 13.2 23.87 14.16 1.12
 w head=squircle colour=purple eyes=sleepy spacing=close lashes=lashes brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=awake size=22
 at 0 -0.038 1.176 1 1
@@ -1725,6 +1728,7 @@ fill 222432 1 15.33 8.92 29.13 20.67 46.24
 fill 222432 1 15.95 13.23 16.05 14.82 0.11
 fill 222432 1 1.75 13.27 3.4 14.72 1.73
 fill 222432 1 28.6 13.27 30.25 14.72 1.73
+light ffffff 0.95 9.95 13.03 11.42 14.5 1.7
 light ffffff 0.95 22.15 13.03 23.62 14.5 1.7
 w head=tall-pill colour=yellow eyes=tall spacing=normal lashes=none brows=none hair=none hair_colour=brown top=none mark=none glasses=square beard=none outfit=none temper=calm expression=awake size=128
 at 0 -0.034 1.05 1 1
@@ -2061,6 +2065,7 @@ fill 4b84e7 1 18.16 8.93 26.29 21.78 82.09
 eye fafbfd 1 18.93 12.41 25.52 21 37.34
 fill 111318 1 19.67 13.1 24.51 17.93 15.43
 mouth 111318 1 12.92 21.96 19.08 23.42 1.55
+light ffffff 0.95 9.95 13.68 11.42 15.15 1.7
 light ffffff 0.95 22.15 14.03 23.46 15.15 0.79
 w head=tall-pill colour=red eyes=tall spacing=normal lashes=none brows=brows hair=none hair_colour=brown top=cat mark=whiskers glasses=none beard=none outfit=none temper=dreamy expression=error size=36
 at 0 0.279 0 1 1
@@ -2272,6 +2277,7 @@ fill d64f47 1 17.98 8.76 26.66 21.04 83.78
 eye fafbfd 1 18.75 11.61 25.89 16.58 33.08
 fill 111318 1 19.56 11.8 24.8 16.58 20.89
 mouth 111318 1 14.27 20.83 17.73 21.42 0.8
+light ffffff 0.95 9.87 12.77 11.46 14.35 1.97
 light ffffff 0.95 22.23 12.77 23.82 14.35 1.97
 w head=eared colour=yellow eyes=half spacing=normal lashes=lashes brows=none hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=awake size=22
 at 0 -0.038 1.176 1 1
@@ -2301,6 +2307,7 @@ fill d64f47 1 17.61 10.63 27.25 20.18 72.32
 eye fafbfd 1 18.18 12.91 26.67 16.72 28.43
 fill 111318 1 19.32 12.93 25.17 16.72 19.6
 mouth 111318 1 14.34 21.25 17.66 21.82 0.74
+light ffffff 0.95 9.91 13.02 11.5 14.47 1.86
 light ffffff 0.95 22.39 13.18 23.98 14.47 1.65
 w head=tall-pill colour=yellow eyes=tall spacing=normal lashes=none brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=awake size=40
 at 0 -0.035 1.092 1 1
@@ -2508,6 +2515,7 @@ fill d64f47 1 18.08 9.28 26.76 21.57 83.78
 eye fafbfd 1 18.85 15.42 25.99 19.56 23.9
 fill 111318 1 19.67 15.42 24.9 19.56 18.61
 mouth 111318 1 13.59 22 18.41 22.22 0.81
+light ffffff 0.95 9.77 15.64 11.35 17.22 1.97
 light ffffff 0.95 22.33 15.64 23.92 17.22 1.97
 w head=tall-pill colour=yellow eyes=half spacing=normal lashes=lashes brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=busy size=22
 at 0 0.085 0 1 1
@@ -2609,6 +2617,7 @@ fill d4a83e 1 17.72 11.14 26.93 20.26 65.9
 eye fafbfd 1 18.28 15.45 26.37 18.79 19.26
 fill 111318 1 19.37 15.57 24.93 18.79 14.94
 mouth 111318 1 13.77 21.58 18.23 21.78 0.69
+light ffffff 0.95 9.99 15.65 11.5 16.81 1.4
 light ffffff 0.95 22.29 15.82 23.81 16.81 1.15
 w head=eared colour=red eyes=tall spacing=normal lashes=none brows=none hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=waiting size=16
 at -0.312 0 -0.756 1 1
@@ -2782,6 +2791,7 @@ fill d64f47 1 17.62 10.22 27.02 23.58 98.6
 eye fafbfd 1 18.39 12.4 26.25 23.02 69.45
 fill 111318 1 19.3 13.87 25.02 19.93 27.22
 mouth 111318 1 14.59 22.92 17.41 23.48 0.59
+light ffffff 0.95 9.89 14.93 11.62 16.66 2.35
 light ffffff 0.95 22.22 14.93 23.95 16.66 2.35
 w head=egg colour=yellow eyes=half spacing=normal lashes=lashes brows=none hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=unread size=22
 at 0 0 0.47 1 1.003
@@ -2881,6 +2891,7 @@ fill d4a83e 1 17.42 10.54 27.43 20.46 77.99
 eye fafbfd 1 17.98 12.2 26.88 20.06 56.94
 fill 111318 1 19.19 12.32 25.28 18.73 30.75
 mouth 111318 1 14.7 21.54 17.3 22.06 0.51
+light ffffff 0.95 9.92 13.5 11.58 15.16 2.16
 light ffffff 0.95 22.39 13.5 24.04 15.16 2.16
 w head=tall-pill colour=red eyes=tall spacing=normal lashes=none brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=asking size=16
 at 0 -0.228 -4.032 1 1
@@ -3002,6 +3013,7 @@ fill d64f47 1 17.99 10.81 26.61 19.65 59.9
 eye fafbfd 1 18.54 12.48 26.06 19.13 41.72
 fill 111318 1 19.53 12.48 24.76 18.01 22.81
 mouth 111318 1 14.7 21.12 17.3 22.02 1.82
+light ffffff 0.95 9.99 13.51 11.41 14.94 1.6
 light ffffff 0.95 22.28 13.51 23.7 14.94 1.6
 w head=tall-pill colour=yellow eyes=sleepy spacing=normal lashes=lashes brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=asking size=128
 at 0 -0.215 -3.36 1 1
@@ -3155,6 +3167,7 @@ fill d4a83e 1 17.72 13.16 26.93 22.28 65.9
 eye fafbfd 1 18.28 16.68 26.37 21.73 29.89
 fill 111318 1 19.37 16.82 24.93 21.73 21.99
 mouth 111318 1 13.15 23.32 18.85 24.69 1.33
+light ffffff 0.95 9.99 16.99 11.5 18.51 1.8
 light ffffff 0.95 22.29 17.07 23.81 18.51 1.73
 w head=egg colour=red eyes=tall spacing=normal lashes=none brows=none hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=blocked size=16
 at 0 0.253 0 1 1
@@ -3206,6 +3219,7 @@ fill d4a83e 1 17.18 10.04 27.51 20.62 85.92
 eye fafbfd 1 17.95 16.47 26.74 19.85 21.35
 fill 111318 1 18.99 16.47 25.35 19.85 18.21
 mouth 111318 1 13.66 21.87 18.34 22.3 0.59
+light ffffff 0.95 9.9 16.47 11.82 17.92 2.35
 light ffffff 0.95 22.23 16.47 24.15 17.92 2.35
 w head=tv colour=red eyes=sleepy spacing=normal lashes=none brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=blocked size=40
 at 0 0.239 0 1 1
@@ -3249,6 +3263,7 @@ fill d64f47 1 18.31 11.54 26.29 19.87 52.23
 eye fafbfd 1 18.86 14.78 25.74 19.32 24.55
 fill 111318 1 19.76 14.78 24.56 19.18 17.34
 mouth 111318 1 13.83 22.04 18.17 22.44 0.51
+light ffffff 0.95 9.96 15.05 11.27 16.36 1.35
 light ffffff 0.95 22.28 15.05 23.59 16.36 1.35
 w head=tall-pill colour=yellow eyes=calm spacing=normal lashes=none brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=blocked size=50
 at 0 0.236 0 1 1
@@ -3326,6 +3341,7 @@ fill d64f47 1 17.87 7.61 26.56 19.89 83.78
 eye fafbfd 1 18.64 11.58 25.79 19.12 45.03
 fill 111318 1 19.46 11.58 24.69 16.52 21.44
 mouth 111318 1 15.06 21.24 16.94 21.96 1.07
+light ffffff 0.95 9.97 13.15 11.56 14.73 1.97
 light ffffff 0.95 22.13 11.95 23.71 13.53 1.97
 w head=tv colour=yellow eyes=half spacing=normal lashes=lashes brows=brows hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=loading size=22
 at 0 0 0 1 1
@@ -3345,6 +3361,7 @@ fill d4a83e 1 17.28 9.26 27.62 19.84 85.92
 eye fafbfd 1 18.05 14.55 26.85 19.07 31.23
 fill 111318 1 19.09 14.55 25.45 19.07 24.67
 mouth 111318 1 15.06 21.04 16.94 21.76 1.07
+light ffffff 0.95 9.79 15.85 11.71 17.77 2.9
 light ffffff 0.95 22.34 14.65 24.26 16.57 2.9
 w head=eared colour=red eyes=sleepy spacing=normal lashes=none brows=none hair=none hair_colour=brown top=none mark=none glasses=none beard=none outfit=none temper=calm expression=loading size=40
 at 0 0 0 1 1

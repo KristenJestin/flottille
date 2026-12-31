@@ -352,8 +352,12 @@ fn without_a_mouth_the_patch_of_a_beard_is_where_it_would_be() {
         assert_eq!(d.mouth.is_empty(), !mouth);
         bounds(&d.over[1].points)
     };
+    // As large as the least there is, about the same middle: a mouth grows from there.
+    let middle = |[x0, y0, x1, y1]: [f64; 4]| [(x0 + x1) / 2.0, (y0 + y1) / 2.0];
     let (with, without) = (patch(true), patch(false));
-    assert!((0..4).all(|i| (with[i] - without[i]).abs() < 1e-9));
+    let ([x, y], [u, v]) = (middle(with), middle(without));
+    assert!((x - u).hypot(y - v) < 0.3, "{with:?}, {without:?}");
+    assert!(without[2] - without[0] > 5.7 && without[3] - without[1] > 3.0);
 }
 
 #[test]
