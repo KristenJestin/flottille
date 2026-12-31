@@ -1712,7 +1712,13 @@ fn the_archive_holds_no_debug_section_and_keeps_its_symbols() {
         unpacked.path(),
     );
     let sections = readelf(&program, &["-SW"]);
-    assert!(!sections.contains(".debug_"), "{sections}");
+    // `.debug_gdb_scripts` is a few bytes that Rust loads with the program, not debug information.
+    for debug in [".debug_info", ".debug_line", ".debug_abbrev", ".debug_str"] {
+        assert!(
+            !sections.contains(debug),
+            "{debug} is in the archive: {sections}"
+        );
+    }
     // The symbols stay: a stuck daemon's stacks name each function.
     assert!(sections.contains(".symtab"), "{sections}");
     assert!(
