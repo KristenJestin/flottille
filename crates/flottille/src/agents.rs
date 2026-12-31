@@ -4390,6 +4390,7 @@ impl acp::Events for Recorder {
             None,
             Some(("agent.prompted", data)),
         );
+        crate::bot_talk::follow(&self.daemon, &self.agent, crate::bot_talk::Now::Starts);
     }
 
     fn settle(&self) -> Vec<tokio::task::JoinHandle<()>> {

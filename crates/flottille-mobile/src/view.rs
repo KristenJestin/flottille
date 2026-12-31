@@ -2918,7 +2918,7 @@ fn entries<'a>(
             message = None;
             continue;
         }
-        // One that waited for another machine left.
+        // What became of one.
         if event["name"] == talk::SETTLED {
             if let Some((at, talk)) = talks.get_mut(talk::exchange(data)) {
                 talk.settle(data);
@@ -6373,6 +6373,26 @@ mod tests {
                 ),
                 ("", "", "I asked.", false),
             ]
+        );
+
+        // Read, and left without an answer.
+        let mut asked = talked(1, 1, "Ada", "Is it merged?", "Ada → Grace · 1 message");
+        asked["data"]["message"] = "m1".into();
+        asked["data"]["unread"] = true.into();
+        let page = bot_page(json!([asked.clone()]));
+        assert_eq!(
+            page.entries[0].summary,
+            "Ada → Grace · 1 message · waits to be read"
+        );
+        let page = bot_page(json!([
+            asked,
+            {"name": "bot.talk_settled", "seq": 2, "at": 2, "data": {"agent": "b1",
+                "exchange": "e1", "message": "m1", "taken": true, "read": true,
+                "answered": false}},
+        ]));
+        assert_eq!(
+            page.entries[0].summary,
+            "Ada → Grace · 1 message · read, no answer"
         );
     }
 

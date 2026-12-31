@@ -252,6 +252,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
             crate::bot_sessions::bot_removed(daemon, &bot.id);
+            crate::bot_talk::follow(daemon, &bot.id, crate::bot_talk::Now::Removed);
             crate::across::withhold_bot_s(daemon, &bot.id);
             stop_children(daemon, &bot.id);
             crate::agents::tell(daemon, &bot.id, crate::agents::Order::Stop);

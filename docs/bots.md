@@ -373,7 +373,9 @@ from one to the other. It does so for a reason, never to talk.
   characters at most, masked as a session's message is. It wakes the other as a message does
   (`bot`, a delivery of a kind of its own), under a line of Flottille's that says who writes and
   what it may do: `From the bot Ada, a colleague, not the user. Its scope: app, site. Its mode: ask.`,
-  with its machine when it is another and its id when another bot has its name. The answer comes back the same way, to the bot that asked. In every mode
+  with its machine when it is another and its id when another bot has its name. Under it, how to answer: `Answer with bot_send to Ada, only if it asks for something or you owe it a
+  word: what you write at the end of your turn reaches neither it nor the user.` (not once the exchange
+  stopped, when an answer is refused). The answer comes back the same way, to the bot that asked. In every mode
   nothing is asked of the user for it: a message does nothing by itself, and they see it all.
 - **When**: the bot role's fixed part says it (`roles/bot.md`): the user asks for it, a task of its
   own needs what the other holds, or the two work on one project and would collide. Never to say
@@ -407,9 +409,21 @@ from one to the other. It does so for a reason, never to talk.
   nothing for it that the user refused it: it asks the user.
 - **The user sees it all**: each message is an event of both conversations (`bot.talked`,
   `docs/events.md`), and the exchange is one line of each, `Ada → Grace · 3 messages`, who started it
-  first, how many wait for a machine that is off said last (`· 2 waiting`), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
+  first, what became of its messages said last (below), whether **Show its work** is on or not. A click unfolds the whole of it, each message after
   its writer's name; the line grows where it is as messages come. No notification for it: a bot tells the user
   (`tell`) when something needs them. The phone shows the same line, from the same code.
+- **A message read and not answered is said** (#2803), so that it never looks lost: the line ends with
+  `· read, no answer` once the turn that read it is over with no message back, and says it no more when one
+  comes, however late. What answers the bot that started the exchange waits for no answer. While a message
+  waits to be read (its reader is in a turn, off, at its usage limit, or on a machine that is off), the
+  line says `· waits to be read` (`· 2 wait to be read`), which comes first. A turn that a usage limit
+  refused, or that failed, has read nothing yet. One whose reader is removed before it read it is said `(not
+  received)`. For every provider and across machines: the reader's machine tells the writer's, kept
+  until it takes it; a machine of before says nothing, and neither does the line.
+- **Nobody is reminded of it.** Nothing says whether a message asks for something but its words: a
+  reminder would wake a bot for each "it is out", and have it answer for the sake of it. The reminder of a
+  message of the user's ("What the user sees") does not serve either: it ends by telling the user the bot's
+  last words, which are not for them here.
 - **No endless talk.** An exchange stops at **6 messages** with no progress between: nothing of the
   user (a message or an answer to one of the two), no change of a task of theirs (an update that
   changes nothing is none). And whatever moves, two bots stop at **20 messages** since the user's last

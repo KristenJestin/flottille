@@ -4430,6 +4430,7 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         crate::subscriptions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_sessions::turn_ended(daemon, &agent, stop_reason);
         crate::bot_tell::turn_ended(daemon, &agent.id, stop_reason);
+        crate::bot_talk::follow(daemon, &agent.id, crate::bot_talk::Now::Ended);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
         return;
