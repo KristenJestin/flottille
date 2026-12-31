@@ -34,11 +34,6 @@ shell:
   hidden: "%{name} is hidden on this machine"
   hidden_where: "It is in Settings, General."
 
-connections:
-  signing_in: "Signing in to %{name}"
-  signing_in_on: "Signing in to %{name} on %{machine}"
-  signing_in_where: "Finish it in your browser."
-
 coming:
   title: "Coming up"
   comes_back: "Comes back"
@@ -63,6 +58,9 @@ coming:
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
 
 connections:
+  signing_in: "Signing in to %{name}"
+  signing_in_on: "Signing in to %{name} on %{machine}"
+  signing_in_where: "Finish it in your browser."
   copy_to: "Copy to a machine…"
   setting_moved: "%{action}: from %{from} to %{to}"
 
