@@ -11,7 +11,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::form::{
-    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, ask_providers, kept_scope, mode_radios,
+    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, See, ask_providers, kept_scope, mode_radios,
     model_field, providers_of, role_field, scope_fields, starts_on, suggests,
 };
 use super::look::{LookChoice, LookKind, Looks, faces_of, look_row, section, sections};
@@ -463,7 +463,7 @@ impl Render for NewBot {
             closes.update(cx, |this, cx| this.close(cx)).ok();
             to_providers(window, cx);
         };
-        let see: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(leaves.clone());
+        let see: See = Rc::new(leaves.clone());
         let first = model_field(
             "new-bot-bot-model".into(),
             "Model of the bot",

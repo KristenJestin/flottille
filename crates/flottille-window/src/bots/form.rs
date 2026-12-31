@@ -99,6 +99,9 @@ pub(super) fn mode_radios<V: 'static>(
         .into_any_element()
 }
 
+/// Opens where a provider is set up.
+pub(super) type See = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// The models a field of a bot offers, and what one left alone stands for.
 pub(super) struct ModelOffer<'a> {
     pub(super) providers: &'a crate::providers::Providers,
@@ -109,7 +112,7 @@ pub(super) struct ModelOffer<'a> {
     /// A machine of before takes no provider for a bot: the models of this one alone.
     pub(super) only: Option<String>,
     /// Where a provider that cannot be used is set up.
-    pub(super) see: Rc<dyn Fn(&mut Window, &mut App)>,
+    pub(super) see: See,
 }
 
 /// The account a model of a bot's runs on, chosen with it: the one named, `None` for the default

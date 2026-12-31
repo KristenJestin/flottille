@@ -16,7 +16,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use super::form::{
-    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, TAKEN_NEXT, ask_providers, kept_scope,
+    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, See, TAKEN_NEXT, ask_providers, kept_scope,
     mode_radios, model_field, moves_to, role_field, scope_fields, starts_on, suggests,
 };
 use super::look::{LookChoice, Looks, faces_of, look_row, section, sections};
@@ -910,7 +910,7 @@ impl Render for BotSettings {
             dialog.update(cx, |this, cx| this.close(cx)).ok();
             to_providers(window, cx);
         };
-        let see: Rc<dyn Fn(&mut Window, &mut App)> = Rc::new(leaves.clone());
+        let see: See = Rc::new(leaves.clone());
         let offer = |follows| ModelOffer {
             providers: &providers,
             own: own.clone(),
