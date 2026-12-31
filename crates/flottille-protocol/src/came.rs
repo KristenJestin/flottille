@@ -18,7 +18,8 @@ pub struct Came {
 }
 
 /// `kind` says how to read the others: `pull`, `ticket`, `run` (a run of a forge's CI), `date`,
-/// `program` and `routine`. A calendar will be one more: its name, and the event it is about.
+/// `program` and `routine`, and the kind of a followed address: `calendar`, its name and the event it is
+/// about.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Source {
     pub kind: String,

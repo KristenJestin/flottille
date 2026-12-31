@@ -1,7 +1,7 @@
 //! What came to the bots (`docs/bots.md`, "What came to it"): the deliveries that told them
 //! something by themselves, the events of the turn each went into, and what is open in a project.
 
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::{Store, came_of, numbered_event_row, readable_events};
 use crate::Result;
@@ -134,6 +134,15 @@ impl Store {
             })
         })?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// The number of the event that began the turn the delivery `id` went into last.
+    pub fn turn_of(&self, id: &str) -> Result<Option<u64>> {
+        let mut statement = self
+            .connection
+            .prepare_cached("SELECT turn FROM deliveries WHERE id = ?1")?;
+        let turn = statement.query_row([id], |row| row.get(0)).optional()?;
+        Ok(turn.flatten())
     }
 
     /// The events of the agent's turn that the event `began` started, up to the next turn: those

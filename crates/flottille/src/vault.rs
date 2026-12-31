@@ -597,8 +597,19 @@ pub async fn call(
             Ok(json!({"dismissed": request.to_json()}))
         }
         "vault.ask_accept" => {
-            let AskDismiss { ask } = serde_json::from_value(params)?;
+            // The link given with a leave to follow is said in nothing that goes wrong.
+            let given: crate::follows::Given = serde_json::from_value(params)?;
+            let ask = given.ask;
             let request = open_ask(&daemon, ask)?;
+            if let Some(follow) = &request.follow {
+                let (agent, name) = (&request.agent, &request.name);
+                let name = crate::follows::accepted(&daemon, agent, name, follow, given).await?;
+                // Answered from another device while its link was read: told once.
+                if open_ask(&daemon, ask).is_ok() {
+                    answered(&daemon, &request, Answer::Followed(&name));
+                }
+                return Ok(json!({"followed": name}));
+            }
             match (request.proposal.as_deref(), &request.merging) {
                 (Some("remove"), _) => {
                     let removed = remove(&daemon, &request.name, None, Some(&request)).await?;
@@ -964,7 +975,7 @@ async fn set(
     if username.is_none()
         && open
             .iter()
-            .any(|r| r.name == asked.name && r.takes_username)
+            .any(|r| r.holds(&asked.name) && r.takes_username)
     {
         return Err(Failure::refused(format!(
             "the vault entry {} needs its username: the feature that asked for it signs in with \
@@ -1035,7 +1046,7 @@ async fn set(
     // the agents whose project sees it.
     for request in open
         .iter()
-        .filter(|r| entry.name == r.name || r.name == asked.name)
+        .filter(|r| r.follow.is_none() && (entry.name == r.name || r.name == asked.name))
     {
         let answer = match accepting == Some(request.number) {
             true => Answer::Accepted(&entry),
@@ -1768,6 +1779,10 @@ struct Ask {
     merging: Option<String>,
     /// The host each new address sends the secret to, as the daemon reads it.
     hosts: Vec<String>,
+    /// A followed address the agent asks to follow (`docs/follows.md`), named `name`, instead of an
+    /// entry: its `id` and `kind`, `null` for one whose link the user gives with their leave, and the
+    /// `machine` that reads it when it is another, `on` its name.
+    follow: Option<Value>,
 }
 
 impl Ask {
@@ -1778,13 +1793,14 @@ impl Ask {
             "every": self.every, "connection": self.connection,
             "takes_username": self.takes_username, "edit": self.edit, "group": self.group,
             "proposal": self.proposal, "remove": self.merging, "hosts": self.hosts,
+            "follow": self.follow,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
     }
 
     /// Whether it holds the entry `name`: its own, or the one a merge folds into it. One request
     /// a name.
     fn holds(&self, name: &str) -> bool {
-        self.name == name || self.merging.as_deref() == Some(name)
+        self.follow.is_none() && self.name == name || self.merging.as_deref() == Some(name)
     }
 }
 
@@ -1853,6 +1869,22 @@ pub(crate) struct OpenAsk {
     pub at: u64,
     pub name: String,
     pub why: String,
+    /// It asks to follow the address `name`, not for an entry.
+    follow: bool,
+}
+
+impl OpenAsk {
+    /// What it asks for: `a vault entry asked: jira`.
+    pub fn said(&self) -> String {
+        asked_said(&self.name, self.follow)
+    }
+}
+
+fn asked_said(name: &str, follow: bool) -> String {
+    match follow {
+        true => format!("to follow {name}"),
+        false => format!("a vault entry asked: {name}"),
+    }
 }
 
 /// The asks still open, once per agent that asked or joined one, oldest first.
@@ -1875,6 +1907,7 @@ pub(crate) fn open_asks(store: &Store) -> flottille_core::Result<Vec<OpenAsk>> {
                 at: event.at,
                 name: text("name"),
                 why: text("why"),
+                follow: data["follow"].is_object(),
             });
         }
     }
@@ -1924,6 +1957,7 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                     .flatten()
                     .filter_map(|host| host.as_str().map(str::to_owned))
                     .collect(),
+                follow: data.get("follow").filter(|f| f.is_object()).cloned(),
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
@@ -1957,20 +1991,23 @@ enum Answer<'a> {
     Set(&'a Entry),
     /// The proposed edit was applied as it was, from the card's Accept.
     Accepted(&'a Entry),
+    /// The user lets the agent follow the address it asked for, by this name.
+    Followed(&'a str),
     Dismissed,
 }
 
 /// The request is answered: its card folds away, and each agent that asked is told what the user
 /// did, never the secret; of an entry set, only the agents whose project sees it.
 fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
-    let (outcome, set) = match answer {
-        Answer::Set(entry) => ("set", Some(entry)),
-        Answer::Accepted(entry) => ("accepted", Some(entry)),
-        Answer::Dismissed => ("dismissed", None),
+    let (outcome, set, followed) = match answer {
+        Answer::Set(entry) => ("set", Some(entry), None),
+        Answer::Accepted(entry) => ("accepted", Some(entry), None),
+        Answer::Followed(name) => ("accepted", None, Some(name)),
+        Answer::Dismissed => ("dismissed", None, None),
     };
     // The sessions that joined the ask are named, for a window that follows one of them.
     let data = json!({"agent": request.agent, "ask": request.number, "project": request.project,
-        "name": request.name, "outcome": outcome,
+        "name": request.name, "outcome": outcome, "follow": request.follow,
         "joined": request.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()});
     let written = daemon.write(|store| {
         let event = store.append_agent_event(&request.agent, "vault.ask_answered", data, false)?;
@@ -1986,6 +2023,13 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
     let name = &request.name;
     let other = request.merging.as_deref().unwrap_or_default();
     let body = match (outcome, request.proposal.as_deref()) {
+        ("accepted", _) if let Some(named) = followed => format!(
+            "the user lets you follow {named}: you are woken when something in it changes, and \
+             read it with follow {{\"action\": \"read\", \"name\": \"{named}\"}}"
+        ),
+        (_, _) if request.follow.is_some() => {
+            format!("the user does not let you follow {name}: do without it")
+        }
         ("accepted", Some("remove")) => format!(
             "the user accepted your proposed removal of the vault entry `{name}`: it is gone, \
              its secret with it"
@@ -2031,7 +2075,7 @@ fn answered(daemon: &std::sync::Arc<Daemon>, request: &Ask, answer: Answer) {
                 "vault",
                 request.number,
                 None,
-                &format!("a vault entry asked: {name}"),
+                &asked_said(name, request.follow.is_some()),
                 &match seen {
                     true => format!("{outcome} it"),
                     false => "answered it".to_owned(),
@@ -2080,6 +2124,7 @@ fn answered_edit(name: &str, outcome: &str, edit: bool) -> String {
 /// Masks the value of every entry from the daemon's start: they are read from the keyring once,
 /// off the requests' way (the keyring may ask the user to unlock it).
 pub async fn load(daemon: &Daemon) {
+    crate::follows::load(daemon).await;
     // Before the values are read: an entry the upgrade moves is read as the key it became.
     crate::feature_keys::upgrade(daemon).await;
     crate::feature_keys::load(daemon).await;
@@ -2109,7 +2154,7 @@ pub fn cannot_be_read(why: &str) -> String {
 
 /// How long a tool's use of a secret waits for the keyring: no tool call waits for a human, and a
 /// keyring that asks to be unlocked is answered `LOCKED` at once.
-const SECRET_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+pub(crate) const SECRET_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The secret of the entry `name`, for a tool of Flottille's to put where it goes (an HTTP header,
 /// a command's standard input) on behalf of an agent of `project` and for the use `bound` (the
@@ -2483,7 +2528,7 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
     };
     let written = daemon.write(|store| {
         let state = asks(store)?;
-        let open = state.open.iter().find(|ask| ask.name == name);
+        let open = state.open.iter().find(|ask| ask.holds(&name));
         // Another project's request is not joined, nor described: its entry would not be this
         // project's.
         // Nor is a proposed edit of an entry removed meanwhile: it is no request for a new one.
@@ -2536,6 +2581,33 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
              to the tool that needs it."
         )),
     }
+}
+
+/// The agent of `grant` asks the user to let it follow the address named `name`, `follow` saying
+/// which: whether it is asked now, or was already and waits (`docs/follows.md`, "Who follows"). A
+/// request as one for an entry: its path, its card, its reminder and its answer.
+pub(crate) fn ask_to_follow(
+    daemon: &Daemon,
+    grant: &Grant,
+    name: &str,
+    why: &str,
+    follow: Value,
+) -> Result<bool, String> {
+    let written = daemon.write(|store| {
+        let waits = asks(store)?.open.iter().any(|ask| {
+            ask.follow.is_some()
+                && ask.agent == grant.agent
+                && ask.name.to_lowercase() == name.to_lowercase()
+        });
+        if waits {
+            return Ok((false, None));
+        }
+        let data = json!({"agent": grant.agent, "project": grant.place.project, "name": name,
+            "why": why, "proposal": "follow", "follow": follow});
+        let event = store.append_agent_event(&grant.agent, "vault.asked", data, false)?;
+        Ok((true, Some(event)))
+    });
+    written.map_err(|error| error.to_string())
 }
 
 /// The fields of an entry a proposal may change, in the order the card says them.

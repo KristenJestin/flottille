@@ -64,6 +64,7 @@ pub fn sweep(daemon: &Arc<Daemon>) {
     agents::change_accounts(daemon);
     crate::routines::check(daemon);
     crate::listens::check(daemon);
+    crate::follows::check(daemon);
     crate::bots::bring_back(daemon);
     crate::bot_sessions::remind_idle(daemon);
     crate::bot_tasks::watch(daemon);

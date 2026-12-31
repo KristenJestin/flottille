@@ -1457,8 +1457,20 @@ pub fn result(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Outcome {
 pub fn reads(tool: &str, args: &Value) -> bool {
     let action = args["action"].as_str().unwrap_or_default();
     match tool {
-        "fs_read" | "fs_list" | "search" | "skill_read" | "agent_status" | "session_read"
-        | "session_title" | "wake" | "report" | "ask" | "ask_user" | "ask_parent" | TOOL => true,
+        "fs_read"
+        | "fs_list"
+        | "search"
+        | "skill_read"
+        | "agent_status"
+        | "session_read"
+        | "session_title"
+        | "wake"
+        | crate::follows::TOOL
+        | "report"
+        | "ask"
+        | "ask_user"
+        | "ask_parent"
+        | TOOL => true,
         "run_status" => matches!(action, "" | "output"),
         // Not `rerun`: it starts the failed runs of the branch's last commit again.
         "forge" => matches!(

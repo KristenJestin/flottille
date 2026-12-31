@@ -45,6 +45,8 @@ const EVENTS: &[&str] = &[
     crate::bot_tell::TOLD,
     "vault.asked",
     "vault.ask_answered",
+    crate::follows::LOST,
+    crate::follows::BACK,
     "session.following_paused",
     "session.following_resumed",
     "run.agent_folders_unchecked",
@@ -744,6 +746,8 @@ fn note(
             format!("vault:{}", event.seq),
             agent,
             match (data["proposal"].as_str(), data["edit"].is_object()) {
+                (Some("follow"), _) if data["follow"]["id"].is_null() => "Asks you for a link",
+                (Some("follow"), _) => "Asks to follow",
                 (Some("remove"), _) => "Proposes to remove a vault entry",
                 (Some("merge"), _) => "Proposes to merge two vault entries",
                 (_, true) => "Proposes a vault edit",
@@ -755,6 +759,24 @@ fn note(
             Some(ask) => resolve(daemon, &format!("vault:{ask}"), event.at)?,
             None => Vec::new(),
         },
+        // A followed address that does not answer: told once, resolved when it does.
+        crate::follows::LOST => add(
+            daemon,
+            event,
+            "incident",
+            format!("follow:{}", data["follow"].as_str().unwrap_or_default()),
+            None,
+            format!(
+                "{} no longer answers",
+                data["name"].as_str().unwrap_or_default()
+            ),
+            "What was read last stays. It is tried again by itself.",
+        )?,
+        crate::follows::BACK => resolve(
+            daemon,
+            &format!("follow:{}", data["follow"].as_str().unwrap_or_default()),
+            event.at,
+        )?,
         "session.following_paused" => add(
             daemon,
             event,

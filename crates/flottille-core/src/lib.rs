@@ -17,6 +17,7 @@ pub mod detect;
 pub mod error;
 pub mod filters;
 pub mod finding;
+pub mod follow;
 pub mod glob;
 pub mod images;
 pub mod item;

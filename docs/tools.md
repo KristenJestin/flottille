@@ -1408,6 +1408,22 @@ It is the agent's own bookkeeping: the gate allows it in every mode, never held.
 pull request's subscription: its description says `For a time the user asked: never poll CI, forge
 run follows its run and forge subscribe a pull request's checks.`
 
+## Following an address
+
+**`follow {action, name, …}`** follows an address of the user's that changes, a calendar first
+([`follows.md`](follows.md)): the agent is woken when something in it is new, moved, changed or cancelled.
+
+- **`list`** gives those of every machine of the user's, and whether the agent follows each.
+- **`start {name, why}`** follows one it has leave for; else it asks the user, for that leave or, when no
+  address has that name, for its link, which the agent never sees. It is answered at once, and a delivery says
+  what they answered. **`stop {name}`** ends it, the leave kept.
+- **`read {name, from?, to?}`** gives what is ahead between two days (`2027-01-11`, the last included), 100
+  at most, what is long left out; **`read {name, item}`** one whole, with its notes, by what its line starts with. Framed
+  as data, as what wakes it is.
+
+Every agent has it, and the gate allows it in every mode: it only reads what the user let it. It takes no
+address, and nothing is written there.
+
 ## Findings
 
 While the developer mode is on (`docs/developer.md`, "The findings"), the tool of the machine's

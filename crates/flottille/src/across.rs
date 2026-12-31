@@ -1693,6 +1693,15 @@ async fn send_each(daemon: &Arc<Daemon>, machine: &str) {
                     if told_stand_ins(&outgoing) || outgoing.id.starts_with(ANNOUNCED_ID) {
                         continue;
                     }
+                    // Who followed an address read here is gone there.
+                    if crate::follows::is_told(&outgoing.id) {
+                        if let Ok(MachineMessage::Deliver(told)) =
+                            serde_json::from_value(outgoing.message.clone())
+                        {
+                            crate::follows::gone(daemon, &format!("{}@{machine}", told.agent));
+                        }
+                        continue;
+                    }
                     tell_unsent(daemon, &name, &outgoing, &reason).await;
                     // The bot that wrote it is told: nothing of it needs the user.
                     if let Some(said) = bot_s(&outgoing) {
@@ -2413,6 +2422,10 @@ pub(crate) async fn serve_call(
             )),
         },
         Ok(daemon) if call.tool == TASK_ENDED => task_ended_there(&daemon, &from, &call),
+        // What an agent there asks of an address read here, held to its leave by its own machine.
+        Ok(daemon) if call.tool == crate::follows::THERE => {
+            followed_here(&daemon, &remote, &from, &call)
+        }
         // A bot there wrote to a bot here, kept there until it is taken, and taken once.
         Ok(daemon) if call.tool == crate::bot_talk::SEND => {
             written_to_bot(&daemon, &remote, &from, &call).await
@@ -6139,6 +6152,112 @@ async fn asked_there(daemon: &Daemon, name: &str, call: Call) -> Result<Value, L
     }
 }
 
+// The addresses another machine reads (`docs/follows.md`, "Machines are one").
+
+/// The user's other machines that run agents, each by its key, as hex, and its name.
+pub(crate) fn runners(daemon: &Daemon) -> Vec<(String, String)> {
+    let remote = crate::link::remote_of(daemon);
+    let runners = remote.map(|remote| remote.runners()).unwrap_or_default();
+    let named = |(key, name): (PublicKey, String)| (hex(key.as_bytes()), name);
+    runners.into_iter().map(named).collect()
+}
+
+/// The name of the machine of key `machine`, while it is one of the user's.
+pub(crate) fn machine_named(daemon: &Daemon, machine: &str) -> Option<String> {
+    let remote = crate::link::remote_of(daemon).ok()?;
+    remote.name_of(&key_of(machine)?)
+}
+
+fn follow_call(agent: &str, asked: &Value) -> Call {
+    Call {
+        id: format!(
+            "follow-{}",
+            flottille_core::agent::new_id().unwrap_or_default()
+        ),
+        caller: agent.to_owned(),
+        tool: crate::follows::THERE.to_owned(),
+        arguments: asked.to_string(),
+        ..Call::default()
+    }
+}
+
+/// What the machine named `name` answers `agent`, of this one, of an address it reads.
+pub(crate) async fn followed_there(
+    daemon: &Daemon,
+    name: &str,
+    agent: &str,
+    asked: &Value,
+) -> Result<Value, String> {
+    match asked_there(daemon, name, follow_call(agent, asked)).await {
+        Ok(answer) => match answer["later"].as_str() {
+            Some(later) => Err(format!("{name} cannot say it now: {later}")),
+            None => Ok(answer["followed"].clone()),
+        },
+        Err(LinkError::Declined { reason, .. }) => Err(reason),
+        Err(error) => Err(format!("{name} cannot be reached now: {error}")),
+    }
+}
+
+/// The user's leave for `agent`, given here, to follow an address the machine `(machine, name)`
+/// reads: kept until it takes it.
+pub(crate) fn allow_there(
+    daemon: &Arc<Daemon>,
+    (machine, name): (&str, &str),
+    agent: &str,
+    asked: &Value,
+) -> Result<(), String> {
+    let call = follow_call(agent, asked);
+    let id = call.id.clone();
+    let message = MachineMessage::Call(Box::new(call));
+    keep(daemon, machine, "", name, id, &message, false, false)
+}
+
+/// Tells `agent` of the machine of key `machine` what an address read here said, kept until that
+/// machine takes it.
+pub(crate) fn tell_there(
+    daemon: &Arc<Daemon>,
+    machine: &str,
+    agent: &str,
+    kind: &str,
+    id: &str,
+    message: &crate::commands::Message,
+) -> Result<(), String> {
+    let name = machine_named(daemon, machine)
+        .ok_or_else(|| "its machine is no longer one of the user's".to_owned())?;
+    let message = MachineMessage::Deliver(Box::new(Deliver {
+        id: id.to_owned(),
+        launch: STOOD_IN.to_owned(),
+        agent: agent.to_owned(),
+        kind: kind.to_owned(),
+        body: crate::mcp::cut(&message.text, LONGEST),
+        urgency: approval::BETWEEN_TURNS.to_owned(),
+        ended: false,
+        came: message.came.clone(),
+    }));
+    let id = id.to_owned();
+    keep(daemon, machine, STOOD_IN, &name, id, &message, false, false)
+}
+
+/// A [`follow_call`] of an agent of the machine of `from`: answered by the code that answers one of
+/// this machine's. Only a runner runs agents.
+fn followed_here(
+    daemon: &Arc<Daemon>,
+    remote: &Remote,
+    from: &PublicKey,
+    call: &Call,
+) -> Result<Value, Refused> {
+    if remote.role_of(from) != Some(flottille_link::Role::Runner) || !agent_word(&call.caller) {
+        return Err("only an agent of a runner follows an address"
+            .to_owned()
+            .into());
+    }
+    let asked: Value = serde_json::from_str(&call.arguments)
+        .map_err(|_| "the call's arguments are not JSON".to_owned())?;
+    let agent = format!("{}@{}", call.caller, hex(from.as_bytes()));
+    let followed = crate::follows::served(daemon, &agent, asked)?;
+    Ok(json!({"followed": followed}))
+}
+
 /// The call a machine sends for what was done on another between two dates (`done`): its daemon's,
 /// never an agent's tool.
 const DONE: &str = "work-done";
@@ -7904,7 +8023,12 @@ impl Words {
         pictures: &[String],
     ) -> Option<String> {
         // The user's answer there rings no one, as here: it is read with what wakes the lead next.
-        match self.kind == crate::subscriptions::REQUEST_ANSWERED {
+        // Nor does what the user did there of what a bot follows.
+        let quiet = [
+            crate::subscriptions::REQUEST_ANSWERED,
+            crate::follows::QUIET,
+        ];
+        match quiet.contains(&self.kind.as_str()) {
             true => deliveries::queue(daemon, agent, &self.kind, Some(id), body),
             false => deliveries::deliver_message(
                 daemon,

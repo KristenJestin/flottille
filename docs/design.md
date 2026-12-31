@@ -526,6 +526,9 @@ review) subscribes to it instead of reading again and again. Four parts, each it
 - **What a bot listens to** (#2365) is a subscription with no end to what another program of the
   user's announces with bugle, on the session bus: the bot's own, kept across its conversations
   (`docs/bots.md`, "What it listens to"; `crates/flottille/src/listens.rs`).
+- **A followed address** (#2780) is a source too: an address on the web the user gives, a calendar first,
+  read now and then by one machine for the agents they let follow it (`docs/follows.md`;
+  `crates/flottille/src/follows.rs`).
 - **Delivering** is the existing path (§5.2): a `subscription` delivery, masked, its forge texts
   framed as data and not instructions, wakes the agent as a child's report does.
 
