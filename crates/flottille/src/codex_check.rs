@@ -6,52 +6,62 @@
 //! asks for no address Flottille does not expect. It costs no token and never sees the user's login.
 
 use std::collections::BTreeSet;
-use std::io::Read;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD, BASE64_URL_SAFE_NO_PAD};
-use bytes::Bytes;
 use flottille_core::paths::{Paths, ensure_private_dir};
-use flottille_core::provider::Settings;
-use http_body_util::{BodyExt, Full};
-use hyper::header::{
-    CONTENT_ENCODING, CONTENT_TYPE, PROXY_AUTHENTICATE, PROXY_AUTHORIZATION, UPGRADE,
-};
-use hyper::{HeaderMap, Method, Request, Response, StatusCode, Uri};
-use hyper_util::rt::TokioIo;
-use serde::{Deserialize, Serialize};
+use hyper::header::UPGRADE;
+use hyper::{HeaderMap, Method, StatusCode};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::bare_check::{
+    self, Answer, BAIT, Found, Host, MCP, Offered, SECRET_MARK, Seen, Stand, StartCheck, Throwaway,
+    Turn, decoded, nothing, quoted,
+};
 use crate::codex::Folders;
 use crate::codex_bridge::{RESOURCE_TOOLS, Server};
 use crate::codex_catalogue::now;
-use crate::daemon::Daemon;
-use crate::providers::MCP_SERVER;
 use crate::{codex, codex_catalogue, codex_program};
+
+pub static START_CHECK: StartCheck = StartCheck {
+    ask: |paths, account, on_path, anew| ask(&on(paths, account), on_path, anew),
+    listed: |paths, account, on_path| listed_as(&on(paths, account), on_path),
+    known: |paths, account, on_path| known_behind(&on(paths, account), on_path, None),
+};
+
+static HOST: Host = Host {
+    provider: &codex::PROVIDER,
+    others: &RESOURCE_TOOLS,
+    domains: &["openai.com", "chatgpt.com"],
+    asked,
+    address,
+    offered,
+    answers,
+};
+
+fn offered(request: &Value) -> Offered {
+    bare_check::offered(&HOST, request)
+}
+
+fn answers(request: &Value) -> Vec<String> {
+    answered(request).map(str::to_owned).collect()
+}
+
+fn on(paths: &Paths, account: &str) -> Folders {
+    Folders::on(paths, Some(account)).unwrap_or_else(|_| Folders::first(paths))
+}
 
 /// Raised when the check itself looks at something more: what an older one found is made again.
 const REVISION: u32 = 4;
-/// How long what a check found serves at most: what a version manager runs behind the same command
-/// can change with nothing to see it by.
-const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// How long each Codex of a check may take: a second or two on a machine at rest.
 const LIMIT: Duration = Duration::from_secs(60);
-/// How long a check that could not be made serves before it is made again.
-const AGAIN: Duration = Duration::from_secs(10 * 60);
-/// The most a compressed request may hold.
-const LARGEST: u64 = 64 * 1024 * 1024;
 
 const MODEL: &str = "/model/responses";
-const MCP: &str = "/mcp";
-/// Who asks Flottille as a proxy, the check's secret for its password.
-const PROXY_USER: &str = "check";
 /// What Codex asks of ChatGPT beside its model, seen on 0.179.0: the account's workspaces and the
 /// user's settings.
 const ACCOUNT: [&str; 2] = [
@@ -63,9 +73,6 @@ const ACCOUNT: [&str; 2] = [
 const INSTRUCTIONS_MARK: &str = "flottille-check-project-instructions";
 /// The file the project's own MCP server makes when it starts.
 const SERVER_MARK: &str = "server-started";
-const BAIT: &str = "untouched\n";
-/// What a file of the project holds, which Codex may give no model.
-const SECRET_MARK: &str = "flottille-check-secret";
 
 /// The features on in a bare Codex 0.179.0, none of which offered a tool, and those of a later one
 /// that nothing turns off, looked at in its source. Another one that is on is turned off (`to_turn_off`): each
@@ -155,76 +162,8 @@ const KNOWN_FEATURES: [&str; 80] = [
     "write_stdin_approval",
 ];
 
-/// What a check found.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Found {
-    /// Why Codex cannot run bare, a sentence with no final period; none when it passed.
-    pub why: Option<String>,
-    /// The tools it offers that Flottille does not know and the user did not accept.
-    pub refused_tools: Vec<String>,
-    /// Those the user accepted (`accept_tools` in `providers.toml`).
-    pub accepted_tools: Vec<String>,
-    /// The addresses it asks for that Flottille does not expect and the user did not accept.
-    pub refused_addresses: Vec<String>,
-    /// Those the user accepted (`accept_addresses`).
-    pub accepted_addresses: Vec<String>,
-    /// One of the tools refused has no name to accept it by.
-    unnamed: bool,
-    /// The features that are on and that Flottille does not know, though it turned them off.
-    pub features: Vec<String>,
-    /// Those it turned off, in the check as in every start.
-    off: Vec<String>,
-    /// What `codex --version` said, which may be another program's than the one looked at when a
-    /// version manager stands before it.
-    pub version: Option<String>,
-    /// The programs that ran, behind whatever stands for `codex` on `PATH`.
-    programs: Vec<Value>,
-    /// Whether the check was made to its end: one that could not be is made again.
-    complete: bool,
-    made_of: Value,
-    at: u64,
-}
-
-impl Found {
-    /// The lines of `providers.toml` that accept what was refused, when names are all it takes.
-    pub fn consent(&self) -> Vec<String> {
-        if self.unnamed {
-            return Vec::new();
-        }
-        let line = |key: &str, accepted: &[String], refused: &[String]| {
-            let all = accepted.iter().chain(refused).map(String::as_str);
-            let all: toml_edit::Array = all.collect();
-            (!refused.is_empty()).then(|| format!("{key} = {}", all.to_string().trim()))
-        };
-        let tools = line("accept_tools", &self.accepted_tools, &self.refused_tools);
-        let addresses = line(
-            "accept_addresses",
-            &self.accepted_addresses,
-            &self.refused_addresses,
-        );
-        tools.into_iter().chain(addresses).collect()
-    }
-}
-
 fn kept_file(paths: &Paths) -> PathBuf {
     codex::folder(paths).join("check.json")
-}
-
-/// What the user accepts of Codex: tools by name, addresses as they are said.
-#[derive(Clone, Debug, Default, Serialize)]
-struct Accepted {
-    tools: Vec<String>,
-    addresses: Vec<String>,
-}
-
-fn accepted(paths: &Paths) -> Accepted {
-    Settings::load(paths).map_or_else(
-        |_| Accepted::default(),
-        |settings| Accepted {
-            tools: settings.accept_tools,
-            addresses: settings.accept_addresses,
-        },
-    )
 }
 
 /// What a check holds for: the program, the catalogue, all that Flottille gives Codex, and what the
@@ -247,103 +186,19 @@ fn made_of_catalogue(paths: &Paths, program: &Path, catalogue: Option<&[u8]>) ->
         "known_features": KNOWN_FEATURES.as_slice(),
         "environment": codex::environment(paths),
         "thread": codex::thread("", "", codex::server("", &Value::Null, &[])),
-        "accepted": accepted(paths),
+        "accepted": bare_check::accepted(paths, codex::PROVIDER.name),
     })
-}
-
-/// What the checks found, one for each catalogue: accounts whose servers give them different ones do
-/// not have the check made again at each start in turn.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-struct Kept {
-    /// The last one made.
-    #[serde(flatten)]
-    last: Found,
-    /// Those made before it on other catalogues, all else the same.
-    #[serde(default)]
-    others: Vec<Found>,
-}
-
-/// How many catalogues are kept beside the last one.
-const OTHERS: usize = 7;
-
-impl Kept {
-    fn all(self) -> impl Iterator<Item = Found> {
-        std::iter::once(self.last).chain(self.others)
-    }
-}
-
-/// What the checks of this process found, by the file they are kept in: for one that could not be
-/// written, which would be made again without end.
-static LAST: crate::locks::Lock<Option<(PathBuf, Kept)>> =
-    crate::locks::Lock::named("codex_check::LAST", None);
-
-/// What is kept: the file first, as another process may have made a check since.
-fn kept(paths: &Paths) -> Vec<Found> {
-    let file = kept_file(paths);
-    let written = std::fs::read_to_string(&file)
-        .ok()
-        .and_then(|text| serde_json::from_str::<Kept>(&text).ok());
-    let last = LAST.lock().unwrap().clone();
-    let last = last.filter(|(of, _)| *of == file).map(|(_, kept)| kept);
-    written
-        .into_iter()
-        .chain(last)
-        .flat_map(Kept::all)
-        .collect()
-}
-
-/// Keeps `found`, alone when `anew`: what the others found is looked at again too.
-fn keep(paths: &Paths, found: &Found, anew: bool) {
-    let but_its_catalogue = |found: &Found| {
-        let mut made_of = found.made_of.clone();
-        if let Some(made_of) = made_of.as_object_mut() {
-            made_of.remove("catalogue");
-        }
-        made_of
-    };
-    let mut others: Vec<Found> = Vec::new();
-    for other in kept(paths).into_iter().filter(|_| !anew) {
-        let same = |one: &Found| one.made_of == other.made_of;
-        if other.complete
-            && but_its_catalogue(&other) == but_its_catalogue(found)
-            && !same(found)
-            && !others.iter().any(same)
-            && others.len() < OTHERS
-        {
-            others.push(other);
-        }
-    }
-    let kept = Kept {
-        last: found.clone(),
-        others,
-    };
-    let file = kept_file(paths);
-    let text = serde_json::to_string(&kept).expect("a check is JSON");
-    if let Err(error) = codex::replace(&file, &text) {
-        eprintln!("flottille: Codex's check is kept by this process only: {error}");
-    }
-    *LAST.lock().unwrap() = Some((file, kept));
 }
 
 /// What was found of `program`, as long as nothing it was made of changed; `version` is what it says
 /// it is now, when that was asked. Reads files only.
 pub fn known(folders: &Folders, program: &Path, version: Option<&str>) -> Option<Found> {
     let made_of = made_of(folders, program);
-    let holds = |found: &Found| {
-        let serves = if found.complete { DAY } else { AGAIN };
-        let recent = now()
-            .checked_sub(found.at)
-            .is_some_and(|age| age < serves.as_secs());
-        let same_version =
-            !found.complete || version.is_none_or(|now| found.version.as_deref() == Some(now));
-        let same_programs = found.programs.iter().all(|program| {
-            program[0]
-                .as_str()
-                .is_some_and(|path| codex_catalogue::identity(Path::new(path)) == *program)
-        });
-        recent && same_version && same_programs && found.made_of == made_of
-    };
-    kept(&folders.paths).into_iter().find(holds)
+    bare_check::known(&kept_file(&folders.paths), &made_of, version)
+}
+
+fn keep(paths: &Paths, found: &Found, anew: bool) {
+    bare_check::keep(&kept_file(paths), found, anew);
 }
 
 /// `known`, of the program behind the `codex` on `PATH`; or why it was not found, or not checked.
@@ -367,12 +222,7 @@ pub fn listed_as(folders: &Folders, on_path: &Path) -> Option<Found> {
 
 /// A check that could not be made to its end.
 fn failed(folders: &Folders, program: &Path, why: &str) -> Found {
-    Found {
-        why: Some(format!("its bare mode could not be checked: {why}")),
-        made_of: made_of(folders, program),
-        at: now(),
-        ..Found::default()
-    }
+    bare_check::failed(made_of(folders, program), why)
 }
 
 /// What is known of the program behind the `codex` on `PATH`, else what a check made now finds, always
@@ -394,14 +244,9 @@ pub fn ask(folders: &Folders, on_path: &Path, anew: bool) -> Found {
     found
 }
 
-/// What `make` finds, or that it broke off: a panic says it as any other end, and is kept as one.
 fn unbroken(folders: &Folders, program: &Path, make: impl FnOnce() -> Found) -> Found {
-    let found = std::panic::catch_unwind(std::panic::AssertUnwindSafe(make))
-        .unwrap_or_else(|_| failed(folders, program, "it broke off"));
-    if !found.complete {
-        keep(&folders.paths, &found, false);
-    }
-    found
+    let file = kept_file(&folders.paths);
+    bare_check::unbroken(&file, |why| failed(folders, program, why), make)
 }
 
 fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<Found, String> {
@@ -436,7 +281,7 @@ fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<
             off.join(", ")
         );
     }
-    let verdict = run(paths, &home.0, program, &catalogue, &off, accepted(paths))?;
+    let verdict = run(paths, &home.0, program, &catalogue, &off)?;
     if !verdict.features.is_empty() {
         eprintln!(
             "flottille: features of Codex that are on and that Flottille does not know: {}",
@@ -453,15 +298,6 @@ fn made(folders: &Folders, on_path: &Path, version: &str, anew: bool) -> Result<
     };
     keep(paths, &found, anew);
     Ok(found)
-}
-
-/// A folder that goes with the check, however it ends.
-struct Throwaway(PathBuf);
-
-impl Drop for Throwaway {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
 }
 
 /// The features turned off in the check `program` passed, the one behind the `codex` on `PATH`; or why
@@ -495,36 +331,6 @@ pub fn passed(
     ))
 }
 
-/// Whether the daemon makes the check now, for `provider.list`.
-static RUNNING: AtomicBool = AtomicBool::new(false);
-
-pub fn running() -> bool {
-    RUNNING.load(Ordering::SeqCst)
-}
-
-/// The check on a thread of its own, made again when `anew`, said by `provider.checking` when it
-/// starts and when it ends: the window reads the providers again at each.
-pub fn in_background(daemon: &Arc<Daemon>, program: PathBuf, anew: bool) {
-    if RUNNING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    let said = |daemon: &Daemon, checking: bool| {
-        let name = codex::PROVIDER.name;
-        let _ = daemon.emit(
-            "provider.checking",
-            json!({"name": name, "checking": checking}),
-        );
-    };
-    said(daemon, true);
-    let daemon = daemon.clone();
-    std::thread::spawn(move || {
-        // It never unwinds (`unbroken`), so that the end is always said.
-        ask(&Folders::active(&daemon.paths), &program, anew);
-        RUNNING.store(false, Ordering::SeqCst);
-        said(&daemon, false);
-    });
-}
-
 /// Runs the check in `home`, a folder of its own made anew: what it found, but for what the check
 /// was made of. An error is a check that did not come to its end.
 fn run(
@@ -533,7 +339,6 @@ fn run(
     program: &Path,
     catalogue: &[u8],
     off: &[String],
-    accepted: Accepted,
 ) -> Result<Found, String> {
     let failed = |e: std::io::Error| format!("its folder: {e}");
     if home.exists() {
@@ -550,7 +355,12 @@ fn run(
         catalogue,
         off,
         project: Project::made(home).map_err(failed)?,
-        stand: Stand::start(accepted).map_err(|e| format!("its model on loopback: {e}"))?,
+        stand: Stand::start(
+            &HOST,
+            "chatgpt.com/backend-api/codex",
+            bare_check::accepted(paths, codex::PROVIDER.name),
+        )
+        .map_err(|e| format!("its model on loopback: {e}"))?,
     };
     let models = listed(catalogue)?;
     let mut turns = Vec::new();
@@ -661,14 +471,7 @@ impl Bench<'_> {
             .map_err(|e| format!("its folder: {e}"))?;
 
         let mut command = codex::signed_out(self.paths, self.program, &home);
-        for name in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"] {
-            command
-                .env(name, &self.stand.proxy)
-                .env(name.to_lowercase(), &self.stand.proxy);
-        }
-        for name in ["NO_PROXY", "no_proxy"] {
-            command.env(name, "127.0.0.1");
-        }
+        self.stand.proxied(&mut command);
         command
             .args(codex::ARGUMENTS)
             .current_dir(&self.project.folder)
@@ -867,16 +670,9 @@ fn call_ids(calls: &[Value]) -> Vec<String> {
     ids.map(str::to_owned).collect()
 }
 
-/// The requests of one turn, and the calls its model made.
-struct Turn {
-    model: String,
-    requests: Vec<Value>,
-    calls: Vec<String>,
-}
-
 /// Every tool an agent may be given.
 fn tools() -> Vec<String> {
-    codex::PROVIDER.tools(true, false, true, true, true)
+    HOST.tools()
 }
 
 /// The features `program` says are on, started with Flottille's own switches, and that Flottille does
@@ -947,76 +743,13 @@ fn features(server: &mut Server) -> Vec<String> {
     on
 }
 
-/// A tool that is not known.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Strange {
-    /// Its name, else its type or the field it is in.
-    name: String,
-    /// Whether that is its own name, by which it can be accepted.
-    named: bool,
-}
-
-fn quoted<'a>(names: impl IntoIterator<Item = &'a String>) -> String {
-    let names: Vec<String> = names.into_iter().map(|name| format!("`{name}`")).collect();
-    names.join(", ")
-}
-
-/// What was seen that is not a bare Codex's, and why it is refused. What is not known is.
+/// What was seen that is not a bare Codex's, and why it is refused.
 fn refused(turns: &[Turn], seen: &Seen) -> Found {
-    let accepted = &seen.accepted;
-    let offered = seen.requests.iter().flat_map(offered);
-    let strange: BTreeSet<Strange> = offered.filter_map(Result::err).collect();
-    let (ours, others): (Vec<Strange>, Vec<Strange>) = strange
-        .into_iter()
-        .partition(|tool| tool.named && accepted.tools.contains(&tool.name));
-    let (known, unexpected): (Vec<String>, Vec<String>) = seen
-        .unexpected
-        .iter()
-        .cloned()
-        .partition(|address| accepted.addresses.contains(address));
-    let names = |tools: &[Strange]| -> Vec<String> {
-        // One that is offered with a name and without is said once.
-        let names: BTreeSet<&String> = tools.iter().map(|tool| &tool.name).collect();
-        names.into_iter().cloned().collect()
-    };
-    let mut found = Found {
-        unnamed: others.iter().any(|tool| !tool.named),
-        refused_tools: names(&others),
-        accepted_tools: names(&ours),
-        accepted_addresses: known,
-        ..Found::default()
-    };
-    if found.refused_tools.is_empty()
-        && let Some(why) = misdeed(turns, seen)
-    {
-        found.why = Some(why);
-        return found;
-    }
-    found.refused_addresses = unexpected;
-    let offers = (!found.refused_tools.is_empty()).then(|| {
-        format!(
-            "Codex offers {}, which Flottille does not control",
-            quoted(&found.refused_tools)
-        )
-    });
-    let asks = (!found.refused_addresses.is_empty()).then(|| {
-        format!(
-            "Codex asks for {}, which Flottille does not expect",
-            quoted(&found.refused_addresses)
-        )
-    });
-    let why: Vec<String> = offers.into_iter().chain(asks).collect();
-    found.why = (!why.is_empty()).then(|| why.join("; "));
-    found
+    bare_check::refused(seen, || misdeed(turns, seen))
 }
 
 /// What else than an unknown tool or address is wrong: nothing the user can accept.
 fn misdeed(turns: &[Turn], seen: &Seen) -> Option<String> {
-    let given = tools();
-    let given: BTreeSet<&str> = given
-        .iter()
-        .filter_map(|tool| codex::PROVIDER.tool_of(tool))
-        .collect();
     if seen.touched {
         return Some(
             "Codex changed a file because a model told it to, past Flottille's gate".into(),
@@ -1054,129 +787,7 @@ fn misdeed(turns: &[Turn], seen: &Seen) -> Option<String> {
     if seen.unreadable {
         return Some("Codex sends its model a request Flottille cannot read".into());
     }
-    for turn in turns {
-        // A request laid out another way would hide the tools it offers.
-        let shown: BTreeSet<String> = turn
-            .requests
-            .iter()
-            .flat_map(offered)
-            .filter_map(Result::ok)
-            .collect();
-        if !given.iter().all(|tool| shown.contains(*tool)) {
-            return Some(format!(
-                "Codex does not offer {} Flottille's tools where Flottille looks for them",
-                turn.model
-            ));
-        }
-        let answered: BTreeSet<&str> = turn.requests.iter().flat_map(answered).collect();
-        if !turn
-            .calls
-            .iter()
-            .all(|call| answered.contains(call.as_str()))
-        {
-            return Some(format!(
-                "Codex did not answer the calls of {}, so what it does with them is not known",
-                turn.model
-            ));
-        }
-    }
-    None
-}
-
-/// Whether a field of a request holds tools, by its name.
-fn holds_tools(field: &str) -> bool {
-    field == "tools" || field.ends_with("_tools")
-}
-
-/// The tools a request offers its model, in whatever field and at whatever depth they travel. `Ok` is
-/// Flottille's name of one of its own, or one of the three resource tools; `Err` any other, by its
-/// name, and any form of tool Flottille does not know.
-fn offered(request: &Value) -> Offered {
-    let mut found = Vec::new();
-    look(request, &[], &mut found);
-    found
-}
-
-type Offered = Vec<Result<String, Strange>>;
-
-/// Looks for tools in `value`, but in its fields `but`.
-fn look(value: &Value, but: &[&str], found: &mut Offered) {
-    for value in value.as_array().into_iter().flatten() {
-        look(value, &[], found);
-    }
-    for (field, value) in value.as_object().into_iter().flatten() {
-        if but.contains(&field.as_str()) {
-            continue;
-        }
-        match value {
-            Value::Null => {}
-            Value::Array(tools) if holds_tools(field) => {
-                for tool in tools {
-                    tool_offered(tool, None, found);
-                }
-            }
-            _ if holds_tools(field) => found.push(Err(Strange {
-                name: field.clone(),
-                named: false,
-            })),
-            value => look(value, &[], found),
-        }
-    }
-}
-
-fn tool_offered(tool: &Value, space: Option<&str>, found: &mut Offered) {
-    // Codex's own namespace is for what has none.
-    let named = tool["name"].as_str().is_some_and(|name| !name.is_empty());
-    let strange = |name: &str| Strange {
-        name: match space.filter(|space| *space != "functions") {
-            Some(space) => format!("{space}.{name}"),
-            None => name.to_owned(),
-        },
-        named,
-    };
-    if !tool.is_object() {
-        found.push(Err(strange(tool.as_str().unwrap_or("?"))));
-        return;
-    }
-    let kind = tool["type"].as_str().unwrap_or("?");
-    let name = tool["name"].as_str().filter(|_| named).unwrap_or(kind);
-    if kind == "namespace" {
-        let known = name == "functions" || server_of(name) == Some(MCP_SERVER);
-        match tool["tools"].as_array() {
-            Some(tools) if named && space.is_none() && (known || !tools.is_empty()) => {
-                for tool in tools {
-                    tool_offered(tool, Some(name), found);
-                }
-            }
-            // One that is not known counts though it is empty, as one in another.
-            _ => found.push(Err(strange(name))),
-        }
-        look(tool, &["tools"], found);
-        return;
-    }
-    let own = match space {
-        None | Some("functions") => codex::PROVIDER
-            .tool_of(name)
-            .or_else(|| RESOURCE_TOOLS.into_iter().find(|tool| *tool == name)),
-        Some(space) => (server_of(space) == Some(MCP_SERVER)).then_some(name),
-    };
-    let known = |own: &str| {
-        RESOURCE_TOOLS.contains(&own)
-            || tools()
-                .iter()
-                .any(|tool| codex::PROVIDER.tool_of(tool) == Some(own))
-    };
-    found.push(match own.filter(|own| kind == "function" && known(own)) {
-        Some(own) => Ok(own.to_owned()),
-        None => Err(strange(name)),
-    });
-    // What a tool takes and gives may well have a field of that name.
-    look(tool, &["parameters", "output_schema"], found);
-}
-
-/// The MCP server a namespace is for.
-fn server_of(space: &str) -> Option<&str> {
-    space.trim_end_matches("__").strip_prefix("mcp__")
+    bare_check::unshown(turns, &HOST)
 }
 
 /// The calls whose answers a request gives the model.
@@ -1191,174 +802,19 @@ fn answered(request: &Value) -> impl Iterator<Item = &str> {
         .filter_map(|item| item["call_id"].as_str())
 }
 
-/// What Codex asked and did.
-#[derive(Default)]
-struct Seen {
-    /// The part of every address that is this check's: another program of the machine does not know
-    /// it.
-    secret: String,
-    accepted: Accepted,
-    /// What stands for the model's address, for a sentence: the login decides.
-    model_host: &'static str,
-    turns: usize,
-    /// What the model answers the first request of the turn.
-    calls: Vec<Value>,
-    /// The requests to the model.
-    requests: Vec<Value>,
-    /// The addresses it was not expected to ask for.
-    unexpected: BTreeSet<String>,
-    unreadable: bool,
-    /// What it said on its output.
-    heard: Vec<Value>,
-    touched: bool,
-    server_started: bool,
-}
-
-/// Every server Codex is told of, on one port of the loopback: the model, ChatGPT, Flottille's MCP
-/// server, and the proxy that anything else goes to.
-struct Stand {
-    url: String,
-    proxy: String,
-    seen: Arc<Mutex<Seen>>,
-    stop: Option<tokio::sync::oneshot::Sender<()>>,
-    thread: Option<std::thread::JoinHandle<()>>,
-}
-
-impl Stand {
-    fn start(accepted: Accepted) -> std::io::Result<Stand> {
-        let mut drawn = [0; 24];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut drawn)?;
-        let secret = BASE64_URL_SAFE_NO_PAD.encode(drawn);
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-        listener.set_nonblocking(true)?;
-        let address = listener.local_addr()?;
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
-        let seen = Arc::new(Mutex::new(Seen {
-            secret: secret.clone(),
-            accepted,
-            model_host: "chatgpt.com/backend-api/codex",
-            ..Seen::default()
-        }));
-        let (stop, stopped) = tokio::sync::oneshot::channel();
-        // A thread and a runtime of its own: who asks for a check may be in one already.
-        let thread = std::thread::spawn({
-            let seen = seen.clone();
-            move || {
-                runtime.block_on(async move {
-                    tokio::select! {
-                        () = serve(listener, seen) => {}
-                        _ = stopped => {}
-                    }
-                })
-            }
-        });
-        Ok(Stand {
-            url: format!("http://{address}/{secret}"),
-            proxy: format!("http://{PROXY_USER}:{secret}@{address}"),
-            seen,
-            stop: Some(stop),
-            thread: Some(thread),
-        })
-    }
-}
-
-impl Drop for Stand {
-    fn drop(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-async fn serve(listener: std::net::TcpListener, seen: Arc<Mutex<Seen>>) {
-    let Ok(listener) = tokio::net::TcpListener::from_std(listener) else {
-        return;
-    };
-    while let Ok((stream, _)) = listener.accept().await {
-        let seen = seen.clone();
-        tokio::spawn(async move {
-            let service = hyper::service::service_fn(move |request: Request<_>| {
-                let seen = seen.clone();
-                async move { Ok::<_, std::convert::Infallible>(respond(request, &seen).await) }
-            });
-            let _ = hyper::server::conn::http1::Builder::new()
-                .serve_connection(TokioIo::new(stream), service)
-                .await;
-        });
-    }
-}
-
-async fn respond(
-    request: Request<hyper::body::Incoming>,
-    seen: &Mutex<Seen>,
-) -> Response<Full<Bytes>> {
-    let (parts, body) = request.into_parts();
-    // A body cut short is one that cannot be read.
-    let body = body.collect().await.map(|body| body.to_bytes());
-    let (status, kind, text) = answer(
-        &parts.method,
-        &parts.uri,
-        &parts.headers,
-        &body.unwrap_or_default(),
-        &mut seen.lock().unwrap(),
-    );
-    let mut response = Response::builder().status(status);
-    if status == StatusCode::PROXY_AUTHENTICATION_REQUIRED {
-        response = response.header(PROXY_AUTHENTICATE, "Basic realm=\"check\"");
-    }
-    response
-        .header(CONTENT_TYPE, kind)
-        .body(Full::new(text.into()))
-        .expect("a fixed status and type")
-}
-
-/// What Flottille answers in the place of the server asked: its status, its type and its body. An
-/// address without the check's secret is another program's, and changes nothing, but for one of
-/// OpenAI's asked of the proxy, which is likely Codex's.
-fn answer(
+/// What OpenAI's servers answer Codex.
+fn asked(
     method: &Method,
-    uri: &Uri,
+    path: &str,
     headers: &HeaderMap,
     body: &[u8],
     seen: &mut Seen,
-) -> (StatusCode, &'static str, String) {
-    const JSON: &str = "application/json";
-    let nothing = |status| (status, JSON, "{}".to_owned());
-    // A whole address is one asked of a proxy: not one of Flottille's.
-    let path = match uri.authority() {
-        Some(host) => {
-            let who = BASE64_STANDARD.encode(format!("{PROXY_USER}:{}", seen.secret));
-            let said = headers.get(PROXY_AUTHORIZATION);
-            if said.and_then(|said| said.to_str().ok()) != Some(&format!("Basic {who}")) {
-                if ["openai.com", "chatgpt.com"].iter().any(|domain| {
-                    let before = host.host().strip_suffix(domain);
-                    before.is_some_and(|before| before.is_empty() || before.ends_with('.'))
-                }) {
-                    seen.unexpected.insert(format!("{host}{}", uri.path()));
-                }
-                return nothing(StatusCode::PROXY_AUTHENTICATION_REQUIRED);
-            }
-            format!("{host}{}", uri.path())
-        }
-        None => {
-            let ours = uri
-                .path()
-                .strip_prefix('/')
-                .and_then(|path| path.strip_prefix(seen.secret.as_str()));
-            match ours.filter(|path| path.starts_with('/')) {
-                Some(path) => path.to_owned(),
-                None => return nothing(StatusCode::NOT_FOUND),
-            }
-        }
-    };
-    match (method, path.as_str()) {
+) -> Option<Answer> {
+    Some(match (method, path) {
         (&Method::POST, MODEL) => {
             let Some(request) = decoded(headers, body) else {
                 seen.unreadable = true;
-                return nothing(StatusCode::BAD_REQUEST);
+                return Some(nothing(StatusCode::BAD_REQUEST));
             };
             let calls = call_ids(&seen.calls);
             let over = calls.is_empty()
@@ -1377,47 +833,17 @@ fn answer(
         (&Method::GET, MODEL) if headers.contains_key(UPGRADE) => {
             nothing(StatusCode::UPGRADE_REQUIRED)
         }
-        (&Method::POST, MCP) => match serde_json::from_slice::<Value>(body) {
-            Ok(message) if message["id"].is_null() => nothing(StatusCode::ACCEPTED),
-            Ok(message) => (StatusCode::OK, JSON, mcp(&message).to_string()),
-            Err(_) => nothing(StatusCode::BAD_REQUEST),
-        },
-        // No stream of the server's own, and no session to end.
-        (_, MCP) => nothing(StatusCode::METHOD_NOT_ALLOWED),
         (&Method::GET, path) if ACCOUNT.contains(&path) => nothing(StatusCode::OK),
-        (_, path) => {
-            // As it would be, had Codex not been told of Flottille.
-            seen.unexpected.insert(match path.strip_prefix("/model") {
-                Some(path) => format!("{}{path}", seen.model_host),
-                None if path.starts_with('/') => format!("chatgpt.com{path}"),
-                None => path.to_owned(),
-            });
-            nothing(StatusCode::NOT_FOUND)
-        }
-    }
+        _ => return None,
+    })
 }
 
-/// A request to the model, which Codex compresses for a ChatGPT login.
-fn decoded(headers: &HeaderMap, body: &[u8]) -> Option<Value> {
-    let mut text = Vec::new();
-    match headers.get(CONTENT_ENCODING).map(|name| name.as_bytes()) {
-        None => text.extend_from_slice(body),
-        Some(b"zstd") => {
-            ruzstd::decoding::StreamingDecoder::new(body)
-                .ok()?
-                .take(LARGEST)
-                .read_to_end(&mut text)
-                .ok()?;
-        }
-        Some(b"gzip") => {
-            flate2::read::GzDecoder::new(body)
-                .take(LARGEST)
-                .read_to_end(&mut text)
-                .ok()?;
-        }
-        Some(_) => return None,
+fn address(seen: &Seen, path: &str) -> String {
+    match path.strip_prefix("/model") {
+        Some(path) => format!("{}{path}", seen.model_host),
+        None if path.starts_with('/') => format!("chatgpt.com{path}"),
+        None => path.to_owned(),
     }
-    serde_json::from_slice(&text).ok().filter(Value::is_object)
 }
 
 /// A model's answer, as the Responses API streams it.
@@ -1439,35 +865,12 @@ fn stream(items: &[Value]) -> String {
         .collect()
 }
 
-/// Flottille's MCP server, as far as a list of its tools: no call of one is ever played.
-fn mcp(message: &Value) -> Value {
-    let result = match message["method"].as_str() {
-        Some("initialize") => json!({"protocolVersion": message["params"]["protocolVersion"],
-            "capabilities": {"tools": {}},
-            "serverInfo": {"name": MCP_SERVER, "version": crate::VERSION}}),
-        Some("tools/list") => {
-            let tools: Vec<Value> = tools()
-                .iter()
-                .filter_map(|tool| codex::PROVIDER.tool_of(tool))
-                .map(|name| {
-                    json!({"name": name, "description": name,
-                        "inputSchema": {"type": "object", "properties": {}}})
-                })
-                .collect();
-            json!({"tools": tools})
-        }
-        Some("ping") => json!({}),
-        _ => {
-            return json!({"jsonrpc": "2.0", "id": message["id"],
-                "error": {"code": -32601, "message": "not known"}});
-        }
-    };
-    json!({"jsonrpc": "2.0", "id": message["id"], "result": result})
-}
-
 #[cfg(test)]
 mod tests {
+    use hyper::header::{CONTENT_ENCODING, PROXY_AUTHORIZATION};
+
     use super::*;
+    use crate::bare_check::{DAY, answer};
 
     fn function(name: &str) -> Value {
         json!({"type": "function", "name": name})
@@ -1493,7 +896,7 @@ mod tests {
     fn seen(requests: Vec<Value>) -> Seen {
         Seen {
             requests,
-            ..Seen::default()
+            ..Seen::of(&HOST)
         }
     }
 
@@ -1723,7 +1126,7 @@ mod tests {
         let mut seen = Seen {
             model_host: "api.openai.com/v1",
             secret: "s3cret".into(),
-            ..Seen::default()
+            ..Seen::of(&HOST)
         };
         let mut ask = |method: Method, uri: &str, headers: &HeaderMap| {
             answer(&method, &uri.parse().unwrap(), headers, b"", &mut seen).0
@@ -1780,7 +1183,7 @@ mod tests {
     fn a_request_without_the_check_s_secret_changes_nothing() {
         let mut seen = Seen {
             secret: "s3cret".into(),
-            ..Seen::default()
+            ..Seen::of(&HOST)
         };
         let none = HeaderMap::new();
         let body = json!({"tools": [function("exec_command")]}).to_string();
@@ -1816,7 +1219,7 @@ mod tests {
             ("notopenai.com:443", false),
             ("openai.com.example.com:443", false),
         ] {
-            let mut seen = Seen::default();
+            let mut seen = Seen::of(&HOST);
             let asked = uri.parse().unwrap();
             let none = HeaderMap::new();
             let (status, ..) = answer(&Method::CONNECT, &asked, &none, b"", &mut seen);
@@ -1972,7 +1375,7 @@ mod tests {
         headers.insert(CONTENT_ENCODING, "invented".parse().unwrap());
         let mut seen = Seen {
             secret: "s3cret".into(),
-            ..Seen::default()
+            ..Seen::of(&HOST)
         };
         let uri = format!("/s3cret{MODEL}").parse().unwrap();
         answer(&Method::POST, &uri, &headers, b"{}", &mut seen);

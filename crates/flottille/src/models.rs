@@ -262,7 +262,7 @@ async fn through_a_session(
         command
             .envs(launch.env.iter().map(|(name, value)| (name, value)))
             .args(&launch.args)
-            .current_dir(&folder)
+            .current_dir(&launch.folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
@@ -304,7 +304,7 @@ async fn through_a_session(
             agent_client_protocol::on_receive_request!(),
         )
         .connect_with(transport, async |cx: ConnectionTo<AcpAgent>| {
-            Ok(session(cx, &folder, meta, &session_id).await)
+            Ok(session(cx, &launch.folder, meta, &session_id).await)
         });
     let outcome = match tokio::time::timeout(LIMIT, connected).await {
         Ok(Ok(outcome)) => outcome,

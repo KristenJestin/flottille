@@ -64,6 +64,9 @@
 //! - `load_error`: answer `session/load` and `session/resume` with ACP's "resource not found" error
 //!   (-32002) of that message, a new session opening as usual: an agent whose session file is lost
 //!   or corrupt.
+//! - `load_error_code`, `load_error_data`: that error's code and `data`, for an agent that says it
+//!   its own way (OpenCode).
+//! - `lists`: the ids of the sessions `session/list` answers, which is offered when it is there.
 //! - `models`, `efforts`: the values of the `model` and `thought_level` options, the first one
 //!   current; no effort option without `efforts`.
 //! - `model_rows`: the name and the description a model's row carries, by value (`{"default":
@@ -136,6 +139,13 @@
 //! Started with `--port=<n>`, it serves `GET /global/event` on that port of 127.0.0.1, as OpenCode
 //! does beside its ACP agent: a stream of events, to who gives the password of
 //! `OPENCODE_SERVER_PASSWORD` (401 without it).
+//!
+//! # OpenCode's start check
+//!
+//! Given models of its own by OpenCode's configuration, it plays Flottille's start check
+//! (`check.rs`).
+
+mod check;
 
 use std::collections::HashMap;
 use std::fs::OpenOptions;
@@ -176,6 +186,12 @@ fn main() {
         Ok(text) => serde_json::from_str(&text).expect("script.json is not JSON"),
         Err(_) => json!({}),
     };
+    if check::answered(&dir, &script) {
+        return;
+    }
+    if let Some(config) = check::configuration() {
+        return check::serve(&dir, &script, &config);
+    }
     let agent = Agent {
         record: Record(dir.join("received.jsonl")),
         dir: dir.clone(),
@@ -264,8 +280,10 @@ fn main() {
             Some("session/load" | "session/resume")
         ) && let Some(message) = agent.script["load_error"].as_str()
         {
+            let code = agent.script["load_error_code"].as_i64().unwrap_or(-32002);
+            let data = &agent.script["load_error_data"];
             agent.send(json!({"jsonrpc": "2.0", "id": id,
-                "error": {"code": -32002, "message": message}}));
+                "error": {"code": code, "message": message, "data": data}}));
             continue;
         }
         let answer = agent.handle(&request, &answered, &cancelled);
@@ -442,6 +460,9 @@ impl Agent {
                 if self.script["resume"] != false {
                     capabilities["sessionCapabilities"]["resume"] = json!({});
                 }
+                if self.script["lists"].is_array() {
+                    capabilities["sessionCapabilities"]["list"] = json!({});
+                }
                 if self.script["delete"] == true {
                     capabilities["sessionCapabilities"]["delete"] = json!({});
                 }
@@ -451,6 +472,11 @@ impl Agent {
                     "agentInfo": {"name": "flottille-fake-agent", "version": env!("CARGO_PKG_VERSION")},
                     "authMethods": [],
                 }))
+            }
+            "session/list" => {
+                let listed = self.script["lists"].as_array().into_iter().flatten();
+                let listed = listed.map(|id| json!({"sessionId": id, "cwd": params["cwd"]}));
+                Ok(json!({"sessions": listed.collect::<Vec<_>>()}))
             }
             "session/new" => {
                 let id = format!("fake-{}-{}", std::process::id(), self.next_request);
@@ -950,10 +976,15 @@ impl Agent {
         let call_id = format!("mcp-{}", self.next_request);
         self.next_request += 1;
         let quiet = call["quiet"] == true;
+        // OpenCode names an MCP tool after its server.
+        let title = match std::env::var_os("OPENCODE_CONFIG_CONTENT") {
+            Some(_) => format!("flottille_{tool}"),
+            None => tool.to_owned(),
+        };
         if !quiet {
             self.notify(
                 session,
-                json!({"sessionUpdate": "tool_call", "toolCallId": call_id, "title": tool,
+                json!({"sessionUpdate": "tool_call", "toolCallId": call_id, "title": title,
                     "kind": "other", "status": "in_progress", "rawInput": call["arguments"]}),
             );
         }

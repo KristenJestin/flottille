@@ -66,22 +66,7 @@ fn user_with_no_opencode_sign_in() -> User {
     let user = User::with_fake_providers().with_clean_environment();
     let bin = user.path("bin");
     std::fs::create_dir(&bin).unwrap();
-    let program = bin.join("opencode");
-    std::fs::write(
-        &program,
-        format!(
-            "#!/bin/sh\ncase \"$1\" in --version) echo 1.19.0; exit 0;; esac\n\
-             FLOTTILLE_FAKE_AGENT_DIR='{}' exec '{}' \"$@\"\n",
-            user.path("fake-opencode").display(),
-            crate::common::fake_agent().display()
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(
-        &program,
-        std::os::unix::fs::PermissionsExt::from_mode(0o755),
-    )
-    .unwrap();
+    user.opencode_of_version(&bin.join("opencode"), "1.19.0");
     let path = format!(
         "{}:{}",
         bin.display(),

@@ -152,7 +152,7 @@ one row of kind `usage_limit` of the first and resolves it with the second.
 
 ### `provider.checking`
 
-The start check of a provider's bare mode started (`"checking": true`), Codex's only
+The start check of a provider's bare mode started (`"checking": true`), OpenCode's or Codex's
 (`docs/agents.md`, "The start check"), or it ended, whatever it found (`"checking": false`). The window
 reads the providers again.
 
