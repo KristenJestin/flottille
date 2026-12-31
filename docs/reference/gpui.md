@@ -503,6 +503,13 @@ nothing of what it holds: writing one changes neither the page nor the list. It 
 - `.shown(f)`, when it is not there for every machine. The settings drawn are the chosen machine's,
   read and written by the same methods; on All machines, `all_machines.rs` is the one subject.
 
+A subject is drawn in cards (`settings/card.rs`): `SettingsCard`, its name, a sentence and its own
+button over it, and a line for each setting in it (`setting(id, name, hint, control)`), parted by a
+thin rule; `line_while` is a line that unfolds as it comes and folds away as it goes. An address, a
+file or a command is in a `Disclosure`, "Details", as the last line. Machines, Projects and Version
+are drawn so (#2708, **[test]** `window_settings_machines.rs`): who works on each machine is
+`src/fleet.rs`, read of the window's list, and the two piles are the page's own.
+
 In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::place`) or the search
 brings it into sight and lights it. It works in a view of its own too, and is a place that is always
 drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A

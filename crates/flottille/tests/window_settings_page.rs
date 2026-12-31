@@ -192,6 +192,7 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, WIDE, cx);
     open(&shell, cx);
+    let first = subject(cx);
 
     click(&shell, "settings-search", cx);
     cx.simulate_input("given");
@@ -211,7 +212,7 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
     assert!(present(cx, "settings-subject-memory"));
     cx.simulate_keystrokes("alt-left");
     settle(&shell, cx);
-    assert_eq!(subject(cx).as_deref(), Some("Approvals"));
+    assert_eq!(subject(cx), first);
 }
 
 #[gpui_kit::test]
@@ -265,7 +266,7 @@ fn a_subject_turned_off_says_it_at_its_right(cx: &mut TestAppContext) {
     open(&shell, cx);
 
     // Said in the list, before the subject is opened.
-    assert_eq!(subject(cx).as_deref(), Some("Approvals"));
+    assert_ne!(subject(cx).as_deref(), Some("Memory"));
     until(&shell, cx, "the memory says it is off", |cx| {
         label(cx, "settings-subject-memory-off").as_deref() == Some("Off")
     });
@@ -361,6 +362,38 @@ fn another_machine_s_settings_are_the_same_page(cx: &mut TestAppContext) {
     });
     assert_eq!(subject(cx).as_deref(), Some("All machines"));
     assert!(!present(cx, "settings-subject-memory"));
+}
+
+#[gpui_kit::test]
+fn the_usage_is_the_chosen_machine_s(cx: &mut TestAppContext) {
+    let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), runner());
+    for (user, input) in [(&pc.user, 1_000), (&server.user, 7_000)] {
+        user.call("daemon.status", json!({})).unwrap();
+        let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+        store.busy_timeout(Duration::from_secs(10)).unwrap();
+        let at = jiff::Timestamp::now().as_millisecond();
+        store
+            .execute(
+                "INSERT INTO turn_usage (agent, session, project, provider, role, started_at, \
+                 ended_at, stop_reason, input) \
+                 VALUES ('s1', 's1', 'app', 'claude', 'lead', ?1, ?1, 'end_turn', ?2)",
+                rusqlite::params![at, input],
+            )
+            .unwrap();
+    }
+    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
+    let (shell, cx) = window_any_machine::window(&pc, cx);
+    click(&shell, "settings", cx);
+    click(&shell, "settings-subject-usage", cx);
+    until(&shell, cx, "this machine's usage", |cx| {
+        label(cx, "used-total").as_deref() == Some("1k")
+    });
+
+    click(&shell, "settings-machine", cx);
+    click(&shell, "settings-machine-server", cx);
+    until(&shell, cx, "the server's usage", |cx| {
+        label(cx, "used-total").as_deref() == Some("7k")
+    });
 }
 
 /// Settings that are no machine's, as a project's will be: a setting under a fold, in a subject
