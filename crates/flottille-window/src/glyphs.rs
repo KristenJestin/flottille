@@ -216,7 +216,8 @@ fn turned(svg: &[u8], degrees: i32) -> Option<Vec<u8>> {
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
-        if let Some((_, svg)) = OTHERS.iter().find(|(other, _)| *other == path) {
+        let mut others = OTHERS.iter().chain(crate::brands::FILES);
+        if let Some((_, svg)) = others.find(|(other, _)| *other == path) {
             return Ok(Some(Cow::Borrowed(svg)));
         }
         let name = path
@@ -239,6 +240,11 @@ impl AssetSource for Assets {
         Ok(icons
             .map(|name| format!("icons/{name}.svg"))
             .chain(OTHERS.iter().map(|(other, _)| (*other).to_owned()))
+            .chain(
+                crate::brands::FILES
+                    .iter()
+                    .map(|(brand, _)| (*brand).to_owned()),
+            )
             .filter(|served| served.starts_with(path))
             .map(SharedString::from)
             .collect())

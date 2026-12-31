@@ -280,8 +280,24 @@ fn the_corner_mark_is_the_brand_mark() {
     assert!(alphas.iter().any(|alpha| alpha.abs_diff(140) <= 12));
 }
 
+#[test]
+fn a_mark_of_a_maker_is_a_file_of_ours_in_one_colour() {
+    let mut found = Vec::new();
+    files(&root().join("assets/brands"), "svg", &mut found);
+    assert_eq!(found.len(), flottille_window::brands::BRANDS.len());
+    for (key, mark) in flottille_window::brands::BRANDS {
+        let svg = markup(&mark.path());
+        assert_eq!(svg.matches("fill=\"").count(), 1, "{key}: one colour");
+        assert!(svg.contains("fill=\"currentColor\""), "{key}");
+        for side in [16, 20] {
+            let inked = alphas(&svg, side);
+            assert!(inked.iter().any(|alpha| *alpha > 200), "{key} at {side} px");
+        }
+    }
+}
+
 /// A source, its licence (SPDX), the file that holds its text and how that text starts.
-const SOURCES: [(&str, &str, &str, &str); 4] = [
+const SOURCES: [(&str, &str, &str, &str); 5] = [
     (
         "flottille",
         "AGPL-3.0-only",
@@ -306,6 +322,12 @@ const SOURCES: [(&str, &str, &str, &str); 4] = [
         "assets/icons/licences/lucide-extended.txt",
         "ISC License",
     ),
+    (
+        "lobe-icons",
+        "MIT",
+        "assets/brands/licences/lobe-icons.txt",
+        "MIT License",
+    ),
 ];
 
 #[test]
@@ -313,6 +335,7 @@ fn a_licence_for_each_file() {
     let mut found = Vec::new();
     files(&root().join("assets/icons"), "svg", &mut found);
     files(&root().join("assets/marks"), "svg", &mut found);
+    files(&root().join("assets/brands"), "svg", &mut found);
     for path in found {
         let svg = fs::read_to_string(&path).unwrap();
         // `<!-- keyline-icons · MIT -->`, a note after a comma.

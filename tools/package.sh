@@ -29,8 +29,11 @@ window_fonts=$root/crates/flottille-window/assets/fonts
 cat "$window_fonts/Figtree-OFL.txt" "$window_fonts/DMMono-OFL.txt" "$root/assets/brand/fonts/OFL.txt" \
   >"$work/$name/LICENSE-fonts.txt"
 chmod 0644 "$work/$name/LICENSE-fonts.txt"
-# The window's icons come from three sets, each under its licence.
-cat "$root"/crates/flottille-window/assets/icons/licences/*.txt >"$work/$name/LICENSE-icons.txt"
+# The window's icons come from three sets, and the marks of the models' makers from another, each
+# under its licence.
+window_assets=$root/crates/flottille-window/assets
+cat "$window_assets"/icons/licences/*.txt "$window_assets"/brands/licences/*.txt \
+  >"$work/$name/LICENSE-icons.txt"
 chmod 0644 "$work/$name/LICENSE-icons.txt"
 (cd "$root/packaging/linux" && find flottille.desktop icons -type f | sort) | while read -r file; do
   case "$file" in
