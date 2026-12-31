@@ -860,7 +860,7 @@ pub fn rewrite(
 }
 
 /// The connection whose tool `tool` is (`conn_<name>`).
-pub fn connection_of(tool: &str) -> Option<&str> {
+pub fn called_by(tool: &str) -> Option<&str> {
     tool.strip_prefix(connections::PREFIX)
 }
 

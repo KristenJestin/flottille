@@ -17,7 +17,8 @@ use flottille_window::device::Device;
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
 use flottille_window::tree::{
-    by_machine_id, ended_id, machine_id, project_id, project_on_id, projects_menu_id, session_id,
+    PROJECTS_HEADING, SESSIONS_HEADING, by_machine_id, ended_id, heading_fold_id, machine_id,
+    projects_fold_id, projects_menu_id, session_id, sessions_scroll_id,
 };
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::toggle_id;
@@ -306,28 +307,29 @@ fn every_fold_of_the_sidebar_starts_in_the_frame_of_its_click(cx: &mut TestAppCo
     let world = world();
     let (shell, cx) = the_tree(&world, cx);
 
-    // One list: a project, Ended. A session's led sessions are in its Agents panel (#1537).
+    // One list: the user's sessions, the projects, Ended. A session's led sessions are in its
+    // Agents panel (#1537).
     starts_at_once(
         cx,
-        "project",
-        toggle_id(project_id("app")),
-        "fold-project-app".into(),
+        "sessions",
+        heading_fold_id(SESSIONS_HEADING),
+        sessions_scroll_id(),
+    );
+    starts_at_once(
+        cx,
+        "projects",
+        heading_fold_id(PROJECTS_HEADING),
+        projects_fold_id(),
     );
     starts_at_once(cx, "Ended", ended_id(), "fold-ended".into());
 
-    // By machine: a machine, a project under it, Ended.
+    // By machine: a machine, Ended.
     by_machine(&shell, cx);
     starts_at_once(
         cx,
         "machine",
         toggle_id(machine_id("pc")),
         "fold-machine-pc".into(),
-    );
-    starts_at_once(
-        cx,
-        "project on a machine",
-        toggle_id(project_on_id("app", "pc")),
-        "fold-project-app-on-pc".into(),
     );
     starts_at_once(cx, "Ended by machine", ended_id(), "fold-ended".into());
 }

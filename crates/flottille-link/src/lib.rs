@@ -74,7 +74,7 @@ pub use ring::{Ring, RingAct, RingAction, RingHere, RingSays};
 pub use serial::hidden;
 pub use sessions::{
     BotList, BotReaction, CARD_ROLE_LIMIT, CardList, ComingList, ComingRun, FaceList, InFront,
-    LightBot, LightCard, LightFace, LightLook, LightPilot, LightProject, LightRoutines,
+    LightBot, LightCard, LightFace, LightLast, LightLook, LightPilot, LightProject, LightRoutines,
     LightSession, LookList, MOST_BOTS, MOST_SESSIONS, PilotList, ProjectList, ProjectWords,
     RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
 };

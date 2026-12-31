@@ -31,6 +31,8 @@ pub struct BotHead {
     pub status: crate::model::BotStatus,
     /// The machine it runs on, marked after its name, when it is another (#2101).
     pub home: Option<crate::model::Home>,
+    /// The sessions it launched, which its rail lists.
+    pub sessions: Option<Entity<crate::bots::BotSessions>>,
 }
 
 impl SessionPage {
@@ -98,6 +100,9 @@ impl SessionPage {
                 self.rail
                     .update(cx, |rail, cx| rail.set_bot(tasks, listens, cx));
             }
+            let sessions = head.as_ref().and_then(|head| head.sessions.clone());
+            self.rail
+                .update(cx, |rail, cx| rail.set_bot_sessions(sessions, cx));
             self.conversation.update(cx, |view, cx| {
                 if first {
                     view.model.set_bot();

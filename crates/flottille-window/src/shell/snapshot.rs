@@ -4,7 +4,7 @@ use crate::state::AgentState;
 use std::collections::HashMap;
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{App, AppContext as _, Context, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 
 use super::answers::refused_save;
 use super::elsewhere::share_refused_toast;
@@ -14,11 +14,34 @@ use super::settings::unread_words;
 use super::top_bar::described;
 use super::{Selection, Shell, now_ms};
 use crate::actions::{Command, Outcome};
-use crate::kept::machine_key;
 use crate::link::Update;
 use crate::model::{Forged, LinkShown, Snapshot};
 use crate::page::Page;
-use crate::tree::{EndedNode, MachineNode, ProjectNode};
+use crate::tree::{EndedNode, MachineNode, OwnLine, ProjectNode};
+
+/// Has the row `node` say `project` as it is now, on the machines `homes`: GPUI Fast takes any
+/// update of an entity for a change, so only what changed is touched.
+fn say_project(
+    node: &Entity<ProjectNode>,
+    project: &crate::model::Project,
+    homes: &[crate::model::Home],
+    commands: usize,
+    waits: bool,
+    cx: &mut App,
+) {
+    if node.read(cx).commands() != commands {
+        node.update(cx, |node, cx| node.set_commands(commands, cx));
+    }
+    if node.read(cx).mark().is_some() != waits {
+        node.update(cx, |node, cx| node.set_waits(waits, cx));
+    }
+    let (title, apart) = (project.title(), project.apart.as_deref());
+    if !node.read(cx).says(title, apart, homes) {
+        node.update(cx, |node, cx| {
+            node.set_look(title, apart, homes.to_vec(), cx)
+        });
+    }
+}
 
 impl Shell {
     /// For a scenario of the window: `update` comes as one of its links' would, taken at the next
@@ -287,6 +310,14 @@ impl Shell {
                 self.rail_sections = folds.sections.clone();
                 self.folded_asks = folds.asks.clone();
                 cx.set_global(crate::limit_bar::ClosedLimits(folds.limits.clone()));
+                let (own, projects_open) = (folds.sessions_open, folds.projects_open);
+                self.sidebar.update(cx, |sidebar, cx| {
+                    sidebar.set_sections_open(
+                        own.unwrap_or(true),
+                        projects_open.unwrap_or(true),
+                        cx,
+                    )
+                });
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
@@ -408,12 +439,14 @@ impl Shell {
                 let its = |bot: &&mut crate::model::Bot| {
                     bot.id == face.bot
                         && bot.machine == face.machine
-                        && (bot.expression.as_deref(), bot.unread_since)
+                        && ((bot.expression.as_deref(), bot.unread_since)
                             != (Some(face.expression.as_str()), face.unread_since)
+                            || bot.last != face.last)
                 };
                 let set = |bot: &mut crate::model::Bot| {
                     bot.expression = Some(face.expression.clone());
                     bot.unread_since = face.unread_since;
+                    bot.last = face.last.clone();
                 };
                 // In the last read too, which the next news of the machines shows again: it would
                 // else put back the face of before, for a page opened then to show (#2317).
@@ -535,8 +568,46 @@ impl Shell {
         let mut sections = HashMap::new();
         let mut machine_projects = HashMap::new();
         let mut gone = HashMap::new();
+        // The user's own sessions, of every project, in one flat list: those of a hidden project
+        // are hidden with it.
+        let summaries = crate::leads::summaries_of(&snapshot);
+        let own = snapshot.own_sessions(&hidden);
+        let rows = self.session_rows(own.iter().copied(), &snapshot.homes, &mut sessions, now, cx);
+        described(&own, &rows, &summaries, cx);
+        let mut lines = Vec::new();
         if grouped {
-            // One section for each machine, each with the projects it has and its own sessions.
+            for home in &snapshot.homes {
+                let its = own.iter().zip(&rows);
+                let mut its = its
+                    .filter(|(session, _)| snapshot.machine_of(session) == home.machine)
+                    .map(|(_, row)| OwnLine::Session(row.clone()))
+                    .peekable();
+                if its.peek().is_some() {
+                    lines.push(OwnLine::Machine(home.clone()));
+                    lines.extend(its);
+                }
+            }
+        } else {
+            lines.extend(rows.into_iter().map(OwnLine::Session));
+        }
+        let list = self.sidebar.read(cx).own().clone();
+        if list.read(cx).rows() != lines {
+            list.update(cx, |list, cx| list.set(lines, cx));
+            // Its heading counts them.
+            self.sidebar.update(cx, |_, cx| cx.notify());
+        }
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.measure_own(cx));
+        // Whether one of them waits for the user in `project`, on `machine` alone or on any.
+        let waits_in = |project: &str, machine: Option<&str>| {
+            own.iter().any(|session| {
+                session.project == project
+                    && session.mark == Some(AgentState::NeedsYou)
+                    && machine.is_none_or(|machine| snapshot.machine_of(session) == machine)
+            })
+        };
+        if grouped {
+            // One section for each machine, each with the projects it has.
             for home in &snapshot.homes {
                 let mut nodes = Vec::new();
                 let mut hid = 0;
@@ -545,62 +616,27 @@ impl Shell {
                     .iter()
                     .filter(|project| project.homes.iter().any(|h| h.machine == home.machine))
                 {
-                    let mut marks = Vec::new();
-                    let live: Vec<&crate::model::Session> = snapshot
-                        .level_sessions(&project.name, false)
-                        .into_iter()
-                        .filter(|session| snapshot.machine_of(session) == home.machine)
-                        .collect();
-                    let rows = self.session_rows(
-                        live.iter().copied(),
-                        &snapshot.homes,
-                        &mut sessions,
-                        &mut marks,
-                        now,
-                        cx,
-                    );
-                    let rows = described(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                     let key = (project.name.clone(), home.machine.clone());
                     let node = self.machine_projects.remove(&key).unwrap_or_else(|| {
                         let this = this.clone();
-                        let kept = machine_key(&home.machine, &project.name);
-                        let open = self
-                            .kept
-                            .on_machines
-                            .get(&kept)
-                            .or_else(|| self.kept.projects.get(&project.name))
-                            .copied()
-                            .unwrap_or(true);
                         let (name, machine) = key.clone();
-                        cx.new(|cx| ProjectNode::new(name, Some(machine), this, open, cx))
+                        cx.new(|cx| ProjectNode::new(name, Some(machine), this, cx))
                     });
-                    let mark = AgentState::strongest_held(marks);
-                    if !node.read(cx).holds(&rows, mark, cx) {
-                        node.update(cx, |node, cx| node.set(rows, mark, cx));
-                    }
                     // Its commands run on the machine this was read from.
                     let commands =
                         match snapshot.this_machine.as_deref() == Some(home.machine.as_str()) {
                             true => project.commands,
                             false => 0,
                         };
-                    if node.read(cx).commands() != commands {
-                        node.update(cx, |node, cx| node.set_commands(commands, cx));
-                    }
-                    let homes = std::slice::from_ref(home);
-                    if !node
-                        .read(cx)
-                        .says(project.title(), project.apart.as_deref(), homes)
-                    {
-                        node.update(cx, |node, cx| {
-                            node.set_look(
-                                project.title(),
-                                project.apart.as_deref(),
-                                homes.to_vec(),
-                                cx,
-                            )
-                        });
-                    }
+                    let waits = waits_in(&project.name, Some(&home.machine));
+                    say_project(
+                        &node,
+                        project,
+                        std::slice::from_ref(home),
+                        commands,
+                        waits,
+                        cx,
+                    );
                     match hidden.contains(&project.name) {
                         true => hid += 1,
                         false => nodes.push(node.clone()),
@@ -608,13 +644,7 @@ impl Shell {
                     machine_projects.insert(key, node);
                 }
                 if snapshot.homes.first() == Some(home) {
-                    for (key, node) in self.unconfigured_nodes(
-                        &snapshot,
-                        Some(&home.machine),
-                        &mut sessions,
-                        now,
-                        cx,
-                    ) {
+                    for (key, node) in self.unconfigured_nodes(&snapshot, Some(&home.machine), cx) {
                         nodes.push(node.clone());
                         gone.insert(key, node);
                     }
@@ -642,66 +672,22 @@ impl Shell {
             }
         } else {
             for project in &snapshot.projects {
-                let mut marks = Vec::new();
-                let live = snapshot.level_sessions(&project.name, false);
-                let rows = self.session_rows(
-                    live.iter().copied(),
-                    &snapshot.homes,
-                    &mut sessions,
-                    &mut marks,
-                    now,
-                    cx,
-                );
-                let rows = described(&live, &rows, &crate::leads::summaries_of(&snapshot), cx);
                 let node = self.projects.remove(&project.name).unwrap_or_else(|| {
                     let name = project.name.clone();
                     let this = this.clone();
-                    let open = self.kept.projects.get(&name).copied().unwrap_or(true);
-                    cx.new(|cx| ProjectNode::new(name, None, this, open, cx))
+                    cx.new(|cx| ProjectNode::new(name, None, this, cx))
                 });
-                let mark = AgentState::strongest_held(marks);
-                if !node.read(cx).holds(&rows, mark, cx) {
-                    node.update(cx, |node, cx| node.set(rows, mark, cx));
-                }
-                if node.read(cx).commands() != project.commands {
-                    node.update(cx, |node, cx| node.set_commands(project.commands, cx));
-                }
-                if !node
-                    .read(cx)
-                    .says(project.title(), project.apart.as_deref(), &project.homes)
-                {
-                    node.update(cx, |node, cx| {
-                        node.set_look(
-                            project.title(),
-                            project.apart.as_deref(),
-                            project.homes.clone(),
-                            cx,
-                        )
-                    });
-                }
+                let waits = waits_in(&project.name, None);
+                say_project(&node, project, &project.homes, project.commands, waits, cx);
                 if !hidden.contains(&project.name) {
                     project_nodes.push(node.clone());
                 }
                 projects.insert(project.name.clone(), node);
             }
             // The projects with no file go after the user's own list, to be removed.
-            for (key, node) in self.unconfigured_nodes(&snapshot, None, &mut sessions, now, cx) {
+            for (key, node) in self.unconfigured_nodes(&snapshot, None, cx) {
                 project_nodes.push(node.clone());
                 gone.insert(key, node);
-            }
-        }
-        // The rows of the other way of showing the projects are on their way out: their
-        // sessions' rows are the new ones', which they must not show a second time.
-        for node in self
-            .projects
-            .values()
-            .chain(self.machine_projects.values())
-            .chain(self.gone.values())
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            if !node.read(cx).sessions(cx).is_empty() {
-                node.update(cx, |node, cx| node.set_rows(Vec::new(), cx));
             }
         }
         self.machine_projects = machine_projects;
@@ -716,15 +702,13 @@ impl Shell {
             }
         }
         self.sections = sections;
-        // The ended sessions leave their places for one folded group below every project.
+        // The ended sessions leave their places for one folded group at the foot of the others.
         let mut ended = snapshot.ended_sessions();
         ended.retain(|session| !self.hidden.contains(&session.project));
-        let mut marks = Vec::new();
         let rows = self.session_rows(
             ended.iter().copied(),
             &snapshot.homes,
             &mut sessions,
-            &mut marks,
             now,
             cx,
         );
@@ -742,6 +726,7 @@ impl Shell {
                 .update(cx, |sidebar, cx| sidebar.set_ended(group, present, cx));
         }
         self.say_unlisted(cx);
+        self.bots_sessions(&snapshot, &summaries, &mut sessions, now, cx);
         // What an agent launched has no row of the sidebar (#1537), nor a routine's run (#1893),
         // but a row all the same, never drawn: its state, for its page opened from its launcher's
         // panel, the Routines tab, a link or a notification.
@@ -754,12 +739,10 @@ impl Shell {
                     && !sessions.contains_key(&s.id)
             })
             .collect();
-        let mut unshown = Vec::new();
         self.session_rows(
             launched.into_iter(),
             &snapshot.homes,
             &mut sessions,
-            &mut unshown,
             now,
             cx,
         );

@@ -101,6 +101,17 @@ registered, then the new project's Settings, where it can be checked again or re
 
 All of them take `--json` and print what the daemon answered (`docs/protocol.md`).
 
+## Its picture
+
+A project is shown with a picture made from its name alone: one shape over a ground, two flat colours
+(`flottille_protocol::project_pictures`). Nothing is stored nor sent, and nobody chooses it: every
+machine and every client gives a name the same one, whatever its case, and a project renamed has
+another. The rule is a hash of the name that picks one of seven shapes (two halves, a slant, a
+square, a wedge, quarters, a saltire, a frame), one of eight colours and a light or a dark ground.
+None reads as the flag of a country: crosses, discs and bands are no shape of it, and a colour that
+would make one (two halves of green and white, a white and red quartering, a yellow saltire) gives
+way to the next. The list at the left shows it before the name.
+
 ## Removing a project
 
 Removing a project cleans up what Flottille made for it and never loses the user's work silently

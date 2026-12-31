@@ -405,8 +405,22 @@ fn is_from(theirs: &str, version: (u64, u64, u64)) -> bool {
     })
 }
 
+/// Whether a machine of the build `theirs` reads a list of faces that says the last words of a bot.
+fn knows_last_words(theirs: &str) -> bool {
+    is_from(theirs, (0, 8, 0))
+}
+
+/// `list` without what a build before 0.8 refuses.
+fn without_last_words(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+    for face in &mut list.faces {
+        face.last = None;
+    }
+    list
+}
+
 /// `list` without what a build before 0.7.7 refuses.
-fn without_waits(mut list: flottille_link::FaceList) -> flottille_link::FaceList {
+fn without_waits(list: flottille_link::FaceList) -> flottille_link::FaceList {
+    let mut list = without_last_words(list);
     for face in &mut list.faces {
         face.quota = None;
     }
@@ -911,9 +925,13 @@ impl Remote {
             link.clone(),
             self.faces.subscribe(),
             // A build before 0.7.4 has no face for what is new since, and refuses a list whose
-            // faces say since when; one before 0.7.7, one that says what a bot waits for.
+            // faces say since when; one before 0.7.7, one that says what a bot waits for; one
+            // before 0.8, one that says its last words.
             match &link.theirs().flottille {
-                theirs if knows_waits(theirs) => MachineMessage::Faces,
+                theirs if knows_last_words(theirs) => MachineMessage::Faces,
+                theirs if knows_waits(theirs) => {
+                    |list: flottille_link::FaceList| MachineMessage::Faces(without_last_words(list))
+                }
                 theirs if knows_every_face(theirs) => {
                     |list: flottille_link::FaceList| MachineMessage::Faces(without_waits(list))
                 }
@@ -1594,7 +1612,7 @@ impl Remote {
                 "bot.state",
                 json!({"bot": face.bot, "machine": member.name, "state": state,
                     "expression": face.expression, "unread_since": face.unread_since,
-                    "quota_changed": waits}),
+                    "last": face.last, "quota_changed": waits}),
             );
         }
         Ok(json!({}))
@@ -2273,6 +2291,13 @@ pub(crate) fn faces_of(daemon: &Daemon) -> Option<flottille_link::FaceList> {
                 bot,
                 expression: face.expression.to_owned(),
                 unread_since: face.unread_since,
+                last: face.last.map(|last| flottille_link::LightLast {
+                    // What is not shown as it is would have the whole list refused.
+                    text: (last.text.chars())
+                        .filter(|c| !c.is_control() && !flottille_protocol::hidden::invisible(*c))
+                        .collect(),
+                    at: last.at,
+                }),
             })
             .take(flottille_link::MOST_BOTS)
             .collect(),
@@ -2544,6 +2569,10 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                 "state": state,
                 "expression": expression,
                 "unread_since": face.and_then(|face| face.unread_since),
+                // What it said is as true while its machine is off.
+                "last": (faces.iter())
+                    .find(|face| face.bot == bot.id)
+                    .and_then(|face| face.last.as_ref()),
                 "quota": face
                     .and_then(|face| serde_json::from_str(face.quota.as_deref()?).ok())
                     .unwrap_or(Value::Null),
@@ -5621,11 +5650,37 @@ mod tests {
                 expression: "blocked".into(),
                 unread_since: None,
                 quota: Some(json!({"reset_at": 1, "resume": true}).to_string()),
+                last: None,
             }],
         };
         assert_eq!(faces.check(), Ok(()));
         let sent = serde_json::to_string(&without_waits(faces)).unwrap();
         assert!(!sent.contains("quota"), "{sent}");
+    }
+
+    #[test]
+    fn a_bot_s_last_words_are_sent_to_a_machine_that_reads_them_alone() {
+        assert!(knows_last_words("0.8.0-beta.1") && !knows_last_words("0.7.9"));
+        let faces = flottille_link::FaceList {
+            faces: vec![flottille_link::LightFace {
+                bot: "b1".into(),
+                expression: "awake".into(),
+                unread_since: None,
+                quota: Some(json!({"reset_at": 1}).to_string()),
+                last: Some(flottille_link::LightLast {
+                    text: "The tests pass.".into(),
+                    at: 7,
+                }),
+            }],
+        };
+        assert_eq!(faces.check(), Ok(()));
+        let sent = serde_json::to_string(&without_last_words(faces.clone())).unwrap();
+        assert!(
+            !sent.contains("tests pass") && sent.contains("quota"),
+            "{sent}"
+        );
+        let sent = serde_json::to_string(&before(without_waits(faces))).unwrap();
+        assert!(!sent.contains("tests pass"), "{sent}");
     }
 
     #[test]

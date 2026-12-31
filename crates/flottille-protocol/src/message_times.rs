@@ -52,6 +52,19 @@ pub fn said(at: Moment, now: Moment, twelve: bool) -> String {
     }
 }
 
+/// When something was said, in the few letters a line of a list has room for: `16:12` today, `Tue`
+/// within the week, `12 Dec` before.
+pub fn brief(at: Moment, now: Moment, twelve: bool) -> String {
+    match now.day() - at.day() {
+        ..=0 => clock(at, twelve),
+        1..=6 => weekday(at.day())[..3].to_owned(),
+        _ => {
+            let (day, month) = day_and_month(at.day());
+            format!("{day} {}", &month[..3])
+        }
+    }
+}
+
 /// The time of day of `at`, on a clock of twelve hours or of twenty-four: `16:12`, `4:12 PM`.
 pub fn clock(at: Moment, twelve: bool) -> String {
     let minutes = at.local().rem_euclid(86_400) / 60;
@@ -157,6 +170,21 @@ mod tests {
         assert_eq!(ago(53, 0), "31 October 00:00");
         assert_eq!(ago(357, 0), "31 December 00:00");
         assert_eq!(ago(1028, 0), "29 February 00:00");
+    }
+
+    #[test]
+    fn a_line_of_a_list_says_when_in_a_few_letters() {
+        let moment = |ms| Moment { ms, offset: 0 };
+        let ago = |days: u64| {
+            let at = moment(TODAY - days * DAY + 16 * HOUR);
+            brief(at, moment(TODAY + 20 * HOUR), false)
+        };
+        assert_eq!(ago(0), "16:00");
+        assert_eq!(ago(1), "Tue");
+        assert_eq!(ago(6), "Thu");
+        assert_eq!(ago(7), "16 Dec");
+        // Said by a machine whose clock is ahead.
+        assert_eq!(brief(moment(TODAY + DAY), moment(TODAY), false), "00:00");
     }
 
     #[test]

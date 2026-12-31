@@ -19,12 +19,12 @@ use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::state::{AgentState, icon_id};
 use flottille_window::tree::{
-    by_machine_id, group_count_id, group_header_id, group_mark_id, group_menu_id, group_remove_id,
-    group_rename_id, new_group_id, project_id, project_slot_id, projects_menu_id, session_id,
+    SESSIONS_HEADING, by_machine_id, group_count_id, group_header_id, group_mark_id, group_menu_id,
+    group_remove_id, group_rename_id, heading_fold_id, new_group_id, project_id, project_slot_id,
+    projects_menu_id, session_id,
 };
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     Bounds, Entity, Modifiers, MouseButton, Pixels, Point, TestAppContext, VisualTestContext,
@@ -621,7 +621,7 @@ fn groups_made_in_one_window_survive_a_sidebar_write_from_another(
     let user = user();
     project(&user, "alpha");
     project(&user, "bravo");
-    // A project folds what it holds: one with nothing under it has no chevron.
+    // The sessions fold once there is one.
     user.call("agent.run", json!({"project": "alpha", "message": "hello"}))
         .unwrap();
     let (one, cx_one) = window(&user, first);
@@ -630,7 +630,8 @@ fn groups_made_in_one_window_survive_a_sidebar_write_from_another(
     });
     let (two, cx_two) = window(&user, second);
     until(&two, cx_two, "the rows of the other window", |cx| {
-        present(cx, project_id("bravo")) && present(cx, toggle_id(project_id("alpha")))
+        present(cx, project_id("bravo"))
+            && two.read_with(cx, |s, cx| !s.sessions_in("alpha", cx).is_empty())
     });
 
     new_group("Work", &one, cx_one);
@@ -638,12 +639,12 @@ fn groups_made_in_one_window_survive_a_sidebar_write_from_another(
         kept(&user)["groups"][0]["name"] == "Work"
     });
 
-    // The other window, which never heard of the group, folds a project: it writes the sidebar.
-    cx_two.update(|window, cx| window.click(toggle_id(project_id("alpha")), cx));
+    // The other window, which never heard of the group, folds a section: it writes the sidebar.
+    settle(&two, cx_two);
+    cx_two.update(|window, cx| window.click(heading_fold_id(SESSIONS_HEADING), cx));
     settle(&two, cx_two);
     kept_until(&two, cx_two, "the daemon keeps the fold", || {
-        user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["projects"]["alpha"]
-            == false
+        user.call("window.get", json!({})).unwrap()["state"]["sidebar"]["sessions_open"] == false
     });
     assert_eq!(
         kept(&user)["groups"][0]["name"],
@@ -1171,8 +1172,9 @@ fn a_group_s_menu_opens_with_a_right_click(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut TestAppContext) {
     let user = user();
-    // The agent works until it is stopped.
-    user.fake_script(json!({"turns": [{"when": "HANG", "do": [{"hang": true}]}]}));
+    // The agent asks the user, and waits for them until it is stopped.
+    user.fake_script(json!({"turns": [{"when": "KEEP IT?", "do": [
+        {"mcp": {"tool": "ask", "arguments": {"question": "Keep it?"}}}]}]}));
     project(&user, "app");
     let answer = user
         .call("agent.start", json!({"project": "app", "message": "hello"}))
@@ -1185,19 +1187,17 @@ fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut Test
             .to_owned()
     };
     eventually("the first turn ends", || state(&user) == "idle");
-    user.call("agent.send", json!({"agent": agent, "message": "HANG"}))
+    user.call("agent.send", json!({"agent": agent, "message": "KEEP IT?"}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the rows", |cx| present(cx, project_id("app")));
-    until(&shell, cx, "the agent runs", |cx| {
+    until(&shell, cx, "the agent asks", |cx| {
         shell.read_with(cx, |shell, cx| {
-            shell.session(&agent).and_then(|row| row.read(cx).mark()) == Some(AgentState::Running)
+            shell.session(&agent).and_then(|row| row.read(cx).mark()) == Some(AgentState::NeedsYou)
         })
     });
     new_group("Work", &shell, cx);
     let id = group_id(&shell, "Work", cx);
-    // Folded, the project's row is its heading alone: the pointer is not on one of its sessions.
-    cx.update(|window, cx| window.click(toggle_id(project_id("app")), cx));
     settle(&shell, cx);
     drag(project_id("app"), group_header_id(&id), 0., &shell, cx);
     assert_eq!(held(&shell, "Work", cx), names(&["app"]));
@@ -1212,7 +1212,7 @@ fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut Test
         cx.update(|window, _| {
             let header = window.find(group_header_id(&id)).bounds();
             window
-                .find_all(icon_id(AgentState::Running))
+                .find_all(icon_id(AgentState::NeedsYou))
                 .iter()
                 .any(|icon| header.contains(&icon.bounds().center()))
         })
@@ -1224,7 +1224,7 @@ fn a_folded_group_shows_its_strongest_mark_without_moving_its_name(cx: &mut Test
     assert!(present(cx, group_mark_id(&id)), "folded, it shows the mark");
     assert!(
         in_heading(cx),
-        "the strongest mark of its projects: running"
+        "what its projects say: one waits for the user"
     );
     let (slot, mark) = (
         bounds(cx, part(&id, "mark-slot")),

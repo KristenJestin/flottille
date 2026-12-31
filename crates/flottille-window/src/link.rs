@@ -417,6 +417,7 @@ struct BotSaid {
     state: String,
     expression: Option<String>,
     unread_since: Option<u64>,
+    last: Option<model::LastSaid>,
 }
 
 impl Seen {
@@ -432,6 +433,7 @@ impl Seen {
                 Some(newer) if newer.seq > from && newer.state == bot.state => {
                     bot.expression = newer.expression.clone();
                     bot.unread_since = newer.unread_since;
+                    bot.last = newer.last.clone();
                     read.insert(key, newer.clone());
                 }
                 _ => {
@@ -442,6 +444,7 @@ impl Seen {
                             state: bot.state.clone(),
                             expression: bot.expression.clone(),
                             unread_since: bot.unread_since,
+                            last: bot.last.clone(),
                         },
                     );
                 }
@@ -458,6 +461,7 @@ impl Seen {
         let state = event.data["state"].as_str()?.to_owned();
         let expression = event.data["expression"].as_str()?.to_owned();
         let unread_since = event.data["unread_since"].as_u64();
+        let last = model::LastSaid::of(&event.data["last"]);
         let was = self.bot_states.lock().unwrap().insert(
             (machine.clone(), bot.clone()),
             BotSaid {
@@ -465,6 +469,7 @@ impl Seen {
                 state: state.clone(),
                 expression: Some(expression.clone()),
                 unread_since,
+                last: last.clone(),
             },
         );
         let waits = event.data["quota_changed"] == true;
@@ -474,6 +479,7 @@ impl Seen {
                 bot,
                 expression,
                 unread_since,
+                last,
             })
     }
 }
@@ -514,6 +520,7 @@ pub struct BotFace {
     pub bot: String,
     pub expression: String,
     pub unread_since: Option<u64>,
+    pub last: Option<model::LastSaid>,
 }
 
 impl Seen {
@@ -2284,6 +2291,7 @@ mod tests {
                 bot: "b1".into(),
                 expression: "waiting".into(),
                 unread_since: None,
+                last: None,
             })
         );
         // Its state changed: a read shows it, not a face alone.

@@ -16,9 +16,12 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui_kit::{
-    AnyElement, App, Bounds, ElementId, FocusHandle, Global, InteractiveElement as _, IntoElement,
-    ParentElement, Pixels, RenderOnce, Styled, Window, canvas, div,
+    AnyElement, App, Bounds, Div, ElementId, FocusHandle, Global, InteractiveElement as _,
+    IntoElement, ParentElement, Pixels, RenderOnce, ScrollEvent, ScrollHandle, Styled, WeakEntity,
+    Window, canvas, div,
 };
+
+use crate::shell::Shell;
 
 /// How many times the user scrolled, in any column.
 #[derive(Default)]
@@ -34,6 +37,28 @@ pub(crate) fn init(cx: &mut App) {
 pub(crate) fn scrolled(cx: &App) {
     let scrolls = &cx.global::<Scrolls>().0;
     scrolls.set(scrolls.get() + 1);
+}
+
+/// Around a block that scrolls by `scroll` inside a column that scrolls too, which GPUI would move
+/// both: while the block can go the way the wheel turns, its column stays where it is.
+pub(crate) fn scrolls_alone(scroll: &ScrollHandle, shell: &WeakEntity<Shell>) -> Div {
+    let (scroll, shell) = (scroll.clone(), shell.clone());
+    div().on_scroll(move |event: &ScrollEvent, window, cx| {
+        let by = event.delta.pixel_delta(window.line_height()).y;
+        // The block took the wheel already, past its end when it was there.
+        let before = scroll.offset().y - by;
+        let goes = match by < Pixels::ZERO {
+            true => before > -scroll.max_offset().y,
+            false => by > Pixels::ZERO && before < Pixels::ZERO,
+        };
+        if goes {
+            cx.stop_propagation();
+            // The window counts its scrolls where this one would have ended.
+            shell
+                .update(cx, |shell, cx| shell.wheel_turned(window, cx))
+                .ok();
+        }
+    })
 }
 
 /// Where a row was last laid out, for what goes to it.

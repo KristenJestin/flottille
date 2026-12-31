@@ -221,7 +221,7 @@ pub fn tool(tool: &str, action: &str, args: &Value) -> Deed {
         "web" if text("path").is_some() => Deed::read(None),
         "web" => web(args).unwrap_or_else(Deed::unknown_call),
         "forge" => forge(action, args).unwrap_or_else(Deed::unknown_call),
-        _ => match crate::extensions::connection_of(tool) {
+        _ => match crate::extensions::called_by(tool) {
             Some(name) => Deed::connection(plain(name), plain(action)),
             None => own(tool, action, args).unwrap_or_else(Deed::unknown_call),
         },
