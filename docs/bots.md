@@ -1299,8 +1299,9 @@ window chooses them ("Choosing a face").
   icon has none, as its tile is drawn by GPUI alone and no code without a window draws it. The
   daemon writes it when the bot is made and when its look changes (not its expression), writes it
   again at its start when it is missing or no longer the look's, and it goes with the bot's folder.
-  It is no secret: a command the bot runs in any mode and the tools that take a file read it, so
-  that it can give its face to another program. Its instructions say where it is, in one sentence;
+  It is no secret: the bot and the agents of its tree read it, by a command or a tool that takes a
+  file, in any mode (the gate gives it as it gives the pictures it sent them), so that it can give
+  its face to another program. Its instructions say where it is, in one sentence;
   the file of a bot of another machine is on that machine, and nothing crosses.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.

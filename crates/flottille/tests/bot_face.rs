@@ -1369,12 +1369,42 @@ fn a_bot_whose_look_is_a_picture_a_colour_or_an_icon_has_the_picture_or_no_file(
 }
 
 #[test]
-fn a_session_in_auto_reads_a_bots_face_file_with_a_command_and_with_a_tool() {
+fn a_bot_s_own_agent_in_auto_reads_its_face_file_with_a_command_and_with_a_tool() {
+    let user = user();
+    project(&user);
+    let (id, bot) = face_bot_in(&user, "auto");
+    let file = face_file(&user, &id);
+    let size = std::fs::metadata(&file).unwrap().len();
+
+    let opened = user.received_requests("session/new").len();
+    let launched = bot.call(
+        "agent_launch",
+        json!({"kind": "child", "title": "Face", "brief": "Look at the face."}),
+    );
+    assert!(!launched.error, "{}", launched.text);
+    let (url, authorization) = server_of(&user, opened);
+    let helper = Mcp::initialize(&url, &authorization);
+
+    let counted = helper.call("run", json!({"line": format!("wc -c {}", file.display())}));
+    assert!(!counted.error, "{}", counted.text);
+    assert!(counted.text.contains(&size.to_string()), "{}", counted.text);
+    let read = helper.call("fs_read", json!({"path": file}));
+    assert!(!read.error, "{}", read.text);
+    assert!(!read.text.starts_with("Waiting for"), "{}", read.text);
+    assert!(
+        user.call("approval.list", json!({})).unwrap()["requests"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_session_that_is_not_the_bots_is_held_when_it_reads_the_bots_face_file() {
     let user = user();
     project(&user);
     let (id, _) = face_bot_in(&user, "auto");
     let file = face_file(&user, &id);
-    let size = std::fs::metadata(&file).unwrap().len();
 
     let opened = user.received_requests("session/new").len();
     user.call(
@@ -1383,17 +1413,8 @@ fn a_session_in_auto_reads_a_bots_face_file_with_a_command_and_with_a_tool() {
     )
     .unwrap();
     let (url, authorization) = server_of(&user, opened);
-    let session = Mcp::initialize(&url, &authorization);
+    let other = Mcp::initialize(&url, &authorization);
 
-    let counted = session.call("run", json!({"line": format!("wc -c {}", file.display())}));
-    assert!(!counted.error, "{}", counted.text);
-    assert!(counted.text.contains(&size.to_string()), "{}", counted.text);
-    let read = session.call("fs_read", json!({"path": file}));
-    assert!(!read.error, "{}", read.text);
-    assert!(
-        user.call("approval.list", json!({})).unwrap()["requests"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
+    let read = other.call("fs_read", json!({"path": file}));
+    assert!(read.text.starts_with("Waiting for"), "{}", read.text);
 }
