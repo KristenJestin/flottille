@@ -50,6 +50,28 @@ coming:
     of_a_bot: "%{bot} no longer comes back to “%{what}” on %{at}. It is told at its next turn."
     of_an_agent: "The agent no longer comes back to “%{what}” on %{at}. It is told at its next turn."
 
+bots:
+  models:
+    of_sessions: "Model of its sessions"
+    of_helpers: "Model of its helpers"
+    another_of_sessions: "Another model of its sessions"
+    another_of_helpers: "Another model of its helpers"
+    what_for: "What it is for"
+    example: "for example hard work"
+    first: "Use it first: the usual one"
+    remove: "Remove"
+    add: "Add a model"
+    several: "It picks among these by the task, and asks you for any other."
+    one: "It uses this one, and asks you for any other."
+    any: "Any model. It takes the one it wants, and does not ask."
+    not_kept: "%{name} keeps only the first of its models"
+    update: "Update Flottille on %{machine} to give it a list."
+    helpers:
+      title: "Models of its helpers"
+      as_sessions: "As its sessions"
+      own: "A list of their own"
+      any: "Any model"
+
 models:
   not_ready: "%{title} · not ready: %{why}"
   checking: "%{title} · being checked before it starts"

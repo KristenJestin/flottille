@@ -28,6 +28,7 @@ use crate::face::{
 use crate::face_maker::{self, Act, Being, Family, Free, Maker};
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook};
+use crate::sentences::say;
 use crate::shell::Shell;
 
 /// What a look is, beside its colour: one of these, never two.
@@ -527,6 +528,28 @@ pub(crate) fn say_provider_left_out(
             Toast::notice(format!("{name} runs on the provider of new sessions")).detail(format!(
                 "Update Flottille on {machine} to choose another one."
             )),
+            cx,
+        );
+    }
+}
+
+/// Says that a bot made on `machine`, of before it kept a list of models, has the first of those
+/// `given` alone.
+pub(crate) fn say_models_left_out(
+    given: &Value,
+    answer: &Value,
+    machine: Option<&str>,
+    cx: &mut App,
+) {
+    let bot = &answer["bot"];
+    if let Some(machine) = machine
+        && given.as_array().is_some_and(|given| given.len() > 1)
+        && !bot["models"]["sessions_models"].is_array()
+    {
+        let name = bot["name"].as_str().unwrap_or_default();
+        gpui_design_system::toast(
+            Toast::notice(say!("bots.models.not_kept", name = name))
+                .detail(say!("bots.models.update", machine = machine)),
             cx,
         );
     }

@@ -9,6 +9,7 @@ mod form;
 mod header;
 mod list;
 mod look;
+mod models;
 mod new;
 mod notebook;
 mod settings;
@@ -22,7 +23,7 @@ pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
 pub use header::{header, menu, picture_of};
 pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
-pub(crate) use look::{say_left_out, say_provider_left_out};
+pub(crate) use look::{say_left_out, say_models_left_out, say_provider_left_out};
 pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use settings::{BotSettings, NO_ROUTINES};
@@ -198,6 +199,8 @@ pub enum Then {
     Created {
         sent: Value,
         provider: Option<String>,
+        /// The models given for its sessions.
+        models: Value,
         machine: Option<String>,
         asked: For,
     },

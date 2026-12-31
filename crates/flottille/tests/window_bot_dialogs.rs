@@ -28,7 +28,8 @@ fn user() -> User {
     let user = User::with_fake_providers().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
     user.provider_script(
         "claude",
-        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"]}),
+        json!({"models": ["fake-small", "fake-large"], "efforts": ["low", "high"],
+            "model_rows": {"fake-large": {"description": "For the hard work"}}}),
     );
     user.provider_script("opencode", json!({"models": ["open-small", "open-large"]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
@@ -993,6 +994,129 @@ fn the_settings_offer_every_provider_and_show_the_bots_own_while_new_sessions_ar
             .iter()
             .all(|of| models[*of] == "open-large" && models[format!("{of}_provider")] == "opencode")
     });
+}
+
+/// The models `bot.show` says of the bot `id` for its sessions: each with what it is for.
+fn sessions_models(user: &User, id: &str) -> Vec<(String, String)> {
+    let bot = user.call("bot.show", json!({"bot": id})).unwrap();
+    let lines = bot["bot"]["models"]["sessions_models"].as_array().unwrap();
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    lines
+        .iter()
+        .map(|line| (text(&line["model"]), text(&line["for"])))
+        .collect()
+}
+
+#[gpui_kit::test]
+fn a_model_is_added_its_words_changed_moved_first_and_removed(cx: &mut TestAppContext) {
+    let user = user();
+    new_sessions_on(&user, "claude");
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    open_settings(&shell, &id, cx);
+    let row = "bot-settings-sessions-model";
+    let rule = format!("{row}-rule");
+    until(&shell, cx, "the models known", |cx| {
+        label(cx, &format!("{row}-model")).is_some_and(|said| said.contains("fake-small"))
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        label(cx, &rule).as_deref(),
+        Some("Any model. It takes the one it wants, and does not ask.")
+    );
+    assert!(!shown(cx, &format!("{row}-for")), "none is chosen");
+
+    // Added, it unfolds: the one that applied is the first, and what its provider says is written.
+    let add = ElementId::Name(format!("{row}-add").into());
+    let second = format!("{row}-1");
+    cx.update(|window, cx| window.click(add, cx));
+    let mut heights = Vec::new();
+    for _ in 0..40 {
+        step(&shell, cx);
+        let item = bounds(cx, &format!("{second}-item"));
+        heights.push(item.map_or(0., |item| f32::from(item.size.height)));
+    }
+    let full = *heights.last().unwrap();
+    assert!(
+        heights.iter().any(|h| *h > 0.5 && *h < full - 0.5),
+        "{heights:?}"
+    );
+    assert_eq!(
+        label(cx, &format!("{second}-model")).as_deref(),
+        Some("Claude · fake-large")
+    );
+    assert_eq!(
+        label(cx, &rule).as_deref(),
+        Some("It picks among these by the task, and asks you for any other.")
+    );
+    // Its words are the user's to change.
+    click(&shell, cx, &format!("{row}-for"));
+    cx.simulate_input("small tasks");
+    settle(&shell, cx);
+    click(&shell, cx, "bot-settings-save");
+    let line = |model: &str, words: &str| (model.to_owned(), words.to_owned());
+    let small = line("fake-small", "small tasks");
+    let large = line("fake-large", "For the hard work");
+    until(&shell, cx, "the list kept", |_| {
+        sessions_models(&user, &id) == [small.clone(), large.clone()]
+    });
+
+    // The second is the usual one.
+    open_settings(&shell, &id, cx);
+    click(&shell, cx, &format!("{second}-first"));
+    let top = |cx: &mut VisualTestContext, id: &str| f32::from(bounds(cx, id).unwrap().origin.y);
+    let (first, then) = (format!("{second}-model"), format!("{row}-model"));
+    assert!(top(cx, &first) < top(cx, &then));
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "moved first", |_| {
+        sessions_models(&user, &id) == [large.clone(), small.clone()]
+    });
+
+    // Removed: one, then none.
+    open_settings(&shell, &id, cx);
+    click(&shell, cx, &format!("{second}-remove"));
+    assert!(!shown(cx, &format!("{second}-model")), "folded away");
+    assert_eq!(
+        label(cx, &rule).as_deref(),
+        Some("It uses this one, and asks you for any other.")
+    );
+    click(&shell, cx, &format!("{row}-remove"));
+    click(&shell, cx, "bot-settings-save");
+    until(&shell, cx, "none left", |_| {
+        sessions_models(&user, &id).is_empty()
+    });
+}
+
+#[gpui_kit::test]
+fn the_helpers_follow_the_sessions_have_their_own_models_or_any(cx: &mut TestAppContext) {
+    let user = user();
+    new_sessions_on(&user, "claude");
+    let id = made(&user, "Ada", json!({"colour": "#4f8cf7"}));
+    let (shell, cx) = window(&user, cx);
+    let kept = || {
+        let bot = user.call("bot.show", json!({"bot": id})).unwrap();
+        let models = &bot["bot"]["models"];
+        let own = models["helpers_models"].as_array().unwrap().len();
+        (models["helpers_as_sessions"] == true, own)
+    };
+    let choice = |name: &str| format!("bot-settings-helpers-models-{name}");
+    let picker = "bot-settings-helpers-model-model";
+    for (name, state) in [
+        ("as-sessions", (true, 0)),
+        ("own", (false, 1)),
+        ("any", (false, 0)),
+    ] {
+        open_settings(&shell, &id, cx);
+        until(&shell, cx, "the models known", |cx| {
+            let model = "bot-settings-sessions-model-model";
+            label(cx, model).is_some_and(|said| said.contains("fake-small"))
+        });
+        click(&shell, cx, &choice(name));
+        assert_eq!(selected(cx, &choice(name)), Some(true), "{name}");
+        assert_eq!(shown(cx, picker), name != "as-sessions", "{name}");
+        click(&shell, cx, "bot-settings-save");
+        until(&shell, cx, name, |_| kept() == state);
+    }
 }
 
 #[gpui_kit::test]
