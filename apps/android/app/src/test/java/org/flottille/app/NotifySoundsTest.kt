@@ -113,9 +113,14 @@ class NotifySoundsTest {
         assertNull(manager.getNotificationChannel(HubService.CHANNEL_NEEDS_YOU))
     }
 
+    private fun settings() {
+        rule.setContent { FlottilleApp(FakePhone(PhoneView(role = "controller", name = "pixel")), sounds = sounds) }
+        rule.onNodeWithTag("open-settings").performClick()
+    }
+
     @Test
     fun the_sounds_have_their_own_page() {
-        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        settings()
         rule.onNodeWithTag("sound:phone").assertDoesNotExist()
         rule.onNodeWithTag("sound-row").assertTextContains("The phone's own").performClick()
         rule.onNodeWithTag("sound:none").performClick()
@@ -126,7 +131,7 @@ class NotifySoundsTest {
 
     @Test
     fun its_page_lists_the_sounds_by_group_and_the_one_tapped_is_chosen() {
-        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        settings()
         rule.onNodeWithTag("sound-row").performClick()
         listOf(NotifySound.Phone, NotifySound.None).forEach { rule.onNodeWithTag("sound:${it.id}").assertExists() }
         rule.onNodeWithTag("sound:phone").assertIsSelected()
@@ -147,7 +152,7 @@ class NotifySoundsTest {
     @Test
     fun the_group_of_the_chosen_sound_is_unfolded_as_its_page_opens() {
         sounds.choose(mention)
-        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        settings()
         rule.onNodeWithTag("sound-row").assertTextContains("Double tap").performClick()
         rule.onNodeWithTag("sounds:For a question").assertTextContains("Double tap")
         rule.onNodeWithTag("sound:${mention.id}").assertIsSelected()
@@ -156,7 +161,7 @@ class NotifySoundsTest {
 
     @Test
     fun its_page_says_whose_sounds_they_are_and_under_which_licence() {
-        rule.setContent { SettingsScreen(view = PhoneView(name = "pixel"), onBack = {}, onRemove = {}, sounds = sounds) }
+        settings()
         rule.onNodeWithTag("sound-row").performClick()
         listOf("WoodenBeaver", "Mads Rosendahl", "CC BY-SA 3.0", "CC0").forEach {
             rule.onNodeWithTag("sounds-credits").performScrollTo().assertTextContains(it, substring = true)

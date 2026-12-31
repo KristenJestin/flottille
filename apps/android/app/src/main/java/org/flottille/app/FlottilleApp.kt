@@ -1,6 +1,5 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -8,11 +7,8 @@ import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +30,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -50,8 +47,6 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import java.time.ZoneId
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
-import org.flottille.app.face.LocalInSight
 import org.flottille.app.ui.ButtonKind
 import org.flottille.app.ui.FButton
 import org.flottille.app.ui.FlottilleTheme
@@ -59,11 +54,14 @@ import org.flottille.app.ui.IconButton
 import org.flottille.app.ui.Glyph
 import org.flottille.app.ui.Icons
 import org.flottille.app.ui.Label
+import org.flottille.app.ui.LocalPages
 import org.flottille.app.ui.LocalPalette
 import org.flottille.app.ui.LocalToasts
 import org.flottille.app.ui.LocalVoice
 import org.flottille.app.ui.Message
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.PageStack
+import org.flottille.app.ui.Pages
 import org.flottille.app.ui.Radius
 import org.flottille.app.ui.Said
 import org.flottille.app.ui.SaidRegion
@@ -73,7 +71,6 @@ import org.flottille.app.ui.Toasts
 import org.flottille.app.ui.Type
 import org.flottille.app.ui.Voice
 import org.flottille.core.Phone
-import org.flottille.core.PhoneException
 import org.flottille.core.Picture
 
 /** The bottom bar's destinations (`docs/remote.md`, "The Android app"); the app opens on the first. */
@@ -87,8 +84,8 @@ private enum class Tab(val label: String, val tag: String) {
  * The app (`docs/remote.md`, "The Android app"). A phone that joined no hub is asked to connect to
  * one; one that did opens on Needs you (what waits for the user on every machine), and has its
  * sessions (one list, every machine), its machines and Settings. The view is the core's, followed
- * while the app is on screen; the screens compute nothing of their own. Tapping a session or a
- * card opens its page (`SessionPage`); the notifications come with the issues after #826.
+ * while the app is on screen; the screens compute nothing of their own. What opens over the first page is
+ * a page of its own (`ui/Pages.kt`): a session's or a bot's ([SessionKey]), Settings, a new session.
  */
 @Composable
 fun FlottilleApp(
@@ -114,29 +111,23 @@ fun FlottilleApp(
         val palette = LocalPalette.current
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         val context = LocalContext.current
-        var view by remember { mutableStateOf(phone.view) }
+        val scope = rememberCoroutineScope()
+        val placed by rememberUpdatedState(onSharedPlaced)
+        val app = remember(phone, updates) {
+            App(phone, zone, now, pictures, tunnels, background, sounds, updates, scope, onOpenSession) { placed() }
+        }
+        app.shares(shared)
+        val view = app.view
         // Joining ends when the user says so (the result is shown first), and starts again when the
         // phone is no member: it was removed.
         var joining by rememberSaveable { mutableStateOf(!phone.view.joined) }
         var tab by rememberSaveable { mutableStateOf(Tab.NeedsYou) }
-        var settings by rememberSaveable { mutableStateOf(false) }
-        // The update's page, over the first page or Settings, whichever led to it.
-        var updating by rememberSaveable { mutableStateOf(false) }
-        var newSession by rememberSaveable { mutableStateOf(false) }
         val toasts = LocalToasts.current
-        // The session page on screen: one entry point, by machine and session id, for the list and
-        // for a notification that opens it.
-        var page by rememberSaveable(stateSaver = SessionKey.Saver) { mutableStateOf(open) }
-        var shownPage by remember { mutableStateOf(page) }
-        if (page != null) shownPage = page
-        // What each page last drew while it was shown: a page leaving is drawn from it, still.
-        val stillViews = remember { mutableMapOf<SessionKey, org.flottille.core.PhoneView>() }
-        // A notification's session comes over whatever was open.
+        val pages = rememberSaveable(saver = Pages.Saver) { if (open != null) Pages(open) else Pages() }
+        // A notification's session comes straight over the first page, whatever was open.
         LaunchedEffect(open) {
             if (open != null) {
-                page = open
-                settings = false
-                updating = false
+                pages.openFromHome(open)
                 viewer.close()
                 onOpened()
             }
@@ -144,30 +135,26 @@ fun FlottilleApp(
         // The app opens on the default bot's page (`docs/bots.md`), once its machine listed it,
         // unless the user went somewhere first; with no default bot it stays on Needs you.
         var settled by rememberSaveable { mutableStateOf(open != null) }
-        LaunchedEffect(page, tab) { if (page != null || tab != Tab.NeedsYou) settled = true }
+        LaunchedEffect(pages.top, tab) { if (pages.top != null || tab != Tab.NeedsYou) settled = true }
         LaunchedEffect(view.bots) {
             if (!settled) {
                 view.bots.firstOrNull { it.default }?.let {
                     settled = true
-                    page = SessionKey(it.machine, it.bot)
+                    pages.open(SessionKey(it.machine, it.bot))
                 }
             }
         }
-        // Pictures shared to the app wait for the user to say where they go: never sent unasked.
-        var carried by remember(shared) { mutableStateOf(shared) }
-        val scope = rememberCoroutineScope()
 
         // Connected while the app is on screen; the screens draw what the core says.
         LaunchedEffect(phone, view.joined) {
             lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                phone.views().collect { view = it }
+                phone.views().collect { app.view = it }
             }
         }
         LaunchedEffect(view.joined) {
             if (!view.joined) {
                 joining = true
-                settings = false
-                updating = false
+                pages.clear()
                 Drafts(context).clear()
             }
         }
@@ -182,143 +169,25 @@ fun FlottilleApp(
             heard = view.said
         }
 
-        // The first page is on the ground, what comes over it on a sheet: the bars' room follows.
-        val over = joining || page != null || settings || (updating && updates != null)
-        val ground by animateColorAsState(if (over) palette.bg else palette.side, Motion.spec(Motion.PANEL), label = "ground")
-        Box(Modifier.fillMaxSize().background(ground).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        CompositionLocalProvider(LocalApp provides app) {
             if (joining) {
-                JoinScreen(
-                    phone = phone,
-                    said = view.said.lastOrNull(),
-                    deviceName = deviceName,
-                    scanner = scanner,
-                    onContinue = {
-                        view = phone.view
-                        joining = false
-                    },
-                )
-            } else {
-                // Under a page that came in whole, nothing is in sight.
-                val underPage = covered(page != null)
-                val underSettings = covered(settings || (updating && updates != null))
-                CompositionLocalProvider(LocalInSight provides !(underPage || underSettings)) {
-                    Main(
+                Box(Modifier.fillMaxSize().background(palette.bg).windowInsetsPadding(WindowInsets.safeDrawing)) {
+                    JoinScreen(
                         phone = phone,
-                        view = view,
-                        zone = zone,
-                        now = now,
-                        tab = tab,
-                        onTab = { tab = it },
-                        onSettings = { settings = true },
-                        onNewSession = { newSession = true },
-                        onOpenSession = { machine, agent ->
-                            onOpenSession(machine, agent)
-                            page = SessionKey(machine, agent)
-                        },
-                        sharing = carried.isNotEmpty(),
-                        onDiscard = {
-                            carried = emptyList()
-                            onSharedPlaced()
-                        },
-                        onToast = { toasts.say(it) },
-                        updates = updates,
-                        onUpdate = { updating = true },
-                    )
-                }
-                NewSessionSheet(
-                    visible = newSession && view.role != "viewer",
-                    phone = phone,
-                    view = view,
-                    zone = zone,
-                    onClose = { newSession = false },
-                    onStarted = { machine, agent ->
-                        newSession = false
-                        onOpenSession(machine, agent)
-                        page = SessionKey(machine, agent)
-                    },
-                )
-                AnimatedVisibility(
-                    visible = page != null,
-                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
-                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
-                ) {
-                    BackHandler { page = null }
-                    // Another page in its place (a bot's, a session of its task) cross-fades in over
-                    // the one leaving, which stays drawn as it was and follows nothing.
-                    AnimatedContent(
-                        targetState = shownPage,
-                        // The page leaving stays whole under the one fading in, then goes: Main never
-                        // shows through.
-                        transitionSpec = {
-                            fadeIn(Motion.spec(Motion.PANEL)) togetherWith fadeOut(Motion.spec(Motion.PRESS, delay = Motion.PANEL))
-                        },
-                        label = "page",
-                    ) { key ->
-                        if (key == null) return@AnimatedContent
-                        val shown = key == page
-                        if (shown) stillViews[key] = view
-                        CompositionLocalProvider(LocalInSight provides !underSettings) {
-                            SessionPage(
-                                phone = phone,
-                                view = if (shown) view else stillViews[key] ?: view,
-                                key = key,
-                                zone = zone,
-                                pictures = pictures,
-                                carried = carried,
-                                onCarried = {
-                                    carried = emptyList()
-                                    onSharedPlaced()
-                                },
-                                onToast = { toasts.say(it) },
-                                onDone = { toasts.say(it, failed = false) },
-                                onBack = { page = null },
-                                tunnels = tunnels,
-                                now = now,
-                                onOpenSession = { machine, agent ->
-                                    onOpenSession(machine, agent)
-                                    page = SessionKey(machine, agent)
-                                },
-                                follows = shown,
-                            )
-                        }
-                    }
-                }
-                AnimatedVisibility(
-                    visible = settings,
-                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
-                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
-                ) {
-                    BackHandler { settings = false }
-                    SettingsScreen(
-                        view = view,
-                        background = background,
-                        sounds = sounds,
-                        updates = updates,
-                        onUpdate = { updating = true },
-                        onBack = { settings = false },
-                        onRemove = {
-                            scope.launch {
-                                try {
-                                    phone.leave()
-                                    view = phone.view
-                                } catch (refused: PhoneException) {
-                                    toasts.say(refused.why)
-                                }
-                            }
+                        said = view.said.lastOrNull(),
+                        deviceName = deviceName,
+                        scanner = scanner,
+                        onContinue = {
+                            app.view = phone.view
+                            joining = false
                         },
                     )
                 }
-                AnimatedVisibility(
-                    visible = updating && updates != null,
-                    enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
-                    exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
-                ) {
-                    BackHandler { updating = false }
-                    if (updates != null) UpdatePage(updates, view.machines, onBack = { updating = false })
-                }
+            } else {
+                PageStack(pages) { Main(app, tab, onTab = { tab = it }) }
             }
-            // The results, as toasts: each comes in and goes out, and goes by itself.
-            ToastStack()
+            // The results, as toasts, over every page and every sheet: each comes in and goes out, and goes by itself.
+            Box(Modifier.windowInsetsPadding(WindowInsets.safeDrawing)) { ToastStack() }
         }
         // Over the whole window, the system's bars included, where the page keeps clear of them.
         PictureLayer(viewer)
@@ -350,23 +219,17 @@ private fun Themed(updates: UpdateModel?, viewer: PictureViewer, content: @Compo
 }
 
 @Composable
-private fun Main(
-    phone: Phone,
-    view: org.flottille.core.PhoneView,
-    zone: ZoneId,
-    now: () -> Long,
-    tab: Tab,
-    onTab: (Tab) -> Unit,
-    onSettings: () -> Unit,
-    onNewSession: () -> Unit,
-    onOpenSession: (String, String) -> Unit,
-    sharing: Boolean,
-    onDiscard: () -> Unit,
-    onToast: (String) -> Unit,
-    updates: UpdateModel?,
-    onUpdate: () -> Unit,
-) {
+private fun Main(app: App, tab: Tab, onTab: (Tab) -> Unit) {
     val palette = LocalPalette.current
+    val pages = LocalPages.current
+    val toasts = LocalToasts.current
+    val view = app.view
+    val updates = app.updates
+    val openSession = { machine: String, agent: String ->
+        app.onOpenSession(machine, agent)
+        pages.open(SessionKey(machine, agent))
+    }
+    val sharing = app.carried.isNotEmpty()
     val banner = if (sharing) "Pick a session for the picture" else null
     Said(banner, atOnce = false)
     Column(Modifier.fillMaxSize().background(palette.side)) {
@@ -375,7 +238,7 @@ private fun Main(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Label(tab.label, style = Type.Title, modifier = Modifier.weight(1f))
-            IconButton(Icons.Gear, "Settings", onSettings, modifier = Modifier.testTag("open-settings"))
+            IconButton(Icons.Gear, "Settings", { pages.open(SettingsPage) }, modifier = Modifier.testTag("open-settings"))
         }
         // A picture shared to the app waits for the session it goes to.
         Row(
@@ -390,7 +253,7 @@ private fun Main(
                 failed = false,
             )
             AnimatedVisibility(sharing, enter = fadeIn(Motion.spec(Motion.ENTER)), exit = fadeOut(Motion.spec(Motion.HOVER))) {
-                FButton("Discard", onDiscard, kind = ButtonKind.Ghost, modifier = Modifier.testTag("share-discard"))
+                FButton("Discard", app::placed, kind = ButtonKind.Ghost, modifier = Modifier.testTag("share-discard"))
             }
         }
         // The next version, on the first page only.
@@ -399,7 +262,7 @@ private fun Main(
                 tab == Tab.NeedsYou,
                 enter = fadeIn(Motion.spec(Motion.ENTER)) + expandVertically(Motion.spec(Motion.ENTER)),
                 exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkVertically(Motion.spec(Motion.PANEL)),
-            ) { UpdateLine(updates, onUpdate, Modifier.padding(horizontal = Space.Lg)) }
+            ) { UpdateLine(updates, { pages.open(UpdatesPage) }, Modifier.padding(horizontal = Space.Lg)) }
         }
         Box(Modifier.weight(1f)) {
             AnimatedContent(
@@ -408,9 +271,9 @@ private fun Main(
                 label = "tab",
             ) { shown ->
                 when (shown) {
-                    Tab.NeedsYou -> NeedsYouScreen(phone, view, onOpenSession, onToast)
-                    Tab.Sessions -> SessionsScreen(view, zone, now, onOpenSession, onNewSession.takeIf { view.role != "viewer" }, phone)
-                    Tab.Machines -> MachinesScreen(view, zone)
+                    Tab.NeedsYou -> NeedsYouScreen(app.phone, view, openSession, { toasts.say(it) })
+                    Tab.Sessions -> SessionsScreen(view, app.zone, app.now, openSession, { pages.open(NewSessionPage) }.takeIf { view.role != "viewer" }, app.phone)
+                    Tab.Machines -> MachinesScreen(view, app.zone)
                 }
             }
         }

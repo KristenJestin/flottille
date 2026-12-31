@@ -1,12 +1,6 @@
 package org.flottille.app
 
-import androidx.activity.compose.BackHandler
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,6 +22,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LifecycleEventEffect
+import kotlinx.coroutines.launch
 import org.flottille.app.ui.Confirm
 import org.flottille.app.ui.Entrance
 import org.flottille.app.ui.FButton
@@ -35,8 +30,12 @@ import org.flottille.app.ui.Group
 import org.flottille.app.ui.GroupRow
 import org.flottille.app.ui.Label
 import org.flottille.app.ui.Leads
+import org.flottille.app.ui.LocalLayer
+import org.flottille.app.ui.LocalPages
 import org.flottille.app.ui.LocalPalette
+import org.flottille.app.ui.LocalToasts
 import org.flottille.app.ui.Motion
+import org.flottille.app.ui.Page
 import org.flottille.app.ui.PageHead
 import org.flottille.app.ui.Sheet
 import org.flottille.app.ui.Space
@@ -45,7 +44,49 @@ import org.flottille.app.ui.Type
 import org.flottille.app.ui.Unfolding
 import org.flottille.app.ui.Value
 import org.flottille.core.Member
+import org.flottille.core.PhoneException
 import org.flottille.core.PhoneView
+
+data object SettingsPage : Page {
+    @Composable
+    override fun Content(back: () -> Unit) {
+        val app = LocalApp.current
+        val pages = LocalPages.current
+        val toasts = LocalToasts.current
+        SettingsScreen(
+            view = app.view,
+            background = app.background,
+            sounds = app.sounds,
+            updates = app.updates,
+            onUpdate = { pages.open(UpdatesPage) },
+            onSounds = { pages.open(SoundsPage) },
+            onBack = back,
+            onRemove = {
+                app.scope.launch {
+                    try {
+                        app.phone.leave()
+                        app.view = app.phone.view
+                    } catch (refused: PhoneException) {
+                        toasts.say(refused.why)
+                    }
+                }
+            },
+        )
+    }
+}
+
+/** The sound of what the agents tell. */
+data object SoundsPage : Page {
+    @Composable
+    override fun Content(back: () -> Unit) {
+        val sounds = LocalApp.current.sounds
+        var sound by remember { mutableStateOf(sounds.chosen) }
+        SoundsScreen(sound, back) {
+            sounds.choose(it)
+            sound = it
+        }
+    }
+}
 
 /**
  * Settings (`docs/remote.md`, "The Android app"), quiet groups of rows with their value at the end: the
@@ -62,12 +103,14 @@ fun SettingsScreen(
     sounds: NotifySounds = NotifySounds.Silent,
     updates: UpdateModel? = null,
     onUpdate: () -> Unit = {},
+    onSounds: () -> Unit = {},
 ) {
     val palette = LocalPalette.current
-    var asking by remember { mutableStateOf(false) }
-    var channel by remember { mutableStateOf(false) }
-    var hearing by rememberSaveable { mutableStateOf(false) }
-    var sound by remember { mutableStateOf(sounds.chosen) }
+    var asking by rememberSaveable { mutableStateOf(false) }
+    var channel by rememberSaveable { mutableStateOf(false) }
+    // Read again as its page is left.
+    val shown = LocalLayer.current.onTop
+    val sound = remember(shown) { sounds.chosen }
     // Read again each time the user comes back from the system's settings.
     var kept by remember { mutableStateOf(background.state()) }
     LifecycleEventEffect(Lifecycle.Event.ON_RESUME) { kept = background.state() }
@@ -92,7 +135,7 @@ fun SettingsScreen(
                 Entrance(1) {
                     Group(label = "Notifications") {
                         Notifications(kept, background)
-                        GroupRow(Modifier.testTag("sound-row"), onClick = { hearing = true }, end = {
+                        GroupRow(Modifier.testTag("sound-row"), onClick = onSounds, end = {
                             Value(sound.alone)
                             Leads()
                         }) { Label("Sound", style = Type.Body) }
@@ -104,17 +147,6 @@ fun SettingsScreen(
                         GroupRow(first = true, onClick = { asking = true }) { Label("Remove this phone", style = Type.Body, color = palette.fail) }
                     }
                 }
-            }
-        }
-        AnimatedVisibility(
-            visible = hearing,
-            enter = slideInHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeIn(Motion.spec(Motion.PANEL)),
-            exit = slideOutHorizontally(Motion.spec(Motion.PANEL)) { it / 4 } + fadeOut(Motion.spec(Motion.PANEL)),
-        ) {
-            BackHandler { hearing = false }
-            SoundsPage(sound, onBack = { hearing = false }) {
-                sounds.choose(it)
-                sound = it
             }
         }
         if (updates != null) {
@@ -210,7 +242,7 @@ private val NotifySound.alone: String get() = label.removePrefix("$group ").repl
  * that holds the sound chosen is unfolded as the page opens.
  */
 @Composable
-private fun SoundsPage(chosen: NotifySound, onBack: () -> Unit, onChoose: (NotifySound) -> Unit) {
+private fun SoundsScreen(chosen: NotifySound, onBack: () -> Unit, onChoose: (NotifySound) -> Unit) {
     var open by remember { mutableStateOf(setOfNotNull(chosen.group)) }
     Column(Modifier.fillMaxSize().background(LocalPalette.current.bg)) {
         PageHead(onBack, "sounds-back") { Label("Sound", style = Type.Title) }
