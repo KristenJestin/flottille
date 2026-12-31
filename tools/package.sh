@@ -25,7 +25,7 @@ install -m 0755 "$binary" "$work/$name/flottille"
 # archive keeps the symbols, which name each frame of a stuck daemon's stacks
 # (docs/reference/daemon.md). A program without them (a script, in the tests) is left as it is.
 debug="$name-x86_64-linux.debug"
-if readelf -S "$work/$name/flottille" 2>/dev/null | grep -q '\.debug_'; then
+if readelf -S "$work/$name/flottille" 2>/dev/null | grep -qE '\.debug_(info|line)'; then
   objcopy --only-keep-debug "$work/$name/flottille" "$work/flottille.debug"
   objcopy --strip-debug "$work/$name/flottille"
   # The link names the file as `gdb` looks for it, beside the program; who fetches the published
