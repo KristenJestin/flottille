@@ -1188,6 +1188,7 @@ async fn serve(
     crate::bots::settle(&daemon);
     crate::bots::settle_accounts(&daemon);
     crate::bots::give_own_faces(&daemon);
+    crate::bot_face::keep_all(&daemon);
     tree::brief_at_start(&daemon);
     crate::subscriptions::resume_at_start(&daemon);
     crate::bot_handoff::settle_at_start(&daemon);

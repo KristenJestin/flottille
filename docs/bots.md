@@ -1293,6 +1293,15 @@ window chooses them ("Choosing a face").
   build meanwhile, which drops the four keys. `bot.show` says it (`worn`).
 - **A form sends what changed alone**: a head or a colour changed elsewhere meanwhile stays. A machine
   of before, whose `bot.show` says no `worn`, is told the head, the colour and the mouth each time.
+- **Its face is a file of its own folder** (`face.png`, #2800): the face at rest and awake, 256 px,
+  transparent around it, as the window draws it (`flottille bot face --png --size 256`, the same
+  function). A bot whose look is a picture has that picture there; one whose look is a colour or an
+  icon has none, as its tile is drawn by GPUI alone and no code without a window draws it. The
+  daemon writes it when the bot is made and when its look changes (not its expression), writes it
+  again at its start when it is missing or no longer the look's, and it goes with the bot's folder.
+  It is no secret: a command the bot runs in any mode and the tools that take a file read it, so
+  that it can give its face to another program. Its instructions say where it is, in one sentence;
+  the file of a bot of another machine is on that machine, and nothing crosses.
 - **A name of a later version** draws nothing in its place, and is kept, here and on every machine.
   Only a name set here is refused, with those that exist; one the bot has already is not.
 - **A machine or a client of before** draws the head, the colour and the mouth. It takes a look of 64

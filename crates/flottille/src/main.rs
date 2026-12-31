@@ -19,6 +19,7 @@ mod automatic;
 mod bare_check;
 mod blocked;
 mod bot_command;
+mod bot_face;
 mod bot_handoff;
 mod bot_history;
 mod bot_proofs;
