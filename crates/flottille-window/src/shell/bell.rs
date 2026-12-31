@@ -26,6 +26,12 @@ pub(super) struct Bell {
 }
 
 impl Shell {
+    /// The user turned the wheel: reading is an input too.
+    pub(crate) fn wheel_turned(&mut self, window: &Window, cx: &App) {
+        crate::sight::scrolled(cx);
+        self.tell_presence(window.is_window_active(), true);
+    }
+
     /// Tells this machine's daemon whether the user is at this window, and that they gave it an
     /// input: the phone is told only while the user is away (`docs/remote.md`,
     /// "Notifications"). An input is told at most every `PRESENCE_EVERY`, the focus at once.

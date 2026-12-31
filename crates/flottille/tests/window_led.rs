@@ -153,15 +153,10 @@ fn started_led(user: &User) -> (String, String) {
 /// The ids of the rows of the project's level, in the order drawn.
 fn listed(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
     shell.read_with(cx, |s, cx| {
-        s.project("atlas")
-            .map(|node| {
-                node.read(cx)
-                    .sessions(cx)
-                    .iter()
-                    .map(|row| row.read(cx).id().to_owned())
-                    .collect()
-            })
-            .unwrap_or_default()
+        s.sessions_in("atlas", cx)
+            .iter()
+            .map(|row| row.read(cx).id().to_owned())
+            .collect()
     })
 }
 
@@ -319,12 +314,9 @@ fn a_pilot_s_summary_stays_inside_its_row_at_one_line_high(cx: &mut TestAppConte
         "inside the row: {summary:?} in {row:?}"
     );
     assert!(summary.size.height <= px(19.), "one line high: {summary:?}");
-    // The row is as high as one that sums up nothing.
-    assert_eq!(
-        row.size.height,
-        bounds(session_id(&lone), cx).size.height,
-        "the second line keeps its height"
-    );
+    // Its second line is all it takes over a row that has nothing more to say.
+    let one = bounds(session_id(&lone), cx).size.height;
+    assert_eq!((row.size.height, one), (px(43.), px(34.)));
 }
 
 /// A session of the user's own in `atlas`, which leads no one: its id.
@@ -399,12 +391,9 @@ fn a_long_wait_stays_inside_its_row_at_one_line_high(cx: &mut TestAppContext) {
         "inside the row: {waits:?} in {row:?}"
     );
     assert!(waits.size.height <= px(19.), "one line high: {waits:?}");
-    // The row is as high as one that waits for nothing.
-    assert_eq!(
-        row.size.height,
-        bounds(session_id(&lone), cx).size.height,
-        "the second line keeps its height"
-    );
+    // Its second line is all it takes over a row that has nothing more to say.
+    let one = bounds(session_id(&lone), cx).size.height;
+    assert_eq!((row.size.height, one), (px(43.), px(34.)));
 }
 
 #[gpui_kit::test]

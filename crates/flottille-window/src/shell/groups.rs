@@ -174,7 +174,7 @@ impl Shell {
                         name: group.name.clone(),
                         open: group.open,
                         mark: AgentState::strongest(
-                            rows.iter().filter_map(|row| row.read(cx).held()),
+                            rows.iter().filter_map(|row| row.read(cx).mark()),
                         ),
                         rows,
                     }

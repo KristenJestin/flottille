@@ -284,6 +284,44 @@ fn tells(mcp: &Mcp, text: &str) {
 }
 
 #[test]
+fn a_bot_is_listed_with_the_last_thing_it_said_to_the_user() {
+    let user = user();
+    project(&user);
+    let id = bot(&user, "Ada", &["--look", "face:dome:teal"]);
+    assert_eq!(listed(&user, &id)["last"], Value::Null, "it said nothing");
+    let mcp = talked_to(&user, &id);
+    assert_eq!(listed(&user, &id)["last"]["text"], "Hello from the bot.");
+
+    // The Markdown reduced to its words, on one line, cut at a word.
+    let long = format!(
+        "**Merged**: `export.rs`.\n\n- {}",
+        "one more line ".repeat(40)
+    );
+    tells(&mcp, &long);
+    let last = listed(&user, &id)["last"].clone();
+    let text = last["text"].as_str().unwrap();
+    assert!(
+        text.starts_with("Merged: export.rs. one more line"),
+        "{text}"
+    );
+    assert!(text.ends_with('…') && text.chars().count() <= 120, "{text}");
+    assert!(last["at"].as_u64().is_some_and(|at| at > 0), "{last}");
+    said_state_until(&user, &id, |data| data["last"] == last);
+
+    // Seen, it stays the last thing said.
+    sees(&user, &id);
+    awake(&user, &id);
+    assert_eq!(listed(&user, &id)["last"]["text"], text);
+
+    // A question of its is said as its message is.
+    let asked = mcp.call("ask", json!({"question": "Do people still need it?"}));
+    assert!(!asked.error, "{}", asked.text);
+    eventually("its question", || {
+        listed(&user, &id)["last"]["text"] == "Do people still need it?"
+    });
+}
+
+#[test]
 fn a_bot_whose_message_the_user_has_not_seen_shows_unread_until_it_is() {
     let user = user();
     project(&user);

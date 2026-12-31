@@ -1459,8 +1459,10 @@ sentence is whole in the file of its language, never in the code of a screen
 (`reference/gpui.md`, "The sentences"). What an agent reads, the command line and the logs stay in
 English. Screens of the milestone "The window":
 
-- a top bar with the **update's button**, a search field, Services and Settings. The button (an arrow up, an
-  icon button of the kit) is left of Search and **there only while there is something to
+- the head of the list at the left: the logo and the window's name, the **update's button**, New bot
+  ("+"), then a search field; Settings, Machines and Services are one icon each at the list's foot
+  (#2679). In a narrow window, whose list is a drawer, a bar over the page holds them all. The update's button (an arrow up,
+  an icon button of the kit) is beside the name and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
   (the version stays in Settings, General, Version). A dot of 8 px on its corner says the state:
@@ -1483,7 +1485,7 @@ English. Screens of the milestone "The window":
   focus on what had it; from Settings it stacks over Settings. It is no page and no place of the
   history. A failed check is said by the button and the panel,
   never by a toast. The button unfolds and fades in when something comes and folds away when
-  nothing is left, the bar's other controls sliding over it; the dot scales and fades in and out
+  nothing is left, what is beside it sliding over it; the dot scales and fades in and out
   and cross-fades between kinds; the popover rises and fades in, its state line cross-fades. The
   **What the user is told is kept by the daemon** (`docs/protocol.md`, `notifications.list`), so that
   a notification seen on one client is seen on every client and closing the window forgets nothing.
@@ -1498,7 +1500,7 @@ English. Screens of the milestone "The window":
   or of its bot, on its page, and rings (§11). Two places would hide it, and do not: a project or a bot
   hidden on this machine is back in the sidebar while something of it waits, and in a narrow window,
   whose sidebar is a drawer, the button that opens it has the count of what waits, on every machine
-  (`Projects · 2 need you`). A bot's message lights its row, a routine's result is counted on its
+  (`The list · 2 need you`). A bot's message lights its row, a routine's result is counted on its
   tab and its project's row, a usage limit is in the sidebar's lines and on the rows that wait for
   it, a connection's state on its row in Settings. A pull request, a ticket and a pause are said by
   their session's row alone. **What no row and no page says is a toast that stays** until the user
@@ -1555,14 +1557,29 @@ English. Screens of the milestone "The window":
   chooses it, and the pointer marks the row it is on and a click chooses it. Ctrl K waits while
   a dialog or a list is open. It searches what the window already holds from the daemon (the
   tree, the bots, the projects), never the content of conversations (that needs an index);
-- left: the sidebar, each project and, under it, **its sessions in one flat list**, those of every
-  machine of the user together (a session of another machine carries that machine's mark alone on
+- left: the list, 272 px wide (236 px under 1,240 px): **the bots** (`docs/bots.md`, "In the
+  window"), **Your sessions**, then **Projects**, each of the two under a heading that says how many
+  it holds, folds it with a click (its chevron turns, its rows fold away over `PANEL`) and ends with
+  its "+" (New session, Add a project); what is folded is kept by the daemon with the sidebar's state
+  (`sessions_open`, `projects_open`). Two lines are always 2 px apart (`design::list::BETWEEN`). When
+  the list has no room for everything, the sessions alone give way, down to a third of the window's
+  height, and scroll within: the projects stay in sight; past that the whole list scrolls.
+  **Your sessions** are the user's own (below), of every project, **in one flat list**, those of every
+  machine of the user together; one a bot launched is a line of its bot's page and none here, until
+  its bot is removed. A row is its title alone, 34 px high, until it has more to say: a workspace,
+  what it waits for, the sessions it leads, its pull request, a browser or its machine is on a second
+  line, after the name of its project, which unfolds and folds away with what it says; the time at the
+  row's end says the project and the place in its tooltip.
+  A session of another machine carries that machine's mark alone on
   its second line, never its name: its icon in its colour and the badge of its state, saying
   `server · online` or `server · offline since 22:14` when hovered and in its label, the row
   greyed while it is off, `docs/remote.md`, "One list of every machine"; every page works on any of those machines, Settings and
   Add project choosing which, without anything else switching: the list stays this machine's, each
   machine has its own connections, kept open, and a page of another machine reads that machine
-  only, `docs/remote.md`, "Built (#1271)"). **Each project row says where it lives**: with
+  only, `docs/remote.md`, "Built (#1271)". **A project's row** is its picture, made from its name
+  (`docs/projects.md`, "Its picture"), its name, and a dot only while one of the user's own sessions
+  there waits for them: what a bot's session waits for is on its bot. It holds no session and folds
+  nothing; it is the chosen row while its page is open. **Each project row says where it lives**: with
   another machine paired, a mark after its name for every machine that has it (the last
   thing of the row, at its right edge, after the row's own mark of what it holds, which unfolds and
   folds away to their left: the machine icons stay in one column down the list, #1697), the machine's icon in its colour (`docs/remote.md`, "A device's card"), side by side, this machine's
@@ -1573,8 +1590,7 @@ English. Screens of the milestone "The window":
   by a **shape**, never by the machine's colour: a house for this machine, a filled green dot
   online, a hollow ring offline (the icon greyed), an amber dot with an up arrow when it needs an
   update, a dashed ring when this machine cannot say (#1249). A state that changes fades and
-  scales the badge over `PANEL`. The words are in the mark's tooltip and label only. A project
-  with nothing under it fades its chevron out where it stands (`PANEL`), its title never moving.
+  scales the badge over `PANEL`. The words are in the mark's tooltip and label only.
   **A project several machines have is one row**: two projects are the same when the
   remotes of their repositories are the same (normalised: scheme, user, port, `.git` and the
   case of the host do not count; a project of several repositories matches when all of them
@@ -1586,8 +1602,9 @@ English. Screens of the milestone "The window":
   another machine; the menu is built once, so a machine that comes or goes never closes it): the list
   becomes one foldable section per machine that runs agents (its mark and its name, the heading
   ending with no words; a phone or a viewer, which holds no project, is no section), each with the
-  projects that machine has and its own sessions only, a project several machines have under each
-  of them, none repeating the mark of the section it is in; switched off, the one list comes back, and the rows move
+  projects that machine has, a project several machines have under each
+  of them, none repeating the mark of the section it is in, the user's sessions being gathered under
+  the machine each runs on, as the bots are; switched off, the one list comes back, and the rows move
   between the two over the sidebar's motion. The choice and each section's fold are kept by the
   daemon with the sidebar's folds (`window.get`, `sidebar`: `by_machine`, `machines`,
   `on_machines`), so every window of the machine shows the same arrangement. **The list is the
@@ -1601,7 +1618,7 @@ English. Screens of the milestone "The window":
   its heading: first place) and out of it, and groups are dragged among themselves by their
   heading; its projects sit at the indent of the others, the divider saying where the group
   starts. A folded group says nothing of its rows but its count and, in a slot of its own before
-  the count, the strongest mark of its projects (the one a folded project shows), which fades in
+  the count, the dot of its projects when one has it, which fades in
   as the group folds and fades out as it opens or as the mark goes, never moving the name. Each
   heading has a menu of its own, opened with a right click on it (#1536): **Rename…**,
   the New group dialog holding the group's name (its own name, in another case, is its to take;
@@ -1637,7 +1654,7 @@ English. Screens of the milestone "The window":
   that was open before another made a group does not erase it, but two windows changing it at the
   very same instant can still lose one of the two changes: the daemon reads, then writes), never
   in a project; a project is
-  dragged from its own row, never from the sessions and buttons it holds; New group… is not offered while the projects are shown by machine
+  dragged from its own row; New group… is not offered while the projects are shown by machine
   (the entry says "Shown by machine"), and a project that a machine does not give for now keeps its
   place and group for when it is back; Group by machine shows the sections instead of
   them (the list folds away and fades) and switched off they come back as they were. Sessions are sorted by
@@ -2394,11 +2411,12 @@ English. Screens of the milestone "The window":
   (`End 3 sessions`): one confirmation, never one per session. The list is read once the dialog
   is open (`agent.ending`) and unfolds in it; the ended rows leave the project's level for the
   "Ended" group with their animation. An ended session leaves its
-  place in the sidebar for the "Ended" group, folded, pinned at the bottom of the sidebar
-  whatever the tree's length and unfolding upward over it (its rows say their project). Unfolded
+  place in the sidebar for the "Ended" group, folded, at the foot of Your sessions (its rows say
+  their project). Unfolded
   it takes at most eight rows, or 35% of the window's height when that is less, and its rows
   scroll inside it, the most recently ended first: every session still kept to be resumed, and
-  the 50 others that ended last; an older one still opens from a link to it (#1744). **Blocked
+  the 50 others that ended last; an older one still opens from a link to it (#1744). Those a bot
+  launched are in a group of their own in its page. **Blocked
   by others**: a session at rest (not
   in a turn, asking nothing of the user) whose open subscription waits on a person, a review asked
   of someone else than the user and not given yet or a ticket assigned to someone else, is blocked
@@ -2414,9 +2432,8 @@ English. Screens of the milestone "The window":
   no state moves a row; the order stays by last exchange, as for any session. There is
   no group, no fold and no count for it, and nothing of it is kept with the sidebar's folds. Its
   mark and its line 2 say the wait, changing with the kit's motion (a cross-fade), and it stops
-  waiting by itself when its subscription fires (the agent takes a turn) or the person answers. A folded
-  project shows its strongest mark: needs you, then a failure, running, waiting, and last the
-  person of a blocked session, which never counts as needing the user. A **led** session that is
+  waiting by itself when its subscription fires (the agent takes a turn) or the person answers. Its project says
+  nothing of it, whose dot is for what waits for the user. A **led** session that is
   blocked stays under its pilot, which speaks for it. The
   page of a blocked session says nothing above its composer and nothing in its header (title and
   place only): its Workspace section, in the right panel, holds a ticket line under the

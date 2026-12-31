@@ -77,6 +77,7 @@ pub mod presence;
 pub mod programs;
 pub mod progress;
 pub mod project;
+pub mod project_picture;
 pub mod project_removal;
 pub mod project_settings;
 pub mod providers;

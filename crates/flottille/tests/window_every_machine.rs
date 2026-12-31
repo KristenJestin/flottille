@@ -21,9 +21,8 @@ use flottille_window::conversation::Block;
 use flottille_window::device::Device;
 use flottille_window::link::Connect;
 use flottille_window::model::elsewhere_id;
-use flottille_window::tree::{project_id, session_id};
+use flottille_window::tree::{PROJECTS_HEADING, heading_fold_id, project_id, session_id};
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::toggle_id;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
@@ -670,55 +669,47 @@ fn no_page_has_a_path_line(cx: &mut TestAppContext) {
     );
 }
 
-/// The fold of the project `name` in the sidebar.
-fn fold_of(name: &str) -> gpui_kit::ElementId {
-    toggle_id(project_id(name))
-}
-
-fn folded(shell: &Entity<Shell>, cx: &mut VisualTestContext, name: &str) -> bool {
-    shell.read_with(cx, |s, cx| {
-        s.project(name).is_some_and(|node| !node.read(cx).is_open())
-    })
+/// Whether the projects are folded under their heading, the sessions being unfolded.
+fn projects_folded(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
+    shell.read_with(cx, |s, cx| s.sidebar().read(cx).sections_open()) == (true, false)
 }
 
 #[gpui_kit::test]
-fn a_folded_project_stays_folded_and_listed_while_a_session_of_another_machine_is_open(
+fn the_projects_stay_folded_and_listed_while_a_session_of_another_machine_is_open(
     cx: &mut TestAppContext,
 ) {
     let (_hub, pc, _server, _here, there) = two_machines();
     project(&pc.user, "anchor");
-    // A project folds what it holds: one with nothing under it has no chevron.
-    session(&pc.user, "anchor", "Hold the anchor");
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
     until(&shell, cx, "anchor is listed", |cx| {
-        present(cx, fold_of("anchor"))
+        present(cx, project_id("anchor"))
     });
-    click(cx, fold_of("anchor"));
+    click(cx, heading_fold_id(PROJECTS_HEADING));
     settle(&shell, cx);
-    assert!(folded(&shell, cx, "anchor"));
+    assert!(projects_folded(&shell, cx));
 
     open_there(&shell, cx, &there);
+    settle(&shell, cx);
+    assert!(projects_folded(&shell, cx), "the fold was lost");
+    click(cx, heading_fold_id(PROJECTS_HEADING));
     settle(&shell, cx);
     assert!(
         present(cx, project_id("anchor")),
         "a project of this machine only left the list"
     );
-    assert!(folded(&shell, cx, "anchor"), "the fold was lost");
 }
 
 #[gpui_kit::test]
 fn coming_back_keeps_every_fold_as_it_was(cx: &mut TestAppContext) {
     let (_hub, pc, _server, here, there) = two_machines();
     project(&pc.user, "anchor");
-    // A project folds what it holds: one with nothing under it has no chevron.
-    session(&pc.user, "anchor", "Hold the anchor");
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
     until(&shell, cx, "anchor is listed", |cx| {
-        present(cx, fold_of("anchor"))
+        present(cx, project_id("anchor"))
     });
-    click(cx, fold_of("anchor"));
+    click(cx, heading_fold_id(PROJECTS_HEADING));
     settle(&shell, cx);
 
     open_there(&shell, cx, &there);
@@ -728,8 +719,7 @@ fn coming_back_keeps_every_fold_as_it_was(cx: &mut TestAppContext) {
         shows_reply(&shell, cx, &here)
     });
     settle(&shell, cx);
-    assert!(folded(&shell, cx, "anchor"), "anchor came back unfolded");
-    assert!(!folded(&shell, cx, "app"), "app came back folded");
+    assert!(projects_folded(&shell, cx), "a section came back otherwise");
 }
 
 #[gpui_kit::test]

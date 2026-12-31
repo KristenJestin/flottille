@@ -689,7 +689,7 @@ fn the_toolbar_never_overflows_the_composer_at_1280_px_with_compact_available(
     });
     assert_eq!(
         composer.size.width,
-        px(646.),
+        px(654.),
         "the composer of a 1280 px window"
     );
     assert!(
