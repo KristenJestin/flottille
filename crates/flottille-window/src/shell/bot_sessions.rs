@@ -3,7 +3,7 @@
 //! and what is asked about the bot's routines. The panel is the one of `over.rs`.
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{App, AppContext as _, Context, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 use serde_json::{Value, json};
 
 use super::{Selection, Shell};
@@ -55,6 +55,64 @@ impl Shell {
         self.open(panel, window, cx);
         if let Some(behind) = self.bot_behind.clone() {
             behind.update(cx, |behind, cx| behind.show(part, key, cx));
+            self.read_behind(cx);
+        }
+    }
+
+    /// Opens the memory of the bot `id`: a notice of its talk leads there.
+    pub fn open_bot_memory(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_bot_behind(id, Part::Knows, window, cx);
+    }
+
+    /// The memory shown behind a bot, `bot` when one is named.
+    pub(super) fn memory_behind(
+        &self,
+        bot: Option<&str>,
+        cx: &App,
+    ) -> Option<Entity<crate::memory::MemoryTab>> {
+        let behind = self.bot_behind.as_ref()?.read(cx);
+        let its = bot.is_none_or(|bot| bot == behind.bot());
+        its.then(|| behind.memory().clone())
+    }
+
+    /// What was done in the scope of the bot whose panel it is.
+    pub(super) fn done_behind(&self, cx: &App) -> Option<Entity<crate::done::DoneTab>> {
+        Some(self.bot_behind.as_ref()?.read(cx).done().clone())
+    }
+
+    /// Reads on its machine what the tab shown does not read by itself: the notebook of the bot.
+    pub(crate) fn read_behind(&mut self, cx: &mut Context<Self>) {
+        let Some(behind) = self.bot_behind.as_ref().map(|behind| behind.read(cx)) else {
+            return;
+        };
+        if behind.part() != Part::Knows {
+            return;
+        }
+        let (id, machine) = (behind.bot().to_owned(), behind.machine().map(str::to_owned));
+        let then = crate::bots::Then::Notebook(id.clone());
+        self.ask_bot("bot.notebook", json!({"bot": id}), then, machine, cx);
+    }
+
+    /// The notebook of the bot `id` was read. What was read before stays when it could not be.
+    pub(super) fn notebook_read(
+        &mut self,
+        id: &str,
+        answer: Result<Value, String>,
+        cx: &mut Context<Self>,
+    ) {
+        let behind = self.bot_behind.clone();
+        let Some(behind) = behind.filter(|behind| behind.read(cx).bot() == id) else {
+            return;
+        };
+        match answer {
+            Ok(read) => {
+                let text = read["text"].as_str().unwrap_or_default();
+                behind.update(cx, |behind, cx| behind.set_notebook(text, cx));
+            }
+            Err(why) => toast(
+                Toast::failure(say!("behind.notes_not_read")).detail(why),
+                cx,
+            ),
         }
     }
 
@@ -71,7 +129,8 @@ impl Shell {
                 return;
             };
             let shell = cx.entity().downgrade();
-            self.bot_behind = Some(cx.new(|cx| Behind::new(shell, &bot, window, cx)));
+            let front = self.front.clone();
+            self.bot_behind = Some(cx.new(|cx| Behind::new(shell, &bot, front, window, cx)));
         }
     }
 
@@ -109,6 +168,7 @@ impl Shell {
         };
         let machine = behind.read(cx).machine().map(str::to_owned);
         let list = behind.read(cx).sessions().clone();
+        self.read_behind(cx);
         if list.update(cx, |list, _| list.asks()) {
             let then = crate::bots::Then::Sessions(id.clone());
             self.ask_bot("bot.sessions", json!({"bot": id}), then, machine, cx);

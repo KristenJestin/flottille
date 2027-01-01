@@ -71,7 +71,7 @@ impl Shell {
                 }
             }
             crate::memory::Then::Bot(bot, then) => {
-                if let Some(tab) = self.bot_memory.read(cx).tab_of(&bot) {
+                if let Some(tab) = self.memory_behind(Some(&bot), cx) {
                     tab.update(cx, |tab, cx| tab.answered(then, answer, window, cx));
                 }
                 return;
@@ -140,7 +140,7 @@ impl Shell {
         }
         // A bot's own memory open reads its entries again when one of them changes, and its notes
         // waiting when a note is taken, filed or held back.
-        if let Some(tab) = self.bot_memory.read(cx).tab() {
+        if let Some(tab) = self.memory_behind(None, cx) {
             tab.update(cx, |tab, cx| tab.notes_changed(name, cx));
             if tab.read(cx).owner().bot() == data["bot"].as_str() {
                 tab.update(cx, |tab, cx| tab.changed(name, data, cx));

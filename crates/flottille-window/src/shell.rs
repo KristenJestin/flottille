@@ -409,13 +409,10 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
-    /// The bots of the list, the dialog that makes a bot, a bot's settings and its notebook.
+    /// The bots of the list, the dialog that makes a bot, a bot's settings.
     bots_section: Entity<crate::bots::BotsSection>,
     new_bot: Entity<crate::bots::NewBot>,
     bot_settings: Entity<crate::bots::BotSettings>,
-    bot_notebook: Entity<crate::bots::BotNotebook>,
-    bot_memory: Entity<crate::bots::BotMemory>,
-    bot_done: Entity<crate::done::BotDone>,
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
@@ -875,9 +872,6 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
         };
-        let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
-        let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
-        let bot_done = cx.new(|_| crate::done::BotDone::default());
         modals.update(cx, |modals, cx| {
             modals.add_view(
                 crate::new_session::NEW_SESSION,
@@ -900,19 +894,6 @@ impl Shell {
                 crate::bots::BotSettings::is_shown,
                 cx,
             );
-            modals.add_view(
-                "bot-notebook",
-                &bot_notebook,
-                crate::bots::BotNotebook::is_open,
-                cx,
-            );
-            modals.add_view(
-                "bot-memory",
-                &bot_memory,
-                crate::bots::BotMemory::is_open,
-                cx,
-            );
-            modals.add_view("bot-done", &bot_done, crate::done::BotDone::is_open, cx);
             modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
         });
         let extensions = cx.new(|_| Registry::new(this.clone().into()));
@@ -1072,9 +1053,6 @@ impl Shell {
             bots_section,
             new_bot,
             bot_settings,
-            bot_notebook,
-            bot_memory,
-            bot_done,
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
@@ -1360,7 +1338,7 @@ impl Shell {
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             crate::project::ProjectPage::tick(&page, now, cx);
         }
-        if let Some(done) = self.bot_done.read(cx).tab() {
+        if let Some(done) = self.done_behind(cx) {
             done.update(cx, |done, cx| done.tick(now, cx));
         }
         for page in self.open_pages().cloned().collect::<Vec<_>>() {

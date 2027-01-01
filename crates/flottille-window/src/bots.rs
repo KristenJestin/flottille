@@ -13,7 +13,6 @@ mod list;
 mod look;
 mod models;
 mod new;
-mod notebook;
 pub mod sessions;
 mod settings;
 mod starts;
@@ -31,7 +30,6 @@ pub use list::{BotsSection, Shown};
 pub use look::{LookChoice, LookKind, Looks};
 pub(crate) use look::{say_left_out, say_models_left_out, say_provider_left_out};
 pub use new::NewBot;
-pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
 pub use settings::{BotSettings, NO_ROUTINES};
 pub use starts::{NewBotStarts, Then as StartsThen};
@@ -53,8 +51,6 @@ pub const ALL_PROJECTS: &str = "All projects";
 pub const GATE_STAYS_YOURS: &str = "Requests of the gate stay yours whatever the role says.";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
-pub const NOTEBOOK_ENTRY: &str = "Notebook";
-pub const MEMORY_ENTRY: &str = "Memory";
 /// The switch of the ⋯ menu that shows the bot's work beside what it tells the user.
 pub const SHOW_WORK: &str = "Show its work";
 pub const MARK_DEFAULT: &str = "Mark as default";
@@ -144,9 +140,6 @@ pub fn bot_settings_entry_id() -> ElementId {
 /// Its sessions, in a bot's page's "⋯" (#2689).
 pub fn bot_sessions_entry_id() -> ElementId {
     "bot-menu-sessions".into()
-}
-pub fn bot_notebook_entry_id() -> ElementId {
-    "bot-menu-notebook".into()
 }
 pub fn bot_memory_entry_id() -> ElementId {
     "bot-menu-memory".into()

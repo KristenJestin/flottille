@@ -24,7 +24,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("ask_dock.rs", 3),
     ("attachments.rs", 30),
     ("bot_tasks.rs", 5),
-    ("bots.rs", 21),
+    ("bots.rs", 19),
     ("bots/form.rs", 13),
     ("bots/header.rs", 1),
     ("bots/list.rs", 1),

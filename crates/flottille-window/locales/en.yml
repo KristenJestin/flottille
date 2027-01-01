@@ -240,6 +240,11 @@ behind:
   label: "What is behind %{bot}"
   sessions: "Sessions"
   coming: "Coming up"
+  knows: "What it knows"
+  done: "What was done"
+  now: "What it is doing"
+  notes: "Its own notes. To change them, tell %{bot}."
+  notes_not_read: "Its notes could not be read"
 
 bot_sessions:
   find: "Find a session"

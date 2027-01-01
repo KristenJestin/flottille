@@ -41,19 +41,6 @@ impl Shell {
         &self.bot_settings
     }
 
-    pub fn bot_notebook_dialog(&self) -> &Entity<crate::bots::BotNotebook> {
-        &self.bot_notebook
-    }
-
-    /// The dialog of what was done in a bot's scope.
-    pub fn bot_done_dialog(&self) -> &Entity<crate::done::BotDone> {
-        &self.bot_done
-    }
-
-    pub fn bot_memory_dialog(&self) -> &Entity<crate::bots::BotMemory> {
-        &self.bot_memory
-    }
-
     /// The bots as the last read says them: their rows, their states, their pictures, the open
     /// page's header, and the default bot, opened as the window opens.
     pub(super) fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -545,36 +532,6 @@ impl Shell {
         self.open_bot_settings(id, window, cx);
     }
 
-    /// Reads the notebook of the bot `id` on its machine, then shows it, read only.
-    pub fn open_bot_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        self.ask_bot(
-            "bot.notebook",
-            serde_json::json!({"bot": id}),
-            crate::bots::Then::Notebook(id.to_owned()),
-            bot.machine,
-            cx,
-        );
-    }
-
-    /// Opens the bot `id`'s own memory, its list asked of the machine it runs on.
-    pub fn open_bot_memory(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        // Asked as its other dialogs are: through the machine in front, signed for another.
-        let machine = bot
-            .machine
-            .clone()
-            .filter(|machine| Some(machine) != self.front.as_ref());
-        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
-        let tab = cx.new(|cx| crate::memory::MemoryTab::for_bot(asks, bot.id.clone(), machine, cx));
-        self.bot_memory
-            .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
-    }
-
     /// What the window keeps under `key` when it is one of a bot's rail (whether it is open, or
     /// which of its sections are) or of a question's card (that it is folded).
     pub(super) fn own_key_kept(&self, key: &str) -> Option<serde_json::Value> {
@@ -603,33 +560,6 @@ impl Shell {
             .copied()
             .unwrap_or(crate::kept::section_at_first(section));
         Some(serde_json::json!(open))
-    }
-
-    /// Closes the dialog of what was done in a bot's scope, when it is open.
-    pub fn close_bot_done(&mut self, cx: &mut Context<Self>) {
-        if self.bot_done.read(cx).is_open() {
-            self.bot_done.update(cx, |dialog, cx| dialog.close(cx));
-        }
-    }
-
-    /// Opens what was done in the scope of the bot `id`, read on the machine it runs on.
-    pub fn open_bot_done(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        // Asked as its other dialogs are: through the machine in front, signed for another.
-        let machine = bot
-            .machine
-            .clone()
-            .filter(|machine| Some(machine) != self.front.as_ref());
-        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
-        let of = crate::done::Of::Bot {
-            id: bot.id.clone(),
-            machine,
-        };
-        let tab = cx.new(|cx| crate::done::DoneTab::new(asks, of, cx));
-        self.bot_done
-            .update(cx, |dialog, cx| dialog.show(&bot.name, tab, cx));
     }
 
     /// The daemon answered a write of a bot's rail or of a question's fold: one it could not take
@@ -1144,22 +1074,7 @@ impl Shell {
                 ),
             },
             crate::bots::Then::Sessions(id) => self.bot_sessions_answered(&id, answer, cx),
-            crate::bots::Then::Notebook(id) => match answer {
-                Ok(read) => {
-                    let name = self
-                        .snapshot
-                        .bot(&id)
-                        .map(|bot| bot.name.clone())
-                        .unwrap_or_default();
-                    let text = read["text"].as_str().unwrap_or_default().to_owned();
-                    self.bot_notebook
-                        .update(cx, |notebook, cx| notebook.show(&name, &text, cx));
-                }
-                Err(why) => toast(
-                    Toast::failure("The bot's notebook could not be read").detail(why),
-                    cx,
-                ),
-            },
+            crate::bots::Then::Notebook(id) => self.notebook_read(&id, answer, cx),
             crate::bots::Then::Providers(machine) => {
                 let read = || answer.as_ref().map_err(Clone::clone);
                 self.new_bot

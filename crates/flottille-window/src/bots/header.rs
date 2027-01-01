@@ -19,8 +19,8 @@ use serde_json::Value;
 use super::avatar::living;
 use super::behind::Part;
 use super::{
-    BOT_MENU, MARK_DEFAULT, MEMORY_ENTRY, NOTEBOOK_ENTRY, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE,
-    SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id,
+    BOT_MENU, MARK_DEFAULT, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE, SHOW_WORK, bot_page_avatar_id,
+    bot_page_machine_id, bot_row_menu_id,
 };
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius, step};
@@ -31,8 +31,8 @@ use crate::settings::Reveal;
 use crate::shell::{Selection, Shell};
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
-/// true), the same entries from this one code: its sessions and what is coming for it, which open what is
-/// behind it, its settings, its notebook (read only), its memory, what was done in its scope, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
+/// true), the same entries from this one code: its sessions, what is coming for it, what it knows and
+/// what was done in its scope, which open what is behind it, its settings, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
     shell: WeakEntity<Shell>,
@@ -50,8 +50,7 @@ pub fn menu(
     let (work, w) = (shell.clone(), bot.to_owned());
     let (done, d) = (shell.clone(), bot.to_owned());
     let (sessions, s) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, owned, memory, default, hide, remove) = (
-        shell.clone(),
+    let (settings, owned, memory, default, hide, remove) = (
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -60,7 +59,7 @@ pub fn menu(
         shell,
     );
     let id = |_: ()| bot.to_owned();
-    let (a, n, r, m, b, h, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
+    let (a, r, m, b, h, c) = (id(()), id(()), id(()), id(()), id(()), id(()));
     cx.new(|cx| {
         let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
         let menu = match row {
@@ -92,6 +91,30 @@ pub fn menu(
                     .ok();
             },
         )
+        // So has this one, which opened the memory alone.
+        .entry(
+            entry("memory"),
+            say!("behind.knows"),
+            Some(crate::glyphs::BOOK),
+            move |window, cx| {
+                memory
+                    .update(cx, |shell, cx| {
+                        shell.open_bot_behind(&m, Part::Knows, window, cx)
+                    })
+                    .ok();
+            },
+        )
+        .entry(
+            entry("done"),
+            say!("behind.done"),
+            Some(Icon::Check),
+            move |window, cx| {
+                done.update(cx, |shell, cx| {
+                    shell.open_bot_behind(&d, Part::Done, window, cx)
+                })
+                .ok();
+            },
+        )
         .entry(
             entry("settings"),
             SETTINGS_ENTRY,
@@ -99,35 +122,6 @@ pub fn menu(
             move |window, cx| {
                 settings
                     .update(cx, |shell, cx| shell.open_bot_settings(&a, window, cx))
-                    .ok();
-            },
-        )
-        .entry(
-            entry("notebook"),
-            NOTEBOOK_ENTRY,
-            Some(crate::glyphs::FILE),
-            move |_, cx| {
-                notebook
-                    .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
-                    .ok();
-            },
-        )
-        .entry(
-            entry("memory"),
-            MEMORY_ENTRY,
-            Some(crate::glyphs::BOOK),
-            move |_, cx| {
-                memory
-                    .update(cx, |shell, cx| shell.open_bot_memory(&m, cx))
-                    .ok();
-            },
-        )
-        .entry(
-            entry("done"),
-            crate::done::ENTRY,
-            Some(Icon::Check),
-            move |_, cx| {
-                done.update(cx, |shell, cx| shell.open_bot_done(&d, cx))
                     .ok();
             },
         )

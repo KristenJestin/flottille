@@ -12,8 +12,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use flottille_window::Shell;
 use flottille_window::bots::{
-    bot_memory_entry_id, bot_menu_id, bot_notebook_entry_id, bot_remove_entry_id,
-    bot_settings_entry_id, new_bot_id,
+    bot_memory_entry_id, bot_menu_id, bot_remove_entry_id, bot_settings_entry_id, new_bot_id,
 };
 use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
@@ -326,35 +325,15 @@ fn the_keys_are_back_after_a_bots_settings_closed_by_save(cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_notebook_closed_by_escape(cx: &mut TestAppContext) {
-    closed_by_escape(bot_notebook_entry_id(), "bot-notebook", cx);
-}
-
-#[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_notebook_closed_by_its_button(cx: &mut TestAppContext) {
-    closed_by_its_button(
-        bot_notebook_entry_id(),
-        "bot-notebook",
-        "bot-notebook-close",
-        cx,
-    );
-}
-
-#[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_memory_closed_by_escape(cx: &mut TestAppContext) {
-    closed_by_escape(bot_memory_entry_id(), "bot-memory", cx);
-}
-
-#[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_memory_closed_by_its_button(cx: &mut TestAppContext) {
-    closed_by_its_button(bot_memory_entry_id(), "bot-memory", "bot-memory-close", cx);
-}
-
-#[gpui_kit::test]
 fn the_keys_are_back_after_an_entry_is_saved_in_a_bots_memory(cx: &mut TestAppContext) {
     let user = user();
     let (shell, field, cx) = writing_to_ada(&user, cx);
-    open_from_the_menu(&shell, bot_memory_entry_id(), "bot-memory", cx);
+    click(&shell, cx, bot_menu_id());
+    click(&shell, cx, bot_memory_entry_id());
+    let knows =
+        |cx: &mut VisualTestContext| cx.update(|window, _| window.try_find("bot-knows").is_some());
+    until(&shell, cx, "what it knows", knows);
+    settle(&shell, cx);
     click(&shell, cx, "memory-new");
     click(&shell, cx, "memory-form-title-box");
     cx.simulate_input("Ask before closing a ticket");
@@ -364,9 +343,10 @@ fn the_keys_are_back_after_an_entry_is_saved_in_a_bots_memory(cx: &mut TestAppCo
         !dialog(cx, "memory-entry-form")
     });
     settle(&shell, cx);
-    // The form gave the keys to the memory under it: Escape closes that one.
-    assert!(dialog(cx, "bot-memory"));
+    // The form gave the keys to the panel under it: Escape closes that one.
+    assert!(knows(cx));
     escape(&shell, cx);
+    assert!(!knows(cx));
     the_keys_are_back(&shell, &field, "bot-memory", cx);
 }
 

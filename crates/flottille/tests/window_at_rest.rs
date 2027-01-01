@@ -4376,11 +4376,12 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_notebook(cx: &mut TestAppContext)
         cx.update(|window, _| window.try_find("bot-header").is_some())
     });
     settle(&shell, cx);
-    shell.update_in(cx, |s, _, cx| s.open_bot_notebook(&id, cx));
+    shell.update_in(cx, |s, window, cx| s.open_bot_memory(&id, window, cx));
     until(&shell, cx, "the notebook", |cx| {
         cx.update(|window, _| window.try_find("bot-notebook-text").is_some())
     });
     settle(&shell, cx);
+    past_the_pulse(&shell, cx);
 
     assert_eq!(
         frames_at_rest(&shell, cx),
