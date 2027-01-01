@@ -431,6 +431,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.listen_remove` | drive |
 | `bot.set` | drive |
 | `bot.suggest_models` | read |
+| `bot.starts` | read |
+| `bot.set_starts` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
 | `bot.hide` | local |
@@ -969,6 +971,9 @@ own (the `rules` key of its file, where it stands, what is around it kept).
 - `rules.set {project?, text}` writes the text and answers as `rules.show`. `refused` above
   8,000 characters. An empty text is no rules.
 - `rules.reset {project?}` removes the file or the key, and answers as `rules.show`.
+- `bots: true`, in place of `project`, on each of the three is the text of the bots, `bot-rules.md`
+  (`docs/bots.md`, "Its instructions"): `source` is `bots` once the user wrote one, else that of
+  the text of every project, which the bots follow until then.
 - `rules.append {project?, text}` adds `text` to what was **added** to the rules (the memory's
   **Copy to my rules**): with `project`, to the project's `rules_added` key; without, to
   `rules-added.md` beside `rules.md`. It is written at once, while held, after what was added
@@ -4644,6 +4649,19 @@ takes what the user keeps.
   program gives none.
 - `without`: the programs turned on, and the bot's own, that give none, with `why`: `not_ready` (`why` of `provider.list`
   says more), `signed_out`, or `not_said`, one that never said what it offers on that account.
+
+#### `bot.starts`, `bot.set_starts`
+
+The models a new bot starts with (`docs/bots.md`, "What a new bot starts with"). `bot.starts` takes no
+params and answers `{"models": {…}}`, in the form of a bot's own `models`, or `{"models": null}` while the
+user chose none. `bot.set_starts` takes that whole (`null`, or one that says nothing, chooses none again)
+and answers the same; a model its program does not offer is refused, as for a bot. They are kept in
+`new-bot.toml` of the configuration folder, and said changed by `bot.starts_changed`.
+
+`bot.create` takes of them what its `models` leaves out, each part on its own: the bot's own model when none
+of `bot`, `bot_provider` and `bot_effort` is there, its sessions' when neither `sessions_models` nor
+`sessions` is, its helpers' when none of `helpers_models`, `helpers` and `helpers_as_sessions` is. A
+key that is there, even `null` or empty, is a choice. A model that cannot run any more is left out.
 
 #### `bot.remove`
 

@@ -680,6 +680,11 @@ The cut of the memory's retention removed entries of a project or of a bot's own
 one. `{"machine", "bot"?}`: another machine's list of bots changed; `bot` is the id of the bot
 that was made, changed or removed there, when it is one bot, and is left out otherwise.
 
+### `bot.starts_changed`
+
+What a new bot starts with was chosen or set back (`bot.set_starts`, `docs/protocol.md`). `data` is empty:
+a client that shows it reads `bot.starts`.
+
 ### `bot.state`
 
 `{"bot", "state", "expression", "unread_since", "last"}`, and `machine` for a bot of another machine, with
