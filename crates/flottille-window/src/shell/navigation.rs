@@ -345,6 +345,11 @@ impl Shell {
         {
             frame.update(cx, |frame, cx| frame.stand(visit.subject, window, cx));
         }
+        if matches!(visit.selection, Selection::ProjectSettings(_))
+            && let Some(frame) = self.main.read(cx).project_frame().cloned()
+        {
+            frame.update(cx, |frame, cx| frame.stand(visit.subject, window, cx));
+        }
         // A project's page shows the tab it was left on: Progress, or Work again.
         if matches!(visit.selection, Selection::Project(_))
             && let Some(page) = self.main.read(cx).project_page().cloned()
@@ -370,10 +375,16 @@ impl Shell {
 
     /// The history stands on the subject the settings show, when they are the page open.
     pub(super) fn note_subject(&mut self, cx: &App) {
-        if self.selected == Some(Selection::Settings)
-            && let Some(frame) = self.main.read(cx).settings_frame()
-        {
-            self.history.stand_on_subject(frame.read(cx).at(cx));
+        let main = self.main.read(cx);
+        let at = match self.selected {
+            Some(Selection::Settings) => main.settings_frame().map(|frame| frame.read(cx).at(cx)),
+            Some(Selection::ProjectSettings(_)) => {
+                main.project_frame().map(|frame| frame.read(cx).at(cx))
+            }
+            _ => None,
+        };
+        if let Some(at) = at {
+            self.history.stand_on_subject(at);
         }
     }
 
@@ -523,8 +534,12 @@ impl Shell {
             }
             self.read_pages(cx);
         }
-        // The page of the settings lists the projects of its machine.
-        let lists = selection == Selection::Settings && crate::settings::frame::as_page(cx);
+        // The page of the settings lists the projects of its machine; a project's follows what
+        // changes there.
+        let lists = matches!(
+            selection,
+            Selection::Settings | Selection::ProjectSettings(_)
+        ) && crate::settings::frame::as_page(cx);
         if let Some(front) = self.front.clone().filter(|_| lists) {
             self.copy_of(&front);
         }

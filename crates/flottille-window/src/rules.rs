@@ -32,7 +32,7 @@ use crate::commands::{perform_later, spaced, stack};
 use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 use crate::settings::Reveal;
-use crate::settings::card::SettingsCard;
+use crate::settings::card::{SettingsCard, setting};
 use crate::settings::frame::as_page;
 
 /// What a project's editor says when its text starts with the global one.
@@ -824,23 +824,32 @@ impl Render for RulesEditor {
             let alone = shown.as_ref().is_some_and(|shown| shown.alone);
             // The same thing, the same name, whoever wrote what it says and whether or not the
             // daemon has sent it yet: the fold never says another name while it waits.
-            const GLOBAL: &str = "Rules for every project";
+            let on_page = as_page(cx);
+            let global_name = match on_page {
+                true => say!("project_settings.told.rules_every"),
+                false => "Rules for every project",
+            };
             let global = shown.as_ref().map(|shown| shown.global.clone());
             let open = self.global_open;
             let turned = turning(id("global-chevron"), open, window, cx);
             let toggle = hoverable(
                 div()
                     .id(id("global-toggle"))
-                    .aria_label(format!("{GLOBAL}, read only"))
+                    .aria_label(format!("{global_name}, read only"))
                     .flex()
                     .items_center()
                     .gap(space::XS)
                     .cursor_pointer()
                     .text_detail()
-                    .child(icon(Icon::Chevron).size(px(12.)).with_transformation(
-                        Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
-                    ))
-                    .child(SharedString::from(GLOBAL))
+                    .child(
+                        icon(Icon::Chevron)
+                            .size(px(12.))
+                            .text_color(p.faint)
+                            .with_transformation(Transformation::rotate(radians(
+                                -std::f32::consts::FRAC_PI_2 * turned,
+                            ))),
+                    )
+                    .child(SharedString::from(global_name))
                     .presses(cx.listener(|this, _, _, cx| this.toggle_global(cx))),
                 move |d, t| d.text_color(gpui_design_system::color::mix(p.faint, p.text, t)),
             );
@@ -876,8 +885,20 @@ impl Render for RulesEditor {
                     ),
                 ));
             let waiting = self.waiting || shown.is_none();
-            let switch = Switch::new(id("alone"), alone, "Use only this project's rules")
-                .hint("Your rules for every project are left out for this project's agents.")
+            let switch = Switch::new(
+                id("alone"),
+                alone,
+                match on_page {
+                    true => say!("project_settings.told.alone"),
+                    false => "Use only this project's rules",
+                },
+            );
+            let switch = match on_page {
+                true => switch.unlabelled(),
+                false => switch
+                    .hint("Your rules for every project are left out for this project's agents."),
+            };
+            let switch = switch
                 .disabled(waiting)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_alone(!alone, cx)));
             (
@@ -886,6 +907,26 @@ impl Render for RulesEditor {
                 switch,
             )
         });
+        // On the page they are lines of the card, under the text.
+        let (page_lines, project_part) = match project_part {
+            Some((toggle, body, switch)) if on_page => {
+                let alone = setting(
+                    "rules-alone",
+                    say!("project_settings.told.alone"),
+                    Some(say!("project_settings.told.alone_line").into()),
+                    switch,
+                    cx,
+                );
+                let global = div()
+                    .py(space::MD)
+                    .flex()
+                    .flex_col()
+                    .child(toggle)
+                    .child(body);
+                (Some((alone, global)), None)
+            }
+            part => (None, part),
+        };
         let (global_toggle, global_body, alone_switch) = match project_part {
             Some((toggle, body, switch)) => (Some(toggle), Some(body), Some(switch)),
             None => (None, None, None),
@@ -976,11 +1017,15 @@ impl Render for RulesEditor {
             .child(self.added_block(&id, cx));
         // The page of the settings has its own words for each text, over a card as its others.
         if let Some((title, sentence)) = words {
-            return SettingsCard::new(section)
+            let card = SettingsCard::new(section)
                 .title(title)
                 .sentence(sentence)
-                .line(div().py(space::MD).child(body))
-                .into_any_element();
+                .line(div().py(space::MD).child(body));
+            return match page_lines {
+                Some((alone, global)) => card.line(alone).line(global),
+                None => card,
+            }
+            .into_any_element();
         }
         crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
             .tag(self.origin())
@@ -991,11 +1036,14 @@ impl Render for RulesEditor {
 }
 
 impl RulesEditor {
-    /// The title and the sentence of this text on the page of the settings; none for a project's and
-    /// for a check's.
+    /// The title and the sentence of this text on the page of the settings; none for a check's.
     fn page_words(&self) -> Option<(&'static str, &'static str)> {
         Some(match &self.part {
-            _ if self.project.is_some() || self.check.is_some() => return None,
+            _ if self.check.is_some() => return None,
+            _ if self.project.is_some() => (
+                say!("project_settings.told.rules"),
+                say!("project_settings.told.rules_line"),
+            ),
             Some(_) => (
                 say!("settings.subjects.reviews.told.title"),
                 say!("settings.subjects.reviews.told.line"),

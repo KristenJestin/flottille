@@ -5,6 +5,7 @@
 //! instructions folded under its line.
 
 pub(crate) mod page;
+pub(crate) mod project;
 
 use std::rc::Rc;
 

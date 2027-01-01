@@ -31,6 +31,9 @@ use crate::commands::{
 };
 use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
+use crate::sentences::say;
+use crate::settings::frame::as_page;
+use crate::vault::page::headed;
 
 /// How many entries of a folder the picker lists.
 const LISTED: usize = 200;
@@ -949,41 +952,62 @@ impl Render for SkillsSection {
             },
             cx,
         );
-        let section = Section::new("skills", "Skills")
-            .count(count.to_string())
-            .sentence(SENTENCE)
-            .action(
-                Button::secondary("add-skill", "New skill")
-                    .leading(Icon::Plus)
-                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-            )
-            .child(section_blocks(
-                "skills-blocks",
-                count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
-                space::MD,
-                stack(space::MD)
-                    .child(presence("skill-list-block", count > 0, list).space(space::MD))
-                    .child(
-                        presence(
-                            "no-skills-block",
-                            empty,
-                            EmptyLine::new(
-                                "no-skills",
-                                Icon::File,
-                                "No skill yet: add a file of the project, or a text, that your \
-                                 agents read when their task needs it.",
-                            ),
-                        )
-                        .space(space::MD),
+        let on_page = as_page(cx);
+        let add = Button::secondary(
+            "add-skill",
+            match on_page {
+                true => say!("project_settings.add"),
+                false => "New skill",
+            },
+        )
+        .leading(Icon::Plus)
+        .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)));
+        let none = match on_page {
+            true => say!("project_settings.told.skills_none"),
+            false => {
+                "No skill yet: add a file of the project, or a text, that your agents read when \
+                 their task needs it."
+            }
+        };
+        let blocks = section_blocks(
+            "skills-blocks",
+            count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
+            space::MD,
+            stack(space::MD)
+                .child(presence("skill-list-block", count > 0, list).space(space::MD))
+                .child(
+                    presence(
+                        "no-skills-block",
+                        empty,
+                        EmptyLine::new("no-skills", Icon::File, none),
                     )
-                    .child(found)
-                    .child(problem_line(
-                        "skills-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    )),
-            ));
+                    .space(space::MD),
+                )
+                .child(found)
+                .child(problem_line(
+                    "skills-problem",
+                    self.problem.clone(),
+                    space::MD,
+                    cx,
+                )),
+        );
+        let section = match on_page {
+            true => headed(
+                "skills",
+                Some(say!("project_settings.told.skills")),
+                Some(say!("project_settings.told.skills_line")),
+                Some(add),
+                blocks,
+                cx,
+            )
+            .into_any_element(),
+            false => Section::new("skills", "Skills")
+                .count(count.to_string())
+                .sentence(SENTENCE)
+                .action(add)
+                .child(blocks)
+                .into_any_element(),
+        };
         div()
             .text_color(p.text)
             .child(section)

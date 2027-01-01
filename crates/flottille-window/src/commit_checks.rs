@@ -29,6 +29,9 @@ use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
 use crate::project_settings::value_row;
+use crate::sentences::{say, say_count};
+use crate::settings::card::{SettingsCard, told};
+use crate::settings::frame::as_page;
 
 /// What the section says they are for.
 pub const SENTENCE: &str = "Command lines run before an agent commits in a repository: before \
@@ -776,6 +779,9 @@ impl Render for CommitChecks {
             .map(|path| self.repository_block(path, named, cx))
             .collect();
         let pending = self.repositories.is_none() && self.unread.is_none();
+        if as_page(cx) {
+            return self.card(&paths, named, pending, cx);
+        }
         let id = |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}").into());
         Section::new(format!("commit-checks-{project}"), "Commit checks")
             .sentence(SENTENCE)
@@ -809,5 +815,106 @@ impl Render for CommitChecks {
                     .space(space::MD),
                 ),
             ))
+            .into_any_element()
+    }
+}
+
+impl CommitChecks {
+    /// On the page of the settings: a line for each repository, what runs before its commits and on
+    /// their message, and what its hooks hold besides.
+    fn card(
+        &self,
+        paths: &[String],
+        named: bool,
+        pending: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut card = SettingsCard::new("commit-checks")
+            .title(say!("project_settings.ends.commits"))
+            .sentence(match named {
+                true => say!("project_settings.ends.commits_each"),
+                false => say!("project_settings.ends.commits_line"),
+            });
+        for path in paths {
+            card = card.line(self.repository_line(path, named, cx));
+        }
+        if let Some(why) = self.unread.clone() {
+            card = card.line(crate::commands::problem_line(
+                "commit-checks-unread",
+                Some(why),
+                space::SM,
+                cx,
+            ));
+        }
+        awaiting(
+            "commit-checks-waiting",
+            pending,
+            Skeleton::new("commit-checks-skeleton").h(crate::design::HEADER),
+            card,
+        )
+        .into_any_element()
+    }
+
+    fn repository_line(&self, path: &str, named: bool, cx: &mut Context<Self>) -> AnyElement {
+        let Some(repository) = self.repository(path) else {
+            return div().into_any_element();
+        };
+        let p = palette(cx);
+        let editing = path.to_owned();
+        let id = format!("commit-checks-{path}");
+        let edit = Button::secondary(
+            ElementId::Name(format!("{id}-edit").into()),
+            say!("common.edit"),
+        )
+        .disabled(self.saves.holds(path, cx))
+        .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)));
+        let label = named.then(|| repository_label(&self.project, path).into());
+        let on_message = (!repository.saved[1].is_empty()).then(|| {
+            say!(
+                "project_settings.ends.on_message",
+                lines = repository.saved[1].join(", ")
+            )
+            .into()
+        });
+        let proposed = (repository.proposed() > 0).then(|| {
+            say_count!(
+                "project_settings.ends.proposed",
+                repository.proposed() as u64
+            )
+            .into()
+        });
+        let under = |part: &str, said: Option<SharedString>| {
+            let named = ElementId::Name(format!("{id}-{part}").into());
+            presence_of(
+                ElementId::Name(format!("{id}-{part}-block").into()),
+                said,
+                move |said| {
+                    div()
+                        .id(named)
+                        .reads(said.clone())
+                        .pb(space::MD)
+                        .text_detail()
+                        .text_color(p.mute)
+                        .child(said)
+                        .test_support()
+                        .into_any_element()
+                },
+            )
+        };
+        div()
+            .flex()
+            .flex_col()
+            .child(told(
+                &id,
+                label,
+                &repository.saved[0].join("\n"),
+                say!("settings.subjects.no_text"),
+                true,
+                edit,
+                cx,
+            ))
+            .child(under("message", on_message))
+            .child(under("proposed", proposed))
+            .into_any_element()
     }
 }

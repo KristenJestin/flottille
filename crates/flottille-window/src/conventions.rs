@@ -276,6 +276,28 @@ impl Convention {
         self.form.is_open()
     }
 
+    /// Whether what was saved last is not read again yet: Edit waits for it.
+    pub(crate) fn is_saving(&self, cx: &App) -> bool {
+        self.unread.holds(VALUE, cx)
+    }
+
+    /// Takes the project's own away: it follows every project's again.
+    pub fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.unread.is_saving(cx) {
+            return;
+        }
+        let asked = For::no_form(self.kind);
+        self.unread.saving(VALUE, VALUE, &asked, cx);
+        let command = Command::SaveConvention {
+            project: self.project.clone(),
+            key: self.kind.key(),
+            value: String::new(),
+            asked,
+        };
+        perform_later(&self.shell, command, cx);
+        cx.notify();
+    }
+
     /// Whether Save has something to write: the field differs from what the daemon last said.
     pub fn savable(&self, cx: &App) -> bool {
         !self.unread.is_saving(cx) && self.is_edited(cx)

@@ -44,6 +44,8 @@ pub const LISTENS: Icon = Icon::Bell;
 pub const MESSAGE: Icon = Icon::Lucide("message-square");
 /// A local service, and its page.
 pub const SERVICE: Icon = Icon::Lucide("layers");
+/// A copy of a project, which a session works in.
+pub const WORKSPACE: Icon = Icon::Lucide("copy");
 /// A machine that serves, several machines.
 pub const MACHINES: Icon = Icon::Lucide("server");
 /// A connection.

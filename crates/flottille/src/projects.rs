@@ -10,7 +10,7 @@ use flottille_core::agent::Agent;
 use flottille_core::declared::RepositoryForge;
 use flottille_core::detect;
 use flottille_core::paths::Paths;
-use flottille_core::project::{Project, slug, valid_name};
+use flottille_core::project::{Project, RepositorySet, slug, valid_name};
 use flottille_core::protocol::{
     CommitChecks, Conventions, MessageChecks, ProjectFolder, ProjectName, ProjectRemove,
     ProjectRepository, ProjectSettings, ShownWorkspace,
@@ -868,6 +868,15 @@ async fn settings_of(project: &Project) -> Value {
         "pull_request_template": project.pull_requests.template,
         "title_rule": project.title_rule,
         "windows": project.windows,
+        "provider": project.provider,
+        "model": project.model,
+        "default_repositories": project.default_repositories,
+        "max_children": project.max_children,
+        "run_time_limit": project.run_time_limit,
+        "never": project.never,
+        "variables": project.variables,
+        "pull_request_title": project.pull_requests.title,
+        "reviewers": project.pull_requests.reviewers,
         "obsolete": project.obsolete,
     })
 }
@@ -993,8 +1002,8 @@ pub async fn set_settings(
         checked
             .check()
             .map_err(|error| Failure::refused(format!("the forge of {}{error}", setting.path)))?;
-        if let Some(why) = disagreement(&project, &setting.path, &repository.remote, &checked).await
-        {
+        let remote = setting.remote.as_deref().unwrap_or(&repository.remote);
+        if let Some(why) = disagreement(&project, &setting.path, remote, &checked).await {
             return Err(Failure::refused(format!(
                 "{} cannot be declared on {}: {why}; nothing was saved",
                 setting.path,
@@ -1015,9 +1024,8 @@ pub async fn set_settings(
             && base
                 .iter()
                 .all(|branch| !branch.is_empty() && !branch.contains(char::is_whitespace));
-        if shaped
-            && let Some(why) = base_refusal(&project, &setting.path, &repository.remote, base).await
-        {
+        let remote = setting.remote.as_deref().unwrap_or(&repository.remote);
+        if shaped && let Some(why) = base_refusal(&project, &setting.path, remote, base).await {
             return Err(Failure::refused(format!("{why}; nothing was saved")));
         }
     }
@@ -1054,6 +1062,9 @@ pub async fn set_settings(
                         toml_edit::value(base.iter().collect::<toml_edit::Array>()),
                     );
                 }
+                if let Some(remote) = &setting.remote {
+                    entry.insert("remote", toml_edit::value(remote.trim()));
+                }
                 match setting.delete_branch_on_merge {
                     Some(true) => {
                         entry.insert("delete_branch_on_merge", toml_edit::value(true));
@@ -1089,6 +1100,7 @@ pub async fn set_settings(
             }
             None => {}
         }
+        write_rarer(document, &asked)?;
         match &asked.tracker {
             None => {
                 document.remove("tracker");
@@ -1110,13 +1122,143 @@ pub async fn set_settings(
             if asked
                 .repositories
                 .iter()
-                .any(|s| s.base.is_some() || s.depends_on.is_some()) =>
+                .any(|s| s.base.is_some() || s.depends_on.is_some())
+                || gives_rarer(&asked) =>
         {
             Failure::refused(format!("{}; nothing was saved", failure.message))
         }
         _ => failure,
     })?;
     Ok(settings_of(&saved).await)
+}
+
+/// Whether a setting only the user gives, and few need, is asked.
+fn gives_rarer(asked: &ProjectSettings) -> bool {
+    asked.provider.is_some()
+        || asked.model.is_some()
+        || asked.default_repositories.is_some()
+        || asked.max_children.is_some()
+        || asked.run_time_limit.is_some()
+        || asked.never.is_some()
+        || asked.variables.is_some()
+        || asked.pull_request_title.is_some()
+        || asked.reviewers.is_some()
+        || asked.repositories.iter().any(|r| r.remote.is_some())
+}
+
+/// Writes the settings few need that `asked` gives, each in its key of the file; one set back to
+/// what every project has leaves it.
+fn write_rarer(
+    document: &mut toml_edit::DocumentMut,
+    asked: &ProjectSettings,
+) -> std::result::Result<(), Failure> {
+    let list = |words: &[String]| words.iter().collect::<toml_edit::Array>();
+    for (key, text) in [("provider", &asked.provider), ("model", &asked.model)] {
+        match text.as_deref().map(str::trim) {
+            Some("") => {
+                document.remove(key);
+            }
+            Some(text) => {
+                document.insert(key, toml_edit::value(text));
+            }
+            None => {}
+        }
+    }
+    match &asked.default_repositories {
+        Some(RepositorySet::All) => {
+            document.remove("default_repositories");
+        }
+        Some(RepositorySet::Only(paths)) => {
+            document.insert("default_repositories", toml_edit::value(list(paths)));
+        }
+        None => {}
+    }
+    if let Some(most) = asked.max_children {
+        document.insert("max_children", toml_edit::value(i64::from(most)));
+    }
+    if let Some(seconds) = asked.run_time_limit {
+        let seconds = i64::try_from(seconds).unwrap_or(i64::MAX);
+        document.insert("run_time_limit", toml_edit::value(seconds));
+    }
+    match &asked.never {
+        Some(lines) if lines.is_empty() => {
+            document.remove("never");
+        }
+        Some(lines) => {
+            let lines: toml_edit::Array = lines
+                .iter()
+                .map(|words| toml_edit::Value::from(list(words)))
+                .collect();
+            document.insert("never", toml_edit::value(lines));
+        }
+        None => {}
+    }
+    match &asked.variables {
+        Some(variables) if variables.is_empty() => {
+            document.remove("variables");
+        }
+        Some(variables) => {
+            let table = table_of(document, &asked.name, "variables")?;
+            let gone: Vec<String> = table
+                .iter()
+                .map(|(name, _)| name.to_owned())
+                .filter(|name| !variables.contains_key(name))
+                .collect();
+            for name in gone {
+                table.remove(&name);
+            }
+            for (name, value) in variables {
+                if table.get(name).and_then(toml_edit::Item::as_str) != Some(value.as_str()) {
+                    table.insert(name, toml_edit::value(value.as_str()));
+                }
+            }
+        }
+        None => {}
+    }
+    if asked.pull_request_title.is_none() && asked.reviewers.is_none() {
+        return Ok(());
+    }
+    let table = table_of(document, &asked.name, "pull_requests")?;
+    match asked.pull_request_title.as_deref().map(str::trim) {
+        Some("") => {
+            table.remove("title");
+        }
+        Some(title) => {
+            table.insert("title", toml_edit::value(title));
+        }
+        None => {}
+    }
+    match &asked.reviewers {
+        Some(names) if names.is_empty() => {
+            table.remove("reviewers");
+        }
+        Some(names) => {
+            table.insert("reviewers", toml_edit::value(list(names)));
+        }
+        None => {}
+    }
+    if table.is_empty() {
+        document.remove("pull_requests");
+    }
+    Ok(())
+}
+
+/// The table `key` of a project's file, made when it has none.
+fn table_of<'a>(
+    document: &'a mut toml_edit::DocumentMut,
+    name: &str,
+    key: &str,
+) -> std::result::Result<&'a mut dyn toml_edit::TableLike, Failure> {
+    document
+        .entry(key)
+        .or_insert_with(toml_edit::table)
+        .as_table_like_mut()
+        .ok_or_else(|| {
+            Failure::new(
+                "invalid-config",
+                format!("projects/{name}.toml: {key}: must be a table"),
+            )
+        })
 }
 
 /// `project.set_message_checks`: the project's message checks, the user's alone (an agent's
@@ -1292,19 +1434,7 @@ pub fn set_conventions(daemon: &Daemon, params: Value) -> std::result::Result<Va
             None => {}
         }
         if let Some(template) = &asked.pull_request_template {
-            let table = document
-                .entry("pull_requests")
-                .or_insert_with(toml_edit::table)
-                .as_table_like_mut()
-                .ok_or_else(|| {
-                    Failure::new(
-                        "invalid-config",
-                        format!(
-                            "projects/{}.toml: pull_requests: must be a table",
-                            asked.name
-                        ),
-                    )
-                })?;
+            let table = table_of(document, &asked.name, "pull_requests")?;
             match template.trim().is_empty() {
                 true => {
                     table.remove("template");

@@ -65,6 +65,11 @@ pub trait Framed: Render + Sized {
 
     /// What stands at the end of the header.
     fn trailing(page: &Entity<Self>, window: &mut Window, cx: &mut App) -> Option<AnyElement>;
+
+    /// What stands over the search and the list of subjects.
+    fn over_list(_: &Entity<Self>, _: &App) -> Option<AnyElement> {
+        None
+    }
 }
 
 /// The subjects listed for `page`: those that have something, and are there now.
@@ -221,6 +226,11 @@ impl<P: Framed> Frame<P> {
         }
     }
 
+    /// Whose settings it shows.
+    pub fn page(&self) -> &Entity<P> {
+        &self.page
+    }
+
     /// The settings of another machine: the subject stays.
     pub fn set_page(&mut self, page: Entity<P>, cx: &mut Context<Self>) {
         if self.page != page {
@@ -285,6 +295,12 @@ impl<P: Framed> Frame<P> {
         cx.emit(Went(self.at(cx)));
     }
 
+    /// The page takes the keyboard: what was pressed to come to it is gone, and a key pressed next
+    /// would otherwise reach nothing.
+    pub fn take_focus(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
     /// Leads to `place` of a subject, as a link does: what folds it opens, it comes into sight and
     /// lights for a moment.
     pub fn lead_to(
@@ -297,6 +313,7 @@ impl<P: Framed> Frame<P> {
         let Some(subject) = P::subjects().iter().find(|s| s.key == subject) else {
             return;
         };
+        self.take_focus(window, cx);
         match subject.lines.iter().find(|line| line.place == place) {
             Some(line) => self.go_to_line(subject, line, window, cx),
             None => self.go(subject.key, window, cx),
@@ -697,6 +714,8 @@ impl<P: Framed> Render for Frame<P> {
                 SearchField::new(id::<P>("search"), &self.search, say!("settings.page.find"))
                     .placeholder(say!("settings.page.find"))
                     .moves(&self.keys);
+            let over = P::over_list(&self.page, cx);
+            let over = over.map(|over| enter(id::<P>("enter-over"), 0, over));
             let column = div()
                 .id(id::<P>("subjects"))
                 .track_scroll(&self.list_scroll)
@@ -707,6 +726,7 @@ impl<P: Framed> Render for Frame<P> {
                 .pl(space::MD)
                 .pr(if one { space::MD } else { space::SM })
                 .pb(space::XL)
+                .children(over.map(|over| div().flex_none().child(over)))
                 .child(div().flex_none().pb(step::SNUG).child(field))
                 .child(div().flex_none().child(list))
                 .test_support();

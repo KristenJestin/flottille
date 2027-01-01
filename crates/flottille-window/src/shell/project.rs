@@ -111,6 +111,17 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Memory));
     }
 
+    /// Opens the project's Memory tab: its settings lead there.
+    pub fn open_memory(&mut self, project: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.open(Selection::Project(project.to_owned()), window, cx);
+        if let Some(page) = self.main.read(cx).project_page().cloned()
+            && page.read(cx).name() == project
+        {
+            page.update(cx, |page, cx| page.choose(PageTab::Memory, cx));
+        }
+        self.history.show_tab(project, Some(PageTab::Memory));
+    }
+
     /// An event of the memory: each view that shows what it changes reads it again. One of
     /// this machine's switch is every project's.
     pub(super) fn memory_changed(
@@ -216,11 +227,35 @@ impl Shell {
         }
     }
 
+    /// Tells the open project's settings who has the project, who works in it and what its sessions
+    /// may start on: they read none of it in the shell as they draw.
+    pub(super) fn feed_project_settings(&mut self, cx: &mut Context<Self>) {
+        let Some(page) = self.project_settings.clone() else {
+            return;
+        };
+        let (name, machine) = {
+            let page = page.read(cx);
+            (page.name().to_owned(), page.machine().map(str::to_owned))
+        };
+        let works = |bot: &&crate::model::Bot| {
+            let scope = bot.scope.as_ref();
+            bot.machine == machine && scope.is_none_or(|scope| scope.contains(&name))
+        };
+        let people = crate::project_settings::People {
+            homes: self.project_homes(&name),
+            bots: self.snapshot.bots.iter().filter(works).cloned().collect(),
+            providers: self.providers.clone(),
+            hidden: machine.is_none().then(|| self.is_hidden(&name)),
+        };
+        page.update(cx, |page, cx| page.set_people(people, cx));
+    }
+
     /// Brings the open project's page up to what the daemon last gave, and asks for its details
     /// again.
     pub(super) fn refresh_project(&mut self, cx: &mut Context<Self>) {
         self.feed_new_session(cx);
         self.feed_progress(cx);
+        self.feed_project_settings(cx);
         let Some(page) = self.main.read(cx).project_page().cloned() else {
             // A page opened later is a new one: it asks for its details.
             self.details_of = None;
