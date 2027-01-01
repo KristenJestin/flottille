@@ -239,7 +239,7 @@ fn brave_redirecting_to_another_host_falls_back_to_duckduckgo() {
     assert_eq!(key_state(&user)["state"], "set");
 }
 
-/// The web search's key, set as Settings, Features, Web sets it.
+/// The web search's key, set as Settings, Connections sets it.
 fn brave_key(user: &User) {
     user.call("key.set", json!({"feature": "web:brave", "secret": KEY}))
         .unwrap();

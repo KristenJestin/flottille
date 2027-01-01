@@ -139,7 +139,7 @@ fn label(id: impl Into<gpui_kit::ElementId>, cx: &mut VisualTestContext) -> Opti
     })
 }
 
-/// `app`'s Settings, Tracker, its dialog open.
+/// `app`'s Settings, Tickets, its dialog open.
 fn tracker_dialog(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,

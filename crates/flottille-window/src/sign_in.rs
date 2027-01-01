@@ -1,4 +1,4 @@
-//! Signing the agents and the forge programs in, in Settings, Agents (#1185, `docs/agents.md`,
+//! Signing the agents and the forge programs in, in Settings, Programs (#1185, `docs/agents.md`,
 //! "Signing in"): each program's row says whether it is signed in, as the daemon read its own
 //! status (`signin.list`), and offers its own sign-in, run by the daemon of the machine shown. The
 //! dialog shows what the user needs (the address, opened with this machine's handler, and the

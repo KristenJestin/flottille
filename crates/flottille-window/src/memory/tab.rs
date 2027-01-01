@@ -638,11 +638,11 @@ impl MemoryTab {
                     let (said, where_) = match &project {
                         Some(_) => (
                             "Copied to this project's rules",
-                            "Edit it there: the project's Settings, Instructions, Rules.",
+                            "Edit it there: the project's Settings, What they are told.",
                         ),
                         None => (
                             "Copied to your rules",
-                            "Edit it there: Settings, Agents, Rules for every project.",
+                            "Edit it there: Settings, Sessions.",
                         ),
                     };
                     toast(

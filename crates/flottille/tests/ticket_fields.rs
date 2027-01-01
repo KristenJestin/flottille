@@ -428,7 +428,7 @@ fn fields_without_a_vault_entry_say_how_to_set_one() {
 
     assert!(answer.error, "{}", answer.text);
     assert!(answer.text.starts_with("refused:"), "{}", answer.text);
-    for how in ["Settings, Tracker", "key"] {
+    for how in ["Settings, Tickets", "key"] {
         assert!(
             answer.text.contains(how),
             "{how} is not said: {}",

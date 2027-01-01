@@ -116,7 +116,7 @@ fn settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Setting
         .unwrap()
 }
 
-/// Settings, Features, Web: its page open.
+/// Settings, Connections: its page open.
 fn web_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     let page = settings(shell, cx);
     cx.update(|window, cx| window.click("settings-subject-connections", cx));

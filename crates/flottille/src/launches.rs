@@ -558,9 +558,9 @@ fn actioned(why: &str, machine: &str, provider: &str) -> String {
             "opencode" => "OpenCode",
             other => other,
         };
-        format!("Sign in to {title} on {machine} in Settings › Agents")
+        format!("Sign in to {title} on {machine} in Settings › Programs")
     } else if why.contains("no agent is signed in on") {
-        format!("Sign in to an agent on {machine} in Settings › Agents")
+        format!("Sign in to an agent on {machine} in Settings › Programs")
     } else if why.contains("is offline since") {
         format!("Settings › Machines says when {machine} is back")
     } else if why.contains("it runs no agent") {

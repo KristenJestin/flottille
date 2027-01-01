@@ -1,4 +1,4 @@
-//! Signing the agents and the forge programs in from Settings, Agents (#1185, `docs/agents.md`,
+//! Signing the agents and the forge programs in from Settings, Programs (#1185, `docs/agents.md`,
 //! "Signing in", `docs/reference/gpui.md`): a row says each program's state, Sign in opens the
 //! program's own flow in a dialog (the address, opened with this machine's handler, and the code
 //! with a copy button, or a hidden field for a code to paste), Cancel stops it, Sign out is asked

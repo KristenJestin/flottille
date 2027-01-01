@@ -1845,7 +1845,7 @@ fn the_window_draws_no_frame_at_rest_on_the_vault_s_feature_keys(cx: &mut TestAp
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "unfolded");
 }
 
-/// #1185: the forges' section of Settings, Agents, and a program's sign-in dialog open on its
+/// #1185: the forges' section of Settings, Programs, and a program's sign-in dialog open on its
 /// address and its code.
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_sign_in_dialog(cx: &mut TestAppContext) {

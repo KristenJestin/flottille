@@ -4,7 +4,7 @@
 //! Window, Agents, Tools, Projects, Other, the fixes last), each note a row of the list with its
 //! pull request a quiet link at the end, and the raw list of subjects in a fold closed at the
 //! foot. It is a dialog of the window's host (`modals.rs`), over the page it is asked from (#1575),
-//! opened by the top bar's popover, Settings, General, Version, the quick switcher or the link
+//! opened by the top bar's popover, Settings, Version, the quick switcher or the link
 //! `whats-new`, never by itself; closed, the user is where they were.
 //!
 //! What moves: the kit's modal (the scrim fades, the dialog fades and rises, the other way when it

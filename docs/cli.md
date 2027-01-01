@@ -412,7 +412,7 @@ is staged installs the channel's latest and removes the staged one.
 `--when-idle` stages it as `--stage` does and asks the daemon, when it runs, to restart and apply it
 once idle (no agent's turn, no run an agent started, no setup step, no download), this once, as
 the window's **Restart when idle**. `--auto install|check|never` writes what the daemon does of
-updates by itself, the choice of Settings, General, Version: `install` downloads each new build as
+updates by itself, the choice of Settings, Version: `install` downloads each new build as
 soon as it is seen and installs it once idle, `check` (the default) checks and leaves the rest to
 you, `never` makes no request (`updates.toml`'s `check`: `install`, `automatically`, `never`).
 With `--machine <name>` (`docs/remote.md`, "The version"), that machine takes the next build of its
@@ -2224,7 +2224,7 @@ print the settings as they are then:
 - `--dnd <on|1h|tomorrow|DAY|off>`: Do not disturb, until turned off, for an hour, until the next
   08:00, until 08:00 of a day (`2027-01-08`, for a holiday), or off.
 
-`--json` prints what `notifications.settings` answers. The window's Settings, Notifications tab,
+`--json` prints what `notifications.settings` answers. The window's Settings, Notifications,
 Do not disturb included, and the project's Notifications section do the same.
 
 ```
@@ -2254,7 +2254,7 @@ turn ran on, `docs/agents.md`, "Accounts"), `bot` (each bot with all it launched
 the rest in one line), or by two joined by a comma (`purpose,effort`), each part of the first split
 by the second. A part whose prompts were all too short for the model to cache says so instead of
 its 0 % of cache reads (`docs/usage.md`, "The small model and the cache"). `--json` prints
-`usage.stats` (`docs/protocol.md`). The window's **Usage** tab of Settings shows the same.
+`usage.stats` (`docs/protocol.md`). The window's Settings, **Usage** shows the same.
 
 ```
 $ flottille usage --since 7d --by purpose,effort

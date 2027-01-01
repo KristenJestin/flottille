@@ -897,7 +897,7 @@ pub const TIME_LOGGING_KIND: &str = "jira api";
 
 /// What that line says: the window first, the file second (`docs/tickets.md`, "Logging time").
 const TIME_LOGGING_TEXT: &str = "Not done: this project has no Jira API vault entry. \
-    Choose one in its Settings, Tracker, or write worklog_token in its file.";
+    Choose one in its Settings, Tickets, or write worklog_token in its file.";
 
 /// The kind of the line that says a browser of the agent was shown, hidden or closed, and of what
 /// the agent is told of it.

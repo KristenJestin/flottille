@@ -201,7 +201,7 @@ documentation, changelogs and published source, never by running one):
 ## Long results
 
 A tool result longer than the limit (a command's output is filtered before, "Filtered command output"), **8,000 characters** until the user chooses another
-(Settings → Agents → Long tool results, `docs/protocol.md`, "The tool results methods"), is cut at
+(Settings → Sessions → Long tool results, `docs/protocol.md`, "The tool results methods"), is cut at
 the source, by Flottille and without any model, whichever agent runs and whichever tool answered.
 It is the core's own, not an extension's: every agent gets it, and it needs nothing of the agent's
 program.
@@ -390,7 +390,7 @@ shown).
   lowers the cost of a turn is not measured yet (the turn's cost, #547, is not recorded), and a
   page Claude Code drops from its context without a compaction (clearing old tool
   results, trimming the history) is not seen, so the one line could then answer a page the model no
-  longer has. Settings → Agents → Long tool results has it as "Say when a
+  longer has. Settings → Sessions → Long tool results has it as "Say when a
   file is unchanged".
 
 **Outline of a source file.** `fs_read {path, outline: true}` answers the declarations of a Rust,
@@ -421,7 +421,7 @@ definitions under an `if` or a `try`.
   longer than the limit is cut as any other result ("Long results"): only a
   page of `fs_read` is sized not to be, since it makes a fingerprint.
 - **The switch** is `outline` in `tool-results.toml` (`docs/protocol.md`, "The tool results
-  methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Offer the
+  methods"), **on unless it says `false`**; Settings → Sessions → Long tool results has it as "Offer the
   outline of a file", and All machines shares it as `tool_results.outline` beside the other two
   (`docs/remote.md`, "Settings for all machines"). Off, `outline: true` is refused (`refused:
   outlines are turned off by the user; read it with fs_read`) while the description of `fs_read`
@@ -820,7 +820,7 @@ pending requests.
     update restarts it). A restart of the run keeps all of the above.
 - **A run may open windows on the user's screen** when its project says so: the setting *Agents may
   open windows on my screen* (the key `windows` of the project's file, off by default; the project's
-  Settings, Tasks tab; `flottille project edit <name> --windows on|off`) is the user's alone: no
+  Settings, What they run; `flottille project edit <name> --windows on|off`) is the user's alone: no
   tool of an agent writes it, nor the project's file (Flottille's own folders), though a program run
   in Full may still write the user's files, `~/.config` included, as for every key of the project's
   file (the modes are not a sandbox, `docs/design.md` §7.1). Each run of such a project (an agent's,
@@ -1006,7 +1006,7 @@ and that an aggressive rewriting cost more than it saved.
   leaves is masked once more: an escape or a `\r` state it removes can join the two halves of a
   secret that masking did not see whole.
 - **The switch** is `filters` in `tool-results.toml` (`docs/protocol.md`, "The tool results
-  methods"), **on unless it says `false`**; Settings → Agents → Long tool results has it as "Filter
+  methods"), **on unless it says `false`**; Settings → Sessions → Long tool results has it as "Filter
   command output". It is shared as the others are (`tool_results.filters`, `docs/remote.md`,
   "The guidance and the rest"): All machines has it, and a machine's own choice wins there. It is
   read at every call: a change applies to the next answer of every session, to the lines of a run
@@ -3098,7 +3098,7 @@ turn it runs anyway, and costs no quota.
 
 - **The title rule.** The user may say how titles are made, in their words, on one line of at
   most 500 characters ("Start with the ticket's key, then what is done, in French"): once for
-  every project (Settings › Agents, "Session titles"; `new_session_title_rule` of
+  every project (Settings › Sessions, "Session titles"; `new_session_title_rule` of
   `providers.toml`, `flottille provider new-session --title-rule`), a value of all machines as
   the rules are (`docs/remote.md`, "The guidance and the rest": shared from All machines, New
   sessions, under each machine's own), and per project (its Settings, Instructions; `title_rule`
@@ -3221,7 +3221,7 @@ turn it runs anyway, and costs no quota.
   entry tracker-key`. An entry that cannot sign the call in is refused before any card.
 - **`search {query}`**: at most 10 results, each its title, its URL and its excerpt, from the
   first provider that gives them. **Brave Search** first when the user set its key (a Brave
-  Search API key, its free plan enough: Settings, Features, Web, a feature key, `docs/vault.md`,
+  Search API key, its free plan enough: Settings, Connections, a feature key, `docs/vault.md`,
   "Feature keys"): its API (`https://api.search.brave.com/res/v1/web/search?q=…`), the key in
   `X-Subscription-Token`, sent to that origin alone. Then **DuckDuckGo**'s HTML page
   (`https://html.duckduckgo.com/html/?q=…`, no key, no account; its URLs out of DuckDuckGo's

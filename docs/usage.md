@@ -233,7 +233,7 @@ most, with its title and the bot it was for, which the window opens.
 ## Reading them
 
 `usage.stats` ([`protocol.md`](protocol.md)), `flottille usage` ([`cli.md`](cli.md)) and the
-**Usage** tab of Settings read the same numbers, over a period, of every project or of one, split
+**Usage** of Settings read the same numbers, over a period, of every project or of one, split
 by day, hour, model, provider, role, tuning, effort, purpose, account, bot, project or session. The bots come the
 costliest first, by their names. A split by session lists the
 sessions that cost the most, by title, the costliest first: the first 20, the rest summed in one
@@ -248,7 +248,7 @@ trend, with the curve of the cost per merged task, where the tokens go, and the 
 the call's key, which only Claude gives today: the refusals of another provider's agents, and
 those whose answer the agent never reported, are counted under **No reason recorded**.
 
-**The page of the settings** (#2707, not shown yet) says less at once and lets one go in: how much
+**The page of the settings** (#2707) says less at once and lets one go in: how much
 over today, 7, 30 or 90 days, against the period before; a chart by hour, day or week, whose week
 opens on its days, whose day on its hours, and whose hour says who worked in it; one list, by bot,
 project, purpose, model or account, that adds up to the total, what cannot be given being a line of

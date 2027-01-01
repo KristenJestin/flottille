@@ -354,48 +354,25 @@ the wrong code first).
     their icons, never an overflow. What the session waits for is no chip: it is the bar joined to
     the composer's top (`limit_bar.rs`, `docs/design.md` §5.9). **[test]** `window_compaction.rs`,
     `window_quota.rs`, `window_rules.rs`.
-13. **Tabs by subject; a part gets a tab of its own when it fits.** Settings is a modal over
-    the window (the kit's `Modal`, fitting its body; #1145), never a page that replaces it: Escape,
-    its close button and a click outside close it, and the window is where it was; an edit inside
-    opens its own dialog above it, which Escape closes first. A project's settings are the same
-    modal. Settings' tabs are these nine, across the top, in this order: Agents, Approvals, Features, Memory, Notifications, Vault,
-    Machines, Usage, General (layout A, #1145; Notifications
-    #1003; Memory #1906). **A new part is a section of one of them until it grows sections of its own**: then
-    it may become a tab, when it is a subject the user goes to on its own, as Machines (Remote:
-    whether it is on, the hub, the devices, the addresses) and Usage did. On a row, a switch is
-    for what is on or off, a segmented choice for two to four values that exclude each other (a
-    mode, a level), a select beyond four: never a switch for a choice that is not yes or no
-    (the compaction's choices of four values are segmented, #1650). Every edit is a dialog,
-    never a form typed on the page: a section says the state and holds the buttons, a value on
-    its row with Edit beside it (a project's workspaces folder, branch prefix, branch format, pull
-    request template, message checks and commit checks too, #1650). **The one exception is a
-    document edited in place**, the rules editors: Settings' rules, the Auto judge's and a part's
-    guidance, and a project's Instructions, whose Save unfolds once the text changes. **[test]**
-    `no_field_of_a_project_s_settings_is_typed_in_place` walks every text field of every tab of a
-    project's settings. A project's settings have seven tabs (Repositories,
-    Workspaces, Tasks, Instructions, Features, Vault, Notifications); the project page has Work,
-    Pull requests, Tickets, Progress for a project with a tracker, and
-    Routines in every project, after Progress (#1123), then Memory while the memory is on in the
-    project (#1906). The limit is the mess, not a number: the
-    tabs stay few enough to read at a glance, and when they are no longer the structure is
-    reviewed (#1145). A smaller part stays a row of the Features tab, which opens its page in
-    place of the list (`Subpage`), when the user turns it on or off (Review, the
-    compaction, Connections, later the handbook), or a section of the tab of its subject; a
-    setting every agent shares is a section of a tab that exists. A tab with a single control is a
-    section of another.
-14. **A feature's page, one pattern.** It starts with the same block, in this order: its switch,
-    labelled with what it does ("Review changes", "Compact long
-    conversations", "Let a model decide in Auto"); its hint, one sentence of what it does and
-    what it costs; its **usage line**, which says where and how it acts, the words found
-    elsewhere in the window in bold (`/review`, **Compact**, **Auto**),
-    shown even while it is off, so that the user knows what a switch is for before turning it
-    on. Off, the page is that block alone, the rest folding away with the switch. In a
-    project, the same page holds the project's switch, with the global switch's label (the
-    path says the project), and each value a project may set offers **As in Settings** first,
-    its second line the value it gives; a value set in the project carries a dot, "set here",
-    and a link under it, **Use Settings' value**. On the global page, one line names the
-    projects that do otherwise (`notes-app turns it off`, `acme-shop runs Security too`), each
-    a link, and only when there is one.
+13. **The settings are a page of subjects; the project page has tabs.** Settings and a project's
+    settings are pages (#2699), never a dialog over another: a list of subjects in groups, a search,
+    what the subject holds ("A subject of the settings", below). **A new part is a card, or a line,
+    of a subject that exists**, and a subject of its own when it is one the user goes to on its own.
+    On a line, a switch is for what is on or off, a segmented choice for two to four values that
+    exclude each other (a mode, a level), a select beyond four: never a switch for a choice that is
+    not yes or no (#1650). A choice acts at once; what is typed is in a dialog, or, for the long texts
+    (the rules, the guidance, what every bot is told), in the one `RulesEditor`, read until **Edit**
+    is pressed. The project page has Work, Pull requests, Tickets, Progress for a project with a
+    tracker, and Routines in every project, after Progress (#1123), then Memory while the memory is on
+    in the project (#1906): the limit is the mess, not a number. **[test]** `window_settings_page.rs`,
+    `window_project_settings_page.rs`.
+14. **A feature's settings, one pattern.** They start with its switch, labelled with what it does
+    ("Review changes", "Compact long conversations", "Let a model decide in Auto"), and one sentence
+    of what it does and what it costs. Off, the rest folds away with the switch. In a project, each
+    value it may set is `settings::own::Own`: **As everywhere**, or **Only here** with what it is
+    everywhere and **Follow it**. In Settings, one line names the projects that do otherwise
+    (`notes-app turns it off`, `acme-shop runs Security too`), each a link, and only when there is
+    one.
 15. **One way to choose a model**: `ModelChoice` (or its button alone, `ModelPicker`), wherever a
     model is chosen (a new session, a running one, a bot, its sessions and its helpers, a routine, the
     judge, the compaction's summary, each of Review's checks, the memory's writer, what comes later).
@@ -471,8 +448,8 @@ The components that hold them:
 | `Drawer::detail(id, view, cx)` | a run's detail: 520 px from the right, no scrim, Escape closes; `.show(window, cx)` |
 | `Card::new().id(id).block(Block)` | a card whose separators are drawn only between blocks with content |
 | `ListCard::new(id).row(ListRow)` | rule 7's list; `.scrolling(&ScrollHandle, max_height)` makes a long one scroll inside its card (the screen keeps the handle: it holds the place and takes it back to the top); `ListRow` has `.mono()`, `.tag(t)`, `.line(l)`, `.more(Entity<Menu>)` (its clicks stay its own), `.below(el)` (labelled values, a reason under the title); `.item(id, placement, row)` draws a row of a `Listing` in its `Item`; a search's result has `.pieces(..)` (what matched, in the accent), `.marked(bool)` (the row the keys move to, its fill moving over `HOVER`) and `.on_enter(f)` (the pointer entered it) |
-| `Tabs::new(id, label, chosen).tab(key, words)`, `.counted(key, words, count)`, `.on_choose(f)` | a page of sections shown one at a time (Settings, the project's settings, the project page): as many tabs as sections, a count after the name of a list, the marker slides to the tab chosen over `PANEL`; the page draws the chosen section alone, inside an `enter` that plays again as it is chosen again |
-| `Subpage::new(id, label)` | rule 13: a list that opens, in place of itself and inside its tab, the page of one of its rows. `.entry(key, icon, title, tag, line)` draws a row of a `ListCard` (its icon, its name, its state as a tag, said once: `On`, `Off`, `2 on`, and its one line, what it is for, never its state); `.open(Option<key>)`, `.on_open(f)`, `.page(el)`. Above the open page, a path line, `Features / Review`, whose first word is a link back to the list, as Escape is. The page enters sliding from the right while the list leaves to the left, over `PANEL` with a fade; going back does the reverse. The tab keeps the page open while another tab is shown, and a link (a notice, a mode's "unavailable" line, an action of the quick switcher) opens `Settings › Features › Review` directly with the setting in view; ids `<id>-<key>`, `<id>-back` |
+| `Tabs::new(id, label, chosen).tab(key, words)`, `.counted(key, words, count)`, `.on_choose(f)` | a page of sections shown one at a time (the project page): as many tabs as sections, a count after the name of a list, the marker slides to the tab chosen over `PANEL`; the page draws the chosen section alone, inside an `enter` that plays again as it is chosen again |
+| `Subpage::new(id, label)` | a list that opens, in place of itself, the page of one of its rows; no screen of the window has one since the settings are a page (#2699) |
 | `ModelChoice::new(id, label, choice)` | rule 15 with its label: the button is `<id>-model`, the panel's ids are `ModelPicker`'s; `.follows()` where nothing chosen is a rule (the first recommended model applies, and choosing it back clears), `ModelEntry::recommended()` and `.proposes(effort)` for the values that apply, `ModelEntry::taken(word)` for one another row of a list has, `.effort(Option<effort>)`, `.compact()` for a line of a card, `.cost(line)`, `.inherited(gives)` in a project (its first line `As in Settings`), `.on_choose(f)`; given to `model_choice::dressed` for the providers, their marks (`src/brands.rs`) and the words |
 | `Skeleton::new(id)` | rule 11: `.w(px)` (all the room without), `.h(px)` (12 px without), a block in the faint fill that pulses once every `PULSE`, in its own small view; `awaiting(id, pending, skeleton, content)` crossfades it into the content |
 | `Progress::new(id, share)`, `Progress::indeterminate(id)`, `.w(px)` | a download or a transfer: a bar 6 px high (all the room without `.w`) whose fill eases to each new share over `PANEL` and never goes back (a lower reading is ignored: a new transfer has a new id), or, with no known size, a stripe that travels along it; reduced motion jumps the fill and stops the stripe; at rest it asks for no frame; `<id>` is the bar, `<id>-fill` the fill or the stripe. The amount received and Cancel are the screen's (`Button::quiet`, text in `p.mute`) |
@@ -485,10 +462,9 @@ The components that hold them:
 
 ## A subject of the settings
 
-The settings are becoming a page (#2699): their subjects at the left, in groups, what the chosen one
-holds beside them, and a search that lights the line it finds. It is not shown yet:
-`settings::frame::SettingsAsPage`, which the tests and the example of the shell
-(`--settings-page <subject>`) set, puts it in the place of the dialog.
+The settings are a page (#2699): their subjects at the left, in groups, what the chosen one holds
+beside them, and a search that lights the line it finds. The example of the shell opens one with
+`--settings-page <subject>`.
 
 **A subject is one file** of `src/settings/subjects/`, and the page (`settings/frame.rs`) knows
 nothing of what it holds: writing one changes neither the page nor the list. It says:
@@ -515,15 +491,15 @@ In what it draws, `place(key, element)` is where a line leads: a link (`Reveal::
 brings it into sight and lights it. It works in a view of its own too, and is a place that is always
 drawn while its line is found. Its sentences are under `settings.subjects.<key>` of `en.yml`. A
 project's settings are the same page: `Framed` for their view, and their own list of subjects.
-The quick switcher (Ctrl K) finds the same lines, and opens what they lead to: the page, or, until
-it is shown, the dialog where the setting is today (`in_dialog` of `settings.rs`; a new place is
-added there while the dialog lasts, which `settings/tests.rs` holds).
+The quick switcher (Ctrl K) finds the same lines, and opens the page on them. The page shown is named
+`settings:<subject>` (`Shell::page_name`), by which a window started again by an update stands where
+it was; a name of 0.7 (`settings:<tab>`, `services`) opens the subject that has what it showed.
 **[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
 search must still find.
 
 General, Notifications, Bots, Sessions, Reviews and Approvals are drawn so too (#2700). A control with
-a state of its own (the models, the mode of a new session) is one function that the dialog's section
-and the page's card both call; the rest of a card is the page's. Each text the user writes (what every
+a state of its own (the models, the mode of a new session) is one function of its own, which the
+card calls; the rest of a card is the page's. Each text the user writes (what every
 bot, every session, every reviewer and the judge are told, what a summary keeps) is the one
 `RulesEditor`, whose title and sentence on the page are `page_words`'s: there it is read, and "Edit"
 unfolds its field. A model is the control of its line, as any other (`card::model_line`). What rings has one list a kind
@@ -531,10 +507,8 @@ unfolds its field. A model is the control of its line, as any other (`card::mode
 daemon, the other kinds left as they are). **[test]** `window_settings_notifications.rs`,
 `window_settings_crew.rs`.
 
-Three of them are a view that today's dialog, or the page of the services, draws too: the view asks
-`frame::as_page` (the services, whether the settings show them) and draws itself for the subject in
-a file of its own (`vault/page.rs`, `memory/settings/page.rs`, `services/page.rs`), with the same
-form and the same calls. `vault::page::headed` is the
+Three of them are views of their own, drawn in a file of their own (`vault/page.rs`,
+`memory/settings/page.rs`, `services/page.rs`). `vault::page::headed` is the
 heading of a card over a list whose rows come and go. The services of a machine are its settings' (`SettingsPage::services`): shown there, their
 output is read each second while something is unfolded or open, and what did not change draws
 nothing. **[test]** `window_settings_uses.rs`.

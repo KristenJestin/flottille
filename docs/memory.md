@@ -88,7 +88,7 @@ Three cases it serves (invented):
    and entries standing as written, nothing the user corrected away), never a guess said as a fact,
    so that no session is steered wrong from its start. Children get none and recall.
 9. **Retention is a setting** (2026-12-14): recorded entries 365 days, written ones until removed,
-   and the caps, all in the memory's tab of Settings.
+   and the caps, all in Settings, Memory.
 10. **Local** (2026-12-14). The memory works fully on one machine. **A project's memory never goes
     to the hub**: it stays on the machine or machines that run the project. The user's part in the
     hub is gone (2026-12-28).
@@ -157,9 +157,9 @@ Each is said again, with its reasons, in the section named.
 The memory is part of Flottille's core (decision 5), as the tree and the gate are: its tables in the
 store's own migrations (`memory_types`, `memory_entries`, `memory_revisions`, `memory_links`,
 `memory_sources`, `memory_notes`, the FTS5 index `memory_words`), its module in the daemon, its tool
-in the agents' lists, its tab in Settings. It is **on by default**:
+in the agents' lists, its subject in Settings. It is **on by default**:
 
-- **Globally**: a switch at the top of the memory's tab of Settings, "Keep the memory of the work".
+- **Globally**: a switch at the top of Settings, Memory, "Keep the memory of the work".
 - **Per project**: a switch in the project's settings, shown while it is on globally; off there,
   that project records nothing, its agents get no tool and no digest, and read nothing.
 
@@ -406,7 +406,7 @@ write time, never by a later merge.
   types, with a sentence that says when to use it.
 
 **Its model (D19, to confirm).** The writer's **provider, model and effort are the memory's own
-settings**, in the memory's tab of Settings, chosen as the judge's and the compactor's are (one
+settings**, in Settings, Memory, chosen as the judge's and the compactor's are (one
 `ModelChoice`, `reference/gpui.md` rule 15), never borrowed from another slot. A user who never
 chose gets one picked as the judge's is: the smallest model of the first provider enabled,
 installed and signed in among those Flottille lists (Claude's Haiku), written once and said once in
@@ -682,7 +682,7 @@ notebook").
 
 Built from the kit's components under the rules of the window (`reference/gpui.md`).
 
-- **Settings, a tab Memory**: the switch "Keep the memory of the work" at its top; **What a session
+- **Settings, Memory**: the switch "Keep the memory of the work" at its top; **What a session
   is given** (the digest's size); **How long it is kept** (recorded entries, in days, 365 by
   default; written entries, until removed by default, or a number of days; the entries per project,
   20,000 by default; the notes per session, 20 by default); **The memory writer** (its provider,
@@ -780,7 +780,7 @@ their own among the purposes, and their own part of "Where the tokens go".
 - A recorded entry is about 300 bytes, a written one about 1 KB, and the index roughly doubles it.
   A busy project (40 recorded and 10 written entries a day) grows by about 50 KB a day, some 18 MB
   a year.
-- **The cut** (decision 9, settings of the memory's tab): recorded entries older than **365 days**
+- **The cut** (decision 9, settings of Settings, Memory): recorded entries older than **365 days**
   are dropped, unless pinned, or a source or a link of an entry kept; written entries are kept until
   the user removes them (or as many days as the setting says). Above **20,000 entries** in a
   project, the oldest recorded ones go first, then the oldest written ones not pinned, and a notice
@@ -897,7 +897,7 @@ Each ticket is usable from the command line before the window has it.
    revisions, `corrected`, types added, defined by the writer and retired; the settings of retention
    and the cut.
 7. **The hub**: gone from the machines (#2629).
-8. **The window**: the memory's tab of Settings (the writer's model and the notes waiting), the
+8. **The window**: Settings, Memory (the writer's model and the notes waiting), the
    project's switch, the Memory tab with its filters, the conversation's steps and the rail's
    line, each animation listed in its pull request.
 

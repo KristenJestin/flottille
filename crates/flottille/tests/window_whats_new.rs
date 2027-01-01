@@ -1,7 +1,7 @@
 //! The scenarios of #1120 and #1575: after an update the window says, quietly, that there is
 //! something new (a dot on the top bar's update button, #1574, never a dialog that opens by
 //! itself), What's new, a dialog over the page it is asked from, lists every change since the
-//! version last run, and it is found again in Settings, General, Version. On GPUI's test platform in front of a real daemon in temporary folders: no window
+//! version last run, and it is found again in Settings, Version. On GPUI's test platform in front of a real daemon in temporary folders: no window
 //! opens on a screen and nothing reaches the network. The daemon's memory of the version last
 //! run (`whats-new.json` of the state folder) is written by the test, as a daemon that ran an
 //! older build left it.

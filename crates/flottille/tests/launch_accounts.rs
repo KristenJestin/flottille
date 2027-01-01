@@ -244,7 +244,7 @@ fn an_account_that_is_not_there_signed_out_or_at_its_limit_starts_nothing_and_sa
                 ),
                 (
                     "spare",
-                    vec!["Claude account spare is signed out", "Settings › Agents"],
+                    vec!["Claude account spare is signed out", "Settings › Programs"],
                 ),
                 (
                     "limited",

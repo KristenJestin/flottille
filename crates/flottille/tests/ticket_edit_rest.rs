@@ -403,7 +403,7 @@ fn edit_with_fields_without_a_tracker_entry_is_refused_before_anything_runs() {
     for ask in &asks {
         let said = refused_at_once(&user, &mcp, ask.clone());
         // It says how to set one, never that Jira refused.
-        for how in ["Settings, Tracker", "key"] {
+        for how in ["Settings, Tickets", "key"] {
             assert!(said.contains(how), "{how} is not said: {said}");
         }
         assert!(!said.contains("Jira refused"), "{said}");

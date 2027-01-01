@@ -3,7 +3,7 @@
 //! that failed, or what is new and unread), and a popover under it that says the state and offers
 //! its action. The button is always the same icon; its state is a dot on its corner, or a ring
 //! that fills while a build downloads, and its tooltip says it in words. Up to date with nothing
-//! unread, there is no button (the version stays in Settings, General, Version).
+//! unread, there is no button (the version stays in Settings, Version).
 //!
 //! What moves: the button unfolds sideways and fades in when something comes and folds away when
 //! nothing is left, the bar's other controls sliding over it (`update-slot`); the dot scales and

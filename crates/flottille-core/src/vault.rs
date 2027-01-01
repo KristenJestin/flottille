@@ -117,7 +117,7 @@ pub fn feature_setting(feature: &str) -> Option<Value> {
         ("tracker", project) if crate::project::valid_name(project) => {
             Some(json!({"project": project, "at": "tracker"}))
         }
-        // Settings, Features, Web.
+        // Settings, Connections.
         ("web", "brave") => Some(json!({"at": "web"})),
         _ => None,
     }
@@ -129,7 +129,7 @@ pub fn feature_use_refused(bound: &str) -> Option<String> {
     let project = bound.strip_prefix("worklog:")?;
     Some(format!(
         "the vault holds what is lent to agents and connections, and {bound} is a feature's own: \
-         the tracker's key of the project {project} is set in the project's Settings, Tracker, \
+         the tracker's key of the project {project} is set in the project's Settings, Tickets, \
          Key"
     ))
 }

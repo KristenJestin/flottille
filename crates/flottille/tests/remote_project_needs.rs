@@ -432,7 +432,7 @@ fn a_refused_launch_names_the_window_s_action() {
 
     let text = refused(&answer);
     assert!(
-        text.contains("Sign in to Claude on server in Settings › Agents"),
+        text.contains("Sign in to Claude on server in Settings › Programs"),
         "{text}"
     );
     assert!(!text.contains("flottille "), "a command line: {text}");

@@ -36,7 +36,7 @@ it**; the judge, which works today, moves into the frame last ("The order of the
 | Core | What Flottille is without any extension: the daemon, the store, projects, workspaces, agents and their tree, deliveries, the gate and bare mode, the generic tools, the providers, the window's shell. |
 | Extension | A part of Flottille, compiled in, that adds a capability of its own and can be turned off with Flottille still working. |
 | Declaration | What an extension says it brings: settings and where they appear, model slots, guidance, calls, triggers, tools, the agents it launches, data, screens. The core reads it and runs it. |
-| Place | Where an extension's settings appear in the window: a row of Settings' Features tab (with a title and an order among the rows) and its page, or a section of a screen that exists (the judge: Approvals). |
+| Place | Where an extension's settings appear in the window: a subject of Settings, or a card of one (the judge: Approvals). |
 | Model slot | A setting that names a model: provider, model and effort, picked like the Auto judge. |
 | Guidance | An editable text an extension's model follows, set inside a fixed text it cannot move, with Reset to default. |
 | Call | One question to a model with no tool at all: input given by Flottille, output checked by the extension. |
@@ -415,54 +415,26 @@ trigger.
 
 ## In the window
 
-Each feature is part of the app, and its settings sit where they belong. An extension the user
-turns on or off is **a row of Settings' Features tab, never a tab of its own** (the maintainer's
-redesign of 2026-11-10: a tab per feature made too many); a project-scoped one is also a
-row of the project's Features tab. The declaration says *where*, with a title, an icon, its line
-and an order; the core draws what is in it, with the components every other page is built from.
-There is no "Extensions" tab, and the word never shows.
+Each feature is part of the app, and its settings sit where they belong: Review has its subject of
+Settings (**Reviews**), the compaction is in **Sessions**, the connections and the web in
+**Connections** (#2699: the list of features is gone). The declaration says what each setting is;
+the subject draws it in the cards every other one is made of (`reference/gpui.md`, "A subject of the
+settings"). There is no "Extensions" page, and the word never shows.
 
-- **Features** is a list (`Subpage`, `reference/gpui.md` rule 13): one row per extension, its
-  icon, its title, its state as a tag said once (`On`, `Off`; Connections `2 on`), and one line
-  saying what it is for, never its state:
-
-  | Row | Its line |
-  |---|---|
-  | Review | Fresh eyes on a session's change before you merge it. |
-  | Compaction | Long conversations summarised so agents keep going. |
-  | Connections | Your MCP servers, given to every agent behind the gate. |
-  | Handbook (later) | One row more. |
-
-  A click opens its page in place of the list, under the path `Features / Review`, whose first
-  word goes back, as Escape does. The declaration gives what the row and the page need beside its
-  title and its sentence: its icon, its row's line, its switch's label and its usage line.
-- **An extension's page** follows rule 14: at its top, its **switch**, labelled with what it does
-  (Review "Review changes", the compaction "Compact long
-  conversations", Connections "Use connections"), never "On"; its sentence as hint; its **usage
-  line**, where and how it acts, shown even while it is off. **Off, the page shows that block,
-  nothing else.** On, under it and in that order: its model slots (`ModelChoice`, rule 15; several
-  in a row are one card), its settings (each a labelled control chosen by rule 4, a setting that
-  depends on another unfolding under it), its guidance (an editor with Reset to default and Save
-  once it changed; its title says who reads it: "What reviewers are told", "What a summary
-  keeps"), and the one line saying what it costs when it runs a model on the user's own quota.
-  The sections fold away and unfold with the switch.
-- **A project's page of an extension** (in the project's Features, for each project-scoped
-  extension) has the switch with the global one's label (the path says the project:
-  `acme-shop / Settings / Features / Review`; its hint, "On in every project unless you turn it
-  off here."), the same usage line, and the values a project may set (Review's checks and
-  models), each offering **As in Settings** first, its second line the value
-  it gives; a value set there carries a dot, "set here", and **Use Settings' value** under it. An
-  extension off in Settings is a faded row there, its line "Off in Settings" a link. The global
-  page says in one line which projects do otherwise (`notes-app turns it off`), only when one does.
-- **A link to a page** (the mode's "Auto unavailable" line, a notice that a model was picked, the
-  quick switcher, which finds each by the settings it holds) opens it, `Settings › Features › Review`, with the
-  setting in view.
-- **The judge** is not a row of Features: it is found through Auto, and its place is Settings'
-  **Approvals** tab, the first section, drawn as a page of rule 14 (its switch "Let a model decide
+- **Its switch comes first**, labelled with what it does ("Review changes", "Compact long
+  conversations", "Use connections"), never "On", with one sentence. Off, what it needs is folded
+  away with the switch; on, under it: its models, its settings, a control each, and its guidance,
+  whose title says who reads it ("What every reviewer is told", "What a summary keeps").
+- **In a project**, a value it may set is a line of the subject it belongs to (a review's in "Their
+  pull requests"): **As everywhere**, which leads to Settings, or **Only here**, with what it is
+  everywhere and **Follow it**. An extension off in Settings says so there.
+- **A link to a setting** (the mode's "Auto unavailable" line, a notice that a model was picked, the
+  quick switcher) opens the subject with the setting lit.
+- **The judge** is found through Auto, and its place is Settings, **Approvals**, the first card (its switch "Let a model decide
   in Auto", its usage line, its model, then "What the judge is told"; `design.md` §10). Off writes
   `judge = "none"`, on picks a judge as for a user who never chose; its select has no "No judge"
   entry, the switch says it. This needs nothing of its move into the frame.
-- **Long tool results** (#308, core): a section of Settings' Agents tab, since it is about what
+- **Long tool results** (#308, core): a card of Settings, Sessions, since it is about what
   every agent is given, whatever runs it; it moves to the savings of Usage when Usage comes (#547).
 
 Features, in order: Review, Compaction, Connections, then Web (the
@@ -532,8 +504,8 @@ From #308, #309 and #320, with the decisions already taken. Global.
 
 - **Not in it: cutting long tool results at the source** (#308). It helps every agent, uses no
   model and cannot be "off" without Flottille being worse at what it does: it is core, the "Long
-  tool results" section of Settings' Agents tab (decisions 5 and 13).
-- **Place**: a row of Settings' Features. Its page: the switch "Compact long conversations"
+  tool results" card of Settings, Sessions (decisions 5 and 13).
+- **Place**: a card of Settings, Sessions: the switch "Compact long conversations"
   ("When an agent's context fills up, its conversation is summarised and it goes on from the
   summary. Off, each program compacts on its own."), the usage line ("Automatic past the threshold
   below, or **Compact** in a session's ⋯ menu, or the **Compact** control in its composer, left of Send, once the cache expired."),
@@ -671,7 +643,7 @@ As built (#338):
 - **Data**: `ext_review_reviews`, `ext_review_agents`, `ext_review_findings`. The core's scan
   looks for `extensions::review` alone, `review` being the forge's word too (`forge::review`).
 
-**Its page** (Settings, Features, Review; `design.md` §10), in the window's words: none of
+**Its page** (Settings, Reviews; `design.md` §10), in the window's words: none of
 *pilot*, *pass* or *verifier* is shown, and the keys (`bugs`, `standards`, `security`,
 `<pass>_model`, `verifier_model`, `auto_on_pull_request`, `agents_start`) stay as they are.
 
@@ -1314,8 +1286,7 @@ the search and the chips come one after the other, a row that changes setting fo
 group and unfolds in the other, a group that empties folds away, the bar of the ticked rows, the
 rows, the instructions and the `unchanged` line unfold, and what is off fades.
 
-**In the page of the settings** (#2704, `settings/subjects/connections.rs`, not shown yet), the same
-section draws itself otherwise (`extensions/connections/`): **Services**, a line each with its switch,
+**In the page of the settings** (#2704, `settings/subjects/connections.rs`, drawn by `extensions/connections/`): **Services**, a line each with its switch,
 where it stands in plain words and the one thing to do beside it (Look at it, Sign in, Try again), what
 its server said being under Details; the subject's row says how many wait (`1 to look at`: a service
 that changed, or one that no longer answers). **What it may do** is one window, whether the service was
@@ -2485,7 +2456,7 @@ As it is today (`design.md` §7.1), nothing of its behaviour changed, moved into
 ("The last step").
 
 - **Slot**: the judge, `[judge]` of `providers.toml`, `judge = "none"` for off (decision 3).
-- **Place**: the first section of Settings' Approvals tab ("In the window").
+- **Place**: the first card of Settings, Approvals ("In the window").
 - **Guidance**: `judge.md`, the fixed text `judge-base.md`, 4,000 characters.
 - **Call**: the judgement, `{"verdict": "allow" | "ask", "reason"}`, 30 seconds; any failure asks.
 - **Trigger**: Decide, at the gate, for a call to judge in Auto. The mode's control is the core's;
@@ -2636,6 +2607,8 @@ The maintainer's validation of the window's redesign (`design.md` §10).
 24. **One pattern per thing**: one model choice everywhere (`ModelChoice`); a feature's page
     starts with its switch labelled with what it does, its sentence and its usage line; a project
     overrides a value with `As in Settings` first. "Providers" keeps its name.
+    *Since #2699 the settings are a page of subjects, and the list of features is gone: Review has
+    its subject, the compaction is in Sessions, the web in Connections.*
 25. **Review's words**: Review changes, What it checks, The spec, Bugs, Project rules, Security,
     Checking the findings, What every reviewer is told; no pilot, pass or verifier on screen.
 26. **A guidance per check of Review**, optional and empty by default, folded under each check

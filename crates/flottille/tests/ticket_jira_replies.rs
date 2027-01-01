@@ -565,7 +565,7 @@ fn a_jira_reply_without_a_tracker_entry_is_refused_before_anything_runs() {
     let said = refused_at_once(&user, &mcp, ask.clone());
 
     assert!(said.contains("no tracker key to reply"), "{said}");
-    assert!(said.contains("Settings, Tracker"), "{said}");
+    assert!(said.contains("Settings, Tickets"), "{said}");
 
     // Never a separate comment in its place, and no call to the site.
     assert!(
@@ -729,7 +729,7 @@ fn the_refusal_without_the_tracker_s_key_says_how_to_set_it() {
             "body": format!("[@Ana Example](mention:{ANA}) fixed")}),
     );
 
-    assert!(said.contains("Settings, Tracker, Key"), "{said}");
+    assert!(said.contains("Settings, Tickets, Key"), "{said}");
 }
 
 /// The people of the fake site that the search finds, and the work item they can see.

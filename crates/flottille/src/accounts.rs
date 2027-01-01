@@ -814,7 +814,7 @@ pub fn for_launch(
             None => signed_in_said(provider.name, &all),
         };
         return Err(format!(
-            "{}{} is signed out: the user signs in to it in Settings › Agents{ends}",
+            "{}{} is signed out: the user signs in to it in Settings › Programs{ends}",
             signed_out(provider),
             shown.unwrap_or_default()
         ));
@@ -930,7 +930,7 @@ pub fn folder_of(
     let added = settings.added_accounts(provider.name);
     let Some(account) = added.iter().find(|a| a.name == name) else {
         return Err(format!(
-            "{}{name}: add it in Settings, Agents, and sign in to it",
+            "{}{name}: add it in Settings, Programs, and sign in to it",
             not_there(provider)
         ));
     };

@@ -1044,7 +1044,7 @@ impl VersionSection {
         mark.value(now)
     }
 
-    /// Settings, General, Version.
+    /// Settings, Version.
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.shell
             .update(cx, |shell, cx| {

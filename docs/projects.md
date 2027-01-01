@@ -23,7 +23,7 @@ Unknown keys are refused too, so a typo is never silently ignored.
 | `flottille project remove <name> [--discard [--yes]]` | Stops the project's agents and command runs, removes its workspaces and forgets it, never its folder ("Removing a project"). A workspace holding unsaved work is kept unless `--discard`, which shows what would be lost and asks first. |
 | `flottille project check <name>` | Detects the repositories again; fails when they differ from the configuration. |
 
-The project's Settings, Repositories tab, lists the project's repositories (`project.repositories`):
+The project's Settings, Repositories, lists the project's repositories (`project.repositories`):
 each with where it starts from, where its remote leads or "local only", and its forge; the
 repositories the folder holds that the file does not name, each a row with Add; a field that adds
 one by its path; and Remove, which asks first and only forgets the repository: its folder,
@@ -33,7 +33,7 @@ write the file where it stands, its comments kept (`project.add_repository`,
 one the daemon can use. The tab reads the repositories again when it opens and each time the
 window takes the focus back while it is shown; it has no button for it (`design.md` §10).
 
-**Notifications.** A project's Settings, Notifications tab, says for each kind of notification
+**Notifications.** A project's Settings, Overview, says for each kind of notification
 whether it rings in that project: "As Settings: …", the general level (the default, nothing kept), Ring, Centre
 only or Off (a request, a question and a vault entry cannot be Off). The choices are the
 project's, but they are kept in `notifications.toml` of the configuration folder, under
@@ -45,7 +45,7 @@ It defaults to a slug of the project's name, and a file that does not hold the k
 may be empty (`branch_prefix = ""`): the branch is then the workspace's name alone, never
 `/<name>`, for a team whose branches follow the tickets (`fix/ABC-12-…`), which an agent gives
 with `branch` (`docs/workspaces.md`). Only a space is refused (`branch_prefix: must not hold
-spaces`). The project's Settings, Workspaces tab, Branches section, "Prefix", edits it, an empty field
+spaces`). The project's Settings, Their workspaces, "Prefix", edits it, an empty field
 included (`project.set_settings`, `branch_prefix`); the workspaces that exist keep their branch.
 A prefix whose default branch (`<prefix>/ABC-1-example`) the branch format refuses is warned about
 under the field, as a warning and not a refusal.
@@ -55,7 +55,7 @@ of at most 500 characters (`title_rule = "Name the screen first, then the change
 the user's rule for every project (`new_session_title_rule` of `providers.toml`) for this project's
 sessions only, and none follows the global one. An agent reads it beside its title guidance and in
 `agent_launch`'s guide; the limits of a title stay (`docs/tools.md`, "The session's title"). The
-project's Settings, Instructions tab, "Session titles", edits it in its dialog
+project's Settings, What they are told, "Session titles", edits it in its dialog
 (`project.set_conventions`, `title_rule`), and so does `flottille project edit --title-rule`; an
 agent never writes it. It travels with a launch to another machine, as the rules do. Written by
 hand on several lines or past 500 characters, the file is refused, saying `title_rule: …`.
@@ -78,7 +78,7 @@ or as last fetched): the creation then decides, once it knows which repositories
 creation refuses a branch named outside the format that no repository has, nor its remote (listed,
 not fetched), before it fetches any base. A
 pattern that is not a regular expression is refused when the file is read and when it is saved,
-with the reason. The project's Settings, Workspaces tab, Branches section, "Allowed names", under the prefix,
+with the reason. The project's Settings, Their workspaces, "Allowed names", under the prefix,
 edits it (`project.set_conventions`, `docs/protocol.md`); empty turns it off. Agents read it with
 `project settings`.
 
@@ -86,7 +86,7 @@ edits it (`project.set_conventions`, `docs/protocol.md`); empty turns it off. Ag
 description of a pull request an agent opens without one: `forge` `create` without `body` gives the
 forge the template, its card saying it whole; with `body`, the body is used as it is. The
 description of `forge` says so, and `project settings` shows the template, so that an agent fills
-it in `body` rather than replace it. The project's Settings, Instructions tab, "Pull request template",
+it in `body` rather than replace it. The project's Settings, Their pull requests, "Pull request template",
 under the commit and pull request checks, edits it (`project.set_conventions`); empty turns it off.
 
 A click on a repository's row in the project's Settings opens its dialog: its base branches (a list
@@ -273,8 +273,8 @@ of any other name is kept, and the existing workspaces keep their folder from th
 existing ones stay where they are and nothing is moved, whichever way the default or the root
 changes.
 
-The window sets both: **Settings**, General tab, "Workspaces folder" (the default for every
-project, `workspaces_folder.set`), and a project's Settings, Workspaces tab, "Folder" ("As in
+The window sets both: **Settings**, Sessions, "Workspaces folder" (the default for every
+project, `workspaces_folder.set`), and a project's Settings, Their workspaces, "Folder" ("As in
 Settings" or "A folder for this project"), which shows the folder that results. `flottille project show` prints that folder as
 `workspaces root`.
 `workspaces.toml` is edited through the window or by hand; the command line has no command for it.
@@ -539,7 +539,7 @@ the user allows, since it rewrites the instructions of every agent created after
 
 `message_checks` lists command lines the user writes, each with `{message}` standing for a file
 that holds a message, for example `pnpm commitlint --edit {message}`. None by default. They are
-set in the file or in the project's Settings, Instructions tab, "Commit and pull request checks"
+set in the file or in the project's Settings, Their pull requests, "Commit and pull request checks"
 (one command line per line, Save once changed; `project.set_message_checks`, `docs/protocol.md`);
 an agent never sets them.
 
@@ -621,7 +621,7 @@ folder, then `commit_msg`, each with `{message_file}` standing for a file that h
 message. None by default. Any program the project uses is a check (a commit message linter, a
 secret scanner, a test, a script of the repository such as `./scripts/check-commit.sh
 {message_file}`, spawned itself: its own `#!` line, no shell of Flottille's). They are set in the
-file, in the project's Settings, Instructions tab, "Commit checks" (each repository's two fields,
+file, in the project's Settings, Their pull requests, "Commit checks" (each repository's two fields,
 one command line per line, Save once changed; `project.set_commit_checks`, `docs/protocol.md`), or
 with `flottille project set-commit-checks` (`docs/cli.md`); an agent never sets them.
 
@@ -719,7 +719,7 @@ approval each time an agent runs it), `restart_after_stop` (a run of it that Flo
 interrupted starts again at its next start, below), `needs` (the services of the machine it needs,
 below), `params` (the values a run gives it, "Parameters") and `then` (the served tasks it restarts
 once it succeeds, below). A setup step runs one with `task = "<name>"`; a task a step
-runs cannot be removed. The project's Settings, Tasks tab, adds, edits and removes them
+runs cannot be removed. The project's Settings, What they run, adds, edits and removes them
 (`task.*`, `docs/protocol.md`), and so does a root agent with `tasks`, each write judged
 (`docs/tools.md`). A task's menu there has "Copy to…", which adds the task to another project
 (`task.copy`): the same name, line and flags, and where it runs when that project has a

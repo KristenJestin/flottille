@@ -1389,7 +1389,7 @@ activity.
 | `cut` | Only when the result was cut at the source (`docs/tools.md`, "Long results"): `{"result", "chars", "left_out"}`, the id the whole text is read by, its length and how many characters the agent was not shown. |
 | `read_in` | Only on a bot's call that takes a path of a project (`fs_read`, `fs_list`, `search`, `web` `show_link`): `{"root", "home"}`, the folder its path is relative to and the home its `~` is, with `machine` and `key` when it was played on another machine. It says where a path of the bot's message is (`docs/tools.md`, "A path in the message"). |
 | `shown` | Only on a `show_link` of an agent of another machine: the number of its `agent.shown_elsewhere`. |
-| `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's tracker key (none set, or one with no account): `time_logging` (the value keeps its name though the key serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tracker (`docs/tickets.md`, "Logging time"). |
+| `setup` | Only on a `tickets` `log_time`, `worklog_edit`, `worklog_delete` or `worklogs` that was refused for want of the project's tracker key (none set, or one with no account): `time_logging` (the value keeps its name though the key serves more than worklogs: the window calls it Jira API access). The window says it in the conversation, with a button to the project's Settings, Tickets (`docs/tickets.md`, "Logging time"). |
 
 #### `agent.link_shown`
 

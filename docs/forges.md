@@ -83,8 +83,8 @@ site: the check reads the `Site:` line of `acli jira auth status`, as the ticket
 (`docs/tickets.md`), and says when it is signed in to another site than the tracker's, with the
 switch command. The programs are checked together, each with its own time (the version 5 s, a
 sign-in check 30 s): one that hangs costs its own time, not the sum of them. The state is read when the
-Repositories tab of the project's Settings opens, again after a forge or the tracker is saved and each
-time the window takes the focus back while the tab is shown, in silence, and whenever the user asks
+repositories of the project's settings open, again after a forge or the tracker is saved and each
+time the window takes the focus back while they are shown, in silence, and whenever the user asks
 on the line of a program that is not ready (Check again); never in a loop and never on a timer. See
 `project.programs` (`docs/protocol.md`), the window below, and `flottille doctor`
 (`docs/cli.md`), which names the programs of the registered projects only, a missing one a warning
@@ -120,7 +120,7 @@ then the user the daemon runs as):
 
 ### Signing in from the window
 
-The window's Settings, Agents, list `gh`, `glab`, `acli` and `bkt` under **Forges and trackers**
+The window's Settings, Programs, list `gh`, `glab`, `acli` and `bkt` under **Forges and trackers**
 (those the projects use first), each with its version and whether it is signed in, and start their
 own sign-in on the machine shown: `docs/agents.md`, "Signing in", which says each command, what it
 shows and what it keeps (nothing but the address and the code, in memory, while it runs). The
@@ -407,7 +407,7 @@ and state, and its checks as one mark drawn by shape as well as colour (`✓` pa
 pull request with the system's default handler. The session page watches its workspace while it is
 open.
 
-The project's Settings (Repositories tab) say, in each repository's Forge value, the state of the
+The project's Settings, Repositories say, in each repository's Forge value, the state of the
 program it needs (`GitHub · gh ✓`, its version and the host it is signed in to in the tooltip), and
 when it is not ready, a line saying what is missing (`bkt not found` with the installation page
 and its command, or `gh is not signed in to github.com` with the sign-in command) and a quiet Check

@@ -6,7 +6,7 @@
 //! (`project.set_conventions`), and the page shows what the daemon says next.
 //!
 //! The title rule (#1889, `docs/projects.md`, "Title rule") is one too: the project's, in its
-//! Instructions, and the user's for every project, in Settings › Agents, which
+//! Instructions, and the user's for every project, in Settings › Programs, which
 //! `provider.set_new_session_title_rule` saves.
 
 use gpui_design_system::{

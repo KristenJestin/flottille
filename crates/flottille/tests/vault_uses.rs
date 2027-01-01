@@ -132,7 +132,7 @@ fn a_feature_s_own_use_is_refused_before_it_is_saved() {
             json!({"name": "tracker", "for": ["connection:jira_api", "worklog:web"]}),
         )
         .unwrap_err();
-    assert!(refused.contains("Settings, Tracker"), "{refused}");
+    assert!(refused.contains("Settings, Tickets"), "{refused}");
     assert_eq!(
         entry_of(&user, "tracker")["uses"],
         json!(["connection:notes", "connection:jira_api"]),

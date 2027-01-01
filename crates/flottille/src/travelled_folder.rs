@@ -1,7 +1,7 @@
 //! Where this machine makes the projects that come with another machine's launches
 //! (`docs/remote.md`, "Which project"): `$XDG_DATA_HOME/flottille/projects` unless the user chose
 //! a folder of their own, kept in `travelled.toml` of Flottille's configuration folder and set
-//! from Settings, General (`travelled_folder.show`, `travelled_folder.set`), on this machine or
+//! from Settings, Machines (`travelled_folder.show`, `travelled_folder.set`), on this machine or
 //! from another's window through "Settings of". Only the projects made after a change go there:
 //! the ones made before stay where they are, nothing is moved.
 

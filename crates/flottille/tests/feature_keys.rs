@@ -314,7 +314,7 @@ fn the_tracker_s_token_is_set_in_the_tracker_s_settings_and_works_for_the_worklo
     );
     assert!(missing.error, "{}", missing.text);
     assert!(
-        missing.text.contains("Settings, Tracker") && missing.text.contains("key"),
+        missing.text.contains("Settings, Tickets") && missing.text.contains("key"),
         "{}",
         missing.text
     );
@@ -373,7 +373,7 @@ fn the_vault_s_list_holds_no_feature_key_its_section_lists_it_read_only_with_its
                 "for": "worklog:app"}),
         )
         .unwrap_err();
-    assert!(refused.1.contains("Settings, Tracker"), "{refused:?}");
+    assert!(refused.1.contains("Settings, Tickets"), "{refused:?}");
     assert!(entries(&user).is_empty());
 
     // Removed from its setting, it is missing again.
@@ -459,7 +459,7 @@ fn lend_it_to_agents_too_makes_a_vault_entry_with_the_use_picked() {
             json!({"feature": TRACKER, "name": "again", "for": "worklog:app"}),
         )
         .unwrap_err();
-    assert!(feature.1.contains("Settings, Tracker"), "{feature:?}");
+    assert!(feature.1.contains("Settings, Tickets"), "{feature:?}");
     let taken = user
         .call(
             "key.lend",

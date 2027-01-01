@@ -385,7 +385,7 @@ fn log_time_without_the_tracker_s_key_is_refused() {
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
     // It says how to set it: the tracker's settings, never the vault.
-    for how in ["Settings, Tracker", "key"] {
+    for how in ["Settings, Tickets", "key"] {
         assert!(said.contains(how), "{how} is not said: {said}");
     }
     assert!(jira.received().is_empty());
@@ -567,7 +567,7 @@ fn a_vault_entry_the_file_names_is_not_the_tracker_s_key() {
         &mcp,
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
-    assert!(said.contains("Settings, Tracker"), "{said}");
+    assert!(said.contains("Settings, Tickets"), "{said}");
     assert!(!said.contains(SECRET), "{said}");
 
     // Its key set, it logs time.
@@ -1009,7 +1009,7 @@ fn worklogs_without_the_tracker_s_key_say_how_to_set_it() {
         &mcp,
         json!({"action": "worklogs", "from": "2026-11-06"}),
     );
-    for how in ["Settings, Tracker", "key"] {
+    for how in ["Settings, Tickets", "key"] {
         assert!(said.contains(how), "{how} is not said: {said}");
     }
     assert!(jira.received().is_empty(), "{:?}", jira.received());
@@ -1841,7 +1841,7 @@ fn worklog_edit_and_delete_without_the_tracker_s_key_say_how_to_set_it() {
 
     for action in ["worklog_edit", "worklog_delete"] {
         let said = refused_at_once(&user, &mcp, changing(action, "ABC-1", "13600"));
-        assert!(said.contains("Settings, Tracker"), "{said}");
+        assert!(said.contains("Settings, Tickets"), "{said}");
     }
     assert!(jira.received().is_empty());
 }

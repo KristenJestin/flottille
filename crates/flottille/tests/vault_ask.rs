@@ -108,7 +108,7 @@ fn a_missing_tracker_key_is_never_asked_for_in_the_vault() {
         json!({"action": "log_time", "ticket": "ABC-1", "duration": "1h"}),
     );
     assert!(said.error, "{}", said.text);
-    assert!(said.text.contains("Settings, Tracker"), "{}", said.text);
+    assert!(said.text.contains("Settings, Tickets"), "{}", said.text);
     assert!(!said.text.contains("action: \"ask\""), "{}", said.text);
     // Nor is the worklog a use an entry is asked for.
     let asked = mcp.call(
@@ -116,7 +116,7 @@ fn a_missing_tracker_key_is_never_asked_for_in_the_vault() {
         json!({"action": "ask", "name": "jira-time", "why": "to log time", "for": "worklog"}),
     );
     assert!(asked.error, "{}", asked.text);
-    assert!(asked.text.contains("Settings, Tracker"), "{}", asked.text);
+    assert!(asked.text.contains("Settings, Tickets"), "{}", asked.text);
     assert!(asks(&user).is_empty());
 }
 

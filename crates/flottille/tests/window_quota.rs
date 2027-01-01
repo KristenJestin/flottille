@@ -2,7 +2,7 @@
 //! daemon whose agent is the fake ACP agent answering with Claude's words: the bar over the
 //! composer with its whole date and the user's choice, a session's and a bot's; the row, short; one
 //! line for the account once several wait; the moment kept in the conversation; the line of a limit
-//! near, closed once; and the setting of Settings, Agents. Each unfolds and folds away, and the
+//! near, closed once; and the setting of Settings, Programs. Each unfolds and folds away, and the
 //! page rests. No window opens on a screen.
 
 use crate::common;

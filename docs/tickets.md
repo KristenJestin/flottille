@@ -1118,12 +1118,12 @@ tickets {action: "log_time", ticket: "ABC-123", duration: "2h 30m", started: "20
   while to allow it). **`body`**, optional, is the worklog's comment, Markdown converted to ADF as
   every Jira text is. **`ticket` is required**: the workspace's ticket is never taken for it, so that the card names the work item the user allows.
 - **The token is the tracker's key** (`docs/vault.md`, "Feature keys"), set in the project's
-  Settings, Tracker (**Account**, the Jira account's e-mail, and **Key**, a Jira API token), never
+  Settings, Tickets (**Account**, the Jira account's e-mail, and **Key**, a Jira API token), never
   a vault entry: it is the project's **Jira API access**, serving worklogs, replies, mentions, an
   `edit` with `fields`, and the site search of `people`; the request is `Basic` over
   `account:key`, the daemon reading the key itself for this one request. A project with no key, or
   a key with no account, is refused before anyone is asked, with a sentence that says how to set
-  it: the project's Settings, Tracker, Key. **The window offers that way**: the refusal's
+  it: the project's Settings, Tickets, Key. **The window offers that way**: the refusal's
   `agent.tool_served` carries `setup: "time_logging"` (`docs/events.md`), and the conversation
   shows a line and a `Set up Jira API access` button that opens the project's Settings at
   Tracker. The key is in no card, result, log, event nor the store: what Jira answers is masked of

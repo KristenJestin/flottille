@@ -1,4 +1,4 @@
-//! The title rule in the window (#1889): the user's for every project in Settings › Agents
+//! The title rule in the window (#1889): the user's for every project in Settings › Sessions
 //! ("Session titles"), the project's in its Settings' Instructions, each a value row whose Edit
 //! opens its dialog, saved by the daemon and said in a toast. On GPUI's test platform in front of
 //! a real daemon in temporary folders. No window opens on a screen.

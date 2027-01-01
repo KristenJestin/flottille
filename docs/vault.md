@@ -57,10 +57,9 @@ Never a file of Flottille's and never its store: the store keeps only the entrie
 
 The group is the user's way of finding entries as they grow (several accounts per site), for
 them and for agents. There is no group of its own to make or rename: a group is the entries that
-name it, and renaming it is editing them. Settings, Vault lists the entries under one fold per
-project they are seen by ("Every project" first, then each project by name), each the kit's
-group with its count; within one, an entry is under its group's fold, the groups in alphabetical
-order, the entries with none after them. The entry's form has a **Group** field, which offers the
+name it, and renaming it is editing them. Settings, Vault lists the entries by who may
+use them (every project first, then each project by name); within one, by their groups in
+alphabetical order, the entries with none after them. The entry's form has a **Group** field, which offers the
 groups that exist (**Existing groups**, a pick fills it in). An entry saved before groups has
 none, and reads as before; an entry shared to another machine carries its group.
 
@@ -104,7 +103,7 @@ often serves several connections, and one entry serves them all. Each is:
 
 A feature's own use is none of them: `for` naming `worklog:<project>` (what a version before
 #1808 bound the tracker's token to) is refused, saying that the tracker's key is set in the
-project's Settings, Tracker ("Feature keys", below).
+project's Settings, Tickets ("Feature keys", below).
 
 - **Only its uses read it.** A feature reads an entry bound to it (among others) or an unbound one
   it names. An entry bound elsewhere is refused by every other feature and every tool, in the
@@ -119,7 +118,7 @@ project's Settings, Tracker ("Feature keys", below).
   bound to others is refused, naming those it has. Settings, Vault shows the uses of each entry on
   its row (`For the connection jira_api alone`).
 - **The user changes them at any time**, without typing the secret again: the entry's dialog
-  (Settings, Vault, and a project's Vault tab) lists its uses under **Uses**, each a row of the
+  (Settings, Vault, and a project's Vault) lists its uses under **Uses**, each a row of the
   list (its kind's icon, its name in words, `Agent browser` for `agent_browser`, a line saying
   what it does with the entry, `Signs in with it`, `Sends it as a bearer token to
   api.example.test`, and its **Remove**, ×: the row folds away), then **Add a use**, a menu of the
@@ -130,11 +129,11 @@ project's Settings, Tracker ("Feature keys", below).
   `vault.list` gives each entry's `uses`, and `for` its
   first, for a client that knows one. They are kept one a line in the store's column, so an entry
   saved with one use reads as before: nothing to migrate.
-- **Seen from a project.** A project's Settings has a Vault tab: the entries that project sees (its
+- **Seen from a project.** A project's settings have their Vault: the entries that project sees (its
   own first, then every project's, marked as such), each the row of Settings, Vault. "New entry"
-  there opens the vault's own dialog over the tab with "Seen by agents of" set to the project, and
+  there opens the vault's own dialog over the page with "Seen by agents of" set to the project, and
   a click on a row edits the entry in it (the dialog says when the entry is every project's); the
-  tab is never left. The tab follows the vault live.
+  page is never left, and follows the vault live.
 - **The `vault` tool never tells an agent the use of an entry.**
 - **A connection's entry is any project's, unless its server is given it.** A use that reads the
   entry for the calling agent's project at the moment it reads the secret lets it be one
@@ -180,8 +179,8 @@ and an error about a call that carried it never repeats it. The window's field i
 again as soon as the secret is sent.
 
 **One form, one rule.** The window has a single form for an entry, and every place that opens it
-follows the rule above: a row of Settings, a row of a project's Vault tab, a connection review's
-"Edit entry", an agent's proposed edit, and a "New entry" (a project's Tracker or Vault tab, an
+follows the rule above: a row of Settings, a row of a project's Vault, a connection review's
+"Edit entry", an agent's proposed edit, and a "New entry" (a project's tickets or Vault, an
 agent's request, a connection request's "New entry…") whose name the vault already holds, because
 the entry was made since the place was drawn. Each opens as `Edit <name>`, its Secret field empty
 with "Leave empty to keep the current secret"; Save with it empty is `vault.set` without a
@@ -208,7 +207,7 @@ project's tracker logs time, corrects and reads worklogs, reads fields, edits wo
 replies and mentions, and searches people with (`docs/tickets.md`, "Logging time"). Each feature
 has **its key**, set in that feature's settings, never in the vault: the vault holds what is lent.
 
-- **Set where the feature is.** A Jira project's Settings, Repositories tab, Tracker: its dialog
+- **Set where the feature is.** A Jira project's Settings, Tickets: its dialog
   has **Account** (the Jira account's e-mail, which Jira's API takes with the token) and **Key**,
   a masked field (`Leave empty to keep the current key` once one is set), with its state said
   under them: `Key: Set`, `Key: Missing`, or `Key: Refused by Jira` when Jira answered `401` to
@@ -216,7 +215,7 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   search; a success, or the key set again, clears it). Save writes the tracker, then the key
   (`key.set {feature: "tracker:<project>", account, secret?}`): the field is emptied as the key is
   sent. The web search's key (`web:brave`, a Brave Search API key, `docs/tools.md`, "The web")
-  is set in Settings, Features, **Web**: **Brave Search key**, a masked field with no account,
+  is set in Settings, Connections: **Brave Search key**, a masked field with no account,
   its state under it (`Key: Set`, `Key: Missing`, `Key: Refused by Brave` when Brave answered
   `401` to it, or a `422` saying the token is invalid), and **Save**, which sends it (`key.set {feature: "web:brave", secret}`),
   empties the field, and the state under it goes to `Set`. The Web row's tag says which provider a search asks
@@ -235,7 +234,7 @@ has **its key**, set in that feature's settings, never in the vault: the vault h
   (its chevron turns as it unfolds), with the number of keys set; unfolded, a sentence says what
   they are, and each key is a row with its feature (`The tracker of the project app`, `The web
   search`), its state and its account, and **Open its setting**, which opens the project's
-  Settings at its Tracker, or Settings, Features, Web for the web search's.
+  settings at its tickets, or Settings, Connections for the web search's.
   Nothing there shows, edits or removes a key. `key.list` lists every key that is set and every
   feature that takes one and has none (`state: "missing"`).
 - **Lend it to agents too.** Under the key's field, **Lend it to agents too** unfolds the name of

@@ -1255,8 +1255,7 @@ X)`): its state, not a failure of the check.
   `check`; one the user asked stays.
 - `update.hold` holds the update back for as long as the connection it is asked on stays open, or
   until `update.release` on it: a window takes one, on a connection of its own, while any of its
-  dialogs is open (Settings and a project's settings, open as modals, excepted: each edit in them
-  is a dialog, which holds; What's new excepted: it holds no input and would hold back the install
+  dialogs is open (What's new excepted: it holds no input and would hold back the install
   it describes), and takes it again when that connection is lost, on a connection that never starts
   a daemon. `update.show` says
   `holds`, how many connections hold it.
@@ -1698,7 +1697,7 @@ reaches them: no tool of an agent does.
 `travelled_folder.show` and `travelled_folder.set` read and keep where this machine makes the
 projects that come with another machine's launches (`docs/remote.md`, "Which project"):
 `$XDG_DATA_HOME/flottille/projects` unless the user chose a folder, kept in `travelled.toml` of
-Flottille's configuration folder (`folder = "<path>"`). Settings, General has them, on this machine
+Flottille's configuration folder (`folder = "<path>"`). Settings, Machines has them, on this machine
 or another's through "Settings of".
 
 - `travelled_folder.show {}` answers `{"folder", "own", "default", "error"}`: the folder the next
@@ -1853,7 +1852,7 @@ The keys of Flottille's features (`docs/vault.md`, "Feature keys"), each by its 
   gone), and each feature that takes one and has
   none (`state: "missing"`, with `feature`, `said` and `setting` alone). `said` names the feature
   (`The tracker of the project app`), `setting` where it is set (`{"project": "app", "at":
-  "tracker"}`; the web search's `{"at": "web"}`, Settings, Features, Web), `state` `set`,
+  "tracker"}`; the web search's `{"at": "web"}`, Settings, Connections), `state` `set`,
   `refused` (its service answered `401` to it the last time, or Brave Search a `422` whose code is `SUBSCRIPTION_TOKEN_INVALID`) or
   `missing`, `moved_from` and `made_from` the vault entry the upgrade moved into it or made it
   from, and `left` the entries it left in the vault, until `key.told`. A project's removal removes

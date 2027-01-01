@@ -379,7 +379,7 @@ waits for a human (a call held for the user or its parent, a connection's or the
 answered at once that it is held; but an agent often ends its turn "waiting for your answer", and
 nothing would wake it until the answer comes, though it could go on with what does not need it.
 So when a request of an agent is still unanswered **3 minutes** after it was held (the delay the
-user set in Settings, Agents, Sessions, 1 to 30 minutes, or reminders off; on by default;
+user set in Settings, Sessions, 1 to 30 minutes, or reminders off; on by default;
 `remind_unanswered_minutes` of `sessions.toml`), the agent is sent **one** `unanswered` delivery,
 `between-turns` (a running turn gets it as a note): `Still no answer to <the request, in its words>
 (<n> min). Go on with what does not need it; if nothing can go on without it, say what blocks you
@@ -563,7 +563,7 @@ Opening and ending are events (`subscription.opened`, `subscription.ended`, `doc
 Sessions pile up: a root that finished its work stays open until the user ends it. A setting
 ends them on its own, **off by default** (nothing ever happens unless the user turns it on): "End
 sessions inactive for", 1 to 90 days, `end_inactive_days` of `sessions.toml` in the configuration
-folder, set in Settings, Agents, Sessions, or by `sessions.set` (`docs/protocol.md`, "The sessions
+folder, set in Settings, Sessions, or by `sessions.set` (`docs/protocol.md`, "The sessions
 methods").
 
 When it is on, the daemon ends a root that is between turns and had **no activity for that many
@@ -596,7 +596,7 @@ runs: no timer of its own, nothing woken more often. The clock is the store's, w
 ### 5.8 Compaction
 
 Each agent CLI compacts its own context, with its own model and rules. Flottille compacts it
-instead with **the compactor**, a model the user chooses in Settings, Features, Compaction, as
+instead with **the compactor**, a model the user chooses in Settings, Sessions, as
 they choose the Auto judge (§7.1): provider, model and effort; the compaction turned off ("Compact
 long conversations", `None` in the file) leaves each CLI to compact on its own, as before. A user who never chose gets one picked as the judge is: the smallest model of the first
 provider enabled, installed and signed in among those Flottille lists (Claude's Haiku), written
@@ -759,7 +759,7 @@ for a try, since nobody knows), with all that was queued, in one turn; another i
 does it (no timer of its own), on the clock of the machine: one asleep or off at the reset does it as
 soon as it can. A wait is taken in one write, so each goes once; one whose turn fails before the
 provider answers (the network) waits on, as a passing refusal does. "Resume when a usage limit resets",
-`resume_at_reset` of `sessions.toml`, set in Settings, Agents, Sessions, or by `sessions.set`, turns
+`resume_at_reset` of `sessions.toml`, set in Settings, Sessions, or by `sessions.set`, turns
 it off, for the sessions the limit stopped: one that only held what came is woken by it all the same,
 and goes on trying if it is refused then.
 The session's own choice wins over it (`agent.quota_resume`, for its tree). One not resumed is sent
@@ -1466,7 +1466,7 @@ English. Screens of the milestone "The window":
   an icon button of the kit) is beside the name and **there only while there is something to
   say**: a build to download, downloading, ready to restart, waiting for no agent to run, a check
   that failed, or what is new and unread. Up to date with nothing unread there is no button at all
-  (the version stays in Settings, General, Version). A dot of 8 px on its corner says the state:
+  (the version stays in Settings, Version). A dot of 8 px on its corner says the state:
   the run colour for a build available, ink for What's new unread, green when ready to restart,
   hollow when the restart waits for no agent to run, amber when the check failed; while a build
   downloads, a ring around the icon fills with the share received. Its tooltip says it in words
@@ -1532,8 +1532,7 @@ English. Screens of the milestone "The window":
   Off, its sound and, under it while it is heard, which one, **Sound** with its switch, its
   default sound (each kind's own, or one sound; the list is grouped and what is typed filters it) and its
   volume, **Quiet hours** with the range and the days), and a project's
-  Settings a **Notifications** tab with each kind's level ("As Settings: …", the general level, or
-  Ring, No ring, Off) for that project only;
+  settings the same for it only, each kind as everywhere or its own;
   the search field, "Search  Ctrl K", is a **quick switcher**: Ctrl K anywhere in the window or a
   click on the field opens it over the page (the modal layer, near the top), its own text field
   focused; Escape, a click outside, the mouse's back button or choosing a result closes it, and
@@ -1985,214 +1984,43 @@ English. Screens of the milestone "The window":
   no tracker the same for its tickets, and a source that fails says why; a click opens the item's
   detail in a dialog: its description in Markdown, its branches, its checks with their links, its
   reviews and comments, an agent's marked "posted by an agent", and Open in browser;
-  the project's Settings, a modal over the window as Settings is (#1145), titled with the
-  project's name, its folder under it, opened from the page's Settings, from **Settings…** first in
-  the menu of the project's row in the sidebar (a project of this machine or another's, the same
-  entry and the same modal), or from a link to one of its tabs; in seven tabs (`reference/gpui.md`,
-  rule 13), opening on the first.
-  **Repositories** holds its **Repositories** (a count; "The git repositories of the project. Each
-  workspace gets its own copy of each.", or for a project of one, "The project folder is the
-  repository."): each a row with **Starts from** (`develop, then main`), **Remote** (`origin ·
-  github.com/acme/shop`, or `local only`) and **Forge**, which says in one value the forge and the
-  state of the command line it needs (`GitHub · gh · o*** ✓`, the account `gh` is signed in with on
-  the machine shown, masked to its first letter; its version and the host in the tooltip; the repository on the forge said only when it differs from the remote's). When the
-  program is not ready (or its token lacks a scope the repository's pushes need: `gh on server (user
-  flottille) lacks the workflow scope: run `gh auth refresh -s workflow` there`, `forges.md`), that
-  is the line that says what is missing and what to do: the command to
-  sign in (`gh is not signed in: gh auth login`, with Copy), or the program's own page and a command
-  to copy where one fits most systems (`forges.md`; Flottille installs nothing), and a quiet **Check
-  again** on that line only. A repository the folder holds and the project does not name is a row
-  of the list, `web/ found in the folder`, with Add; an empty list says "No git repository in this
-  folder yet. Flottille looks again when you come back." No button checks the programs or detects the
-  repositories: both are read when the tab opens, after a change of forge or tracker, and again each
-  time the window takes the focus back while the tab is shown, in silence (only a line that changes
-  moves). Under them, its **Tracker** ("Where the project's tickets come from."): **Tickets from**,
-  `Nowhere`, `GitHub issues` or `Jira`, its fields, the state of `gh` or `acli` said as a
-  repository's forge says it, and the tracker's key, Account and Key with its state and "Lend it
-  to agents too" (`projects.md`, `vault.md`, "Feature keys"). **Workspaces** holds its
-  **Folder**, with no sentence: **Where**, `As in Settings` (its line the folder it gives, relative
-  to `~`) or `A folder for this project`, whose field unfolds under it; its **Branches** ("How new
-  workspaces name their branch."): **Prefix** (its line `New workspaces get feat/<name>.`) and
-  **Allowed names** (a regular expression; "Empty: any name. Anchor with ^ and $."), a warning
-  unfolding under the field it is about; and its **Setup** ("Done in order when a workspace is made.
-  Drag to reorder."): its steps, each with its kind, where it is done (`in the project folder`) and
-  its time limit (`stops after 10 min`, chosen among durations), added with New step, edited, removed
-  and reordered. **Tasks** holds its tasks ("Command lines the project runs: tests, builds, servers.
-  Agents run them by name; you run them from a place's ▶ on the project page."): a line, where it
-  runs and what it is (`Changes nothing`, `A check (tests, lint)` or `A server`), added with New
-  task; a task's "⋯" holds Run, which runs it in the project folder, beside Edit, Copy to… and
-  Remove…. **Instructions** holds its **Rules** ("What this project's agents are told, after your
-  rules for every project."): **Rules for every project** above, read-only and folded, with Edit in
-  Settings; a switch, "Use only this project's rules"; the project's editor, Reset to default, and
-  Save once it changed, which folds away once it is saved; its
-  **Commands** (a count; added from a list of the templates and a blank one with New command,
-  edited, removed); its **Skills** (a count; a path picked in the project folder, or a text; New
-  skill, edited, removed); its **Commit and pull request checks** and its **Pull request template**
-  (`projects.md`). **Features** holds the same list as Settings', of the features that touch a
-  project (Review, later the handbook): each row opens its page, with the project's switch
-  and the values a project may set, each offering As in Settings first (`reference/gpui.md`, rule
-  14); a feature off in Settings is a faded row whose line, Off in Settings, is a link. **Vault**
-  (the last of the six, Usage later) lists the entries the project sees, its own first, then every
-  project's marked "Every project", each the row of Settings, Vault (its name, its project, what
-  it is for, never a value; one list pattern), with **New entry**, which opens the vault's
-  own dialog over this tab with "Seen by agents of" set to the project (still changeable), and a
-  click on a row, which edits the entry in that same dialog (an entry of every project says so on
-  it); the tab is never left, so closing the dialog leaves the user on it. The list follows the vault's changes live, its rows
-  unfolding and folding away, and an empty list says so. A field saved
-  on its own shows its Save only once it changed (rule 4);
-- Settings, a modal over the window (#1145): the page under it stays drawn and is where it was
-  once it closes (Escape, its close button, a click outside), its title and the machine's picker
-  in its header, and an edit inside opens its own dialog above it, which Escape closes first. Its
-  tabs are by subject, across the top (`reference/gpui.md`, rule 13; layout A):
-  **Agents**, **Approvals**, **Features**, **Notifications**, **Vault**, **Machines**,
-  **Usage** and **General**, one shown at a time, as in a project's settings. It opens on Agents;
-  a link to a section opens its tab with the section in view (an old link to General's machines
-  section, `general#machines`, opens Machines). A new part is a section of one of these tabs
-  until it grows sections of its own; a part the user turns on or off is a row of Features
-  (Routines' global settings are its section **Routines**, with 0.5). Nothing is typed on a page:
-  a section says the state and holds the buttons, and every edit is a dialog of the window's
-  host.
-  **Agents** holds six sections. **Providers** (a count; "The agent programs Flottille can
-  start. Each signs in with its own login."): one row per provider, its switch labelled with its
-  name (`Claude`), its version as a tag (the path of its program in the version's tooltip), and
-  one line saying its state once: `Ready · signed in` (or `signed in with an API key`), `Not
-  signed in: run claude login` (the command in a block to copy), `Not found on this machine` with
-  a link to how to install it, `Off: sessions that run keep running`; its usage limits are its
-  accounts' (below), but on a machine of before, whose row says the active account's on one line; a warning is one faint line
-  with its icon; Check again, secondary, in the section's header. It names no file of the
-  configuration, no path of a login file, no environment variable. **Accounts**
-  ("Each account is a folder where its program keeps a sign-in. New sessions of a program start on
-  its default account; a running session keeps its own.", `docs/agents.md`, "Accounts"; #1772,
-  #2652): one list for each program that is on and has accounts, under its name (a count) with its
-  own **Add an account**, secondary, whose dialog knows its program (Name, Folder, Add, and the
-  command that signs the account in, `CODEX_HOME=<folder> codex login`, with its copy button, which
-  unfolds once there is a folder and follows it); one row per account, its name, its folder from `~`
-  as a tag and one line, `Signed in` or `Not signed in: run this in a terminal` with that command in
-  a block to copy, which unfolds while it is not signed in and folds away once it is; under it one
-  bar for each limit the account has, and no other (some plans have the week alone), with its words
-  (`Weekly limit: 22% used, resets at 13:00`), once a session on it said them; a row's "⋯" holds
-  Remove… (a confirmation), the first account has none. Once a program has two, the one its new
-  sessions start on is marked **Default** and the others offer **Make default**, quiet. The first
-  account, `Default` for the daemon and the command line, is shown as **First account** by the window
-  and the phone wherever it is named, so that Default says one thing. While a sign-in variable is set
-  where Flottille runs, one line above the list of its program says that every session of it signs in
-  with it, whichever account it starts on (its name, never its value); under OpenCode, whose accounts go
-  over it, it says that each uses it for what it is not signed in to. A program turned off takes its
-  list away; with none on, a dashed line says so. A machine whose Flottille is too old to say how to
-  sign in or the limits of each account has Claude's list alone, without bars. A session's root line
-  in the rail says the account it keeps after its model (`codex · GPT · Work 1`) once there is one to
-  tell apart.
-  **New sessions** ("What a
-  session starts on when its project says nothing and you pick nothing: left alone, the provider's
-  own recommendation."): one `ModelChoice` (rule 15), one button for the provider, its model and the
-  effort, opening on the provider's recommended model and effort, chosen and
-  marked `recommended`, never a row named "default". Choosing the recommended model of the first provider back clears the choice
-  (`provider.set_new_session`, `docs/agents.md`, "Providers": the project's file first, then this choice, then the last
-  pick in the composer, then what the provider proposes); a model or an effort its provider no
-  longer offers falls back to what it proposes, and one line under the select says so, once. Under
-  it, **Mode**: a segmented choice, Ask, Auto or Full (Full in the alarm colour), with its hint
-  ("Sessions agents start, and children, keep their own rules."), which the machine keeps
-  (`provider.set_new_session_mode`) and the dialog that starts a session shows before its first
-  message (§7.1); while Full is chosen, a note under it says once what Full lends ("In Full, a
-  session's commands run as yours, as in your terminal: nothing is held back, the vault included."),
-  which unfolds and fades in, and folds away with its gap. It
-  enters with the page's other sections and its fold of the line fades in and out. **Session
-  titles** ("How sessions are titled, for every project unless it has its own rule…"): the user's
-  title rule as a value row ("None" while there is none) whose Edit opens its dialog, one labelled
-  field and Save; a refusal is said under the field, and the row's words fade
-  to the new ones (`provider.set_new_session_title_rule`, `docs/tools.md`, "The session's title").
-  A project's Settings, Instructions, holds the same section for its own rule ("The global rule"
-  while it follows it). **Rules for every project**
-  ("What every agent is told, in every project. A project adds its own, or uses only its own."):
-  its editor, Reset to default and Save once it changed; once saved, Save folds away: the agents
-  started from now on follow them. **Long tool results** ("A longer result reaches the agent as
-  its start and its end; the agent reads the rest when it needs it."): **Cut above**, a narrow
-  select, 4,000 to 32,000 characters, 8,000 by default, or Off ("Every result goes to the agent
-  whole."; `tools.md`, "Long results"), part of the core and not of an extension, which moves to
-  Usage's savings when Usage comes. **Sessions**, with no sentence: a switch, "End inactive
-  sessions" ("Ends a session idle for the days below. One with work waiting is never ended."),
-  off by default; switched on it chooses 7 days and **After**, a select of the days, unfolds
-  under it: 1, 3, 7, 14, 30, 60 or 90, and what a file edited by hand says (`sessions.set`,
-  §5.7); under it a switch, "Resume when a usage limit resets" ("What waited goes then, in one turn.
-  A session or a bot can choose otherwise in its bar."), on by default, §5.9.
-  **Approvals** holds the **Auto judge**, drawn as a feature's page (`reference/gpui.md`, rule
-  14): its switch, "Let a model decide in Auto" ("The rules let through what is known to be harmless;
-  the model allows the rest or asks you. It never denies."), its usage line ("Used by sessions in
-  **Auto**, chosen in each session's composer. Base calls always come to you."), then its model
-  (`ModelChoice`, rule 15) and the line "Each decision is a turn of this model, on your own
-  quota." The switch off is "No judge" (`judge = "none"`, §7.1): no entry of the select says it.
-  A judge Flottille picked is said once in a notice, with Open Settings, which opens this tab,
-  and Dismiss. Under it, **What the judge is told** ("Added to Flottille's own instructions,
-  which always ask before anything destructive."): its editor, Reset to default and Save once it
-  changed; a link to the guidance opens this tab with the guidance in view.
-  **Features** is the list of the parts of Flottille the user turns on or off (`Subpage`, rule
-  13): Review, Compaction, then Connections, Web (the web tool: its search's Brave Search
-  key, `vault.md`, "Feature keys") and later the handbook, one row each with its icon, its state
-  as a tag (`On`, `Off`, `2 on`, the web's provider asked first) and one line saying what it is
-  for; a click opens
-  its page in place of the list, under the path `Features / Review` (`docs/extensions.md`, "In
-  the window").
-  **Vault** holds the entries, one fold per project that sees them ("Every project" first, then
-  each project), within it a fold per group of the user's (alphabetical), the entries with no
-  group last (`vault.md`, "An entry"), then **Feature keys**, folded: the keys Flottille's features use,
-  read-only, each with a link to its setting (`vault.md`, "Feature keys").
-  **General** holds first **About you** ("What every agent is told about you, before the rules, and
-  what an agent writes for another one follows. Each field is optional."): the page says **Name**,
-  **How to refer to you** and **Anything every agent should know**, each labelled, its value or
-  "Not set", and holds Reset, which forgets all three, and **Edit**, which opens its dialog: the
-  three fields, Name ("What agents call you."), How to refer to you ("One line: he/him, she/her,
-  they.") and the notes (free text, at most 8,000 characters, its placeholder invented examples),
-  each marked optional, and Save, enabled once a field changed, which closes the dialog. A save or
-  a reset is seen in the section, which the agents started from now on read, and is a toast only
-  when the other machines have it later; the section enters
-  with the page. With a hub, About you is also Settings of **All machines**, whose
-  values every machine uses unless it changes a field, each field saying which it shows, All machines
-  or This machine (`remote.md`, "Settings for all machines"). Then **Appearance**, with no sentence: **Colours**, Omarchy or Flottille, and for
-  Flottille **Shade**, Light or Dark, unfolding under it, each a segmented choice; off an Omarchy
-  desktop the Omarchy choice is shown disabled, its tooltip saying why. Then **Workspaces folder**
-  ("Where new workspaces are made. A project can choose its own."): **Where**, radios `In
-  Flottille's data folder`, `Beside each project` and `A folder you choose`, each line the folder
-  it gives relative to `~`; the last opens the dialog its **Folder** is typed in, and once kept
-  the page says the folder under the radios with **Change** (`docs/projects.md`, "Where the
-  workspaces go"). Then **Hidden** and **Projects from other machines**, whose folder is
-  said on the page with **Change**, its dialog, and Use the data folder. Then **Check
-  Flottille**, then **Version** (`releases.md`, "Updating"): the build, the **Channel** as a
-  Stable, Beta or Next choice that acts at once, the line saying what Next is under it (an alpha
-  said with its branch and a way back), the
-  update and its actions. Last, under the version and the update, **Developer mode**, with no
-  sentence: a switch, "Log what Flottille decides" ("Why each call was allowed, held or refused,
-  one JSON line each, secrets masked. For working on Flottille."), off by default
-  (`developer.md`), and the path of its log unfolding under it; below it a second switch, "Record
-  timings" ("Where the time goes when Flottille is slow: methods, counts, sizes and durations,
-  never a text of yours. To send back."), off by default, under which unfold the summary
-  `flottille timings` prints, the file's path and **Copy summary** (`developer.md`, "Timings").
-  **Machines** is Remote (`remote.md`), and nothing of it is typed on the page: a section says the
-  state and holds the buttons, and what is typed, or what a request shows, is a dialog of the
-  window's host. First whether remote is on: off, a notice ("Remote is off. This machine can join
-  a hub and link to your other machines.")
-  and **Turn on**; on, a **Remote** switch ("Turn it off and the links close; this machine stays paired with
-  your hub."), whose off asks once, in the one confirmation dialog. The notice folds away and the
-  settings unfold, and back. Nothing listens and no address is given: every link goes through the
-  hub (`remote.md`, decision 3). While this machine is in no hub,
-  **Connect to your hub** opens its dialog (the code `flottille-hub pair` printed and the card this
-  machine proposes, the refusal under its fields, the devices listed when it is done); a device is added on
-  the hub's host, never from a device. Then the hub's state and **Devices** (Rename is a dialog).
-  **Usage** (`usage.md`) is what the machine's agents used, read from `usage.stats`: first the
-  **Period**, a segmented choice of 7, 30 or 90 days (30 when it opens), and the **Project**, a
-  select of every project or one, with Check again; then **Cost per merged task**, a list of
-  labelled values (the cost, the tasks merged, failed and in progress, the cost per review with
-  how many, their agents, efforts and share of a merged task, the weighted tokens with the share
-  of cache reads), and one line, only when there are some, saying that the tasks of projects with
-  no forge have no known outcome and are left out; then the weighted tokens **By day** (the newest
-  first), **By model** and **By tuning** (the most used first), each part a row with its amount,
-  the share of it that was cache reads (or, when none of its prompts was long enough to cache,
-  that they were too short: `usage.md`, "The small model and the cache") and a meter against the
-  largest; **By purpose** (the most
-  used first), each purpose a row with its amount, its share of the total said and drawn as its
-  meter (and, as by model, that its prompts were too short to cache when they were); **By session**, the costliest sessions by title, the rest in one row, a row opening its
-  session. Each part waits behind its skeleton; a new period or project reads them again, the
-  rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
-  the kit has one;
+  the project's settings, a page as Settings is (#2709), opened from the page's Settings, from
+  **Settings…** first in the menu of the project's row in the sidebar (a project of this machine or
+  another's, the same entry), or from a link to one of its settings; its ten subjects at the left,
+  over them the way back to the projects, a search, and the machine it is shown for:
+  **Overview** (where it is, on each machine; its bots; what rings for it; hide or remove it),
+  **Repositories** (a card each: what a session starts from, where its work goes and the state of
+  the command line that needs, what it waits for; what the folder holds and the project does not
+  name, with Add), **Tickets** (nowhere, GitHub or Jira, whose dialog has its site, its projects and
+  the key its time is logged with), **How they work** (the program and the model, its helpers),
+  **What they are told** (its rules, its commands, its skills, the titles), **Their workspaces** (the
+  folder, the branches' prefix and the names allowed, what is done when one is made and when it is
+  removed), **What they run** (its tasks, the windows a run may open, what never runs), **Their pull
+  requests** (the reviews, the checks of a commit and of the words, how one is opened, what is done
+  once it is merged), **Vault** and **Memory**. What few need is under **More**, folded, the last of
+  its subject. A value that follows every project's says **As everywhere**, which leads to it; one of
+  the project's own says **Only here** with what it is everywhere, and **Follow it** takes it back.
+  Nothing it holds is in its file alone, and the file changed by hand meanwhile is what the page
+  shows. The repositories and their programs are read when they are shown, and again each time the
+  window takes the focus back while they are, in silence;
+- Settings, a page (#2699): its subjects at the left, in groups, what the chosen one holds at their
+  right, and a search over them that brings the line it finds into sight and lights it for a moment.
+  Its title has the machine's picker, and the subject stays as one goes from a machine to another.
+  Back and Forward go through the subjects as through the pages, and a narrow window has one column,
+  the list, then the subject with the way back. The subjects: **General** (who one is, the look, what
+  is hidden), **Projects** (each leads to its own settings), **Notifications**; the crew's, **Bots**,
+  **Sessions**, **Reviews** and **Approvals**; what Flottille uses, **Programs** (the agents'
+  programs and their accounts, the forges' and the trackers'), **Connections** (the services, and the
+  web), **Local services**, **Vault** and **Memory**; and Flottille's own, **Machines**, **Usage** and
+  **Version** (the updates, a check, and, folded, what is for who works on Flottille). **All
+  machines** is the one subject while the picker is on it. A subject is drawn in cards, a line for
+  each setting: what it is, a sentence when it needs one, and its control at the right, which acts at
+  once; what is typed has its dialog, or its field under **Edit** for the long texts (rules,
+  guidance), and what few need is folded. A text says its state once, a program or a service with
+  the one thing to do beside it. How a subject is written, and what each part is made of, is in
+  `reference/gpui.md`, "A subject of the settings"; what each one sets is with its feature
+  (`agents.md`, "Accounts"; `extensions.md`; `vault.md`; `memory.md`; `remote.md`; `usage.md`;
+  `releases.md`, "Updating"; `developer.md`);
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), tool calls with
   their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a
@@ -2567,7 +2395,7 @@ English. Screens of the milestone "The window":
 - **a dialog opens over the page it is asked from**, whichever page that is (#1018): the window
   never goes to a page only to open a dialog there. An agent's request for a vault entry, **New
   entry**, an agent's request to write a connection, **Edit** or **Review**, a project's
-  Tracker or Vault tab, and the pages of Settings all open the same dialogs (the vault's entry,
+  tickets or its vault, and the subjects of Settings all open the same dialogs (the vault's entry,
   a connection's server and its review), and the user is on the page they were on when the dialog
   closes, the session, its conversation and the request they were answering as they were. One
   host of dialogs in the shell draws them above the page, each the kit's modal over its own

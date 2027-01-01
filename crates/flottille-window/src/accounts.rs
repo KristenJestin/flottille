@@ -1,4 +1,4 @@
-//! The accounts of each program, in Settings, Agents (#1772, #2652, `docs/agents.md`, "Accounts"):
+//! The accounts of each program, in Settings, Programs (#1772, #2652, `docs/agents.md`, "Accounts"):
 //! each a folder where the program keeps its sign-in, by a name. The section holds one list for each
 //! program that is on and has accounts: whether each is signed in (its presence only, as the daemon
 //! of the machine shown checks it), the command that signs one in, in a terminal, how much of each

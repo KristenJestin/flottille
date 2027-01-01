@@ -411,7 +411,7 @@ pub(super) fn no_entry() -> String {
 pub(super) fn no_entry_to(to: &str, never: &str) -> String {
     format!(
         "refused: this project has no tracker key to {to}: the user sets it in the project's \
-         Settings, Tracker, Key (a Jira API token, with their Jira account's e-mail; the window \
+         Settings, Tickets, Key (a Jira API token, with their Jira account's e-mail; the window \
          offers the way); Flottille never {never} with a sign-in it was not given"
     )
 }
@@ -493,7 +493,7 @@ pub(super) fn entry_of(
         None => Err(
             "refused: the project's tracker key has no account, and Jira's API takes the \
              account's e-mail with the token: the user sets it in the project's Settings, \
-             Tracker"
+             Tickets"
                 .into(),
         ),
     }

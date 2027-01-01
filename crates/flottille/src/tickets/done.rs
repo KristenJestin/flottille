@@ -141,7 +141,7 @@ async fn jira<'a>(
     read: &mut Read,
 ) -> Result<Site<'a>, String> {
     let none = "this project has no tracker key to read them with: it is set in the project's \
-                Settings, Tracker, Key"
+                Settings, Tickets, Key"
         .to_owned();
     let bare = |why: String| match why.strip_prefix("refused: ") {
         Some(why) => why.to_owned(),

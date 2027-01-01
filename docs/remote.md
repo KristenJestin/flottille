@@ -655,7 +655,7 @@ colour (a member with none gets a desktop and the colour of its key), and **Chan
 dialog (the five icons as a select, the eight colours as swatches, a live preview) whose save is a
 signed change as `flottille remote icon` and `colour` make. The page shows no addresses (every link goes through the hub, decision 3): its Addresses section is gone, and so is the place that asks where this machine listens; the direct link stays in the daemon, unused here (`flottille remote listen` still sets it).
 
-**Built (#814, #1146, #1144), in the window**: Settings, Machines, a tab of its own, says first
+**Built (#814, #1146, #1144), in the window**: Settings, Machines says first
 whether remote is on (a **Turn on** button while it is off, a **Remote** switch once it is, whose
 off asks once), then offers **Connect to your hub** while this machine is in no member list: one button, which opens a dialog where the code is pasted
 (a field that hides what is typed), and the card this machine proposes confirmed (its name, This
@@ -684,14 +684,13 @@ device key from the same keyring item, or the same file, as the command line.
 **Built (#1182), in the window: every page works on any machine.** The window addresses another
 machine one way only, the one its sessions use: that machine's own connections, each request signed
 with the device key for it and carried by this machine's daemon (#1271: nothing switches, below). Settings has the
-machine's picker on its title's line, at the header's right, the title its label (`Settings of`
+machine's picker beside its title, which is its label (`Settings of`
 to a reader; #1244): the kit's select, this machine, then the other runners, each with its role and
 state, `runner · online`; with no other runner it narrows away and the title stays in place;
-choosing one shows its Settings, and every tab that is a machine's (Agents, Approvals, Features
-and Connections, Vault, General's about, workspaces folder and developer mode) shows and changes
+choosing one shows its Settings, the same subject open, and every subject shows and changes
 that machine's. What is the window's own stays this machine's, asked of its own daemon whichever
 machine is shown: the appearance, the version and its update (`update.*`), the folds and drafts the
-window keeps; one line, the first of what scrolls under the tabs, says it while another machine is shown (`This window
+window keeps; one line, the first of what a subject holds, says it while another machine is shown (`This window
 (appearance, version) stays this machine's, pc, whichever machine is chosen above.`). Settings, Machines is the hub's list, the same from
 every machine. **Add project** asks first on which machine (radios: this one first, then the runners,
 each with its role and state; Next), then the folder there (Back returns to the machine): on
@@ -701,12 +700,12 @@ many it holds, or that it is already a project; a repository, or the folder open
 folder**), is picked, then detected and added there. A project made from nothing goes in one of
 that machine's places, or in the folder open. On this machine a folder is typed or picked with the
 system's dialog, as before. A
-project of another machine only opens that machine's page of it; its settings and every tab
+project of another machine only opens that machine's page of it; its settings
 follow. A page of another machine says its machine once, where the page names what it shows
 (Settings: its machine picker; a session: its header), never in a path line above it (#1271).
 While the machine of the page shown is off, or this
 device is a `viewer` there, one line above the page says why (`server offline since 22:14`, `This
-device may only view server`), and the controls that write (Settings' sections, a project's
+device may only view server`), and the controls that write (Settings, a project's
 settings, a project page's New session and its tab, Add project's button) fade their ink and take no
 click, while the page still scrolls and its tabs still read; nothing is sent, nothing is kept. While
 its machine is off, a session's model picker fades its ink the same way and a click on it says why
@@ -1402,7 +1401,7 @@ local child's work; nothing moves your branch.*
   kept no more than its path. Two launches of a new project at once make it once: the second takes the
   project the first made.
 - **The folder for projects from other machines** is a setting of the receiving machine
-  (#1214): Settings, General, "Projects from other machines" (`travelled_folder.set`), on that
+  (#1214): Settings, Machines, "Projects from other machines" (`travelled_folder.set`), on that
   machine or from another's window through "Settings of"; `$XDG_DATA_HOME/flottille/projects`
   until the user types another. It is checked as a project's folder is: absolute, reached through
   no link, neither a project's folder nor inside one, outside Flottille's configuration and state;
@@ -1441,7 +1440,7 @@ local child's work; nothing moves your branch.*
   asked it is told what was missing (`child-failed`). A file is laid through no link: each folder
   to it is made one at a time, a link refused, the file never over one.
 - **A launch refused on the caller's machine names the window's action**, never a command line
-  (#1214): `claude is not signed in on server. Sign in to Claude on server in Settings › Agents`,
+  (#1214): `claude is not signed in on server. Sign in to Claude on server in Settings › Programs`,
   `server is offline since 22:14: …. Settings › Machines says when server is back`, a machine that
   is no runner (Settings › Machines says each machine's role), a runner with no slot free (it
   takes one once one of its children there ends). The receiving machine's own refusals of these
@@ -3981,7 +3980,7 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   back is taken only for a repository of a launch this machine sent to that very machine, into the
   repository it was sent from, under the name this machine gives that machine; the way back sends
   the commits past the sender's tip, its snapshot, and what came back already.
-- The window's Machines are a tab of Settings of their own (Remote on or off, the hub, Devices;
+- The window's Machines are a subject of Settings (Remote on or off, the hub, Devices;
   `docs/reference/gpui.md`, rule 13, revised for it), and nothing of it is typed on the page:
   Connect to your hub and a rename are dialogs. Its switcher offers the
   runners, and the machines whose role is not known yet (linked with no hub's list), never a

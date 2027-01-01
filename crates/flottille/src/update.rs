@@ -229,7 +229,7 @@ pub fn run(
     Ok(ExitCode::SUCCESS)
 }
 
-/// `flottille update --auto install|check|never`: the setting of Settings, General, Version,
+/// `flottille update --auto install|check|never`: the setting of Settings, Version,
 /// written by the daemon, which acts on it at once.
 pub fn set_auto(paths: &Paths, auto: &str) -> Result<ExitCode> {
     let check = match auto {

@@ -1821,7 +1821,7 @@ impl Provider for Brave<'_> {
         if self.refused_its_key(status, page) {
             return Err(format!(
                 "Brave Search refused its key (it answered {status}): set it again in \
-                 Settings, Features, Web"
+                 Settings, Connections"
             ));
         }
         if status == StatusCode::TOO_MANY_REQUESTS {

@@ -817,8 +817,7 @@ is the old one or the new one, never half of one.
   server, `FLOTTILLE_RELEASES`). A failure (offline,
   GitHub) is said once in the update's place, never a toast each time. **The check can be turned
   off**: `check = "never"` in `updates.toml` of Flottille's configuration folder
-  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Updates: Never** in Settings, General,
-  Version; `check = "automatically"` (**Check only**), or no file, is the default. With never, the
+  (`$XDG_CONFIG_HOME/flottille/updates.toml`), or **Updates: Never** in Settings, Version; `check = "automatically"` (**Check only**), or no file, is the default. With never, the
   daemon makes no request at all, at its start or later; **Check now** checks once. A file that
   cannot be read (not TOML, or another value) means never too, and the section says why. With
   Check only, **nothing is downloaded or applied without the user's click** (Download, Restart to
@@ -835,14 +834,12 @@ is the old one or the new one, never half of one.
   workspace, a service, an edit of Settings, a confirmation: `update.hold`, on a connection
   of its own to its machine's daemon, taken again when that connection is lost, let go when the last
   dialog closes or the window is gone), as the window starts again with that machine's new build,
-  whichever machine it shows. Settings and a project's settings, open as modals, do not hold it
-  themselves: every edit in them is a dialog of its own, which holds, and Settings left open would
-  hold the update for ever. What's new does not hold it either: it holds no input, and it is opened
+  whichever machine it shows. Settings and a project's settings are pages, which do not hold it:
+  what is typed in them is in a dialog of its own, which holds. What's new does not hold it either: it holds no input, and it is opened
   from the update's own button, so that left open it would hold back the install it describes. A
   dialog whose page goes while it is open (a project removed, its machine gone) lets go of the hold
-  with its page. An edit dialog left open in Settings when Settings closes by another way than its
-  own (a page opened from a notification) still holds until Settings opens again and the dialog is
-  closed: Settings keeps what it holds while it is closed. A service of the machine
+  with its page. An edit dialog left open in Settings when another page opens (from a notification) still holds
+  until Settings is shown again and the dialog is closed: Settings keeps what it holds. A service of the machine
   (`docs/projects.md`, "Services") does not hold it back: it stops with the daemon, as at any stop,
   and is started again on demand. A session waiting for its user with its process kept does not hold
   it back either: it is resumed after the restart as after any restart, its conversation kept.
@@ -851,7 +848,7 @@ is the old one or the new one, never half of one.
   be installed when idle`, as its popover's state line and the Update row do; after the restart the
   window says `Updated to 0.4.5-beta.7` in a toast, and What's new is where it always is. A download
   that fails waits for the next check.
-- **The window says it**: the update's button, beside the window's name at the head of the list, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, General, **Version** has the rest: this build's version, channel and commit, the
+- **The window says it**: the update's button, beside the window's name at the head of the list, there only while something is to say: a build waits, downloads or is ready, the restart waits for Flottille to be idle, a check failed, or what is new was not opened (a dot on its corner, a ring while it downloads; its tooltip says the state, `Ready: restart to update` for a build ready). Its popover has the state's line (`0.4.0-beta.124 is available`, then `Downloading…`, then `Ready: applied at the next start`, `Could not check for an update`) and the action of the state (`docs/design.md` §10). The button stays while the daemon checks again after a failure, and a failed check is never a toast. Settings, **Version** has the rest: this build's version, channel and commit, the
   channel checked, the state of the update and its actions. **The channel is a choice there**,
   Stable, Beta or Next, in the segmented control of the Channel row, with the line **Next is the
   version after the stable one, built on every change** under it: choosing one remembers it, as
@@ -977,9 +974,9 @@ requests, grouped by scope, were unreadable to the one it is for.
   fades and the dialog fades and rises, the other way when it closes. Escape, a click outside and
   the close button close it, the focus going back to what had it, and the user is on the page
   they were on: it is no page and no place of the history. It opens from that button's popover,
-  from Settings, General, Version (stacked over Settings), from the quick switcher's action
+  from Settings, Version (over Settings), from the quick switcher's action
   **What's new** and from the link `whats-new` (the place a window names to open first).
-- **Found again**: Settings, General, Version has a **What's new** line, **Since 0.4.0-beta.103**,
+- **Found again**: Settings, Version has a **What's new** line, **Since 0.4.0-beta.103**,
   for the last update's, as long as there is one.
 - `flottille changes [--since <version>]` prints the same areas (`docs/cli.md`), and the daemon
   answers `whatsnew.show` (`docs/protocol.md`).

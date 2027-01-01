@@ -78,7 +78,7 @@ are ready, while its provider is not enabled or not ready ("Providers", below).
 ## Signing in
 
 Flottille provides no login of its own. It can drive each program's **own** sign-in from the
-window (Settings, Agents), on the machine shown, so that a runner without a screen is signed in
+window (Settings, Programs), on the machine shown, so that a runner without a screen is signed in
 without a terminal: the user finishes it in their browser, on any device. The agents' programs
 (`claude`, `opencode`, `codex`) are signed in on their provider's row; the forges' and trackers'
 (`gh`, `glab`, `acli`, `bkt`, `docs/forges.md`) in the section **Forges and trackers** under it.
@@ -281,7 +281,7 @@ changes none: neither its own, nor a running session's, nor the active one.
   sign-in ("Bare mode for Codex", "One folder for each account"), one of OpenCode's with `XDG_DATA_HOME`
   set to its folder ("Bare mode for OpenCode", "What it keeps"). An account this machine does not have, or whose sign-in file is not
   there, starts nothing: the agent fails, saying so (`this machine has no Claude account named
-  Work 1: add it in Settings, Agents, and sign in to it`, or `this machine's Claude account Work 1
+  Work 1: add it in Settings, Programs, and sign in to it`, or `this machine's Claude account Work 1
   is not signed in: sign in to it in a terminal, then start the session again`).
 - **Machines are one**: each machine has its own folders, and an account is known by its name. A machine
   of 0.7.8 knows
