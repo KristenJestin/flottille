@@ -1208,6 +1208,22 @@ tasks are read on the bot's machine.
 It is read again only when something that may change it happened, and a client that reads it is told
 once when a piece did (`project.work_changed`).
 
+**Who works on it** is said with it: the bots that cover the project, and those one of its pieces is in
+the hands of, each with how many are open. Of another machine's bots, only the latter: what they cover
+is not known here.
+
+**In the window** the page of a project shows it (#2711), in the order it comes: *Waits for you*, *In
+progress*, *To do* (the first five, with how many there are), *Done lately*; at the side, who works here
+and the next runs of its routines. A piece is one line: who has it (a bot by its face, else the icon of
+a session, of a pull request or of a ticket), its name, what it is doing in words, or the question asked
+for it, the lines its copies change, its pull request with its checks, or its ticket. A click opens it
+in a panel over the page, where a session of a bot's opens over its bot's page, left the same way: what
+was asked for, its checks, its sessions, and the card of what waits for an answer, the very one of the
+page of who asks. An answer given there is given there too. A ticket nobody has is handed from its line or
+its panel: to a bot of the project, as a message of the user's that names it, or to a new session, whose
+dialog opens with it written. This page reaches the user with everything it leads to (#2712): until
+then the one with tabs stays.
+
 ## Changes
 
 The daemon reads the files again before it answers any `project.*` request and announces what

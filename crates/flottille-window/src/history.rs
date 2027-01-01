@@ -18,6 +18,8 @@ pub struct Visit {
     pub tab: Option<PageTab>,
     /// For the page of the settings, the subject shown; `None` on the list of a narrow one.
     pub subject: Option<&'static str>,
+    /// For a project's page, the piece of its work open over it.
+    pub piece: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -52,6 +54,7 @@ impl History {
             agent: None,
             tab: None,
             subject: None,
+            piece: None,
         });
     }
 
@@ -71,7 +74,38 @@ impl History {
             agent: None,
             tab,
             subject: None,
+            piece: None,
         });
+    }
+
+    /// The piece `piece` of the work of the project `project` opened over its page (`None`: the page
+    /// alone).
+    pub fn show_piece(&mut self, project: &str, piece: Option<String>) {
+        let Some(current) = self.current() else {
+            return;
+        };
+        if current.selection != Selection::Project(project.to_owned()) || current.piece == piece {
+            return;
+        }
+        let visit = Visit {
+            tab: None,
+            piece,
+            ..current.clone()
+        };
+        self.push(visit);
+    }
+
+    /// Where the history stood on the same page with no piece over it, when nothing but
+    /// pieces was shown there since.
+    pub fn under_piece(&self) -> Option<usize> {
+        let now = self.current()?;
+        let same = |visit: &Visit| {
+            visit.selection == now.selection && visit.machine == now.machine && visit.tab.is_none()
+        };
+        let back = self.visits.iter().enumerate().take(self.at).rev();
+        back.take_while(|(_, visit)| same(visit))
+            .find(|(_, visit)| visit.piece.is_none())
+            .map(|(at, _)| at)
     }
 
     /// The user went to `subject` in the settings: each is a place of its own.
@@ -89,6 +123,7 @@ impl History {
             agent: None,
             tab: None,
             subject,
+            piece: None,
         });
     }
 
@@ -117,6 +152,7 @@ impl History {
             agent,
             tab: None,
             subject: None,
+            piece: None,
         });
     }
 

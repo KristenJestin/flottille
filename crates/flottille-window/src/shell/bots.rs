@@ -94,6 +94,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
+        self.say_crew(cx);
         self.say_no_bot(cx);
         // The default bot opens at start; with no bot, the window opens as it did, and so it does
         // when this machine hides it. A window started again on a page (an update) opens on that
@@ -1175,6 +1176,7 @@ impl Shell {
                         .update(cx, |settings, cx| settings.set_routines(&listed, cx));
                 }
             }
+            crate::bots::Then::Given { key, name } => self.given(&name, &key, refused, cx),
             crate::bots::Then::Coming(id, then) => {
                 self.coming_answered(&id, then, answer, window, cx)
             }

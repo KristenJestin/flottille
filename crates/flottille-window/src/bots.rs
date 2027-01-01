@@ -233,4 +233,6 @@ pub enum Then {
     Routines(String),
     /// What was asked about the routines of this bot, on its page.
     Coming(String, crate::coming::Then),
+    /// `bot.send` of the ticket `key` handed to the bot `name`.
+    Given { key: String, name: String },
 }

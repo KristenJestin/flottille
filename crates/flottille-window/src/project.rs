@@ -9,7 +9,9 @@
 
 mod ended;
 mod machine;
+pub mod piece;
 mod place;
+pub mod work;
 
 pub use ended::EndedRuns;
 pub use machine::{MachineBlock, MachineSessions};
@@ -44,9 +46,9 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt as _, Window, div, point, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
+    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, point, px,
 };
 
 use crate::a11y::Told as _;
@@ -114,6 +116,8 @@ pub struct ProjectData {
     pub places: Vec<PlaceData>,
     /// It declares a tracker: its Progress tab shows.
     pub tracked: bool,
+    /// Its row in the list at the left, whose picture it has.
+    pub row: String,
     /// Its sessions on the other machines that have it, one block a machine, this machine first
     /// when another machine's page of it is shown (#1266).
     pub machines: Vec<MachineSessions>,
@@ -206,6 +210,9 @@ pub struct ProjectPage {
     memory: Entity<crate::memory::MemoryTab>,
     /// What was done in it, read when its tab is first shown.
     done: Entity<crate::done::DoneTab>,
+    /// Its work, which takes the place of the header, the tabs and the Work tab where the page is its
+    /// work ([`work::as_page`]).
+    work: Option<Entity<work::WorkPage>>,
     /// Whether the project declares a tracker: its Progress tab shows.
     tracked: bool,
     /// What the Progress tab shows, read when the tab is chosen and dropped when it is left.
@@ -271,6 +278,10 @@ impl ProjectPage {
             let tasks = tasks.downgrade();
             cx.new(|cx| EndedRuns::new(tasks, cx))
         };
+        let work = work::as_page(cx).then(|| {
+            let (shell, project, page) = (shell.clone(), name.clone(), cx.entity().downgrade());
+            cx.new(|cx| work::WorkPage::new(shell, page, project, cx))
+        });
         let subscriptions = vec![
             cx.observe(&tasks, |page, _, cx| page.runs_moved(cx)),
             // Drawn again only as the form goes to the dialog of a new session or comes back.
@@ -282,7 +293,13 @@ impl ProjectPage {
                 }
             }),
             cx.observe(&items, |page, _, cx| page.lists_moved(cx)),
-            cx.observe(&routines, |page, _, cx| page.lists_moved(cx)),
+            cx.observe(&routines, |page, routines, cx| {
+                page.lists_moved(cx);
+                if let Some(work) = page.work.clone() {
+                    let listed = routines.read(cx).routines().to_vec();
+                    work.update(cx, |work, cx| work.set_routines(&listed, cx));
+                }
+            }),
             cx.observe(&memory, |page, _, cx| page.lists_moved(cx)),
         ];
         Self {
@@ -307,6 +324,7 @@ impl ProjectPage {
             routines,
             memory,
             done,
+            work,
             tracked: false,
             progress: None,
             tab: PageTab::Work,
@@ -354,6 +372,18 @@ impl ProjectPage {
     /// What was done in it.
     pub fn done(&self) -> &Entity<crate::done::DoneTab> {
         &self.done
+    }
+
+    /// Its work, where the page is its work.
+    pub fn work(&self) -> Option<&Entity<work::WorkPage>> {
+        self.work.as_ref()
+    }
+
+    /// The room the page has.
+    pub(crate) fn set_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        if let Some(work) = self.work.clone() {
+            work.update(cx, |work, cx| work.set_width(width, cx));
+        }
     }
 
     /// Shows the Memory tab on what the session `session` noted: the rail's line asks it.
@@ -551,6 +581,9 @@ impl ProjectPage {
         let mut changed = self.folder != data.folder || self.repositories != data.repositories;
         self.folder = data.folder;
         self.repositories = data.repositories;
+        if let Some(work) = self.work.clone() {
+            work.update(cx, |work, cx| work.set_head(&data.row, &self.folder, cx));
+        }
         // The tracker was taken off while its tab was shown: the page goes back to Work.
         changed |= self.tracked != data.tracked;
         self.tracked = data.tracked;
@@ -608,6 +641,9 @@ impl ProjectPage {
     pub fn set_details(&mut self, details: &Details, cx: &mut Context<Self>) {
         if details.project != self.name {
             return;
+        }
+        if let Some(work) = self.work.clone() {
+            work.update(cx, |work, cx| work.set_changes(&details.changes, cx));
         }
         if self.branches != details.branches {
             self.branches = details.branches.clone();
@@ -705,6 +741,9 @@ impl ProjectPage {
     pub fn tick(page: &Entity<Self>, now: u64, cx: &mut gpui_kit::App) {
         let done = page.read(cx).done.clone();
         done.update(cx, |done, cx| done.tick(now, cx));
+        if let Some(work) = page.read(cx).work.clone() {
+            work.update(cx, |work, cx| work.tick(now, cx));
+        }
         for block in page.read(cx).blocks.clone() {
             if block.read(cx).times_changed(now) {
                 block.update(cx, |_, cx| cx.notify());
@@ -738,6 +777,9 @@ impl Render for ProjectPage {
                 true => window.request_animation_frame(),
                 false => self.scrolling = None,
             }
+        }
+        if let Some(work) = self.work.clone().filter(|_| self.tab == PageTab::Work) {
+            return self.as_work(work, cx);
         }
         let pad = if self.narrow { space::LG } else { space::XXL };
         // Synced on every frame, also while another tab is shown, so that a block that left
@@ -1003,6 +1045,23 @@ impl Render for ProjectPage {
             )
             // The detail of a run slides in over the page, which keeps its scroll beneath it.
             .child(self.tasks.read(cx).drawer().clone())
+            .into_any_element()
+    }
+}
+
+impl ProjectPage {
+    /// The page as its work, with what the other tabs open over it.
+    fn as_work(&self, work: Entity<work::WorkPage>, cx: &App) -> AnyElement {
+        div()
+            .id("project-page-frame")
+            .relative()
+            .size_full()
+            .child(work)
+            .when(!self.workspace_elsewhere, |d| {
+                d.child(self.new_workspace.clone())
+            })
+            .child(self.tasks.read(cx).drawer().clone())
+            .into_any_element()
     }
 }
 

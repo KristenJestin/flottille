@@ -159,7 +159,7 @@ fn text_of(value: &Value) -> Option<String> {
 }
 
 impl TaskSession {
-    fn of(value: &Value) -> TaskSession {
+    pub(crate) fn of(value: &Value) -> TaskSession {
         let pull = &value["pull_request"];
         TaskSession {
             id: value["id"].as_str().unwrap_or_default().to_owned(),

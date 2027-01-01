@@ -121,6 +121,36 @@ pub mod coming {
     pub const TILE: Pixels = px(150.);
 }
 
+/// A project's page: its work in one column, what goes with it at its side.
+pub mod project {
+    use gpui_kit::{Pixels, px};
+
+    /// The widest the two get together, and the side's own width.
+    pub const WIDEST: Pixels = px(1120.);
+    pub const SIDE: Pixels = px(300.);
+    /// The sheet at and under which the side comes under the work.
+    pub const ONE_COLUMN: Pixels = px(920.);
+    /// The sheet at and under which a line says less: not the lines changed.
+    pub const NARROW: Pixels = px(620.);
+    /// The height of a line of the work, and of one with a single line of text: to do, done.
+    pub const LINE: Pixels = px(56.);
+    pub const LOW_LINE: Pixels = px(42.);
+    /// What a line starts with: the seat of who has the piece, and the icon in it.
+    pub const SEAT: f32 = 30.;
+    pub const ICON: Pixels = px(18.);
+    /// The face of a bot at the side, and in the list of who a ticket is given to.
+    pub const FACE: f32 = 26.;
+    pub const SMALL_FACE: f32 = 22.;
+    /// The picture of the project in the header of its page, and in the one of a piece.
+    pub const PICTURE: Pixels = px(24.);
+    pub const SMALL_PICTURE: Pixels = px(18.);
+    /// How much of the raised ground a line takes under the pointer, and while its piece is open.
+    pub const LIT: f32 = 0.45;
+    pub const OPEN: f32 = 0.7;
+    /// How wide the list of who a ticket is given to is.
+    pub const HANDS: Pixels = px(220.);
+}
+
 /// The card of what waits for the user, above the field.
 pub mod asked {
     use gpui_kit::{Pixels, px};

@@ -3,10 +3,11 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--new-session <what to do>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name> [--as-work [--piece <title>]]] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--new-session <what to do>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
-//! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
+//! `--project` opens a project's page (`--as-work`: as its work, `project/work.rs`, and `--piece` the
+//! piece of that title over it), `--add-project` the "Add a project" modal with the
 //! repositories detected in a folder, `--new-project` the same for one made from nothing, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
 //! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
 //! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
@@ -36,6 +37,7 @@ use flottille_window::Shell;
 use flottille_window::add_project::Way;
 use flottille_window::composer::Menu;
 use flottille_window::glyphs::Assets;
+use flottille_window::project::work::ProjectAsPage;
 use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use flottille_window::tree::Part;
@@ -67,12 +69,15 @@ fn main() {
     let (mut repository, mut tracker, mut section, mut use_forge) = (None, false, None, None);
     let (mut remove_repository, mut remove_project) = (None, false);
     let mut subject = None::<String>;
+    let (mut as_work, mut piece) = (false, None::<String>);
     let mut dimensions = (1280., 800.);
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--session" => session = Some(args.next().expect("a session id")),
             "--project" => project = Some(args.next().expect("a project")),
+            "--as-work" => as_work = true,
+            "--piece" => piece = Some(args.next().expect("a piece's title")),
             "--add-project" => add_project = Some(args.next().expect("a folder")),
             "--new-project" => new_project = Some(args.next().expect("a name")),
             "--in" => new_in = Some(args.next().expect("a folder")),
@@ -162,6 +167,7 @@ fn main() {
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         flottille_window::init(cx);
         cx.set_global(SettingsAsPage(subject.is_some()));
+        cx.set_global(ProjectAsPage(as_work));
         let bounds = Bounds::centered(None, size(px(dimensions.0), px(dimensions.1)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -449,6 +455,21 @@ fn main() {
                                 page.ask_removal(cx);
                             }
                         });
+                    })
+                    .ok();
+            }
+            // A piece of the project's work, once it is read.
+            if let Some(title) = piece {
+                cx.background_executor()
+                    .timer(Duration::from_millis(1500))
+                    .await;
+                window
+                    .update(cx, |_, window, cx| {
+                        let page = shell.read(cx).main().read(cx).project_page()?;
+                        let work = page.read(cx).work()?.read(cx);
+                        let id = work.piece_titled(&title)?.id.clone();
+                        shell.update(cx, |shell, cx| shell.open_piece(&id, window, cx));
+                        Some(())
                     })
                     .ok();
             }

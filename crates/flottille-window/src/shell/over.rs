@@ -49,9 +49,12 @@ impl Shell {
         }
     }
 
-    /// The pages drawn: the one shown, and its bot's under it.
+    /// The pages drawn: the one shown, its bot's under it, and the one whose card alone is, for a
+    /// piece of a project's work.
     pub(super) fn open_pages(&self) -> impl Iterator<Item = &Entity<SessionPage>> {
-        self.session_page.iter().chain(&self.under_page)
+        (self.session_page.iter())
+            .chain(&self.under_page)
+            .chain(&self.asker)
     }
 
     /// The page drawn of the session or the bot `id`.
@@ -110,6 +113,9 @@ impl Shell {
         // A modal leaves the pages under it as they are.
         if !matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
             self.keep_under(&page, window, cx);
+            if !matches!(page, Page::Project { .. }) {
+                self.asker = None;
+            }
         }
         let forms = self.forms_for(&page, window, cx);
         let session = self.session_for(&page, window, cx);
@@ -255,6 +261,9 @@ impl Shell {
 
     /// Closes the panel: Escape, its cross. The bot's page, there all along, is shown alone.
     pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.piece_shown(cx).is_some() {
+            return self.close_piece(window, cx);
+        }
         let Some(bot) = self.panel_bot(cx).map(Selection::Bot) else {
             return;
         };
