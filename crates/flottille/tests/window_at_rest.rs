@@ -1091,6 +1091,9 @@ fn the_window_draws_no_frame_at_rest_on_a_new_session_with_a_picture_attached(
     let composer = shell
         .read_with(cx, |s, _| s.composer_of("app").cloned())
         .expect("the page has a composer");
+    // The dialog gives the caret to its field: only a window in front is told when it leaves it.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
     shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
     let mut picture = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(8, 8, image::Rgb([200, 80, 40]))

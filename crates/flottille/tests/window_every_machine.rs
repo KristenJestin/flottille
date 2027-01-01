@@ -1107,7 +1107,9 @@ fn a_session_started_from_another_machine_s_project_page_opens_that_session(
 }
 
 #[gpui_kit::test]
-fn a_new_session_asked_over_another_page_runs_on_the_machine_chosen(cx: &mut TestAppContext) {
+fn a_new_session_asked_over_another_page_runs_on_the_machine_of_the_project_chosen(
+    cx: &mut TestAppContext,
+) {
     let (_hub, pc, server, here, _there) = two_machines();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
@@ -1123,17 +1125,17 @@ fn a_new_session_asked_over_another_page_runs_on_the_machine_chosen(cx: &mut Tes
     click(cx, "new-session");
     settle(&shell, cx);
     cx.simulate_input("Count the files");
-    until(&shell, cx, "the dialog offers the machines", |cx| {
-        present(cx, "machine-picker")
+    // Only the server has it: the dialog goes there with what is written.
+    let harbor = flottille_window::composer::project_choice_id("harbor");
+    until(&shell, cx, "the server's project is offered", |cx| {
+        present(cx, harbor.clone())
     });
     settle(&shell, cx);
-    click(cx, "machine-picker");
-    settle(&shell, cx);
-    click(cx, "machine-choice-server");
+    click(cx, harbor.clone());
     let on_server = |cx: &mut VisualTestContext| {
         shell.read_with(cx, |s, cx| {
             let form = s.new_session_form().read(cx);
-            form.is_open() && form.on() == Some(&(Some("server".to_owned()), "app".to_owned()))
+            form.is_open() && form.on() == Some(&(Some("server".to_owned()), "harbor".to_owned()))
         })
     };
     until(&shell, cx, "the dialog is on the server", on_server);
