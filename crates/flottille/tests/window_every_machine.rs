@@ -1081,13 +1081,70 @@ fn a_session_started_from_another_machine_s_project_page_opens_that_session(
         shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
     });
     until(&shell, cx, "the server's page of app is drawn", |cx| {
-        present(cx, "composer-field")
+        present(cx, "project-new-session")
             && shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
     });
     settle(&shell, cx);
     let before = agents_of(&server.user);
+    click(cx, "project-new-session");
+    settle(&shell, cx);
     click(cx, "composer-field");
     cx.simulate_input("Count the files");
+    click(cx, "send");
+    eventually("the session started on the server", || {
+        started_on(&server.user, &before).is_some()
+    });
+    let started = started_on(&server.user, &before).unwrap();
+    until(&shell, cx, "the started session is shown", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.machine_shown().as_deref() == Some("server")
+                && s.main()
+                    .read(cx)
+                    .session_page()
+                    .is_some_and(|page| page.read(cx).id() == started)
+        })
+    });
+}
+
+#[gpui_kit::test]
+fn a_new_session_asked_over_another_page_runs_on_the_machine_chosen(cx: &mut TestAppContext) {
+    let (_hub, pc, server, here, _there) = two_machines();
+    let relay = Relay::default();
+    let (shell, cx) = window(&pc, &relay, cx);
+    until(&shell, cx, "this machine's session is listed", |cx| {
+        present(cx, session_id(&here))
+    });
+    click(cx, session_id(&here));
+    until(&shell, cx, "this machine's session is drawn", |cx| {
+        shows_reply(&shell, cx, &here)
+    });
+    settle(&shell, cx);
+
+    click(cx, "new-session");
+    settle(&shell, cx);
+    cx.simulate_input("Count the files");
+    until(&shell, cx, "the dialog offers the machines", |cx| {
+        present(cx, "machine-picker")
+    });
+    settle(&shell, cx);
+    click(cx, "machine-picker");
+    settle(&shell, cx);
+    click(cx, "machine-choice-server");
+    let on_server = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            let form = s.new_session_form().read(cx);
+            form.is_open() && form.on() == Some(&(Some("server".to_owned()), "app".to_owned()))
+        })
+    };
+    until(&shell, cx, "the dialog is on the server", on_server);
+    settle(&shell, cx);
+    shell.read_with(cx, |s, cx| {
+        assert_eq!(s.machine_shown(), None, "nothing moves behind the dialog");
+        let composer = s.new_session_form().read(cx).composer().unwrap().read(cx);
+        assert_eq!(composer.field().read(cx).value(), "Count the files");
+    });
+
+    let before = agents_of(&server.user);
     click(cx, "send");
     eventually("the session started on the server", || {
         started_on(&server.user, &before).is_some()
@@ -1835,7 +1892,7 @@ fn a_session_started_on_the_server_is_listed_with_its_brief_before_the_server_li
         shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
     });
     until(&shell, cx, "the server's page of app is drawn", |cx| {
-        present(cx, "composer-field")
+        present(cx, "project-new-session")
             && shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
     });
     settle(&shell, cx);
@@ -1843,6 +1900,8 @@ fn a_session_started_on_the_server_is_listed_with_its_brief_before_the_server_li
     relay.slow_by.store(8000, Ordering::SeqCst);
     relay.slow.lock().unwrap().push("remote.machines");
     let before = agents_of(&server.user);
+    click(cx, "project-new-session");
+    settle(&shell, cx);
     click(cx, "composer-field");
     cx.simulate_input("Count the files");
     click(cx, "send");
@@ -2511,7 +2570,7 @@ fn a_project_draft_of_another_machine_is_kept_here_and_answered_to_the_composer_
         shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
     });
     until(&shell, cx, "the server's page of app is drawn", |cx| {
-        present(cx, "composer-field")
+        present(cx, "project-new-session")
             && shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
     });
     let composer = shell.read_with(cx, |s, _| s.composer_of("app").cloned().unwrap());
@@ -2521,9 +2580,14 @@ fn a_project_draft_of_another_machine_is_kept_here_and_answered_to_the_composer_
     settle(&shell, cx);
 
     // Typed on the server's page, left before the draft is written.
+    click(cx, "project-new-session");
+    settle(&shell, cx);
     click(cx, "composer-field");
     cx.simulate_input("Plan the release");
-    click(cx, session_id(&here));
+    shell.update_in(cx, |shell, window, cx| {
+        let back = flottille_window::shell::Selection::Session(here.clone());
+        shell.open(back, window, cx)
+    });
     run_for(Duration::from_secs(1), cx);
     until(&shell, cx, "the draft is written", |cx| {
         composer.read_with(cx, |c, _| c.drafts_sent()) > 0
@@ -2600,13 +2664,15 @@ fn a_project_draft_of_another_machine_is_not_this_machine_s_draft_of_the_same_na
         shell.choose_machine_for(Some("server".to_owned()), "app", window, cx)
     });
     until(&shell, cx, "the server's page of app is drawn", |cx| {
-        present(cx, "composer-field")
+        present(cx, "project-new-session")
             && shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
     });
     let composer = shell.read_with(cx, |s, _| s.composer_of("app").cloned().unwrap());
     until(&shell, cx, "the server's draft of app is read", |cx| {
         composer.read_with(cx, |c, _| c.draft_was_read())
     });
+    click(cx, "project-new-session");
+    settle(&shell, cx);
     click(cx, "composer-field");
     cx.simulate_input("Plan the release");
     shell.update(cx, |shell, cx| shell.closing(cx));
@@ -2627,7 +2693,8 @@ fn a_project_draft_of_another_machine_is_not_this_machine_s_draft_of_the_same_na
         shell.choose_machine_for(None, "app", window, cx)
     });
     until(&shell, cx, "this machine's page of app is drawn", |cx| {
-        present(cx, "composer-field") && shell.read_with(cx, |s, _| s.machine_shown()).is_none()
+        present(cx, "project-new-session")
+            && shell.read_with(cx, |s, _| s.machine_shown()).is_none()
     });
     let here_composer = shell.read_with(cx, |s, _| s.composer_of("app").cloned().unwrap());
     until(&shell, cx, "this machine's draft of app is read", |cx| {

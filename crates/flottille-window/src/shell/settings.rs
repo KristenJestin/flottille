@@ -271,17 +271,6 @@ impl Shell {
                 mode.set_environments_open(open, cx);
             });
         }
-        for (name, (composer, _)) in &self.forms {
-            let project = self.pages().projects.iter().find(|p| &p.name == name);
-            let default = (
-                project.and_then(|p| p.provider.as_deref()),
-                project.and_then(|p| p.model.as_deref()),
-            );
-            let last = self.last_pick.as_ref();
-            composer.update(cx, |composer, cx| {
-                composer.set_providers(&providers, default, last, cx)
-            });
-        }
         // The session pages of the machine they were read from only: another machine's session
         // offers what its own machine does (#1784).
         let machine = self.pages_machine();
@@ -298,6 +287,9 @@ impl Shell {
         // The notice of a judge Flottille picked comes and goes with them.
         let notice = self.judge_notice();
         self.providers = providers;
+        for name in self.forms.keys() {
+            self.feed_composer(machine.as_deref(), name, cx);
+        }
         if self.judge_notice() != notice {
             cx.notify();
         }

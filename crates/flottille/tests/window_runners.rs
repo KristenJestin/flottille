@@ -170,6 +170,7 @@ fn the_composer_offers_the_machines_that_have_the_project(cx: &mut TestAppContex
     shell.update_in(cx, |s, window, cx| {
         s.open(Selection::Project("site".into()), window, cx)
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("site", window, cx));
     until(&shell, cx, "the start dialog of site is there", |cx| {
         present(cx, "place-picker")
     });
@@ -179,7 +180,8 @@ fn the_composer_offers_the_machines_that_have_the_project(cx: &mut TestAppContex
     );
 
     shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::Project("app".into()), window, cx)
+        s.open(Selection::Project("app".into()), window, cx);
+        s.new_session_in("app", window, cx);
     });
     until(&shell, cx, "the machine picker of app is there", |cx| {
         present(cx, "machine-picker")

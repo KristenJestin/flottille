@@ -315,7 +315,7 @@ impl MainArea {
         self.session.as_ref()
     }
 
-    /// Shows `page`; a project's page gets that project's composer and new workspace form, a
+    /// Shows `page`; a project's page gets that project's new workspace form, a
     /// session's page and a project's settings page are the ones given.
     pub fn show(
         &mut self,
@@ -371,7 +371,7 @@ impl MainArea {
         cx.set_global(crate::machines::UnderModal(false));
         // Another project's page is a new one: its content enters, the old one is gone.
         self.project = match (&page, forms) {
-            (Page::Project { name }, Some((composer, new_workspace))) => {
+            (Page::Project { name }, Some((_, new_workspace))) => {
                 // The page is of its forms' machine: another's project of the same name is
                 // another page (#1271).
                 let shell = new_workspace.read(cx).shell().clone();
@@ -386,8 +386,7 @@ impl MainArea {
                         let name = name.clone();
                         let narrow = self.layout == Layout::Narrow;
                         Some(cx.new(|cx| {
-                            let mut page =
-                                ProjectPage::new(shell, name, composer, new_workspace, cx);
+                            let mut page = ProjectPage::new(shell, name, new_workspace, cx);
                             page.set_narrow(narrow, cx);
                             page
                         }))

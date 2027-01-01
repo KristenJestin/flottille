@@ -1862,15 +1862,25 @@ English. Screens of the milestone "The window":
   started in a place from the project page (each place's "New session here");
 - a project page: a header with its name, its folder (relative to `~`), Settings and New workspace
   (its two buttons), and a chip per repository with the branch its checkout is on (none for a
-  project of one repository); under it the composer that starts a session (place, agent, model,
-  first message, and pictures taken as a session's composer does, which go with the first
-  message; its place's menu ends with New workspace…; with no provider ready it says "No provider
-  is ready. **Open Settings**", which opens Agents, Providers). The moment its first message is
-  sent, the session's page opens, with its place, the message and a skeleton of the answer under
+  project of one repository); under it **New session**, which opens **the dialog that starts a
+  session** (#2698), over the page shown and moving nothing behind it. The same dialog opens from
+  every place that starts one: the list's "+", open or closed to its faces, Ctrl K, a place's "New
+  session here". It asks, one under the other: **What do you want done?** (pictures, files and large
+  pasted texts are taken as a session's composer does, and go with the first message); **Where**, a
+  line for each project shown (its picture, its name, its folder and how many repositories it holds;
+  past five, the list scrolls), **New project** under them, and **Works in**, the place in the project
+  chosen, whose menu ends with New workspace… (a branch, its base, a ticket, its setup); **Runs on**,
+  the machine, while several have the project; **Model**, with its effort and its account; **What it
+  may do alone**, the mode. With no provider ready it says "No provider is ready. **Open Settings**",
+  which opens Agents, Providers. Enter in the field or **Start** starts it. Another project or
+  another machine chosen takes what is written, the model and the mode chosen with it. Closed (its
+  cross, Escape, a click outside), it keeps what is written: asked again from the list or Ctrl K it
+  opens where that is, else on the project of the page shown, else on the first one. The moment the
+  first message is sent, it closes and the session's page opens, with its place, the message and a skeleton of the answer under
   it, standing in for the session until Flottille answers; the session started then takes that
   page's place, the same page, and the stand-in fades out once the conversation shows the
-  message. A start refused says why there (and in a toast), the message kept in the composer,
-  with Try again and Edit message. No page change shows "No project yet." while projects are
+  message. A start refused says why there (and in a toast), the message kept in the dialog,
+  with Try again and Edit message, which opens it again. No page change shows "No project yet." while projects are
   listed: a page not known yet is a skeleton (#1579); then its tabs, **Work**, **Pull
   requests** and **Tickets**, **Progress** while
   the project declares a tracker (the fourth), and **Routines** in every project, after Progress,
@@ -1924,7 +1934,7 @@ English. Screens of the milestone "The window":
   `server` or `check`) and runs the one picked in that place (`task.run` with its `workspace`),
   a task with parameters once their values are given in its dialog (`docs/projects.md`,
   "Parameters");
-  + "New session here", which sets the composer's place; and "⋯", with Open in editor, Link a
+  + "New session here", which opens the dialog set to start there; and "⋯", with Open in editor, Link a
   ticket… (Change the ticket… once one is linked), Prepare again and Remove workspace…, which asks
   first and refuses, naming them, while sessions not ended work there. A workspace's second line,
   faint, says in labelled values where it starts from and where each repository stands (`from
@@ -1952,9 +1962,10 @@ English. Screens of the milestone "The window":
   starts, and so the page that opens is the one of, this machine when it has the project and can
   run an agent (its role is a runner); else the one machine online that has it; when several do and this one
   cannot, the one the user chose for the project (window state, `sidebar`'s `starts`,
-  `docs/protocol.md`) while it still can, else the composer asks first, one line (`Choose where
-  it runs: server or laptop.`) and Start waiting until the machine picker chose one; choosing in
-  that picker is the choice kept. The
+  `docs/protocol.md`) while it still can, else the dialog asks first, one line (`Choose where
+  it runs: server or laptop.`) and Start waiting until its machine picker chose one; choosing in
+  that picker is the choice kept, and the page of that project, when it is the one behind, becomes
+  the one of the machine chosen. The
   project's settings have the same picker on their title's line, `Settings of` to a reader: the
   machines that have it, this one first, each with its state; choosing one shows that machine's
   settings of the project at once, their sections loading as they do here until that machine
@@ -2081,7 +2092,7 @@ English. Screens of the milestone "The window":
   longer offers falls back to what it proposes, and one line under the select says so, once. Under
   it, **Mode**: a segmented choice, Ask, Auto or Full (Full in the alarm colour), with its hint
   ("Sessions agents start, and children, keep their own rules."), which the machine keeps
-  (`provider.set_new_session_mode`) and the composer that starts a session shows before its first
+  (`provider.set_new_session_mode`) and the dialog that starts a session shows before its first
   message (§7.1); while Full is chosen, a note under it says once what Full lends ("In Full, a
   session's commands run as yours, as in your terminal: nothing is held back, the vault included."),
   which unfolds and fades in, and folds away with its gap. It
@@ -2317,7 +2328,7 @@ English. Screens of the milestone "The window":
   folder and the message names the file where the chip was (`[Pasted text 1: pasted-text.txt · N
   bytes · read it at <path>]`), so that the agent reads it with its own read tool; the message in
   the conversation shows the chip, and a click opens the text in the large modal, read-only. The
-  same holds in the project page's composer. **Any other file** (#2132: a PDF, a document, a log, a
+  same holds in the dialog of a new session. **Any other file** (#2132: a PDF, a document, a log, a
   CSV) is attached the same way, pasted, dropped or picked: a chip where it was put (a file glyph,
   `File 1`, its name and size), numbered from 1 among the files in the order of their chips, as the
   pictures are among theirs, and a tile of the same strip, in the order of the text (a file glyph and
@@ -2570,7 +2581,7 @@ English. Screens of the milestone "The window":
   sidebar has folded and whether it is closed to its faces, all kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
   same in every window of the machine. A draft is the text a session's composer or a project's
-  first message holds and did not send, with its pictures (the picture strip and the markers'
+  new session holds and did not send, with its pictures (the picture strip and the markers'
   chips; a large pasted text and an attached file are not kept): the window writes it 500 ms after
   the last change, at once when the message is sent, which forgets it, as emptying the composer
   does, and when the program ends however it ends (the window closed, the desktop's quit, a

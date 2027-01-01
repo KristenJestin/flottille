@@ -6,7 +6,7 @@ use super::{Selection, Shell};
 use crate::actions::Command;
 use crate::add_project::{AddProject, Then};
 use crate::composer::Composer;
-use crate::kept::{Draft, DraftKey};
+use crate::kept::DraftKey;
 use crate::page::Page;
 use crate::project::NewWorkspace;
 use crate::project_settings::ProjectSettingsPage;
@@ -35,18 +35,32 @@ impl Shell {
         let Page::Project { name } = page else {
             return None;
         };
+        let forms = self.forms_of(name, window, cx);
+        let machine = self.pages_machine();
+        self.feed_composer(machine.as_deref(), name, cx);
+        Some(forms)
+    }
+
+    /// The composer and form of the project `name` of the machine whose pages these are, made the
+    /// first time.
+    pub(super) fn forms_of(
+        &mut self,
+        name: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Forms {
         let this = cx.entity().downgrade();
         let machine = self.pages_machine();
         let drafted_on = machine.clone();
         let made = !self.forms.contains_key(name);
-        let forms = self.forms.entry(name.clone()).or_insert_with(|| {
+        let forms = self.forms.entry(name.to_owned()).or_insert_with(|| {
             let (a, b) = (
                 crate::commands::ShellOf::on(this.clone(), machine.clone()),
                 crate::commands::ShellOf::on(this, machine),
             );
             (
-                cx.new(|cx| Composer::new(a, name.clone(), window, cx)),
-                cx.new(|cx| NewWorkspace::new(b, name.clone(), window, cx)),
+                cx.new(|cx| Composer::new(a, name.to_owned(), window, cx)),
+                cx.new(|cx| NewWorkspace::new(b, name.to_owned(), window, cx)),
             )
         });
         if made {
@@ -54,25 +68,20 @@ impl Shell {
             self.actions.send(Command::DraftRead {
                 key: DraftKey::Project {
                     machine: drafted_on,
-                    name: name.clone(),
+                    name: name.to_owned(),
                 },
             });
         }
-        let forms = forms.clone();
-        // Shown, the composer is on Auto: a mode chosen for one session never reaches the next.
-        forms.0.update(cx, |composer, cx| composer.reset_mode(cx));
-        if let Some(project) = self.pages().projects.iter().find(|p| &p.name == name) {
-            let (repositories, default_set, setup) = (
-                project.repositories.clone(),
-                project.default_repositories.clone(),
-                project.setup.clone(),
-            );
-            forms.1.update(cx, |form, cx| {
-                form.set_repositories(repositories, default_set, cx);
-                form.set_setup(&setup, cx);
-            });
-        }
-        Some(forms)
+        forms.clone()
+    }
+
+    /// The form that makes a workspace of `project` on `machine`, once it was made.
+    pub(crate) fn workspace_form_on(
+        &self,
+        machine: Option<&str>,
+        project: &str,
+    ) -> Option<Entity<NewWorkspace>> {
+        self.forms_on(machine, project).map(|(_, form)| form)
     }
 
     /// The open project's settings page, made the first time, and kept while the same project's
@@ -151,50 +160,19 @@ impl Shell {
         });
     }
 
-    /// Opens the form that adds a project for a new session: its page then opens, its composer
-    /// holding `draft`, what was written before there was a project to start it in.
-    pub fn add_project_for_session(
-        &mut self,
-        draft: Draft,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let machine = self.front.clone();
+    /// Opens the form that adds a project for a new session, over its dialog when it is open: the
+    /// dialog then goes to that project, with what is written in it.
+    pub fn add_project_for_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let machine = match self.composed(cx) {
+            Some((machine, _)) => machine.clone(),
+            None => self.front.clone(),
+        };
         let there = machine.clone();
         let then: Then = Box::new(move |shell, name, window, cx| {
-            shell.awaited = Some((there.clone(), name.clone(), draft));
-            // Another machine's page reads what it shows; this one's waits to be listed.
-            if there.is_some() {
-                shell.reach(there, Selection::Project(name), window, cx);
-            }
+            shell.awaited = Some((there, name));
             shell.show_awaited(window, cx);
         });
         self.add_project_for(machine, then, window, cx);
-    }
-
-    /// Shows the project made for a new session as soon as it is read, and gives its composer what
-    /// was written before.
-    pub(super) fn show_awaited(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((machine, name, draft)) = self.awaited.take() else {
-            return;
-        };
-        let own = self.read.as_ref().unwrap_or(&self.snapshot);
-        let listed = own.projects.iter().any(|project| project.name == name);
-        if machine.is_none() && listed {
-            self.reach(None, Selection::Project(name.clone()), window, cx);
-        }
-        let composer = self
-            .composer_of(&name)
-            .filter(|_| self.front == machine)
-            .cloned();
-        let Some(composer) = composer else {
-            self.awaited = (machine.is_some() || !listed).then_some((machine, name, draft));
-            return;
-        };
-        composer.update(cx, |composer, cx| {
-            composer.take_draft(draft, window, cx);
-            composer.focus_end(window, cx);
-        });
     }
 
     /// A folder of another machine a message wrote (`crate::inline_paths`): that machine's folder
@@ -307,9 +285,11 @@ impl Shell {
         // A copy read for the modal (another machine's project's settings) ends with it, as when
         // another page is shown: only a project's page of the machine in front keeps its own.
         let of_a_project = matches!(selection, Some(Selection::Project(_)));
-        let front = self.front.clone();
-        self.copies
-            .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+        let (front, composed) = (self.front.clone(), self.composed_on(cx));
+        self.copies.retain(|machine, _| {
+            let it = Some(machine.as_str());
+            (of_a_project && front.as_deref() == it) || composed.as_deref() == it
+        });
         self.selected = selection;
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));

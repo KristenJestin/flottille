@@ -86,6 +86,7 @@ fn open_atlas(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the project's page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
     settle(cx);
 }
 
@@ -120,8 +121,8 @@ fn shown(composer: &Entity<Composer>, cx: &mut VisualTestContext) -> (Option<Str
     })
 }
 
-/// The control is drawn on Auto, in the composer's bar beside Start, with the no-judge warning.
-fn on_auto_in_the_bar(composer: &Entity<Composer>, cx: &mut VisualTestContext) {
+/// The control is drawn on Auto, in the dialog over Start, with the no-judge warning.
+fn on_auto_over_start(composer: &Entity<Composer>, cx: &mut VisualTestContext) {
     assert_eq!(shown(composer, cx), (Some("auto".into()), false));
     cx.update(|window, _| {
         assert_eq!(window.find("start-mode").label(), Some("Auto"));
@@ -131,10 +132,9 @@ fn on_auto_in_the_bar(composer: &Entity<Composer>, cx: &mut VisualTestContext) {
         );
         let control = window.find("start-mode").bounds();
         let send = window.find("send").bounds();
-        assert!(control.right() <= send.left(), "{control:?} {send:?}");
         assert!(
-            (control.center().y - send.center().y).abs() < px(4.),
-            "in the bar of Start: {control:?} {send:?}"
+            control.bottom() <= send.top(),
+            "over Start: {control:?} {send:?}"
         );
     });
 }
@@ -163,14 +163,14 @@ fn the_composer_that_starts_a_session_offers_ask_auto_full_on_auto(cx: &mut Test
     let (shell, composer, cx) = atlas(&user, cx);
 
     // On the project's page.
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 
     // "New session", from Settings.
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     shell.update_in(cx, |s, window, cx| s.new_session(window, cx));
     settle(cx);
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 
     // "New session in login", from the workspace's card.
     let deadline = Instant::now() + Duration::from_secs(20);
@@ -197,7 +197,7 @@ fn the_composer_that_starts_a_session_offers_ask_auto_full_on_auto(cx: &mut Test
         s.compose_in("atlas", Choice::Workspace("login".into()), window, cx)
     });
     settle(cx);
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 
     // Each entry says its meaning in a line; Full is drawn in the alarm colour.
     cx.update(|window, cx| window.click("start-mode", cx));
@@ -232,7 +232,7 @@ fn the_composer_that_starts_a_session_offers_ask_auto_full_on_auto(cx: &mut Test
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     open_atlas(&shell, cx);
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 }
 
 #[gpui_kit::test]
@@ -259,7 +259,7 @@ fn after_a_start_the_composer_is_back_on_auto(cx: &mut TestAppContext) {
     );
     assert_eq!(shown(&composer, cx), (Some("auto".into()), false));
     open_atlas(&shell, cx);
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 }
 
 #[gpui_kit::test]
@@ -312,7 +312,7 @@ fn a_default_chosen_while_the_composer_is_open_is_shown_unless_the_session_chose
 ) {
     let user = user();
     let (shell, composer, cx) = atlas(&user, cx);
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
 
     // The default changes under an open composer that nobody touched: it follows.
     user.call("provider.set_new_session_mode", json!({"mode": "ask"}))
@@ -340,7 +340,7 @@ fn a_composer_nobody_touched_leaves_the_mode_to_the_daemon(cx: &mut TestAppConte
     let (_shell, composer, cx) = atlas(&user, cx);
     // The window shows Auto: the default it last read. The daemon's has changed since, which the
     // window has not heard of (it hears of it by polling, and nothing polls until the start).
-    on_auto_in_the_bar(&composer, cx);
+    on_auto_over_start(&composer, cx);
     user.call("provider.set_new_session_mode", json!({"mode": "full"}))
         .unwrap();
 

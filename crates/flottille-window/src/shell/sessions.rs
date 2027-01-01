@@ -7,7 +7,6 @@ use gpui_kit::{App, AppContext as _, Context, Entity, Modifiers, Window};
 
 use super::{STARTING, Selection, Shell, Starting};
 use crate::actions::{Actions, Command, Reading};
-use crate::composer::Choice;
 use crate::kept::DraftKey;
 use crate::model::Place;
 use crate::page::Page;
@@ -443,19 +442,6 @@ impl Shell {
         });
     }
 
-    /// A place's "New session here": the composer, set to start there.
-    pub fn compose_in(
-        &mut self,
-        project: &str,
-        choice: Choice,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(composer) = self.composer_of(project).cloned() {
-            composer.update(cx, |composer, cx| composer.choose(choice, window, cx));
-        }
-    }
-
     /// "End session" in a session's row: the confirmation, which counts the agents that end.
     pub fn ask_end_of(&mut self, session: &str, cx: &mut Context<Self>) {
         let Some(found) = self.snapshot.session(session) else {
@@ -622,9 +608,9 @@ impl Shell {
     /// A session is asked from the composer of `project` of `machine` (`None`: this one): the id
     /// of the page that stands in for it until the daemon answers, which the start carries and
     /// its answer says again (#1579). Asked again from the page of a start that was refused ("Try
-    /// again"), that page waits again; from its project's page, a page of its own is to open
-    /// ([`Shell::starting`]), and those refused there before are left for good; from anywhere
-    /// else, none.
+    /// again"), that page waits again; from its dialog, or its project's page, a page of its own is
+    /// to open ([`Shell::starting`]), and those refused there before are left for good; from
+    /// anywhere else, none.
     pub fn stand_in(
         &mut self,
         project: &str,
@@ -644,10 +630,12 @@ impl Shell {
             page.update(cx, |page, cx| page.start_asked(cx));
             return Some(page.read(cx).id().to_owned());
         }
-        if !self.pages_shown()
-            || self.selected != Some(Selection::Project(project.to_owned()))
-            || machine != self.front.as_deref()
-        {
+        let asked = self
+            .composed(cx)
+            .is_some_and(|(on, named)| on.as_deref() == machine && named == project);
+        let on_its_page = machine == self.front.as_deref()
+            && self.selected == Some(Selection::Project(project.to_owned()));
+        if !self.pages_shown() || !(asked || on_its_page) {
             return None;
         }
         // Sent anew, a start refused before is not one to come back to.
@@ -672,6 +660,9 @@ impl Shell {
         {
             return;
         }
+        // Its dialog made way for it, and its page is one of the machine it starts on.
+        self.new_session.update(cx, |form, cx| form.close(cx));
+        self.bring(starting.machine.clone(), window, cx);
         let id = starting.id.clone();
         let folder = match &starting.place {
             None => self
@@ -734,30 +725,5 @@ impl Shell {
         self.standing.push(page);
         // A place of the history, which becomes the session's once it started.
         self.select(Selection::Session(id), window, cx);
-    }
-
-    /// "New session": the composer that starts one is on the project page.
-    pub fn new_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let project = match &self.selected {
-            Some(Selection::Project(name)) => Some(name.clone()),
-            Some(Selection::Session(id)) => self.snapshot.session(id).map(|s| s.project.clone()),
-            // A bot has no project: the first shown is the composer's.
-            Some(Selection::Bot(_)) => None,
-            Some(Selection::ProjectSettings(name)) => Some(name.clone()),
-            Some(Selection::Settings | Selection::Services | Selection::WhatsNew) | None => None,
-        }
-        // A hidden project's page can be open (a notification opens it), and no session starts
-        // there.
-        .filter(|project| !self.is_hidden(project))
-        .or_else(|| self.first_shown());
-        if let Some(project) = project {
-            self.open(Selection::Project(project.clone()), window, cx);
-            if let Some(composer) = self.composer_of(&project).cloned() {
-                composer.update(cx, |composer, cx| composer.focus_end(window, cx));
-            }
-        } else if self.read.is_some() {
-            // There is none to start it in: one is made on the way.
-            self.add_project_for_session(Default::default(), window, cx);
-        }
     }
 }

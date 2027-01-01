@@ -107,6 +107,8 @@ mod window_menus;
 mod window_modal_width;
 #[path = "../window_new_project.rs"]
 mod window_new_project;
+#[path = "../window_new_session_dialog.rs"]
+mod window_new_session_dialog;
 #[path = "../window_no_bot.rs"]
 mod window_no_bot;
 #[path = "../window_not_ready.rs"]
