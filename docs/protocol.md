@@ -787,7 +787,10 @@ or a setup step runs in it…), with the key at fault.
 
 `{"name"}`. The project's forges and tracker as its Settings show them (`docs/forges.md`, "The
 forge of a repository"): `{"name", "folder", "repositories": [{"path", "remote", "depends_on",
-"url", "forge", "proposal", "disagrees"}], "tracker", "obsolete", "pushes_unlifted", "pushes_unlent"}`. `depends_on` lists the paths
+"url", "forge", "proposal", "disagrees"}], "tracker", "obsolete", "pushes_unlifted", "pushes_unlent"}`,
+with the settings few need: `"provider"` and `"model"` (`null` when its agents start as every project's
+do), `"default_repositories"` (`"all"` or paths), `"max_children"`, `"run_time_limit"` (seconds),
+`"never"`, `"variables"`, `"pull_request_title"` (`null` for none) and `"reviewers"`. `depends_on` lists the paths
 of the repositories it depends on (`[]` when none), `url` is the remote's address (credentials taken
 out, masked; `null` when it has none), `forge` the one declared (`null` when none), `proposal` what
 the address proposes (`null` when nothing), `disagrees` why the declared forge is not where the
@@ -830,7 +833,7 @@ line that says whose `gh` it is and what to run, `null` when nothing is missing;
 
 #### `project.set_settings`
 
-`{"name", "repositories": [{"path", "forge", "base", "depends_on"}], "tracker", "branch_prefix"?, "windows"?}`. Writes each listed
+`{"name", "repositories": [{"path", "forge", "base", "depends_on"}], "tracker", "branch_prefix"?, "windows"?, "provider"?, "model"?, "default_repositories"?, "max_children"?, "run_time_limit"?, "never"?, "variables"?, "pull_request_title"?, "reviewers"?}`. Writes each listed
 repository's `forge` (removed when `null`; a repository left out is unchanged), its `base` (the base
 branches in order of preference, one at least) and its `depends_on` (the paths of the repositories it
 depends on, `[]` for none) when they are given, and the project's `[tracker]` (removed when `null`
@@ -840,7 +843,11 @@ given, `""` included (no prefix: the branch of a workspace is its name), and kep
 a space in it is refused (`invalid-config`). `windows` (`true` or `false`) is whether the
 project's runs may open windows on the user's screen (`docs/tools.md`): `true` writes `windows =
 true`, `false` removes the key, left out keeps it; `project.settings` gives it. No tool of an agent
-gives it. A `base` or a `depends_on` left out keeps the file's: a client that knows only
+gives it. The keys after it are the settings few need, as the project's file has them
+(`docs/projects.md`, "The file"), the user's alone too: each is kept when left out, and its key
+leaves the file when it is given empty (`""`, `[]`, `{}`, and `"all"` for `default_repositories`); one the
+file would not take is `refused`, naming it. A repository's `"remote"` is the git remote it is pushed to,
+kept when left out. A `base` or a `depends_on` left out keeps the file's: a client that knows only
 the forge is not affected. A change of base is used by the workspaces created after it; the ones
 already made keep theirs. `refused`, with nothing written, when a path is not one of the project's,
 a forge or the tracker cannot be used (naming its key), a forge is not where its repository's
