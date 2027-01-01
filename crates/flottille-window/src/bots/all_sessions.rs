@@ -341,10 +341,12 @@ impl AllSessions {
             let when = SharedString::from(crate::message_times::brief(line.at, now));
             row = row.trailing(
                 div()
+                    .id(ElementId::Name(format!("{id}-when").into()))
                     .text_small()
                     .text_color(p.faint)
                     .reads(when.clone())
-                    .child(when),
+                    .child(when)
+                    .test_support(),
             );
         }
         let part = |part: &str| ElementId::Name(format!("{id}-{part}").into());
