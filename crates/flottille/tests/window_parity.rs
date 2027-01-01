@@ -112,11 +112,7 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("project hide", Window(&["project.hide"])),
     ("project unhide", Window(&["project.unhide"])),
     ("project show", Window(&["project.show"])),
-    // Until the project's page shows it (#2711).
-    (
-        "project work",
-        Script("the project's page, which shows it, is not there yet"),
-    ),
+    ("project work", Window(&["project.work"])),
     ("project check", Window(&["project.check"])),
     ("project commit-checks", Window(&["project.commit_checks"])),
     (

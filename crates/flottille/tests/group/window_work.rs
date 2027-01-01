@@ -51,6 +51,8 @@ mod window_new_session;
 mod window_polish;
 #[path = "../window_progress.rs"]
 mod window_progress;
+#[path = "../window_project_work.rs"]
+mod window_project_work;
 #[path = "../window_quota.rs"]
 mod window_quota;
 #[path = "../window_rail_sections.rs"]
