@@ -1454,6 +1454,11 @@ pub(crate) fn whole(
     whole_by(method, params, |params| conn.ask(method, params))
 }
 
+/// Whether a daemon refused a request for a method it does not know: one of before it.
+pub(crate) fn unknown_method(why: &str) -> bool {
+    why.contains("unknown method")
+}
+
 /// Whether a daemon of a version before an argument refused it.
 fn unknown_argument(why: &str) -> bool {
     why.contains("unknown field")

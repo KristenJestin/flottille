@@ -21,7 +21,8 @@ use flottille_window::session::SessionPage;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    Bounds, ElementId, Entity, Pixels, TestAppContext, VisualTestContext, point, px, size,
+    Bounds, ElementId, Entity, Focusable as _, Pixels, TestAppContext, VisualTestContext, point,
+    px, size,
 };
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -262,6 +263,7 @@ fn opened(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<AllSessio
     list(shell, cx)
 }
 
+/// Types `text` in the field of `list`, in place of what it holds.
 fn type_in(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -269,7 +271,15 @@ fn type_in(
     text: &str,
 ) {
     let search = list.read_with(cx, |list, _| list.search().clone());
-    search.update_in(cx, |search, window, cx| search.set_value(text, window, cx));
+    if !search.read_with(cx, |search, _| search.value().is_empty()) {
+        let clear = ElementId::Name(format!("{FIND}-clear").into());
+        click(shell, cx, clear);
+    }
+    cx.update(|window, cx| {
+        let field = search.read(cx).focus_handle(cx);
+        window.focus(&field, cx)
+    });
+    cx.simulate_input(text);
     settle(shell, cx);
 }
 

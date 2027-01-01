@@ -78,7 +78,7 @@ impl Shell {
         let lines = match answer {
             Ok(answer) => Ok(Line::of(&answer)),
             // A machine of before 0.8: what this window knows of them.
-            Err(why) if why.contains("unknown method") => Ok(Line::known(&self.snapshot, id)),
+            Err(why) if crate::link::unknown_method(&why) => Ok(Line::known(&self.snapshot, id)),
             Err(why) => Err(why),
         };
         if list.update(cx, |list, cx| list.answered(lines, cx)) {
