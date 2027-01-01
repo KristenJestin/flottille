@@ -22,7 +22,8 @@ const QUIET: Duration = Duration::from_secs(3);
 /// open; and a phone paired with the same hub.
 fn server_and_phone() -> (TestHub, Machine, Phone) {
     let hub = TestHub::new();
-    let server = Machine::of(User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1"));
+    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let server = Machine::of(user.without_reports());
     pair(&hub, &server, "server", "runner");
     connected(&server);
     let phone = Phone::pair(&hub, "pixel");
@@ -395,7 +396,8 @@ fn set_settings(machine: &Machine, params: Value) {
 /// A report of a root of `app` to the user, once the centre keeps it.
 fn reported(server: &Machine) {
     project(&server.user);
-    let (_, mcp) = root(&server.user);
+    let (_, mcp) = server.user.end_unsaid(|| root(&server.user));
+    set_settings(server, json!({"kinds": {"report": "default"}}));
     let answer = mcp.call("report", json!({"text": "Login fixed."}));
     assert!(!answer.error, "{}", answer.text);
     row_titled(server, "Reported");

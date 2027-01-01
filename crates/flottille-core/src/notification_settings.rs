@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::notification::NEEDS_YOU;
 
-/// The kinds the user chooses for, in the order a client lists them. A row's own kind maps to one
-/// of them (`kind_of`).
+/// The kinds of the centre, in the order a client lists them. A row's own kind maps to one of them
+/// (`kind_of`). What the user chooses for is `SOUND_KINDS`, these and a bot's message.
 pub const KINDS: &[&str] = &[
     "request",
     "question",
@@ -119,8 +119,8 @@ pub const DESKTOP_SOUND: &str = "desktop";
 /// No sound: what rings is only seen.
 pub const NO_SOUND: &str = "none";
 
-/// What can have a sound of its own: each kind, and a bot's message, which is a report in all
-/// else (`kind_of`).
+/// What the user chooses a level and a sound for: each kind, and a bot's message, which does as a
+/// report until something is chosen for it alone.
 pub const SOUND_KINDS: &[&str] = &[
     "request",
     "question",
@@ -245,7 +245,8 @@ pub struct SoundSettings {
     pub on: bool,
     /// From 0 to 100.
     pub volume: u8,
-    /// The kinds that ring without a sound (`false`); the others follow `on`.
+    /// The kinds that ring without a sound (`false`); the others follow `on`. A bot's message does as
+    /// a report does, unless it is here too.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub kinds: BTreeMap<String, bool>,
 }
@@ -272,7 +273,27 @@ pub struct Sounds {
     /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     own: BTreeMap<String, String>,
+    /// What a bot's message does, apart from the reports. Kept here and not with the other kinds:
+    /// 0.7.1 refuses the whole of `notifications.toml` for a kind it does not know.
+    #[serde(skip_serializing_if = "is_default")]
+    told: Told,
 }
+
+/// What is chosen for a bot's message alone, as `notification-sounds.toml` keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Told {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<bool>,
+    /// Each project's own level for it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    projects: BTreeMap<String, Level>,
+}
+
+/// The kind of a bot's message.
+const TOLD: &str = "told";
 
 const SOUNDS_FILE: &str = "notification-sounds.toml";
 
@@ -406,6 +427,12 @@ pub fn local_time(at: u64) -> LocalTime {
     }
 }
 
+/// The day `at` is on the user's clock: `2027-01-08`.
+pub fn local_day(at: u64) -> String {
+    let at = jiff::Timestamp::from_second((at / 1000) as i64).unwrap_or_default();
+    at.to_zoned(jiff::tz::TimeZone::system()).date().to_string()
+}
+
 /// When "until tomorrow" ends, the morning the user's day begins: the next 08:00 on their clock.
 pub fn next_morning(now: u64) -> u64 {
     const MORNING: u32 = 8 * 60;
@@ -448,6 +475,17 @@ impl Quiet {
             (at.minute >= from && starts_on(at.day)) || (at.minute < to && starts_on(at.day + 6))
         }
     }
+}
+
+/// When Do not disturb that holds until the day `date` (`2027-01-08`) ends: that morning, 08:00 on
+/// the user's clock. `None` for what is no day.
+pub fn morning_of(date: &str) -> Option<u64> {
+    let day: jiff::civil::Date = date.parse().ok()?;
+    let morning = day
+        .at(8, 0, 0, 0)
+        .to_zoned(jiff::tz::TimeZone::system())
+        .ok()?;
+    u64::try_from(morning.timestamp().as_millisecond()).ok()
 }
 
 /// What `notifications.toml` says: only what the user chose, the rest is the defaults.
@@ -493,9 +531,45 @@ impl Settings {
         Ok(settings)
     }
 
-    /// The text of the file: what differs from the defaults.
+    /// The text of the file: what differs from the defaults, but what is chosen for a bot's message,
+    /// which `sounds_file` keeps.
     pub fn to_toml(&self) -> Result<String, String> {
-        toml::to_string_pretty(self).map_err(|error| format!("{FILE}: {error}"))
+        let mut kept = self.clone();
+        kept.kinds.remove(TOLD);
+        kept.sound.kinds.remove(TOLD);
+        kept.projects.retain(|_, own| {
+            own.kinds.remove(TOLD);
+            !own.kinds.is_empty()
+        });
+        toml::to_string_pretty(&kept).map_err(|error| format!("{FILE}: {error}"))
+    }
+
+    /// What `notification-sounds.toml` keeps: the sounds, and what is chosen for a bot's message.
+    pub fn sounds_file(&self) -> Sounds {
+        let projects = self.projects.iter();
+        Sounds {
+            told: Told {
+                level: self.kinds.get(TOLD).copied(),
+                sound: self.sound.kinds.get(TOLD).copied(),
+                projects: projects
+                    .filter_map(|(name, own)| Some((name.clone(), *own.kinds.get(TOLD)?)))
+                    .collect(),
+            },
+            ..self.chosen.clone()
+        }
+    }
+
+    /// Takes what `notification-sounds.toml` says.
+    pub fn take(&mut self, mut sounds: Sounds) {
+        let told = std::mem::take(&mut sounds.told);
+        let kind = || TOLD.to_owned();
+        self.kinds.extend(told.level.map(|level| (kind(), level)));
+        (self.sound.kinds).extend(told.sound.map(|on| (kind(), on)));
+        for (project, level) in told.projects {
+            let own = self.projects.entry(project).or_default();
+            own.kinds.insert(kind(), level);
+        }
+        self.chosen = sounds;
     }
 
     /// Whether the settings can be kept: each kind known, a kind that waits for the user never
@@ -503,7 +577,7 @@ impl Settings {
     pub fn check(&self) -> Result<(), String> {
         let levels = |what: &str, levels: &BTreeMap<String, Level>| {
             for (kind, level) in levels {
-                if !KINDS.contains(&kind.as_str()) {
+                if !SOUND_KINDS.contains(&kind.as_str()) {
                     return Err(format!("{FILE}: {what}{kind}: not a kind of notification"));
                 }
                 if *level == Level::Off && !may_be_off(kind) {
@@ -527,7 +601,7 @@ impl Settings {
             .sound
             .kinds
             .keys()
-            .find(|kind| !KINDS.contains(&kind.as_str()))
+            .find(|kind| !SOUND_KINDS.contains(&kind.as_str()))
         {
             return Err(format!(
                 "{FILE}: sound.kinds.{kind}: not a kind of notification"
@@ -563,11 +637,14 @@ impl Settings {
     /// What a notification of `row_kind` in `project` does.
     pub fn level(&self, row_kind: &str, project: Option<&str>) -> Level {
         let kind = kind_of(row_kind);
-        let own = project
-            .and_then(|project| self.projects.get(project))
-            .and_then(|own| own.kinds.get(kind));
-        let level = own
-            .or_else(|| self.kinds.get(kind))
+        let own = project.and_then(|project| self.projects.get(project));
+        // What is chosen for a bot's message alone, else what is for the reports it is one of.
+        let chosen = |kind: &str| {
+            own.and_then(|own| own.kinds.get(kind))
+                .or_else(|| self.kinds.get(kind))
+        };
+        let level = chosen(sound_kind_of(row_kind))
+            .or_else(|| chosen(kind))
             .copied()
             .unwrap_or_else(|| default_level(kind));
         // A file edited by hand is checked when it is read; this is what holds if it was not.
@@ -579,13 +656,17 @@ impl Settings {
 
     /// Whether a notification of `row_kind` rings with a sound.
     pub fn sounds(&self, row_kind: &str) -> bool {
-        self.sound.on
-            && self
-                .sound
-                .kinds
-                .get(kind_of(row_kind))
-                .copied()
-                .unwrap_or(true)
+        self.sound.on && self.sounds_for(row_kind)
+    }
+
+    /// Whether `row_kind` has a sound while there are some.
+    pub fn sounds_for(&self, row_kind: &str) -> bool {
+        let kinds = &self.sound.kinds;
+        kinds
+            .get(sound_kind_of(row_kind))
+            .or_else(|| kinds.get(kind_of(row_kind)))
+            .copied()
+            .unwrap_or(true)
     }
 
     /// The one sound a notification of `row_kind` rings with (never `DEFAULT_SOUND`), `None` when it
@@ -660,6 +741,39 @@ mod tests {
         let mut loose = Settings::default();
         loose.kinds.insert("request".into(), Level::Off);
         assert_eq!(loose.level("request", None), Level::Centre);
+    }
+
+    #[test]
+    fn a_bot_s_message_does_as_a_report_until_it_is_chosen_for() {
+        let settings =
+            Settings::parse("[kinds]\nreport = \"centre\"\n\n[sound.kinds]\nreport = false\n")
+                .unwrap();
+        assert_eq!(settings.level("told", None), Level::Centre);
+        assert!(!settings.sounds("told"));
+
+        let settings = Settings::parse(
+            "[kinds]\nreport = \"centre\"\ntold = \"ring\"\n\n[sound.kinds]\nreport = false\ntold = true\n",
+        )
+        .unwrap();
+        assert_eq!(settings.level("told", None), Level::Ring);
+        assert!(settings.sounds("told"));
+        assert_eq!(settings.level("report", None), Level::Centre);
+        assert!(!settings.sounds("report"));
+    }
+
+    #[test]
+    fn a_day_do_not_disturb_ends_on_is_its_morning() {
+        let morning = morning_of("2027-01-08").unwrap();
+        assert_eq!(
+            local_time(morning),
+            LocalTime {
+                day: 4,
+                minute: 8 * 60
+            }
+        );
+        for wrong in ["", "tomorrow", "2027-02-30", "08/01/2027"] {
+            assert_eq!(morning_of(wrong), None, "{wrong}");
+        }
     }
 
     #[test]
@@ -867,6 +981,30 @@ mod tests {
         let text = settings.chosen.to_toml().unwrap();
         assert_eq!(Sounds::parse(&text).unwrap(), settings.chosen, "{text}");
         assert_eq!(Sounds::default().to_toml().unwrap(), "");
+    }
+
+    #[test]
+    fn what_is_chosen_for_a_bot_s_message_is_kept_where_0_7_1_does_not_look() {
+        let mut settings = Settings::default();
+        settings.kinds.insert("told".into(), Level::Centre);
+        settings.kinds.insert("ticket".into(), Level::Ring);
+        settings.sound.kinds.insert("told".into(), true);
+        let own = ProjectLevels {
+            kinds: BTreeMap::from([("told".into(), Level::Ring)]),
+        };
+        settings.projects.insert("site".into(), own);
+        settings.chosen.choose_own("told", Some(POP)).unwrap();
+
+        // 0.7.1 refuses a kind it does not know, and the whole file with it.
+        let text = settings.to_toml().unwrap();
+        assert!(!text.contains("told") && !text.contains("site"), "{text}");
+        let old: File071 = toml::from_str(&text).unwrap();
+        assert_eq!(old.kinds["ticket"], Level::Ring);
+
+        let mut read = Settings::parse(&text).unwrap();
+        let sounds = settings.sounds_file().to_toml().unwrap();
+        read.take(Sounds::parse(&sounds).unwrap());
+        assert_eq!(read, settings, "{sounds}");
     }
 
     #[test]

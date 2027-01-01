@@ -250,6 +250,89 @@ fn made_with_three_clicks_and_its_routine_is_the_first_it_offers(cx: &mut TestAp
     assert!(shown(cx, "bot-opening-2") && !shown(cx, "bot-opening-3"));
 }
 
+/// A user whose programs offer two models, listed.
+fn user_with_models() -> User {
+    let user = User::with_fake_providers().with_env("FLOTTILLE_TEST_LIST_MODELS", "1");
+    let script = json!({"models": ["opus", "haiku"], "efforts": ["low", "high"], "turns": []});
+    user.provider_script("claude", script);
+    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
+    add_project(&user, "atlas");
+    user
+}
+
+/// The models New bot would make a bot with.
+fn models_asked(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Value {
+    shell.read_with(cx, |shell, cx| {
+        let dialog = shell.new_bot_dialog().read(cx);
+        dialog.params(cx).unwrap()["models"].clone()
+    })
+}
+
+#[gpui_kit::test]
+fn new_bot_opens_on_what_was_chosen_for_a_new_bot_and_makes_it_so(cx: &mut TestAppContext) {
+    let user = user_with_models();
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the models listed", |cx| {
+        shell.read_with(cx, |shell, _| {
+            let claude = shell.providers().get("claude");
+            claude.is_some_and(|claude| claude.models.is_some())
+        })
+    });
+    // Nothing chosen: any model, and its helpers as its sessions.
+    open_new_bot(&shell, cx);
+    let none = models_asked(&shell, cx);
+    assert_eq!(none["bot"], Value::Null, "{none}");
+    assert_eq!(none["sessions_models"], json!([]), "{none}");
+    assert_eq!(none["helpers_as_sessions"], true, "{none}");
+    click(&shell, cx, "new-bot-dialog-close");
+
+    let chosen = json!({"bot": "haiku", "bot_provider": "claude", "bot_effort": "high",
+        "sessions": null, "helpers": null,
+        "sessions_models": [
+            {"provider": "claude", "model": "opus", "for": "Most of the work"},
+            {"provider": "claude", "model": "haiku", "for": "Small tasks"}],
+        "helpers_models": [{"provider": "claude", "model": "haiku"}]});
+    user.call("bot.set_starts", json!({"models": chosen}))
+        .unwrap();
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the models chosen for a new bot", |cx| {
+        models_asked(&shell, cx)["bot"] == "haiku"
+    });
+    settle(&shell, cx);
+    assert!(shown(cx, "new-bot-sessions-model-usual"));
+    assert!(shown(cx, "new-bot-sessions-model-1"));
+    assert!(shown(cx, "new-bot-helpers-model"));
+    let asked = models_asked(&shell, cx);
+
+    // It is no change of the form: closed, there is nothing to start over.
+    click(&shell, cx, "new-bot-dialog-close");
+    open_new_bot(&shell, cx);
+    until(&shell, cx, "the same again", |cx| {
+        models_asked(&shell, cx) == asked
+    });
+    settle(&shell, cx);
+    assert!(!shown(cx, "new-bot-start-over"));
+
+    click(&shell, cx, "new-bot-create");
+    until(&shell, cx, "the bot made", |_| !bots(&user).is_empty());
+    let id = bots(&user)[0]["id"].clone();
+    let bot = user.call("bot.show", json!({"bot": id})).unwrap()["bot"]["models"].clone();
+    assert_eq!(bot["bot"], "haiku", "{bot}");
+    assert_eq!(bot["bot_effort"], "high", "{bot}");
+    for of in ["sessions_models", "helpers_models"] {
+        let models = |from: &Value| -> Vec<(Value, String)> {
+            let lines = from[of].as_array().unwrap().iter();
+            lines
+                .map(|line| {
+                    let words = line["for"].as_str().unwrap_or_default();
+                    (line["model"].clone(), words.to_owned())
+                })
+                .collect()
+        };
+        assert_eq!(models(&bot), models(&chosen), "{of}");
+    }
+}
+
 #[gpui_kit::test]
 fn a_name_is_drawn_that_no_bot_has_and_one_written_stays(cx: &mut TestAppContext) {
     let user = user();

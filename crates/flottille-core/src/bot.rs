@@ -726,6 +726,17 @@ pub struct Models {
     pub helpers_as_sessions: bool,
 }
 
+impl Models {
+    /// What a file of models says (`new-bot.toml`).
+    pub fn parse(text: &str) -> Result<Models, String> {
+        toml::from_str(text).map_err(|error| error.message().to_owned())
+    }
+
+    pub fn to_toml(&self) -> Result<String, String> {
+        toml::to_string_pretty(self).map_err(|error| error.to_string())
+    }
+}
+
 /// The longest a model's "what it is for" is, in characters.
 pub const MODEL_FOR_MAX: usize = 200;
 

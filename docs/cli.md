@@ -2208,8 +2208,9 @@ and what each project sets itself; `--project <name>` says that project's levels
 print the settings as they are then:
 
 - `--kind <kind>=<ring|centre|off|default>`: what a kind does; `default` follows the defaults
-  again. The kinds are `request`, `question`, `report`, `failure`, `pull_request`, `ticket`,
-  `paused`, `vault`, `daemon`, `routine`. A request, a question and a vault ask cannot be `off`.
+  again. The kinds are `request`, `question`, `told` (a bot's message, which does as `report` until
+  it is chosen for), `report` (a session that reported or is done), `failure`, `pull_request`,
+  `ticket`, `paused`, `vault`, `daemon`, `routine`, `incident`. A request, a question and a vault ask cannot be `off`.
 - `--sound <on|off|SOUND>`, `--volume <0-100>` and `--sound-kind <kind>=<on|off|default|SOUND>`:
   the sound, for all and for a kind: whether there is one, and which. For all,
   it is `default` (each kind rings with its own sound, the default), one sound, `desktop` (the
@@ -2218,13 +2219,10 @@ print the settings as they are then:
   `soft`, `toast`, `ping`, `instant`, `letter`, `question`, `double-tap`, `dutdut`, `bell`,
   `marimba`, `pop`, `vibraphone`, `triad`, `complete`, `plugged-in`, `going-up`, `bright`, `chime`,
   `error`, `warning`, `battery-low`, `going-down` and `celesta`.
-
-  `told`, a bot's message, may have a sound of its own
-  too; whether it has one at all follows `report`.
 - `--quiet <HH:MM-HH:MM|off>` and `--days <mon,tue,…>`: the quiet hours, and the days they start
   on.
-- `--dnd <on|1h|tomorrow|off>`: Do not disturb, until turned off, for an hour, until the next 08:00,
-  or off.
+- `--dnd <on|1h|tomorrow|DAY|off>`: Do not disturb, until turned off, for an hour, until the next
+  08:00, until 08:00 of a day (`2027-01-08`, for a holiday), or off.
 
 `--json` prints what `notifications.settings` answers. The window's Settings, Notifications tab,
 Do not disturb included, and the project's Notifications section do the same.

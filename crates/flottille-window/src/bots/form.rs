@@ -11,8 +11,8 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, InteractiveElement, IntoElement,
-    ParentElement, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     TestSupportExt as _, TextAlign, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
@@ -56,15 +56,23 @@ pub(super) struct Fields {
     pub(super) account: Option<String>,
     pub(super) sessions_models: ModelList,
     pub(super) helpers_models: ModelList,
+    /// The models New bot opened on, which are no choice made in it.
+    opened_on: Value,
     _written: Subscription,
 }
 
-/// A view that holds the form of a bot.
-pub(super) trait Form: Looks {
-    fn fields(&mut self) -> &mut Fields;
-    fn shell(&self) -> &WeakEntity<Shell>;
+/// A view that holds the lists of models of a bot, which "Choose them" fills.
+pub(super) trait Proposes: Sized + 'static {
     /// Asks the bot's machine for the models it proposes, for its sessions or for its helpers.
     fn ask_models(&mut self, sessions: bool, cx: &mut Context<Self>);
+    /// A field at `at` was reached by the Tab key: a dialog scrolls it in sight, a page does not.
+    fn reached(&mut self, _at: Bounds<Pixels>, _cx: &mut Context<Self>) {}
+}
+
+/// A view that holds the form of a bot.
+pub(super) trait Form: Looks + Proposes {
+    fn fields(&mut self) -> &mut Fields;
+    fn shell(&self) -> &WeakEntity<Shell>;
     /// The machine whose projects it offers, and where one that is missing is made.
     fn machine_of(&self) -> Option<String>;
 }
@@ -108,6 +116,7 @@ impl Fields {
             account: None,
             sessions_models: ModelList::new(id, true),
             helpers_models: ModelList::new(id, false),
+            opened_on: Value::Null,
         }
     }
 
@@ -134,10 +143,49 @@ impl Fields {
             || self.look.is_touched()
             || !self.scope_all
             || self.mode.is_some()
-            || self.bot_model != ModelPick::default()
-            || self.account.is_some()
-            || self.sessions_models.is_chosen()
-            || self.helpers_models.is_chosen()
+            || self.models_touched(cx)
+    }
+
+    /// Whether a model or an account was chosen since it opened.
+    fn models_touched(&self, cx: &App) -> bool {
+        self.account.is_some() || self.models(&self.bot_model, cx) != self.opened_on
+    }
+
+    /// No model chosen: what the programs of its machine say.
+    pub(super) fn no_models(&mut self, cx: &App) {
+        self.bot_model = ModelPick::default();
+        self.account = None;
+        self.sessions_models.clear();
+        self.helpers_models.clear();
+        self.opened_on = self.models(&self.bot_model, cx);
+    }
+
+    /// Takes `models`, what the user chose once for a new bot (`bot.starts`), unless they chose another
+    /// here meanwhile.
+    pub(super) fn start_on(&mut self, models: &Value, window: &mut Window, cx: &mut App) {
+        if !models.is_object() || self.models_touched(cx) {
+            return;
+        }
+        let text = |key: &str| models[key].as_str().map(str::to_owned);
+        self.bot_model = ModelPick {
+            provider: text("bot_provider"),
+            model: text("bot"),
+            effort: text("bot_effort"),
+        };
+        let own = self.bot_model.provider.clone();
+        let lines = |key: &str| models[key].as_array().cloned().unwrap_or_default();
+        for (list, key, follows) in [
+            (&mut self.sessions_models, "sessions_models", false),
+            (
+                &mut self.helpers_models,
+                "helpers_models",
+                models["helpers_as_sessions"] == true,
+            ),
+        ] {
+            let (lines, alone) = (lines(key), ModelPick::default());
+            list.open(Some(&lines), follows, alone, own.as_deref(), window, cx);
+        }
+        self.opened_on = self.models(&self.bot_model, cx);
     }
 
     /// Draws a name none of `taken` has, in the place of the one drawn before; one the user wrote stays.
@@ -477,8 +525,7 @@ pub(super) struct ModelOffer<'a> {
     pub(super) see: See,
 }
 
-/// The model the bot runs on, a line of its models: those of every provider enabled and ready, as a new
-/// session's. One left alone is its provider's recommended one, shown by its own name.
+/// The model the bot runs on, a line of its models, with its account.
 fn own_model<V: Form>(
     id: &str,
     pick: &ModelPick,
@@ -487,6 +534,37 @@ fn own_model<V: Form>(
     account: Option<Option<String>>,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    let id = format!("{id}-bot-model");
+    let choice = model_choice(id, say!("bot_form.own_model"), pick, offer, set, cx)
+        .compact()
+        .hint(say!("bot_form.own_model_hint"));
+    let Some(account) = account else {
+        return choice.into_any_element();
+    };
+    let this = cx.entity().downgrade();
+    choice
+        .account(account.map(Into::into))
+        .on_account(move |_, account, _, cx| {
+            let account = account.map(|account| account.to_string());
+            this.update(cx, |this, cx| {
+                this.fields().account = account;
+                cx.notify();
+            })
+            .ok();
+        })
+        .into_any_element()
+}
+
+/// The choice of the model a bot runs on: those of every provider enabled and ready, as a new session's.
+/// One left alone is its provider's recommended one, shown by its own name.
+pub(super) fn model_choice<V: 'static>(
+    id: String,
+    label: &'static str,
+    pick: &ModelPick,
+    offer: &ModelOffer,
+    set: fn(&mut V, ModelPick, &mut Context<V>),
+    cx: &mut Context<V>,
+) -> ModelChoice {
     let own = offer.own.clone().unwrap_or_default();
     let chosen = match pick.provider.as_deref().unwrap_or(&own) {
         // None is known yet.
@@ -497,29 +575,8 @@ fn own_model<V: Form>(
     let this = cx.entity().downgrade();
     let see = offer.see.clone();
     let providers = crate::model_choice::offered(offer.providers, offer.only.as_deref());
-    let choice = ModelChoice::new(
-        format!("{id}-bot-model"),
-        say!("bot_form.own_model"),
-        chosen,
-    )
-    .compact()
-    .hint(say!("bot_form.own_model_hint"));
-    let mut choice =
-        crate::model_choice::dressed(choice, providers, move |window, cx| see(window, cx));
-    if let Some(account) = account {
-        let this = this.clone();
-        choice = choice
-            .account(account.map(Into::into))
-            .on_account(move |_, account, _, cx| {
-                let account = account.map(|account| account.to_string());
-                this.update(cx, |this, cx| {
-                    this.fields().account = account;
-                    cx.notify();
-                })
-                .ok();
-            });
-    }
-    choice
+    let choice = ModelChoice::new(id, label, chosen);
+    crate::model_choice::dressed(choice, providers, move |window, cx| see(window, cx))
         .models(offer.providers.agent_entries(offer.only.as_deref(), None))
         .effort(pick.effort.clone().map(Into::into))
         .on_choose(move |chosen, effort, _, cx| {
@@ -534,7 +591,6 @@ fn own_model<V: Form>(
             };
             this.update(cx, |this, cx| set(this, pick, cx)).ok();
         })
-        .into_any_element()
 }
 
 /// A model and its effort, of a provider: no model for the provider's recommended one, no effort for

@@ -201,6 +201,10 @@ pub struct User {
     reaper: Option<Child>,
 }
 
+/// `notifications.toml` of who is not told of the end of a session, nor of its report; a bot's message
+/// still rings.
+const NO_REPORT: &str = "[kinds]\nreport = \"off\"\ntold = \"ring\"\n";
+
 impl User {
     pub fn new() -> User {
         let dir = tempfile::Builder::new()
@@ -1265,6 +1269,42 @@ impl User {
     pub fn write_project_file(&self, name: &str, text: &str) {
         std::fs::create_dir_all(self.project_file(name).parent().unwrap()).unwrap();
         std::fs::write(self.project_file(name), text).unwrap();
+    }
+
+    /// What rings, as the file the daemon reads at each ring says it; none for the defaults.
+    fn write_notifications(&self, kept: Option<&str>) {
+        let folder = self.path("config/flottille");
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = folder.join("notifications.toml");
+        match kept {
+            Some(text) => std::fs::write(file, text).unwrap(),
+            None => std::fs::remove_file(file).unwrap(),
+        }
+    }
+
+    /// The end of a session is not said, nor its reports: for the tests that count what else is.
+    pub fn without_reports(self) -> User {
+        self.write_notifications(Some(NO_REPORT));
+        self
+    }
+
+    /// Starts a session with `start`, which gives its id and answers once its first turn ended, and
+    /// has nothing said of that end: for the tests that look at what comes after. What the user
+    /// chose is as it was then.
+    pub fn end_unsaid<T>(&self, start: impl FnOnce() -> (String, T)) -> (String, T) {
+        let file = self.path("config/flottille/notifications.toml");
+        let kept = std::fs::read_to_string(file).ok();
+        self.write_notifications(Some(NO_REPORT));
+        let watch = self.watch(&[]);
+        let started = start();
+        watch.until(|event| {
+            ["agent.done", "agent.asked"].contains(&event["name"].as_str().unwrap_or_default())
+                && event["data"]["agent"] == started.0
+        });
+        // The row of that end would be made by now: its event is followed at once.
+        std::thread::sleep(Duration::from_millis(200));
+        self.write_notifications(kept.as_deref());
+        started
     }
 
     /// `flottille watch`. With no argument it is of what happens from now on: it follows the events

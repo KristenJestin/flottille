@@ -20,7 +20,7 @@ use serde_json::{Value, json};
 
 use super::BOT_ICONS;
 use super::avatar::{colour_hex, face_shade, hex_of, on_colour};
-use super::form::Form;
+use super::form::{Form, Proposes};
 use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
 use crate::design::{self, Scale as _, radius, step};
@@ -742,7 +742,7 @@ fn icon_tiles<T: Looks>(
 
 /// In a field of gpui-kit's own, which says nothing of where it is to the dialog that brings each stop of
 /// the Tab key in sight: this does, as `field` takes the focus. The field's box is `relative`.
-pub(super) fn reached<V: Looks>(
+pub(super) fn reached<V: Proposes>(
     id: String,
     field: &Entity<InputState>,
     window: &mut Window,
@@ -755,8 +755,7 @@ pub(super) fn reached<V: Looks>(
         let this = cx.entity().downgrade();
         let shows = move |bounds, _: &mut Window, cx: &mut App| {
             cx.defer(move |cx| {
-                this.update(cx, |this, cx| this.act(Act::Show(bounds), cx))
-                    .ok();
+                this.update(cx, |this, cx| this.reached(bounds, cx)).ok();
             })
         };
         canvas(shows, |_, _, _, _| {})

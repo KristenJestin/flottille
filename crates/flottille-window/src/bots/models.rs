@@ -23,7 +23,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use super::form::{Form, ModelOffer, ModelPick};
+use super::form::{ModelOffer, ModelPick, Proposes};
 use crate::a11y::Told as _;
 use crate::commands::line_field;
 use crate::design::{self, Scale as _, radius, step};
@@ -108,11 +108,6 @@ impl ModelList {
         (self.proposed, self.none) = (None, None);
     }
 
-    /// The user chose something in it.
-    pub(super) fn is_chosen(&self) -> bool {
-        !self.rows.is_empty() || (!self.session && !self.as_sessions)
-    }
-
     fn row(&mut self, pick: ModelPick, words: &str, window: &mut Window, cx: &mut App) {
         let field = line_field(say!("bots.models.what_for"), window, cx);
         field.update(cx, |field, cx| {
@@ -159,6 +154,11 @@ impl ModelList {
             Some(lines) => self.fill(lines, own, window, cx),
             None => self.row(alone, "", window, cx),
         }
+    }
+
+    /// The words typed for each row, which change with no word to the view that holds the list.
+    pub(super) fn words(&self) -> Vec<Entity<InputState>> {
+        self.rows.iter().map(|row| row.words.clone()).collect()
     }
 
     fn lines(&self, cx: &App) -> Value {
@@ -360,7 +360,7 @@ impl ModelList {
     }
 
     /// The list `get` of `V`: what it is of and its rule, and its card.
-    pub(super) fn field<V: Form>(
+    pub(super) fn field<V: Proposes>(
         &mut self,
         offer: &ModelOffer,
         get: fn(&mut V) -> &mut ModelList,
@@ -439,7 +439,7 @@ impl ModelList {
     }
 
     /// Its lines and what adds one, or, with none, that any model does.
-    fn card<V: Form>(
+    fn card<V: Proposes>(
         &mut self,
         offer: &ModelOffer,
         get: fn(&mut V) -> &mut ModelList,
@@ -574,7 +574,7 @@ impl ModelList {
     /// takes it away; then why it cannot run, and what it is for. `at` is its place, none while it
     /// folds away.
     #[allow(clippy::too_many_arguments)]
-    fn line<V: Form>(
+    fn line<V: Proposes>(
         &self,
         id: &str,
         at: Option<usize>,
@@ -714,7 +714,7 @@ impl ModelList {
     }
 
     /// The choice of a line's model, whose list greys those of the other lines.
-    fn choice<V: Form>(
+    fn choice<V: Proposes>(
         &self,
         id: &str,
         row: &Row,

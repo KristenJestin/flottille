@@ -14,6 +14,7 @@ mod new;
 mod notebook;
 pub mod sessions;
 mod settings;
+mod starts;
 
 pub use avatar::{
     avatar, avatar_face_id, colour_hex, face, face_expression, face_of, face_shade, off_mark,
@@ -31,6 +32,7 @@ pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
 pub use settings::BotSettings;
+pub use starts::{NewBotStarts, Then as StartsThen};
 
 use gpui_design_system::Icon;
 use gpui_kit::{App, ElementId, WeakEntity};
@@ -236,6 +238,8 @@ pub enum Then {
         machine: Option<String>,
         sessions: bool,
     },
+    /// `bot.starts` of this machine (`None`: this one), what New bot opens on.
+    Starts(Option<String>),
     /// `project.list` of the bot's machine, the projects its settings offer; the bot as it was
     /// read.
     Projects(Box<Bot>),

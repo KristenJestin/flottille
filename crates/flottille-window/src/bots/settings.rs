@@ -10,23 +10,23 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{InputState, TextareaState};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, ScrollAnchor, SharedString, StatefulInteractiveElement as _, Styled,
-    TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, Bounds, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Pixels, Render, ScrollAnchor, SharedString, StatefulInteractiveElement as _,
+    Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::{Value, json};
 
 use super::Then;
 use super::form::{
-    Fields, Form, MODES, ModelPick, ReadThere, Runs, See, ask_providers, covers_some, moves_to,
-    parts, starts_on,
+    Fields, Form, MODES, ModelPick, Proposes, ReadThere, Runs, See, ask_providers, covers_some,
+    moves_to, parts, starts_on,
 };
 use super::look::{LookChoice, Looks, faces_of};
 use crate::a11y::Told as _;
 use crate::commands::problem_line;
 use crate::design::{self, Scale as _};
 use crate::face::{Look, Style};
-use crate::face_maker::Maker;
+use crate::face_maker::{Act, Maker};
 use crate::machines::shade;
 use crate::model::Bot;
 use crate::not_ready::opens_providers;
@@ -324,15 +324,9 @@ impl Looks for BotSettings {
     }
 }
 
-impl Form for BotSettings {
-    fn fields(&mut self) -> &mut Fields {
-        match &mut self.now {
-            Some(now) => &mut now.fields,
-            None => &mut self.none,
-        }
-    }
-    fn shell(&self) -> &WeakEntity<Shell> {
-        &self.shell
+impl Proposes for BotSettings {
+    fn reached(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.act(Act::Show(at), cx);
     }
     fn ask_models(&mut self, sessions: bool, cx: &mut Context<Self>) {
         let Some(now) = &self.now else { return };
@@ -344,6 +338,18 @@ impl Form for BotSettings {
         };
         let params = json!({ "bot": bot });
         super::ask(&self.shell, "bot.suggest_models", params, then, machine, cx);
+    }
+}
+
+impl Form for BotSettings {
+    fn fields(&mut self) -> &mut Fields {
+        match &mut self.now {
+            Some(now) => &mut now.fields,
+            None => &mut self.none,
+        }
+    }
+    fn shell(&self) -> &WeakEntity<Shell> {
+        &self.shell
     }
     fn machine_of(&self) -> Option<String> {
         self.now.as_ref().and_then(|now| now.bot.machine.clone())

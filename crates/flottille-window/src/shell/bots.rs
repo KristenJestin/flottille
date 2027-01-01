@@ -1190,6 +1190,14 @@ impl Shell {
                     }),
                 }
             }
+            crate::bots::Then::Starts(machine) => {
+                // Not read, it opens as with nothing chosen.
+                if let Ok(starts) = answer {
+                    self.new_bot.update(cx, |dialog, cx| {
+                        dialog.starts_read(&machine, &starts, window, cx)
+                    });
+                }
+            }
             crate::bots::Then::Projects(bot) => match answer {
                 Ok(listed) => {
                     let projects: Vec<String> = listed["projects"]

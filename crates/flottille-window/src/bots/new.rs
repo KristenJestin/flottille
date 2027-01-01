@@ -6,21 +6,21 @@ use std::rc::Rc;
 use gpui_design_system::{Button, space};
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, Context, Entity, Focusable as _, IntoElement, ParentElement, Render, SharedString,
-    Styled as _, Subscription, WeakEntity, Window, div,
+    App, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Render,
+    SharedString, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
 
 use super::Then;
 use super::form::{
-    Fields, Form, MODES, ModelPick, ReadThere, Runs, See, ask_providers, covers_some, names_taken,
-    parts, providers_of, starts_on,
+    Fields, Form, MODES, ModelPick, Proposes, ReadThere, Runs, See, ask_providers, covers_some,
+    names_taken, parts, providers_of, starts_on,
 };
 use super::look::{LookChoice, LookKind, Looks, faces_of};
 use crate::commands::problem_line;
 use crate::design;
 use crate::face::Look;
-use crate::face_maker::Maker;
+use crate::face_maker::{Act, Maker};
 use crate::not_ready::opens_providers;
 use crate::opening::{For, Opened};
 use crate::sentences::say;
@@ -65,12 +65,9 @@ impl Looks for NewBot {
     }
 }
 
-impl Form for NewBot {
-    fn fields(&mut self) -> &mut Fields {
-        &mut self.fields
-    }
-    fn shell(&self) -> &WeakEntity<Shell> {
-        &self.shell
+impl Proposes for NewBot {
+    fn reached(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.act(Act::Show(at), cx);
     }
     fn ask_models(&mut self, sessions: bool, cx: &mut Context<Self>) {
         let then = Then::Proposed {
@@ -86,6 +83,15 @@ impl Form for NewBot {
             self.machine.clone(),
             cx,
         );
+    }
+}
+
+impl Form for NewBot {
+    fn fields(&mut self) -> &mut Fields {
+        &mut self.fields
+    }
+    fn shell(&self) -> &WeakEntity<Shell> {
+        &self.shell
     }
     fn machine_of(&self) -> Option<String> {
         self.machine.clone()
@@ -151,7 +157,8 @@ impl NewBot {
     /// Its providers are that machine's, and so are its models: none stays chosen.
     fn set_machine(&mut self, machine: Option<String>, cx: &mut Context<Self>) {
         if self.machine != machine {
-            self.no_models();
+            self.fields.no_models(cx);
+            self.ask_starts(machine.clone(), cx);
         }
         if self.there.on(machine.as_deref())
             && let Some(machine) = &machine
@@ -170,6 +177,26 @@ impl NewBot {
         cx: &mut Context<Self>,
     ) {
         if self.there.read(machine, answer) {
+            cx.notify();
+        }
+    }
+
+    /// Asks `machine` what the user chose there for a new bot. One of before knows no such thing.
+    fn ask_starts(&self, machine: Option<String>, cx: &mut Context<Self>) {
+        let (params, then) = (json!({"usable": true}), Then::Starts(machine.clone()));
+        super::ask(&self.shell, "bot.starts", params, then, machine, cx);
+    }
+
+    /// `machine` answered what the user chose there for a new bot: it opens on it.
+    pub fn starts_read(
+        &mut self,
+        machine: &Option<String>,
+        answer: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *machine == self.machine {
+            self.fields.start_on(&answer["models"], window, cx);
             cx.notify();
         }
     }
@@ -252,13 +279,6 @@ impl NewBot {
         cx.notify();
     }
 
-    fn no_models(&mut self) {
-        self.fields.bot_model = ModelPick::default();
-        self.fields.account = None;
-        self.fields.sessions_models.clear();
-        self.fields.helpers_models.clear();
-    }
-
     /// Takes the picture at `path` for the look: what the picker does with the file chosen.
     pub fn take_picture(&mut self, path: &std::path::Path, cx: &mut Context<Self>) {
         self.picked(path.to_owned(), cx);
@@ -297,7 +317,8 @@ impl NewBot {
         self.error = None;
         self.machine = None;
         self.there = ReadThere::default();
-        self.no_models();
+        self.fields.no_models(cx);
+        self.ask_starts(None, cx);
         let fields = &mut self.fields;
         fields.scope_all = true;
         fields.scope.clear();

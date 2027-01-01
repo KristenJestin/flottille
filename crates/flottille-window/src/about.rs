@@ -22,7 +22,7 @@ use gpui_design_system::{
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
     TestSupportExt as _, Window, div, px,
 };
@@ -34,6 +34,8 @@ use crate::commands::{boxed_short, line_field, perform_later, spaced, stack};
 use crate::design::{self, Scale as _, radius};
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
+use crate::sentences::say;
+use crate::settings::card::{SettingsCard, line};
 use crate::shared_mark::SharedMark;
 
 /// The id of the dialog About you is typed in.
@@ -650,6 +652,79 @@ impl AboutEditor {
     }
 }
 
+impl AboutEditor {
+    /// What the page of the settings draws: a card, a line for each thing said of oneself, and the
+    /// dialog behind "Edit".
+    fn card<M: IntoElement>(&mut self, marks: [M; 3], cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let values = (self.shown.as_ref()).map(|shown| self.values_of(shown));
+        let (name, pronouns, notes) = values.unwrap_or_default();
+        let names = [
+            say!("settings.subjects.general.name"),
+            say!("settings.subjects.general.pronouns"),
+            say!("settings.subjects.general.notes"),
+        ];
+        let waiting = self.waiting.is_some();
+        let buttons = div()
+            .flex()
+            .gap(space::SM)
+            .child(
+                Button::quiet("about-reset", say!("settings.subjects.general.forget"))
+                    .disabled(!self.is_set() || waiting)
+                    .on_click(cx.listener(|this, _, _, cx| this.reset(cx))),
+            )
+            .child(
+                Button::secondary("about-edit", say!("common.edit"))
+                    .disabled(self.shown.is_none() || waiting)
+                    .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+            );
+        let cut = (self.shown.as_ref()).and_then(|shown| shown.cut.clone());
+        let card = SettingsCard::new("about")
+            .title(say!("settings.subjects.general.about"))
+            .sentence(say!("settings.subjects.general.about_line"))
+            .trailing(buttons);
+        let rows = (KEYS.iter().zip(names))
+            .zip([name, pronouns, notes])
+            .zip(marks);
+        let card = rows.fold(card, |card, (((key, name), value), mark)| {
+            let value = match value.trim() {
+                "" => SharedString::from(say!("settings.subjects.general.not_set")),
+                _ => SharedString::from(value),
+            };
+            let id = ElementId::Name(format!("about-{key}-value").into());
+            let change = ElementId::Name(format!("about-{key}-change").into());
+            let said = changing(change, value, move |said| {
+                div()
+                    .id(id.clone())
+                    .reads(said.clone())
+                    .text_interface()
+                    .text_color(p.mute)
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            });
+            card.line(
+                line()
+                    .child(div().flex_none().text_interface().child(name))
+                    .child(mark)
+                    .child(div().flex_1().min_w_0().flex().justify_end().child(said)),
+            )
+        });
+        let why = presence_of("about-cut-block", cut.map(SharedString::from), move |cut| {
+            div()
+                .id("about-cut")
+                .reads(cut.clone())
+                .pt(space::SM)
+                .text_detail()
+                .text_color(p.fail)
+                .child(cut)
+                .test_support()
+                .into_any_element()
+        });
+        div().child(card).child(why).into_any_element()
+    }
+}
+
 impl Render for AboutEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
@@ -661,7 +736,11 @@ impl Render for AboutEditor {
         let follows = !self.on_all
             && self.hub
             && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
-        let [name_mark, pronouns_mark, notes_mark] = KEYS.map(|key| self.mark_of(key, follows, cx));
+        let marks = KEYS.map(|key| self.mark_of(key, follows, cx));
+        if !self.on_all && crate::settings::frame::as_page(cx) {
+            return self.card(marks, cx);
+        }
+        let [name_mark, pronouns_mark, notes_mark] = marks;
         let (name, pronouns, notes) = self
             .shown
             .clone()

@@ -331,8 +331,9 @@ Run `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo 
 manual checks the issue asks for, and report the real output. If something fails, say so;
 don't claim green.
 
-A pull request's CI runs a fast check: the test binaries whose files it changes and those listed
-on a line `Tests: <file> …` of its description (`docs/releases.md`, "What CI checks"). List there
+A pull request's CI runs a fast check: the test binaries whose files it changes, up to 6 files that
+name what it touches, and those listed on a line `Tests: <file> …` of its description
+(`docs/releases.md`, "What CI checks"). List there
 each test file your change can break that CI would not pick up by itself (`Tests: window_quotes
 bot_tasks`), never a whole group: that is 30 to 45 minutes of one runner, and the run's summary
 warns about it. The whole suite runs on `dev` after the merge.
