@@ -1260,29 +1260,31 @@ mod tests {
             let own = format!("w{}", (n - 1) / 2 + 1);
             session(&daemon, &format!("s{n}"), Some(&own), json!({}));
         }
-        let best = |act: &dyn Fn()| -> Duration {
-            let times = (0..3).map(|_| {
-                let began = Instant::now();
-                act();
-                began.elapsed()
-            });
-            times.min().unwrap()
-        };
-
-        let lists = best(&|| {
+        let lists = || {
             let read = daemon.read(|store| store.items("app", &Filter::default()));
             assert_eq!(read.unwrap().len(), 600);
             let agents = daemon.read(Store::live_agents).unwrap();
             crate::bot_tasks::draw_here(&daemon, &agents, &mut Drawn::default());
-        });
-        let whole = best(&|| {
+        };
+        let whole = || {
             // Each of the 100 pull requests ties the ticket of its branch to the one it closes.
             assert_eq!(pieces(&daemon, &project).len(), 400);
-        });
-        let again = best(&|| {
+        };
+        let again = || {
             let mut kept = daemon.work.kept.lock().unwrap();
             assert!(read(&daemon, &project, &mut kept).is_ok());
-        });
+        };
+        // The best of each, in turns: one is a budget for the other, and what else the machine does
+        // slows them both, where each timed on its own met a machine of its own.
+        let mut best = [Duration::MAX; 3];
+        for _ in 0..10 {
+            for (best, act) in best.iter_mut().zip([&lists as &dyn Fn(), &whole, &again]) {
+                let began = Instant::now();
+                act();
+                *best = began.elapsed().min(*best);
+            }
+        }
+        let [lists, whole, again] = best;
 
         eprintln!("the lists {lists:?}, the work {whole:?}, again {again:?}");
         assert!(whole < lists * 3, "{whole:?}, the lists {lists:?}");
