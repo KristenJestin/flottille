@@ -370,7 +370,7 @@ fn allow_answers_the_request() {
         .find(|f| f.node.role() == Role::Group && f.name.starts_with("Request #"))
         .expect("the card");
     let under = client.under(&card);
-    for name in ["Start it", "Deny"] {
+    for name in ["Start it", "No"] {
         assert!(under.iter().any(|f| f.name == name), "{name} is its card's");
     }
     client.click(Role::Button, "Start it");
@@ -382,7 +382,7 @@ fn allow_answers_the_request() {
 fn deny_answers_the_request() {
     let user = user();
     let client = with_a_request(&user);
-    client.click(Role::Button, "Deny");
+    client.click(Role::Button, "No");
     eventually("it is answered", || requests(&user) == 0);
     unfold_until(&client, "Label \"Denied · ");
 }

@@ -3,6 +3,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use flottille_protocol::offers::NO;
 use gpui_design_system::Toast;
 use gpui_kit::{App, AppContext as _, Context, Window};
 
@@ -466,7 +467,7 @@ impl Shell {
 
     /// The daemon rang a notification in this window, which is focused and does not show its
     /// session: the same title and text as the system's would have had, in a toast of the kit.
-    /// Its buttons are those the daemon offers: Allow (primary) and Deny on a request, a question's
+    /// Its buttons are those the daemon offers: what its card's do on a request (primary) and No, a question's
     /// choices; what is written is, in the page a click opens. A click opens the session; it folds away after a few seconds unless hovered, and
     /// at once when the notification is answered or read. One of another machine is drawn the same,
     /// and answered there.
@@ -536,10 +537,11 @@ impl Shell {
                 }
             };
             if rang.offers.deny {
-                toast = toast.quiet_action("Deny", answer(Answer::Deny));
+                toast = toast.quiet_action(NO, answer(Answer::Deny));
             }
             if rang.offers.allow {
-                toast = toast.primary_action("Allow", answer(Answer::Once));
+                toast =
+                    toast.primary_action(rang.offers.allow_said().to_owned(), answer(Answer::Once));
             }
         }
         if let (Some(seq), Some(session)) = (rang.question, rang.session.as_deref()) {
@@ -571,6 +573,9 @@ impl Shell {
             // A routine's run is read on its result page, not in the conversation.
             let routine = (rang.kind == "routine" && machine.is_none() && bot.is_none())
                 .then(|| (session.clone(), rang.title));
+            // What asks opens the page on its card.
+            let sought = (asks || rang.kind == "vault")
+                .then(|| bot.clone().unwrap_or_else(|| session.clone()));
             let opens = match bot {
                 Some(bot) => Selection::Bot(bot),
                 None => Selection::Session(session),
@@ -586,6 +591,9 @@ impl Shell {
                         shell.open_run_read(window, cx);
                         if shell.run_to_open.is_some() {
                             shell.seen.want(&session);
+                        }
+                        if let Some(sought) = &sought {
+                            shell.seek_waiting(sought, cx);
                         }
                     })
                     .ok();

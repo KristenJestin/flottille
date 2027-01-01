@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 
+use flottille_protocol::deeds::Stated;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -513,7 +514,9 @@ const WHOLE: usize = EXCERPT + WHOLE_REASONS * WHOLE_REASON;
 /// content, a connection's arguments, a step of the setup), a call or a reason too long for one
 /// line, one whose shown arguments differ from those that run (cut or masked), a request that
 /// is an action said in words, or one an agent forwarded with its own words. A base request is
-/// said whole like another: its strong warning is its reason, said in full.
+/// said whole like another: its strong warning is its reason, said in full. Under the title of its
+/// card, which says what it does, the call is the line alone; without one (a request of a version of
+/// before), its verb is said with it.
 pub fn whole(request: &crate::approval::Request) -> Option<String> {
     use crate::approval::Kind;
     if request.kind != Kind::Call
@@ -530,11 +533,16 @@ pub fn whole(request: &crate::approval::Request) -> Option<String> {
             .then(|| arguments.get(name)?.as_str())
             .flatten()
     };
-    let call = match request.tool.as_str() {
-        "run" => format!("Run {}", only("line")?),
-        "fs_read" | "fs_list" => format!("Read {}", only("path")?),
-        "web" => format!("Read {}", only("url")?),
+    let (verb, call) = match request.tool.as_str() {
+        "run" => ("Run", only("line")?),
+        "fs_read" | "fs_list" => ("Read", only("path")?),
+        "web" => ("Read", only("url")?),
         _ => return None,
+    };
+    let stated = request.deed.as_ref().and_then(Stated::of);
+    let (does, call) = match stated {
+        Some(stated) => (Some(stated.does), call.to_owned()),
+        None => (None, format!("{verb} {call}")),
     };
     let judge = request
         .judgement
@@ -559,7 +567,9 @@ pub fn whole(request: &crate::approval::Request) -> Option<String> {
         return None;
     }
     Some(
-        std::iter::once(call.as_str())
+        (does.as_deref().filter(|does| !does.is_empty()))
+            .into_iter()
+            .chain([call.as_str()])
             .chain(reasons)
             .collect::<Vec<_>>()
             .join("\n"),
@@ -699,6 +709,18 @@ mod tests {
         assert_eq!(
             whole(&request).as_deref(),
             Some("Run npm test\nit runs a command")
+        );
+    }
+
+    #[test]
+    fn a_call_said_whole_says_what_its_card_does_then_its_line_alone() {
+        let mut request = held("run", json!({"line": "npm test"}), &["it runs a command"]);
+        request.deed = Some(json!({"code": "unknown", "undone": false,
+            "says": {"title": "Run a command Flottille does not know?",
+                "does": "Flottille cannot tell.", "button": "Run it"}}));
+        assert_eq!(
+            whole(&request).as_deref(),
+            Some("Flottille cannot tell.\nnpm test\nit runs a command")
         );
     }
 

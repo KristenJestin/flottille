@@ -11,22 +11,25 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use gpui_design_system::motion::{HOVER, PANEL};
 use gpui_design_system::{
-    Button, DiffLines, Disclosure, Modal, SearchField, Select, SelectOption, Skeleton, Tag,
-    Unfolding, awaiting, changing, fade, palette, presence, presence_of, space,
+    Button, DiffLines, Disclosure, Modal, SearchField, Select, SelectOption, Skeleton, Unfolding,
+    awaiting, changing, fade, palette, presence, presence_of, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    AnyElement, App, Context, ElementId, Entity, HighlightStyle, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, StyledText, TestSupportExt as _, WeakEntity, Window, div,
+    px,
 };
 use serde_json::Value;
 
 use super::{ActionDiff, ConnectionsSection, Diff, Line, REVIEW_MODAL, Review, Server, line_diff};
 use crate::a11y::Told as _;
 use crate::commands::{line_field, problem_line};
-use crate::design::{Scale as _, radius, step};
+use crate::design::{self, Scale as _, radius, step};
 use crate::glyphs;
+use crate::message_times;
 use crate::sentences::{say, say_count};
+use crate::settings::subjects::usage::figures::day_said;
 
 /// The groups by the daemon's words, in the order they are drawn.
 pub(super) const GROUPS: [&str; 3] = ["reads", "changes", "final"];
@@ -66,7 +69,7 @@ fn answer_line(setting: &str) -> &'static str {
 fn answers() -> impl Iterator<Item = SelectOption> {
     ANSWERS
         .into_iter()
-        .map(|key| SelectOption::new(key, answer_said(key)).line(answer_line(key)))
+        .map(|key| SelectOption::new(key, answer_said(key)))
 }
 
 fn slot_of(setting: &str) -> usize {
@@ -299,12 +302,61 @@ fn text(id: ElementId, words: impl Into<SharedString>, ink: gpui_kit::Hsla) -> A
         .into_any_element()
 }
 
+/// What happened to an action, or to what the service tells, since it was accepted: what is new has
+/// a ground of the accent, what changed its edge, what is gone neither.
+fn mark(id: ElementId, change: &str, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let none = p.acc.opacity(0.);
+    let (said, ground, edge, ink) = match change {
+        "added" => (
+            say!("settings.subjects.connections.does.new"),
+            p.acc.opacity(0.2),
+            none,
+            p.text,
+        ),
+        "removed" => (
+            say!("settings.subjects.connections.does.gone"),
+            p.card2,
+            none,
+            p.mute,
+        ),
+        _ => (
+            say!("settings.subjects.connections.does.changed"),
+            none,
+            p.acc.opacity(0.55),
+            p.text,
+        ),
+    };
+    div()
+        .id(id)
+        .reads(said)
+        .flex_none()
+        .px(step::TIGHT)
+        .rounded_full()
+        .border_1()
+        .border_color(edge)
+        .bg(ground)
+        .text_small()
+        .text_color(ink)
+        .child(said)
+        .test_support()
+        .into_any_element()
+}
+
+/// Who decides, at the end of its line: as wide on each of them.
+fn choice(select: Select) -> AnyElement {
+    div()
+        .py(step::TIGHT)
+        .child(select.width(design::ANSWER))
+        .into_any_element()
+}
+
 /// The words of a line that unfolds, and its sentence under them.
 fn head(
     part: &'static str,
     of: &str,
     words: SharedString,
-    tag: Option<Tag>,
+    mark: Option<AnyElement>,
     dim: f32,
     under: Option<AnyElement>,
     cx: &App,
@@ -330,7 +382,7 @@ fn head(
                 .items_center()
                 .gap_x(space::SM)
                 .child(name)
-                .children(tag),
+                .children(mark),
         )
         .children(under)
         .into_any_element()
@@ -349,14 +401,8 @@ fn action_line(
     let of = action.name.as_str();
     let gone = action.change == "removed";
     let setting = setting_of(review, action);
-    let tag = moved(diff, action).then(|| {
-        let said = match action.change.as_str() {
-            "added" => say!("settings.subjects.connections.does.new"),
-            "removed" => say!("settings.subjects.connections.does.gone"),
-            _ => say!("settings.subjects.connections.does.changed"),
-        };
-        Tag::new(id("action-change", of), said)
-    });
+    let mark = moved(diff, action).then(|| mark(id("action-change", of), &action.change, cx));
+    let said = action.words.as_deref().unwrap_or(of);
     let dim = fade(
         id("action-dim", of),
         gone || setting == "off",
@@ -372,12 +418,12 @@ fn action_line(
     let toggled = this.clone();
     let key = action.name.clone();
     let mut line = Unfolding::new(id("action", of), open)
-        .label(action.name.clone())
+        .label(said.to_owned())
         .line(head(
             "action-name",
             of,
-            action.name.clone().into(),
-            tag,
+            said.to_owned().into(),
+            mark,
             dim,
             None,
             cx,
@@ -400,9 +446,8 @@ fn action_line(
         });
     if !gone {
         let (this, name, group) = (this.clone(), action.name.clone(), action.group.clone());
-        line = line.trailing(
+        line = line.trailing(choice(
             Select::new(id("action-answer", of), answers(), slot_of(setting))
-                .compact()
                 .disabled(action.locked.is_some())
                 .on_choose(move |at, _, cx| {
                     this.update(cx, |this, cx| {
@@ -410,7 +455,7 @@ fn action_line(
                     })
                     .ok();
                 }),
-        );
+        ));
     }
     div()
         .border_t_1()
@@ -420,7 +465,7 @@ fn action_line(
 }
 
 /// All that is said of an action: by Flottille when it did not class it or keeps it off, then by
-/// its service, both texts when it changed.
+/// its service, both texts when it changed, then its name in the code when it is shown in words.
 fn action_body(diff: &Diff, action: &ActionDiff, cx: &App) -> AnyElement {
     let p = palette(cx);
     let of = action.name.as_str();
@@ -468,6 +513,10 @@ fn action_body(diff: &Diff, action: &ActionDiff, cx: &App) -> AnyElement {
         .gap(space::XS)
         .children(ours.map(|said| text(id("action-ours", of), said, p.text)))
         .child(said)
+        .children(action.words.is_some().then(|| {
+            let said = say!("settings.subjects.connections.does.code", name = of);
+            text(id("action-code", of), said, p.mute)
+        }))
         .into_any_element()
 }
 
@@ -609,9 +658,8 @@ fn group_line(
     if let Some(first) = free.first() {
         let one = free.iter().all(|setting| setting == first);
         let this = this.clone();
-        line = line.trailing(
+        line = line.trailing(choice(
             Select::new(id("group-answer", group), answers(), slot_of(first))
-                .compact()
                 .when(!one, |select| {
                     select.mixed(say!("settings.subjects.connections.does.set_all"))
                 })
@@ -619,7 +667,7 @@ fn group_line(
                     this.update(cx, |this, cx| this.set_group(group, ANSWERS[at], cx))
                         .ok();
                 }),
-        );
+        ));
     }
     let undone = review.does.undo.get(group).map(|undo| {
         SharedString::from(say_count!(
@@ -714,12 +762,7 @@ fn told(
                 .into_any_element()
         }
     };
-    let tag = changed.then(|| {
-        Tag::new(
-            "service-told-change",
-            say!("settings.subjects.connections.does.changed"),
-        )
-    });
+    let mark = changed.then(|| mark("service-told-change".into(), "changed", cx));
     let this = this.clone();
     let line = Unfolding::new("service-told", review.instructions_open)
         .label(say!("settings.subjects.connections.does.told"))
@@ -727,7 +770,7 @@ fn told(
             "told-name",
             "words",
             say!("settings.subjects.connections.does.told").into(),
-            tag,
+            mark,
             0.,
             Some(text(
                 "service-told-line".into(),
@@ -743,8 +786,8 @@ fn told(
     Some(card("service-told-card", vec![line.into_any_element()], cx))
 }
 
-/// What only someone who knows how it works looks for: its version, what Flottille's own support of
-/// it changes, the limits the user set, and the names never offered.
+/// What each answer does, then what only someone who knows how it works looks for: its version, what
+/// Flottille's own support of it changes, the limits the user set, and the names never offered.
 fn details(
     this: &WeakEntity<ConnectionsSection>,
     diff: &Diff,
@@ -760,7 +803,18 @@ fn details(
         ),
         _ => say!("settings.subjects.connections.does.server", now = diff.now),
     };
-    let mut lines = vec![("server", server)];
+    let mut lines: Vec<(&str, String)> = ANSWERS
+        .into_iter()
+        .map(|answer| {
+            let said = say!(
+                "settings.subjects.connections.answer.does",
+                answer = answer_said(answer),
+                line = answer_line(answer)
+            );
+            ("answer", said)
+        })
+        .collect();
+    lines.push(("server", server));
     lines.extend(diff.changes.iter().map(|change| ("change", change.clone())));
     if let Some(adapter) = &diff.adapter {
         lines.push(("adapter", adapter.said.clone()));
@@ -817,22 +871,12 @@ fn details(
     .into_any_element()
 }
 
-/// What the window says first.
-fn sentence(diff: &Diff, due: bool, arrived: bool) -> String {
+/// What happened to the service since it was accepted, and when: what is read first.
+fn what_changed(diff: &Diff, at: Option<u64>, now: u64) -> Option<String> {
     let count = |change: &str| {
         let moved = diff.actions.iter().filter(|action| action.change == change);
         moved.count() as u64
     };
-    if diff.first {
-        return say!("settings.subjects.connections.does.first").into();
-    }
-    if !due {
-        return match arrived {
-            true => say!("settings.subjects.connections.does.arrived"),
-            false => say!("settings.subjects.connections.does.decides"),
-        }
-        .into();
-    }
     let moved: Vec<String> = [
         (count("added"), "added"),
         (count("changed"), "changed"),
@@ -855,13 +899,63 @@ fn sentence(diff: &Diff, due: bool, arrived: bool) -> String {
         ),
     })
     .collect();
-    match moved.is_empty() {
-        true => say!("settings.subjects.connections.does.paused").into(),
-        false => say!(
-            "settings.subjects.connections.does.paused_with",
-            what = moved.join(", ")
-        ),
+    if moved.is_empty() {
+        return None;
     }
+    let what = moved.join(", ");
+    // The day it was seen, on this machine's clock.
+    let Some(at) = at else {
+        return Some(say!(
+            "settings.subjects.connections.does.it_changed",
+            what = what
+        ));
+    };
+    if message_times::day(at) == message_times::day(now) {
+        return Some(say!(
+            "settings.subjects.connections.does.it_changed_today",
+            time = message_times::clock(at),
+            what = what
+        ));
+    }
+    let day = jiff::Timestamp::from_millisecond(at as i64)
+        .map(|at| day_said(at.to_zoned(jiff::tz::TimeZone::system()).date()));
+    Some(match day {
+        Ok(day) => say!(
+            "settings.subjects.connections.does.it_changed_on",
+            day = day,
+            what = what
+        ),
+        Err(_) => say!("settings.subjects.connections.does.it_changed", what = what),
+    })
+}
+
+/// What the window says under its title.
+fn sentence(diff: &Diff, due: bool, arrived: bool) -> &'static str {
+    match (diff.first, due, arrived) {
+        (true, ..) => say!("settings.subjects.connections.does.first"),
+        (_, true, _) => say!("settings.subjects.connections.does.paused"),
+        (_, false, true) => say!("settings.subjects.connections.does.arrived"),
+        (_, false, false) => say!("settings.subjects.connections.does.decides"),
+    }
+}
+
+/// What changed, heavier, then what follows from it: one text.
+fn changed_line(changed: &str, then: &str, cx: &App) -> AnyElement {
+    let p = palette(cx);
+    let whole = SharedString::from(format!("{changed} {then}"));
+    let strong = HighlightStyle {
+        color: Some(p.text),
+        font_weight: Some(gpui_kit::FontWeight::SEMIBOLD),
+        ..Default::default()
+    };
+    div()
+        .id("service-changed")
+        .reads(whole.clone())
+        .text_interface()
+        .text_color(p.mute)
+        .child(StyledText::new(whole).with_highlights([(0..changed.len(), strong)]))
+        .test_support()
+        .into_any_element()
 }
 
 /// Why there is nothing to read yet, in plain words, and what the server itself said.
@@ -922,7 +1016,7 @@ pub(super) fn dialog(
     }
     let closed = this.downgrade();
     let modal = crate::dialogs::modal_of(REVIEW_MODAL, title, open, this, cx)
-        .wide()
+        .crossed()
         .takes_focus()
         .on_close(move |_, cx| {
             closed.update(cx, |this, cx| this.review_left(cx)).ok();
@@ -979,7 +1073,18 @@ pub(super) fn dialog(
         Some(Ok(diff)) => {
             review.found.of(diff, &query);
             let due = is_due(diff, server.as_ref());
-            said = Some(sentence(diff, due, arrived));
+            let at = server.as_ref().and_then(|server| server.cut_off_at);
+            let changed = (!diff.first && due)
+                .then(|| what_changed(diff, at, crate::shell::now_ms()))
+                .flatten();
+            // What changed is the first thing of what is looked at, not a word on the title.
+            said = changed
+                .is_none()
+                .then(|| sentence(diff, due, arrived).to_owned());
+            let changed = changed.map(|changed| {
+                let then = say!("settings.subjects.connections.does.until_accepted");
+                changed_line(&changed, then, cx)
+            });
             save = Some((
                 match (due, arrived) {
                     (true, _) => say!("settings.subjects.connections.does.accept"),
@@ -1015,6 +1120,7 @@ pub(super) fn dialog(
                 .flex()
                 .flex_col()
                 .gap(space::LG)
+                .children(changed)
                 .children(field)
                 .child(actions)
                 .children(told(&weak, diff, &review, cx))
@@ -1116,6 +1222,38 @@ mod tests {
             counted(&["passes", "asked", "asked", "off"]),
             "1 never, 2 asking you, 1 always"
         );
+    }
+
+    #[test]
+    fn a_service_that_changed_says_what_and_when() {
+        let diff = |changes: &[&str]| {
+            let actions: Vec<Value> = changes
+                .iter()
+                .map(|change| json!({"name": "search", "change": change}))
+                .collect();
+            Diff::of(&json!({"actions": actions}))
+        };
+        let moved = diff(&["added", "added", "changed", "removed", "unchanged"]);
+        let what = "2 new, 1 changed, 1 gone.";
+        let now = crate::shell::now_ms();
+        assert_eq!(
+            what_changed(&moved, None, now),
+            Some(format!("It changed: {what}"))
+        );
+        assert_eq!(
+            what_changed(&moved, Some(now), now),
+            Some(format!(
+                "It changed today at {}: {what}",
+                message_times::clock(now)
+            ))
+        );
+        let before = now - 3 * 86_400_000;
+        let said = what_changed(&moved, Some(before), now).unwrap();
+        assert!(
+            said.starts_with("It changed on ") && said.ends_with(what),
+            "{said}"
+        );
+        assert_eq!(what_changed(&diff(&["unchanged"]), Some(now), now), None);
     }
 
     #[test]

@@ -300,7 +300,7 @@ fn card_said(cx: &mut VisualTestContext, number: u64) -> (Vec<Option<String>>, O
     (words, label(cx, format!("allow-word-{number}-approve")))
 }
 
-/// The cards of "Waiting for you" scrolled down over the card `number`, as the user scrolls to its
+/// The cards above the field scrolled down over the card `number`, as the user scrolls to its
 /// buttons once it grew past the section's height.
 fn scroll_cards_down(shell: &Entity<Shell>, number: u64, cx: &mut VisualTestContext) {
     let allow = cx.update(|window, _| {
@@ -309,8 +309,10 @@ fn scroll_cards_down(shell: &Entity<Shell>, number: u64, cx: &mut VisualTestCont
             .map(|found| found.bounds())
     });
     let Some(allow) = allow else { return };
-    // Low in the section, which ends at the window's bottom.
-    let over = gpui_kit::point(allow.center().x, px(760.));
+    let Some(stack) = bounds_of(cx, "ask-dock-stack".to_owned()) else {
+        return;
+    };
+    let over = gpui_kit::point(allow.center().x, stack.bottom() - px(20.));
     for _ in 0..4 {
         cx.simulate_event(gpui_kit::ScrollEvent {
             position: over,
@@ -334,14 +336,14 @@ fn open_details(shell: &Entity<Shell>, number: u64, cx: &mut VisualTestContext) 
     );
 }
 
-/// What the card `number` says of the entries Deny leaves, its details open.
+/// What the card `number` says of the entries a No leaves, its details open.
 fn deny_leaves(shell: &Entity<Shell>, number: u64, cx: &mut VisualTestContext) -> Option<String> {
     settle(shell, cx);
     label(cx, format!("approval-shared-stay-{number}"))
 }
 
 const DENY_LEAVES: &str =
-    "Deny leaves on server the entries already shared: each is bound to its file alone.";
+    "Saying no leaves on server the entries already shared: each is bound to its file alone.";
 
 fn word(cx: &mut VisualTestContext, number: u64, at: usize) -> Option<String> {
     label(cx, format!("allow-word-{number}-{at}"))
@@ -519,10 +521,10 @@ fn bounds_of(
     cx.update(|window, _| window.try_find(id(name)).map(|found| found.bounds()))
 }
 
-/// Whether the element `name` is drawn inside the "Waiting for you" section, the part of the
+/// Whether the element `name` is drawn inside the stack above the field, the part of the
 /// cards the user sees.
 fn in_the_section(cx: &mut VisualTestContext, name: String) -> bool {
-    let section = bounds_of(cx, "rail-waiting".to_owned());
+    let section = bounds_of(cx, "ask-dock-stack".to_owned());
     let found = cx.update(|window, _| {
         window
             .try_find(id(name))
@@ -554,6 +556,8 @@ fn a_failed_allow_brings_its_error_and_buttons_into_view(cx: &mut TestAppContext
     let (agent, number) = held_on_server(&pc, &server);
     server_refusing_the_second_file(&server);
     let (shell, cx) = window(&server, cx);
+    // Too low for the card whole: the stack scrolls.
+    cx.simulate_resize(size(px(1280.), px(560.)));
     open_page(&shell, &agent, cx);
     the_card_lists_its_files(&shell, number, cx);
     // The user scrolled to Allow, as the card is taller than the section.
@@ -578,7 +582,7 @@ fn a_failed_allow_brings_its_error_and_buttons_into_view(cx: &mut TestAppContext
             in_the_section(cx, format!("{part}-{number}")),
             "{part} is not in view: {:?} in {:?}",
             bounds_of(cx, format!("{part}-{number}")),
-            bounds_of(cx, "rail-waiting".to_owned())
+            bounds_of(cx, "ask-dock-stack".to_owned())
         );
     }
     let (first, last) = (at.first().unwrap(), at.last().unwrap());
@@ -588,11 +592,11 @@ fn a_failed_allow_brings_its_error_and_buttons_into_view(cx: &mut TestAppContext
     );
 }
 
-/// How far the cards of "Waiting for you" are scrolled.
+/// How far the cards above the field are scrolled.
 fn scrolled(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> gpui_kit::Pixels {
     let page = page_of(shell, cx).expect("the session's page");
     cx.update(|_, cx| {
-        let waiting = page.read(cx).waiting(cx);
+        let waiting = page.read(cx).waiting().clone();
         waiting.read(cx).scrolled()
     })
 }
@@ -602,6 +606,8 @@ fn a_successful_allow_scrolls_nothing(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (agent, number) = held_on_server(&pc, &server);
     let (shell, cx) = window(&server, cx);
+    // Too low for the card whole: the stack scrolls.
+    cx.simulate_resize(size(px(1280.), px(560.)));
     open_page(&shell, &agent, cx);
     the_card_lists_its_files(&shell, number, cx);
     scroll_cards_down(&shell, number, cx);
@@ -636,7 +642,7 @@ fn a_card_asked_again_while_it_folds_away_stays_with_its_steps_to_do(cx: &mut Te
     open_page(&shell, &agent, cx);
     the_card_lists_its_files(&shell, number, cx);
     let page = page_of(&shell, cx).expect("the session's page");
-    let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+    let waiting = page.read_with(cx, |page, _| page.waiting().clone());
     let cards = waiting.read_with(cx, |waiting, _| waiting.cards().to_vec());
     scroll_cards_down(&shell, number, cx);
     cx.update(|window, cx| window.click(id(format!("allow-{number}")), cx));
@@ -664,6 +670,8 @@ fn the_user_s_own_scroll_after_a_failed_allow_is_left_alone(cx: &mut TestAppCont
     let (agent, number) = held_on_server(&pc, &server);
     server_refusing_the_second_file(&server);
     let (shell, cx) = window(&server, cx);
+    // Too low for the card whole: the stack scrolls.
+    cx.simulate_resize(size(px(1280.), px(560.)));
     open_page(&shell, &agent, cx);
     the_card_lists_its_files(&shell, number, cx);
     scroll_cards_down(&shell, number, cx);
@@ -675,7 +683,7 @@ fn the_user_s_own_scroll_after_a_failed_allow_is_left_alone(cx: &mut TestAppCont
     let in_view = scrolled(&shell, cx);
 
     // The user scrolls back up to read the files: the section stays where they put it.
-    let section = bounds_of(cx, "rail-waiting".to_owned()).unwrap();
+    let section = bounds_of(cx, "ask-dock-stack".to_owned()).unwrap();
     cx.simulate_event(gpui_kit::ScrollEvent {
         position: section.center(),
         delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(200.))),
@@ -700,7 +708,7 @@ fn list_files(
     cx: &mut VisualTestContext,
 ) {
     let waiting = page_of(shell, cx)
-        .map(|page| page.read_with(cx, |p, cx| p.waiting(cx)))
+        .map(|page| page.read_with(cx, |p, _| p.waiting().clone()))
         .unwrap();
     waiting.update(cx, |waiting, cx| {
         let mut cards = waiting.cards().to_vec();

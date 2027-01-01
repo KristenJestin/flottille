@@ -196,6 +196,7 @@ impl RingSays {
             self.whole.as_ref(),
             self.words.as_ref(),
             self.link.as_ref(),
+            self.offers.button.as_ref(),
             self.offers.written.as_ref().map(|w| &w.label),
             self.offers.written.as_ref().map(|w| &w.placeholder),
         ];

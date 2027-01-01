@@ -1148,9 +1148,7 @@ impl Render for SessionRail {
                 gap: space::MD,
                 room,
             };
-            // As tall as what it holds where nothing gives it a height, up to a share of the page
-            // that leaves what waits for the user in sight.
-            let waits = self.waiting.read(cx).waits();
+            // As tall as what it holds where nothing gives it a height, up to the room of the page.
             let sections = match place {
                 WorkPlace::Beside => div()
                     .flex_1()
@@ -1158,10 +1156,7 @@ impl Render for SessionRail {
                     .child(stacked(sections, None))
                     .into_any_element(),
                 WorkPlace::Bubble => {
-                    let most = match waits {
-                        true => sheet.height * 0.4,
-                        false => sheet.height - crate::design::HEADER - space::XXXL * 2.,
-                    };
+                    let most = sheet.height - crate::design::HEADER - space::XXXL * 2.;
                     let wide = crate::design::WORK - space::SM * 2.;
                     stacked(sections, Some(size(wide, most.max(px(0.))))).into_any_element()
                 }
@@ -1206,7 +1201,6 @@ impl Render for SessionRail {
                 .opacity(shown)
                 .children(removal)
                 .child(sections)
-                .child(div().flex_none().child(self.waiting.clone()))
                 .test_support();
         }
         // The list scrolls within about half the window's height: it never pushes the sections
@@ -2220,13 +2214,6 @@ impl Render for SessionRail {
                     .child(self.leaves.clone())
                     .child(self.exceptions.clone())
                     .child(self.commands.clone()),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .px(space::MD)
-                    .pb(space::MD)
-                    .child(self.waiting.clone()),
             )
             .test_support()
     }

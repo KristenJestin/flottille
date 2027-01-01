@@ -255,7 +255,7 @@ fn an_answer_from_that_notification_reaches_the_bot() {
     // A read the bot's mode holds for the user; what it told of its turn is there too.
     mcp.call("session_read", json!({"session": root, "last": 6}));
     let number = pending(&desk)[0];
-    let title = format!("Request #{number} waits for you · server");
+    let title = "Read another session's conversation? · server";
     let asked = || {
         let told = desk.at_pc.desktop.notified();
         told.into_iter().find(|one| one.summary == title)
@@ -320,8 +320,8 @@ fn allow_from_that_notification_is_offered_on_what_it_says_whole_and_answers_the
     mcp.call("fs_read", json!({"path": ".env"}));
     let told = desk.at_pc.desktop.wait_for(1);
     let number = pending(&desk)[0];
-    assert!(told[0].body.contains("Read .env"), "{told:?}");
-    assert_eq!(told[0].label_of("allow"), Some("Allow"), "{told:?}");
+    assert!(told[0].body.contains("\n.env\n"), "{told:?}");
+    assert_eq!(told[0].label_of("allow"), Some("Let it read"), "{told:?}");
     desk.at_pc.desktop.invoke(told[0].id, "allow");
     eventually("the request was allowed", || {
         state_of(&desk, &root, number) == "allowed"
@@ -414,7 +414,10 @@ fn nothing_rings_twice_on_a_desktop() {
     let events = watch.until(|event| event["name"] == "notification.rang");
     let rang = &events.last().unwrap()["data"];
     assert_eq!(rang["machine"], "server", "{rang}");
-    assert_eq!(rang["excerpt"], "Read third/.env", "{rang}");
+    assert!(
+        rang["excerpt"].as_str().unwrap().ends_with("\nthird/.env"),
+        "{rang}"
+    );
     let session = rang["session"].as_str().unwrap();
     assert!(session.ends_with("@server"), "{rang}");
     a_moment();
@@ -546,7 +549,7 @@ fn where_nothing_can_show_it_the_other_desktops_do() {
     mcp.call("fs_read", json!({"path": ".env"}));
 
     let told = at_server.desktop.wait_for(1);
-    assert!(told[0].body.contains("Read .env"), "{told:?}");
+    assert!(told[0].body.contains("\n.env\n"), "{told:?}");
 }
 
 #[test]
@@ -712,7 +715,7 @@ fn what_waits_is_back_on_the_screen_of_a_machine_whose_daemon_restarts_or_is_kil
     killed(&desk.pc);
     let told = back(&desk, &told);
 
-    assert!(told.body.contains("Read .env"), "{told:?}");
+    assert!(told.body.contains("\n.env\n"), "{told:?}");
     assert_eq!(desk.at_pc.played().len(), 1, "with no second sound");
     desk.at_pc.desktop.invoke(told.id, "deny");
     let number = 1;
@@ -784,7 +787,7 @@ fn what_comes_back_waits_in_the_quiet_of_the_place() {
     // The quiet over, it is back, with no sound.
     quiet(&desk.pc, false);
     let back = desk.at_pc.desktop.wait_for(2);
-    assert!(back[1].body.contains("Read .env"), "{back:?}");
+    assert!(back[1].body.contains("\n.env\n"), "{back:?}");
     assert_eq!(desk.at_pc.played().len(), 1);
 }
 
@@ -876,7 +879,7 @@ fn a_ring_cut_on_its_way_rings_once_the_machine_is_back() {
     server.wait_for("pc", "online");
 
     let told = at_pc.desktop.wait_for(1);
-    assert!(told[0].body.contains("Read .env"), "{told:?}");
+    assert!(told[0].body.contains("\n.env\n"), "{told:?}");
     eventually("its sound", || at_pc.played() == ["double-tap"]);
     a_moment();
     assert_eq!(at_pc.desktop.notified().len(), 1);
@@ -1032,7 +1035,7 @@ fn a_ring_refused_before_the_desktop_is_up_is_said_again() {
     let desktop = Notifications::start(&bus, &["actions", "body"]);
 
     let told = desktop.wait_for(1);
-    assert!(told[0].body.contains("Read .env"), "{told:?}");
+    assert!(told[0].body.contains("\n.env\n"), "{told:?}");
     a_moment();
     assert_eq!(desktop.notified().len(), 1);
     assert_eq!(desktop::played(&played).len(), 1, "heard once");

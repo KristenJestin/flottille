@@ -1,9 +1,13 @@
-//! The rail's "Waiting for you" section, pinned at the rail's bottom: each request that reached
-//! the user is a compact card with Details, Deny and Allow, and so is each request of an agent for
-//! a vault entry (`vault_ask.rs`), with Details, Dismiss and New entry. The conversation keeps one
-//! neutral line per request, which lights its card here; an answered request leaves the rail and
-//! its line says the outcome. The section folds away when nothing waits: it is where the page
-//! says, once, that the user is needed.
+//! What waits for the user above the field (#2683): each request that reached them is a card that
+//! says what the call does, with No and the action, and so is each request of an agent for a vault
+//! entry (`vault_ask.rs`). The questions have a card of their own (`question_card.rs`), and all stand
+//! in one stack, the oldest first, which the dock draws (`ask_dock.rs`): [`Waiting::rows`] gives it
+//! what it holds. The conversation keeps one neutral line per request, which lights its card here;
+//! an answered request leaves the stack and its line says the outcome. It is where the page says,
+//! once, that the user is needed.
+//!
+//! A card names who asks when it is not the agent whose page it is on, and the name opens it. While
+//! the machine it was asked on is off, the card stays, its buttons off, and one line says why.
 //!
 //! The text of a card is what the daemon gave (`says`, the class, the judge's reason, the reasons
 //! it was held, who asked); the window only joins the reasons into sentences.
@@ -14,43 +18,64 @@
 //! travels"). Each step's mark and word move as it goes; a step that fails says which file and why
 //! and the launch stays held, Try again resuming at that step.
 
-use crate::a11y::Told as _;
-use crate::design::{Scale as _, radius};
+use crate::a11y::{Told as _, stop};
+use crate::design::{Scale as _, asked, radius, step};
+use crate::glyphs;
 use crate::state::{AgentState, StateIcon, Status};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 use std::f32::consts::PI;
 
-use flottille_protocol::deeds::CAN_BE_UNDONE;
+use flottille_protocol::deeds::{CAN_BE_UNDONE, Stated};
+use flottille_protocol::offers::NO;
 use gpui_design_system::color::mix;
-use gpui_design_system::motion::{Motion, PANEL};
+use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
-    Button, Icon, Item, Listing, Palette, Placement, Type, changed, fade, hoverable, icon, palette,
+    Button, Icon, Listing, Palette, Placement, Type, changed, fade, hoverable, icon, palette,
     presence, presence_of, space, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, point, px, radians,
+    AnyElement, AppContext as _, Context, ElementId, Entity, FocusHandle, InteractiveElement,
+    IntoElement, ParentElement, Role, ScrollHandle, SharedString, StatefulInteractiveElement,
+    Styled, Task, TestSupportExt as _, Transformation, WeakEntity, Window, div, point, px, radians,
 };
 
 use crate::actions::Answer;
-use crate::commands::spaced;
 use crate::conversation::{VaultAsk, VaultProposal};
-use crate::runs::{rail_fold, rail_section};
 use crate::sentences::say;
-use crate::session::{ApprovalCard, RequestKey, SessionPage};
+use crate::session::{ApprovalCard, Asker, RequestKey, SessionPage};
 use crate::steps::{StepRow, StepTone};
 
-/// What waits for the user, as the section lists it: a request held for them, or an agent's
-/// request for a vault entry with who asked it.
+/// What waits for the user, as the stack lists it.
 #[derive(Clone, Debug, PartialEq)]
 enum Held {
-    Request(ApprovalCard),
-    Vault(RequestKey, VaultAsk, String),
+    Request(Box<ApprovalCard>),
+    Vault(Box<HeldAsk>),
+    /// The question the dock shows, drawn by it.
+    Question,
+}
+
+/// An agent's request for a vault entry that waits.
+#[derive(Clone, Debug, PartialEq)]
+pub struct HeldAsk {
+    /// Its machine and its number there.
+    pub key: RequestKey,
+    pub ask: VaultAsk,
+    /// Who asked it, as its details say it.
+    pub source: String,
+    /// Who asked it, when it is not the agent whose page it is on.
+    pub asker: Option<Asker>,
+}
+
+/// A row of the stack, for the dock: its id, where it is as it comes and goes, and its card; none
+/// for the question, whose card is the dock's own.
+pub struct StackRow {
+    pub id: ElementId,
+    pub placement: Placement,
+    pub card: Option<AnyElement>,
 }
 
 /// How long a card the user was sent to stays lit.
@@ -210,9 +235,8 @@ pub struct Waiting {
     page: WeakEntity<SessionPage>,
     /// The requests that wait, in the order they were asked.
     cards: Vec<ApprovalCard>,
-    /// The requests for a vault entry that wait, each told by its machine and its number there,
-    /// with who asked it, in the order they were asked, after the requests.
-    asks: Vec<(RequestKey, VaultAsk, String)>,
+    /// The requests for a vault entry that wait.
+    asks: Vec<HeldAsk>,
     list: Listing<Held>,
     /// Answers sent and not yet taken.
     busy: HashSet<RequestKey>,
@@ -232,18 +256,13 @@ pub struct Waiting {
     /// The boxes of a removal's teardown steps, or of a creation's setup steps, the user
     /// changed, by card: the card's own otherwise.
     teardown: HashMap<RequestKey, Vec<bool>>,
-    /// The pulsing dot of a request to judge.
-    dot: Entity<StateIcon>,
     scroll: ScrollHandle,
-    /// The section is open under its heading, as the user left it: open at first (#1690).
-    section_open: bool,
-    /// The card the section is to scroll to, what of it, and when to measure it: once what makes
+    /// The card the stack is to scroll to, what of it, and when to measure it: once what makes
     /// it taller (a failure's line) has unfolded, never before.
     reveal: Option<(RequestKey, Reveal, Instant)>,
-    /// The section's scroll on its way to a card, over `PANEL`.
+    /// The stack's scroll on its way to a card, over `PANEL`.
     scrolling: Option<Motion>,
     _lit: Option<Task<()>>,
-    renders: usize,
 }
 
 /// What a removal would lose and what it leaves on this machine, by cause: a small quiet heading
@@ -303,8 +322,7 @@ pub(crate) fn losses_block(
 }
 
 impl Waiting {
-    pub fn new(page: WeakEntity<SessionPage>, cx: &mut Context<Self>) -> Self {
-        let status = cx.new(|_| Status::new(AgentState::NeedsYou));
+    pub fn new(page: WeakEntity<SessionPage>) -> Self {
         Self {
             page,
             cards: Vec::new(),
@@ -318,13 +336,10 @@ impl Waiting {
             runs: HashMap::new(),
             lingering: HashMap::new(),
             teardown: HashMap::new(),
-            dot: cx.new(|cx| StateIcon::new(status, cx)),
             scroll: ScrollHandle::new(),
-            section_open: true,
             reveal: None,
             scrolling: None,
             _lit: None,
-            renders: 0,
         }
     }
 
@@ -335,7 +350,7 @@ impl Waiting {
 
     /// The requests for a vault entry that wait for the user.
     pub fn asks(&self) -> impl Iterator<Item = &VaultAsk> {
-        self.asks.iter().map(|(_, ask, _)| ask)
+        self.asks.iter().map(|held| &held.ask)
     }
 
     /// Whether anything waits for the user.
@@ -343,17 +358,34 @@ impl Waiting {
         !self.cards.is_empty() || !self.asks.is_empty()
     }
 
-    /// Unfolds the section under its heading.
-    pub fn unfold(&mut self, cx: &mut Context<Self>) {
-        self.section_open = true;
-        cx.notify();
+    /// How many things wait for the user, but for the questions.
+    pub fn count(&self) -> usize {
+        self.cards.len() + self.asks.len()
     }
 
-    pub fn renders(&self) -> usize {
-        self.renders
+    /// Whether something waits that was asked on `machine` (`None`: this one).
+    pub(crate) fn waits_on(&self, machine: Option<&str>, cx: &gpui_kit::App) -> bool {
+        let Some(page) = self.page.upgrade() else {
+            return false;
+        };
+        let keys =
+            (self.cards.iter().map(|card| &card.key)).chain(self.asks.iter().map(|held| &held.key));
+        let page = page.read(cx);
+        keys.into_iter()
+            .any(|key| page.machine_of(key).as_deref() == machine)
     }
 
-    /// How far the section's cards are scrolled, as a distance down from their top.
+    /// The stack opens: what it holds comes with it, and not one by one.
+    pub(crate) fn at_rest(&mut self) {
+        self.list = Listing::default().at_rest();
+    }
+
+    /// Where the stack is scrolled.
+    pub(crate) fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    /// How far the stack is scrolled, as a distance down from their top.
     pub fn scrolled(&self) -> gpui_kit::Pixels {
         -self.scroll.offset().y
     }
@@ -427,13 +459,13 @@ impl Waiting {
         cx.notify();
     }
 
-    /// The requests for a vault entry that wait now, each with who asked it; one answered leaves.
-    pub fn set_asks(&mut self, asks: Vec<(RequestKey, VaultAsk, String)>, cx: &mut Context<Self>) {
+    /// The requests for a vault entry that wait now; one answered leaves.
+    pub fn set_asks(&mut self, asks: Vec<HeldAsk>, cx: &mut Context<Self>) {
         if self.asks == asks {
             return;
         }
         self.open_asks
-            .retain(|n| asks.iter().any(|(key, _, _)| key == n));
+            .retain(|n| asks.iter().any(|held| held.key == *n));
         self.asks = asks;
         cx.notify();
     }
@@ -471,8 +503,7 @@ impl Waiting {
     /// conversation.
     pub fn point_at(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         self.pointed = Some(key.clone());
-        self.section_open = true;
-        // The card is drawn already: the section measures it on the next frame and slides to it.
+        // The stack measures it on the next frame it draws it, and slides to it.
         self.reveal = Some((key.clone(), Reveal::Card, cx.background_executor().now()));
         self._lit = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(POINTED).await;
@@ -657,12 +688,13 @@ impl Waiting {
         cx.notify();
     }
 
-    /// A compact card: what the call does and its number, the call in one line, its class and the
-    /// reason in one line, then Details, Deny and Allow. A base request stands apart by its
-    /// tag and its still dot, in the same attention tone: it failed nothing.
+    /// A card: the icon of what the call does, what it does and whether it can be undone, who asks
+    /// and why, then the call itself, the details, No and the action. What Flottille states and what
+    /// the agent says are two voices, never on one line.
     fn card(
         &self,
         card: &ApprovalCard,
+        off: Option<&str>,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -671,7 +703,7 @@ impl Waiting {
         // Each card is told by its machine and its number: two machines' numbers never mix.
         let key = card.key.clone();
         let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
-        let busy = self.busy.contains(&key);
+        let busy = self.busy.contains(&key) || off.is_some();
         let open = self.open.contains(&key);
         let lit = fade(
             id("approval-lit"),
@@ -681,38 +713,22 @@ impl Waiting {
             cx,
         );
         let turn = turning(id("approval-details"), open, window, cx);
-        let button = |part: &str, label: &str, answer: Answer, primary: bool| {
-            let button = match primary {
-                true => Button::primary(id(part), label.to_owned()),
-                false => Button::quiet(id(part), label.to_owned()),
-            };
+        // Each of its controls is a stop of the Tab key, those that wait for an answer left out.
+        let mut stops = |part: &str| stop(id(&format!("{part}-stop")), window, cx).tab_stop(!busy);
+        let (on_deny, on_act) = (stops("deny"), stops("allow"));
+        let (on_details, on_all) = (
+            stop(id("details-stop"), window, cx),
+            stop(id("show-all-stop"), window, cx),
+        );
+        let ringed = ring(id("approval-details"), &on_details, window, cx);
+        let answers = |button: Button, answer: Answer| {
             let key = key.clone();
             button
                 .disabled(busy)
                 .on_click(cx.listener(move |this, _, _, cx| this.answer(key.clone(), answer, cx)))
         };
-        let tones = held_tones(p);
-        let class = match card.base {
-            true => "Always asks",
-            false => "To judge",
-        };
-        let ink = tones.ink;
-        // The reason in one line: the judge's when one was asked, else the first reason it was
-        // held.
-        let reason = card
-            .judgement
-            .clone()
-            .or_else(|| {
-                card.why.as_deref().map(|why| {
-                    why.split_inclusive(". ")
-                        .next()
-                        .unwrap_or(why)
-                        .trim()
-                        .to_owned()
-                })
-            })
-            .unwrap_or_default();
         let stated = card.stated.as_ref();
+        let deletes = card.removes_a_workspace() || stated.is_some_and(Stated::deletes);
         // The button says the action; "Allow" only for a machine of before, which names none.
         let allows = stated.map_or_else(
             || say!("waiting.allow").to_owned(),
@@ -721,7 +737,7 @@ impl Waiting {
         let title = stated
             .map(|stated| stated.title.clone())
             .or_else(|| card.asked.clone())
-            .unwrap_or_else(|| format!("Request #{number}"));
+            .unwrap_or_else(|| say!("waiting.request", number = number));
         // The call; an action, which changes the project, says it in words instead when it has some:
         // its exact call is then in the details.
         let (line, from_says) = match (card.kind.as_str(), &card.call) {
@@ -731,44 +747,52 @@ impl Waiting {
             (_, Some(call)) if card.says.is_empty() => (Some(call.clone()), false),
             _ => (card.says.first().cloned(), true),
         };
-        let one_line = |d: gpui_kit::Stateful<gpui_kit::Div>| {
-            d.min_w_0()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-        };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(16.))
-                    .flex()
-                    .justify_center()
-                    .child(self.mark(card.base, p)),
-            )
-            .child(
-                match stated {
-                    // What it does is read whole.
-                    Some(_) => div().id(id("approval-title")).min_w_0().whitespace_normal(),
-                    None => one_line(div().id(id("approval-title"))),
-                }
-                .flex_1()
-                .text_interface()
+        let head = head(
+            match deletes {
+                true => Icon::Trash,
+                false => glyphs::deed(stated.map_or("", |stated| stated.code.as_str())),
+            },
+            div()
+                .id(id("approval-title"))
+                .min_w_0()
+                .whitespace_normal()
+                .text_reading()
                 .semibold()
                 .reads(SharedString::from(title.clone()))
                 .child(SharedString::from(title))
                 .test_support(),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .mono_small()
-                    .text_color(p.faint)
-                    .child(SharedString::from(format!("#{number}"))),
-            );
+            stated
+                .filter(|stated| !stated.does.is_empty())
+                .map(|stated| {
+                    div()
+                        .id(id("approval-does"))
+                        .text_interface()
+                        .text_color(p.mute)
+                        .reads(SharedString::from(stated.does.clone()))
+                        .child(SharedString::from(stated.does.clone()))
+                        .test_support()
+                }),
+            p,
+        )
+        .children(stated.filter(|stated| stated.undone).map(|_| {
+            div()
+                .id(id("approval-undone"))
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(step::TIGHT)
+                .text_small()
+                .text_color(p.mute)
+                .reads(CAN_BE_UNDONE)
+                .child(
+                    icon(glyphs::UNDO)
+                        .size(asked::UNDO)
+                        .flex_none()
+                        .text_color(p.mute),
+                )
+                .child(CAN_BE_UNDONE)
+                .test_support()
+        }));
         let details = div()
             .id(id("approval-more"))
             .pt(space::XS)
@@ -843,11 +867,11 @@ impl Waiting {
             })
             .when_some(card.needs.as_ref(), |d, needs| {
                 let said = format!(
-                    "Deny leaves on {} the entries already shared: each is bound to its file \
+                    "Saying no leaves on {} the entries already shared: each is bound to its file \
                      alone.",
                     needs.to
                 );
-                // Said once a file is shared, and only then: before, Deny leaves nothing.
+                // Said once a file is shared, and only then: before, saying no leaves nothing.
                 let shared = self
                     .runs
                     .get(&key)
@@ -875,273 +899,394 @@ impl Waiting {
             open,
             turn,
             p,
+            ringed,
+            &on_details,
             cx.listener({
                 let key = key.clone();
                 move |this, _, _, cx| this.toggle_details(key.clone(), cx)
             }),
         );
+        let deny = answers(
+            Button::quiet(id("deny"), NO).track_focus(&on_deny),
+            Answer::Deny,
+        );
+        let action: AnyElement = match (card.proposes_a_connection(), card.needs.clone()) {
+            // What it would write is read in its dialog before it is accepted, on the request's own
+            // machine.
+            (true, _) => Button::primary(id("open-request"), say!("waiting.open"))
+                .track_focus(&on_act)
+                .disabled(busy)
+                .on_click(cx.listener({
+                    let key = key.clone();
+                    move |this, _, _, cx| {
+                        let key = key.clone();
+                        this.page
+                            .update(cx, |page, cx| page.open_connection_request(key, cx))
+                            .ok();
+                    }
+                }))
+                .into_any_element(),
+            (false, Some(needs)) => {
+                self.allow_button(&key, needs, allows, busy, &on_act, window, cx)
+            }
+            // Where no Allow ever is: a removal that would lose something is confirmed.
+            (false, None) if !card.losses().is_empty() => {
+                Button::danger(id("remove"), say!("waiting.remove"))
+                    .track_focus(&on_act)
+                    .disabled(busy)
+                    .on_click(cx.listener({
+                        let key = key.clone();
+                        move |this, _, _, cx| {
+                            let key = key.clone();
+                            this.page
+                                .update(cx, |page, cx| page.ask_removal(key, cx))
+                                .ok();
+                        }
+                    }))
+                    .into_any_element()
+            }
+            (false, None) => {
+                let button = match deletes {
+                    true => Button::danger(id("allow"), allows),
+                    false => Button::primary(id("allow"), allows),
+                };
+                answers(button.track_focus(&on_act), Answer::Once).into_any_element()
+            }
+        };
+        let ends = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .pt(step::WIDE)
+            // Under no toast: what is answered here is always in reach.
+            .child(uncovered(id("approval-answers-place")))
+            // The whole call, wrapping over as many lines as it takes: what is allowed is read
+            // before it is allowed, never guessed from its start.
+            .child(div().flex_1().min_w(asked::LINE).children(line.map(|line| {
+                div()
+                    .id(match from_says {
+                        true => ElementId::Name(format!("approval-says-{key}-0").into()),
+                        false => id("approval-call"),
+                    })
+                    .min_w_0()
+                    .whitespace_normal()
+                    .mono_small()
+                    .text_color(p.faint_over(1.))
+                    .reads(SharedString::from(line.clone()))
+                    .child(SharedString::from(line))
+                    .test_support()
+            })))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .justify_end()
+                    .gap(space::SM)
+                    .ml_auto()
+                    // A base request stands apart: it always comes back, whatever the mode.
+                    .children(card.base.then(|| {
+                        div()
+                            .id(id("approval-class"))
+                            .text_small()
+                            .text_color(p.mute)
+                            .reads(say!("waiting.always"))
+                            .child(say!("waiting.always"))
+                            .test_support()
+                    }))
+                    .child(toggle)
+                    .child(deny)
+                    .child(action),
+            );
+        let routine = card.routine.as_deref().map(|routine| {
+            let said = flottille_protocol::words::for_routine(routine);
+            div()
+                .id(id("approval-routine"))
+                .flex()
+                .items_center()
+                .gap(step::TIGHT)
+                .reads(SharedString::from(said.clone()))
+                .text_color(p.mute)
+                .child(
+                    icon(Icon::Clock)
+                        .size(asked::UNDO)
+                        .flex_none()
+                        .text_color(p.mute),
+                )
+                .child(SharedString::from(said))
+                .test_support()
+        });
+        let said = self.said(
+            (id("approval-said"), id("approval-asker")),
+            card.who.as_ref(),
+            card.said.as_ref(),
+            p,
+            window,
+            cx,
+        );
+        let voice = (routine.is_some() || said.is_some()).then(|| {
+            div().pt(space::MD).child(
+                div()
+                    .border_t_1()
+                    .border_color(p.text.opacity(asked::RULE))
+                    .pt(step::SNUG)
+                    .text_interface()
+                    .children(routine)
+                    .children(said),
+            )
+        });
         let body = div()
             .id(id("approval-card"))
             .role(Role::Group)
-            .aria_label(SharedString::from(format!("Request #{number}")))
+            .capture_any_mouse_down(keep_the_focus)
+            .aria_label(say!("waiting.request", number = number))
+            .relative()
             .flex()
             .flex_col()
-            .px(space::MD)
-            .py(space::SM)
+            .p(space::LG)
             .rounded(radius::CARD)
             .bg(p.wait_bg)
             .border_1()
-            .border_color(tones.card_edge)
+            .border_color(held_tones(p).card_edge)
+            .child(head)
             .child(
                 div()
+                    .pl(asked::INSET)
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
-                    .children(card.routine.as_deref().map(|routine| {
-                        let said = flottille_protocol::words::for_routine(routine);
-                        div()
-                            .id(id("approval-routine"))
-                            .reads(SharedString::from(said.clone()))
-                            .text_small()
-                            .text_color(p.mute)
-                            .child(SharedString::from(said))
-                            .test_support()
-                    }))
-                    .child(head)
-                    // What Flottille states of it, then the agent's own reason under its name:
-                    // two voices, never on one line.
-                    .children(
-                        stated
-                            .filter(|stated| !stated.does.is_empty())
-                            .map(|stated| {
-                                div()
-                                    .id(id("approval-does"))
-                                    .text_detail()
-                                    .text_color(p.text)
-                                    .reads(SharedString::from(stated.does.clone()))
-                                    .child(SharedString::from(stated.does.clone()))
-                                    .test_support()
-                            }),
-                    )
-                    .children(stated.filter(|stated| stated.undone).map(|_| {
-                        div()
-                            .id(id("approval-undone"))
-                            .text_detail()
-                            .medium()
-                            .text_color(p.mute)
-                            .reads(CAN_BE_UNDONE)
-                            .child(CAN_BE_UNDONE)
-                            .test_support()
-                    }))
-                    .children(card.said.clone().map(|(who, reason)| {
-                        div()
-                            .id(id("approval-said"))
-                            .min_w_0()
-                            .text_detail()
-                            .reads(SharedString::from(format!("{who}: {reason}")))
-                            .child(
-                                div()
-                                    .text_small()
-                                    .text_color(p.faint)
-                                    .child(SharedString::from(who)),
-                            )
-                            .child(
-                                div()
-                                    .whitespace_normal()
-                                    .text_color(p.mute)
-                                    .child(SharedString::from(reason)),
-                            )
-                            .test_support()
-                    }))
-                    // The whole call, wrapping over as many lines as it takes: what is allowed is
-                    // read before it is allowed, never guessed from its start.
-                    .children(line.map(|line| {
-                        div()
-                            .id(match from_says {
-                                true => ElementId::Name(format!("approval-says-{key}-0").into()),
-                                false => id("approval-call"),
-                            })
-                            .min_w_0()
-                            .whitespace_normal()
-                            .mono_small()
-                            .text_color(p.mute)
-                            .reads(SharedString::from(line.clone()))
-                            .child(SharedString::from(line))
-                            .test_support()
-                    }))
+                    .children(voice)
                     // What a removal would lose is read before it is allowed, never in the details:
                     // its first lines here, all of them in its confirmation.
                     .children((!card.losses().is_empty()).then(|| {
                         let groups = flottille_protocol::words::loss_groups(card.losses());
                         let (shown, _) = flottille_protocol::words::first_losses(&groups);
-                        losses_block(id("approval-losses"), &shown, p)
+                        div()
+                            .pt(space::SM)
+                            .child(losses_block(id("approval-losses"), &shown, p))
                     }))
                     // What is missing and what gives it are one control: `Show 3 more`.
                     .children(card.missing.clone().map(|missing| {
                         let key = key.clone();
-                        div()
-                            .flex()
-                            .child(Button::quiet(id("show-all"), missing).on_click(cx.listener(
-                                move |this, _, _, cx| {
+                        div().pt(space::XS).flex().child(
+                            Button::quiet(id("show-all"), missing)
+                                .track_focus(&on_all)
+                                .on_click(cx.listener(move |this, _, _, cx| {
                                     let key = key.clone();
                                     this.page.update(cx, |page, _| page.show_request(key)).ok();
-                                },
-                            )))
+                                })),
+                        )
                     }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .min_w_0()
-                            .child(
+                    .children(
+                        card.needs
+                            .as_ref()
+                            .zip(self.runs.get(&key))
+                            .filter(|(needs, run)| run.needs == **needs)
+                            .map(|(needs, run)| {
+                                // Other files are another block: it unfolds and fades in as one does.
+                                presence(
+                                    id(&format!("allow-files-block{}", files_key(needs))),
+                                    true,
+                                    files_block(&key, needs, run, p),
+                                )
+                                .space(space::XS)
+                            }),
+                    )
+                    .children({
+                        let (part, steps) = self.steps_of(&key);
+                        (!steps.is_empty()).then(|| {
+                            let checked: Vec<bool> = match self.teardown.get(&key) {
+                                Some(checked) => checked.clone(),
+                                None => steps.iter().map(|step| step.checked).collect(),
+                            };
+                            let (this, toggled) = (cx.entity().downgrade(), key.clone());
+                            div().pt(space::SM).child(crate::teardown::boxes_of(
+                                part,
+                                &format!("approval-{key}"),
+                                &steps,
+                                &checked,
+                                0,
+                                move |index, _, cx| {
+                                    this.update(cx, |this, cx| {
+                                        this.toggle_teardown(&toggled, index, cx)
+                                    })
+                                    .ok();
+                                },
+                                cx,
+                            ))
+                        })
+                    })
+                    .child(presence(id("approval-more-block"), open, details).space(space::XS))
+                    // The error unfolds and fades in under the card's lines and folds away with its gap.
+                    .child({
+                        let line = id("approval-error");
+                        presence_of(
+                            id("approval-error-block"),
+                            self.errors.get(&key).cloned(),
+                            move |error| {
                                 div()
-                                    .id(id("approval-class"))
-                                    .flex_none()
-                                    .reads(class)
-                                    .mono_small()
-                                    .medium()
-                                    .text_color(ink)
-                                    .child(class.to_uppercase())
-                                    .test_support(),
-                            )
-                            .child(
-                                one_line(div().id(id("approval-reason")))
+                                    .id(line)
+                                    .reads(error.clone())
                                     .text_detail()
-                                    .text_color(p.faint)
-                                    .reads(SharedString::from(reason.clone()))
-                                    .child(SharedString::from(reason))
-                                    .test_support(),
-                            ),
-                    ),
-            )
-            .children(
-                card.needs
-                    .as_ref()
-                    .zip(self.runs.get(&key))
-                    .filter(|(needs, run)| run.needs == **needs)
-                    .map(|(needs, run)| {
-                        // Other files are another block: it unfolds and fades in as one does.
-                        presence(
-                            id(&format!("allow-files-block{}", files_key(needs))),
-                            true,
-                            files_block(&key, needs, run, p),
+                                    .text_color(p.fail)
+                                    .child(error)
+                                    .test_support()
+                                    .into_any_element()
+                            },
                         )
                         .space(space::XS)
-                    }),
-            )
-            .children({
-                let (part, steps) = self.steps_of(&key);
-                (!steps.is_empty()).then(|| {
-                    let checked: Vec<bool> = match self.teardown.get(&key) {
-                        Some(checked) => checked.clone(),
-                        None => steps.iter().map(|step| step.checked).collect(),
-                    };
-                    let (this, toggled) = (cx.entity().downgrade(), key.clone());
-                    div().pt(space::SM).child(crate::teardown::boxes_of(
-                        part,
-                        &format!("approval-{key}"),
-                        &steps,
-                        &checked,
-                        0,
-                        move |index, _, cx| {
-                            this.update(cx, |this, cx| this.toggle_teardown(&toggled, index, cx))
-                                .ok();
-                        },
+                    })
+                    .child(ends)
+                    .child(off_line(
+                        id("approval-off"),
+                        off,
+                        self.page.clone(),
+                        p,
+                        window,
                         cx,
-                    ))
-                })
-            })
-            .child(presence(id("approval-more-block"), open, details).space(space::XS))
-            // The error unfolds and fades in under the card's lines and folds away with its gap.
-            .child({
-                let line = id("approval-error");
-                presence_of(
-                    id("approval-error-block"),
-                    self.errors.get(&key).cloned(),
-                    move |error| {
-                        div()
-                            .id(line)
-                            .reads(error.clone())
-                            .text_detail()
-                            .text_color(p.fail)
-                            .child(error)
-                            .test_support()
-                            .into_any_element()
-                    },
-                )
-                .space(space::XS)
-            })
-            .child(spaced(
-                space::XS,
+                    )),
+            )
+            // Round the card the user was sent to, which fades in and out.
+            .child(
                 div()
-                    .pt(space::XS)
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    // Under no toast: what is answered here is always in reach.
-                    .child(uncovered(id("approval-answers-place")))
-                    .child(div().flex_1().child(toggle))
-                    // Where no Allow ever is: a removal that would lose something is confirmed.
-                    .children((!card.losses().is_empty()).then(|| {
-                        let key = key.clone();
-                        Button::secondary(id("remove"), "Remove…")
-                            .disabled(busy)
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let key = key.clone();
-                                this.page
-                                    .update(cx, |page, cx| page.ask_removal(key, cx))
-                                    .ok();
-                            }))
-                    }))
-                    .child(button("deny", "Deny", Answer::Deny, false))
-                    .child(match card.proposes_a_connection() {
-                        // What it would write is read in its dialog before it is accepted, on
-                        // the request's own machine.
-                        true => Button::primary(id("open-request"), "Open")
-                            .disabled(busy)
-                            .on_click(cx.listener({
-                                let key = key.clone();
-                                move |this, _, _, cx| {
-                                    let key = key.clone();
-                                    this.page
-                                        .update(cx, |page, cx| {
-                                            page.open_connection_request(key, cx)
-                                        })
-                                        .ok();
-                                }
-                            }))
-                            .into_any_element(),
-                        false => match card.needs.clone() {
-                            Some(needs) => self.allow_button(&key, needs, allows, busy, window, cx),
-                            None if !card.losses().is_empty() => div().into_any_element(),
-                            None => button("allow", &allows, Answer::Once, true).into_any_element(),
-                        },
-                    }),
-            ));
-        // A glow round the card the user was sent to, which fades in and out.
+                    .absolute()
+                    .inset_0()
+                    .rounded(radius::CARD)
+                    .border_2()
+                    .border_color(p.wait.opacity(lit)),
+            );
         div()
             .id(id("approval"))
-            .p(space::XS)
-            .rounded(radius::CARD)
-            .bg(p.wait.opacity(0.28 * lit))
             .child(body)
             .test_support()
             .into_any_element()
     }
 
+    /// Who asks and the reason they gave, under what Flottille states: nothing for the agent whose
+    /// page it is on when it gave none. Any other is always named, and its name opens it.
+    fn said(
+        &self,
+        (id, name): (ElementId, ElementId),
+        asker: Option<&Asker>,
+        said: Option<&(String, String)>,
+        p: Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let who = match (asker, said) {
+            (_, Some((who, _))) => who.clone(),
+            (Some(asker), None) => asker.asks.clone(),
+            (None, None) => return None,
+        };
+        let reason = said.map(|(_, reason)| reason.clone());
+        let label = match &reason {
+            Some(reason) => format!("{who}: {reason}"),
+            None => who.clone(),
+        };
+        let who = match asker {
+            None => div()
+                .flex_none()
+                .text_color(p.mute)
+                .child(SharedString::from(who))
+                .into_any_element(),
+            Some(asker) => {
+                // A name that is not said leaves the whole phrase to open it.
+                let (before, shown, after) = match who.split_once(&format!("“{}”", asker.name))
+                {
+                    Some((before, after)) => (
+                        format!("{before}“"),
+                        asker.name.clone(),
+                        format!("”{after}"),
+                    ),
+                    None => (String::new(), who.clone(), String::new()),
+                };
+                let words = |said: String| {
+                    (!said.is_empty()).then(|| {
+                        div()
+                            .flex_none()
+                            .text_color(p.mute)
+                            .child(SharedString::from(said))
+                    })
+                };
+                let opens = asker.clone();
+                let focus = ElementId::NamedChild(std::sync::Arc::new(name.clone()), "stop".into());
+                let focus = stop(focus, window, cx);
+                let ring = ring(name.clone(), &focus, window, cx);
+                let link = div()
+                    .id(name)
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .medium()
+                    .cursor_pointer()
+                    .aria_label(say!("waiting.open_asker", name = shown))
+                    .track_focus(&focus)
+                    .rounded(radius::SMALL)
+                    .border_1()
+                    .border_color(p.ring_ink().opacity(ring))
+                    .child(SharedString::from(shown))
+                    .presses(cx.listener(move |this, _, window, cx| {
+                        let opens = opens.clone();
+                        // The page brings this stack up to what it shows then: once it is free.
+                        let page = this.page.clone();
+                        window.defer(cx, move |window, cx| {
+                            page.update(cx, |page, cx| page.open_asker(&opens, window, cx))
+                                .ok();
+                        });
+                    }));
+                div()
+                    .min_w_0()
+                    .flex()
+                    .children(words(before))
+                    .child(hoverable(link, move |d, t| {
+                        d.text_color(mix(p.text, p.mute, t))
+                    }))
+                    .children(words(after))
+                    .into_any_element()
+            }
+        };
+        // The page's own agent and its reason on one line, as they are short; another's under it.
+        let line = div()
+            .id(id)
+            .min_w_0()
+            .flex()
+            .reads(SharedString::from(label));
+        let line = match asker {
+            None => line.gap(space::SM),
+            Some(_) => line.flex_col().gap(step::HAIR),
+        };
+        Some(
+            line.child(who)
+                .children(reason.map(|reason| {
+                    div()
+                        .min_w_0()
+                        .whitespace_normal()
+                        .child(SharedString::from(reason))
+                }))
+                .test_support()
+                .into_any_element(),
+        )
+    }
+
     /// The card of a request for a vault entry: its entry, where the secret goes, its project and
-    /// its reason on lines, "Details" for the rest, then Dismiss and New entry in the place of
-    /// Deny and Allow.
+    /// its reason on lines, "Details" for the rest, then Dismiss and New entry in the place of No
+    /// and the action.
     fn vault_card(
         &self,
-        key: &RequestKey,
-        ask: &VaultAsk,
-        source: &str,
+        held: &HeldAsk,
+        off: Option<&str>,
         p: Palette,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let HeldAsk {
+            key,
+            ask,
+            source,
+            asker,
+        } = held;
         let number = ask.seq;
         let open = self.open_asks.contains(key);
         let turn = turning(
@@ -1156,43 +1301,43 @@ impl Waiting {
         }) else {
             return div().into_any_element();
         };
-        let buttons = crate::vault_ask::buttons(key, machine, ask, shell, cx);
+        let on_details = stop(crate::vault_ask::part(key, "details-stop"), window, cx);
+        let buttons = crate::vault_ask::buttons(key, machine, ask, off.is_some(), shell, cx);
+        let buttons: Vec<Button> = (buttons.into_iter().enumerate())
+            .map(|(at, button)| {
+                let focus = crate::vault_ask::part(key, &format!("stop-{at}"));
+                button.track_focus(&stop(focus, window, cx))
+            })
+            .collect();
         let title = match (&ask.proposal, ask.proposes()) {
-            (Some(VaultProposal::Remove { .. }), _) => "Proposes to remove a vault entry",
-            (Some(VaultProposal::Merge { .. }), _) => "Proposes to merge two vault entries",
-            (None, true) => "Proposes a vault edit",
-            (None, false) => "Asks for a vault entry",
+            (Some(VaultProposal::Remove { .. }), _) => say!("waiting.vault.remove"),
+            (Some(VaultProposal::Merge { .. }), _) => say!("waiting.vault.merge"),
+            (None, true) => say!("waiting.vault.edit"),
+            (None, false) => say!("waiting.vault.ask"),
         };
-        let head = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .child(
+        let head = head(
+            match &ask.proposal {
+                Some(VaultProposal::Remove { .. }) => Icon::Trash,
+                _ => glyphs::LOCK,
+            },
+            div()
+                .id(crate::vault_ask::part(key, "title"))
+                .min_w_0()
+                .text_reading()
+                .semibold()
+                .reads(title)
+                .child(title)
+                .test_support(),
+            Some(
                 div()
-                    .flex_none()
-                    .w(px(16.))
+                    .pt(space::XS)
                     .flex()
-                    .justify_center()
-                    .child(self.mark(false, p)),
-            )
-            .child(
-                div()
-                    .id(crate::vault_ask::part(key, "title"))
-                    .flex_1()
-                    .min_w_0()
-                    .text_interface()
-                    .semibold()
-                    .reads(title)
-                    .child(title)
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .mono_small()
-                    .text_color(p.faint)
-                    .child(SharedString::from(format!("#{number}"))),
-            );
+                    .flex_col()
+                    .gap(space::XS)
+                    .children(crate::vault_ask::lines(key, ask, p)),
+            ),
+            p,
+        );
         let details = div()
             .id(crate::vault_ask::part(key, "more"))
             .pt(space::XS)
@@ -1204,7 +1349,7 @@ impl Waiting {
             .children(crate::vault_ask::details(
                 key,
                 ask,
-                format!("asked by {source} · #{number}"),
+                say!("waiting.vault.source", who = source, number = number),
                 p,
             ));
         let toggle = details_toggle(
@@ -1212,69 +1357,75 @@ impl Waiting {
             open,
             turn,
             p,
+            ring(
+                crate::vault_ask::part(key, "details"),
+                &on_details,
+                window,
+                cx,
+            ),
+            &on_details,
             cx.listener({
                 let key = key.clone();
                 move |this, _, _, cx| this.toggle_ask_details(key.clone(), cx)
             }),
         );
+        let said = self.said(
+            (
+                crate::vault_ask::part(key, "said"),
+                crate::vault_ask::part(key, "asker"),
+            ),
+            asker.as_ref(),
+            None,
+            p,
+            window,
+            cx,
+        );
         let body = div()
             .id(crate::vault_ask::part(key, "card"))
+            .capture_any_mouse_down(keep_the_focus)
             .flex()
             .flex_col()
-            .px(space::MD)
-            .py(space::SM)
+            .p(space::LG)
             .rounded(radius::CARD)
             .bg(p.wait_bg)
             .border_1()
             .border_color(held_tones(p).card_edge)
+            .child(head)
             .child(
                 div()
+                    .pl(asked::INSET)
                     .flex()
                     .flex_col()
-                    .gap(space::XS)
-                    .child(head)
-                    .children(crate::vault_ask::lines(key, ask, p)),
-            )
-            .child(
-                presence(
-                    ElementId::Name(format!("vault-ask-more-block-{key}").into()),
-                    open,
-                    details,
-                )
-                .space(space::XS),
-            )
-            .child(spaced(
-                space::XS,
-                match ask.proposes() {
-                    // Three buttons and Details do not fit on one line of the rail: Details
-                    // stands on a line of its own above them.
-                    true => div()
-                        .pt(space::XS)
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(toggle)
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_end()
-                                .gap(space::SM)
-                                .children(buttons),
-                        ),
-                    false => div()
-                        .pt(space::XS)
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(div().flex_1().child(toggle))
-                        .children(buttons),
-                },
-            ));
+                    .children(said.map(|said| div().pt(space::SM).child(said)))
+                    .child(
+                        presence(
+                            ElementId::Name(format!("vault-ask-more-block-{key}").into()),
+                            open,
+                            details,
+                        )
+                        .space(space::XS),
+                    )
+                    .child(
+                        div()
+                            .pt(step::WIDE)
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(space::SM)
+                            .child(div().flex_1().child(toggle))
+                            .children(buttons),
+                    )
+                    .child(off_line(
+                        crate::vault_ask::part(key, "off"),
+                        off,
+                        self.page.clone(),
+                        p,
+                        window,
+                        cx,
+                    )),
+            );
         div()
             .id(ElementId::Name(format!("vault-ask-{key}").into()))
-            .p(space::XS)
-            .rounded(radius::CARD)
             .child(body)
             .test_support()
             .into_any_element()
@@ -1282,18 +1433,20 @@ impl Waiting {
 
     /// `allows`, the action, on a card that needs files: Try again once a step failed, its word
     /// fading as it changes. A device that may only view signs no share: it is off, and says why.
+    #[allow(clippy::too_many_arguments)]
     fn allow_button(
         &self,
         key: &RequestKey,
         needs: Needs,
         allows: String,
         busy: bool,
+        on_act: &FocusHandle,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let id = |part: &str| ElementId::Name(format!("{part}-{key}").into());
         let label: SharedString = match self.runs.get(key).is_some_and(Run::failed) {
-            true => "Try again".into(),
+            true => say!("waiting.again").into(),
             false => allows.into(),
         };
         let shown = changed(&id("allow-label"), &label, window, cx);
@@ -1310,6 +1463,7 @@ impl Waiting {
             });
         let key = key.clone();
         let mut button = Button::primary(id("allow"), label)
+            .track_focus(on_act)
             .disabled(busy || viewer.is_some())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.allow_sharing(key.clone(), needs.clone(), cx)
@@ -1320,14 +1474,14 @@ impl Waiting {
         div().opacity(shown).child(button).into_any_element()
     }
 
-    /// A step failed: the section will scroll to the card's error and buttons once the error has
+    /// A step failed: the stack will scroll to the card's error and buttons once the error has
     /// unfolded and the card is as tall as it will be.
     fn reveal_after_unfold(&mut self, key: RequestKey, cx: &mut Context<Self>) {
         let measured = cx.background_executor().now() + UNFOLDED;
         self.reveal = Some((key, Reveal::Buttons, measured));
     }
 
-    /// The section scrolls, once, to a card (the buttons of a failed one, or the one the user was
+    /// The stack scrolls, once, to a card (the buttons of a failed one, or the one the user was
     /// sent to), over `PANEL`, the way a "leads" link moves a page; what the user scrolls
     /// afterwards is left alone.
     fn scroll_to_reveal(
@@ -1359,22 +1513,20 @@ impl Waiting {
             return;
         };
         let Some(card) = self.scroll.bounds_for_item(at) else {
-            // Its rail opens for it: it is measured once it is drawn, unfolded.
-            if self.section_open {
-                self.reveal = Some((key, what, now + UNFOLDED));
-                window.request_animation_frame();
-            }
+            // It is measured once it is drawn.
+            self.reveal = Some((key, what, now + UNFOLDED));
+            window.request_animation_frame();
             return;
         };
         let frame = self.scroll.bounds();
         let offset = self.scroll.offset();
         let move_by = match what {
-            // The buttons are at the card's bottom: it is brought up to the section's bottom.
+            // The buttons are at the card's bottom: it is brought up to the stack's bottom.
             Reveal::Buttons => match card.bottom() - frame.bottom() {
                 below if below > px(0.) => below + space::SM,
                 _ => return,
             },
-            // A card in sight stays where it is; one out of it is brought to the section's top.
+            // A card in sight stays where it is; one out of it is brought to the stack's top.
             Reveal::Card => match card.top() < frame.top() || card.bottom() > frame.bottom() {
                 true => card.top() - frame.top(),
                 false => return,
@@ -1389,115 +1541,171 @@ impl Waiting {
         window.request_animation_frame();
     }
 
-    /// The card's mark: the pulsing dot of what waits for the user, or the still one of a base request.
-    fn mark(&self, base: bool, p: Palette) -> AnyElement {
-        match base {
-            true => div()
-                .size(px(8.))
-                .rounded_full()
-                .bg(p.wait)
-                .into_any_element(),
-            false => self.dot.clone().into_any_element(),
-        }
-    }
-}
-
-impl Render for Waiting {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.renders += 1;
-        crate::timings::built::<Self>(cx);
-        let at = cx.background_executor().now();
-        self.list.sync(
-            self.cards
-                .iter()
-                .map(|c| (c.key.to_string(), Held::Request(c.clone())))
-                .chain(self.asks.iter().map(|(key, ask, source)| {
+    /// What the stack draws, the oldest first, with the place of the question the dock shows, asked
+    /// at `question` (`None`: it shows none). `leaving`: the stack goes down with what it held.
+    pub(crate) fn rows(
+        &mut self,
+        question: Option<u64>,
+        leaving: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<StackRow> {
+        if !leaving {
+            let mut held: Vec<(u64, String, Held)> = (self.cards.iter())
+                .map(|card| {
                     (
-                        format!("vault-{key}"),
-                        Held::Vault(key.clone(), ask.clone(), source.clone()),
+                        card.at,
+                        card.key.to_string(),
+                        Held::Request(Box::new(card.clone())),
                     )
-                })),
-            at,
-            cx.reduce_motion(),
-        );
+                })
+                .chain(self.asks.iter().map(|held| {
+                    let key = format!("vault-{}", held.key);
+                    (held.ask.at, key, Held::Vault(Box::new(held.clone())))
+                }))
+                .collect();
+            held.extend(question.map(|at| (at, "question".to_owned(), Held::Question)));
+            // Of one instant, they stay as they were listed.
+            held.sort_by_key(|(at, ..)| *at);
+            self.list.sync(
+                held.into_iter().map(|(_, key, held)| (key, held)),
+                cx.background_executor().now(),
+                cx.reduce_motion(),
+            );
+        }
         let p = palette(cx);
-        let present = !self.list.is_empty();
         let listed: Vec<(String, Held, Placement)> = self
             .list
             .rows()
             .map(|row| (row.key.to_owned(), row.value.clone(), row.placement))
             .collect();
         self.scroll_to_reveal(&listed, window, cx);
-        let cards: Vec<AnyElement> = listed
+        listed
             .into_iter()
-            .map(|(key, held, placement)| {
-                let content = match &held {
-                    Held::Request(card) => self.card(card, p, window, cx),
-                    Held::Vault(key, ask, source) => {
-                        self.vault_card(key, ask, source, p, window, cx)
+            .map(|(key, held, placement)| StackRow {
+                id: ElementId::Name(format!("waiting-item-{key}").into()),
+                placement,
+                card: match &held {
+                    Held::Request(card) => {
+                        let off = self.off(&card.key, cx);
+                        Some(self.card(card, off.as_deref(), p, window, cx))
                     }
-                };
-                Item::new(
-                    ElementId::Name(format!("waiting-item-{key}").into()),
-                    placement,
-                    content,
-                )
-                .rising()
-                .into_any_element()
+                    Held::Vault(held) => {
+                        let off = self.off(&held.key, cx);
+                        Some(self.vault_card(held, off.as_deref(), p, window, cx))
+                    }
+                    Held::Question => None,
+                },
             })
-            .collect();
-        let count = self.cards.len() + self.asks.len();
-        // In a low window, a bot's cards leave the headings of its rail's sections in sight.
-        let bot = self
-            .page
-            .upgrade()
-            .is_some_and(|page| page.read(cx).is_bot());
-        let most = match bot {
-            true => {
-                let under = window.viewport_size().height - crate::design::HEADER;
-                px(WAITING_HEIGHT).min(under / 2.)
-            }
-            false => px(WAITING_HEIGHT),
-        };
-        let toggle = rail_fold(cx.entity().downgrade(), |list: &mut Self, open| {
-            list.section_open = open
-        });
-        let section = div()
-            .id("rail-waiting")
-            .flex()
-            .flex_col()
-            .border_t_1()
-            .border_color(p.line)
-            .pt(space::SM)
-            .child(
-                rail_section(
-                    "rail-waiting-heading",
-                    "Waiting for you",
-                    self.section_open,
-                    toggle,
-                )
-                // Its count stays at its end, in the colour of what waits for the user.
-                .trailing(
-                    div()
-                        .mono_small()
-                        .medium()
-                        .text_color(p.wait_ink())
-                        .children((count > 0).then(|| SharedString::from(count.to_string()))),
-                )
-                .child(
-                    div()
-                        .id("rail-waiting-cards")
-                        .max_h(most)
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll)
-                        .flex()
-                        .flex_col()
-                        .children(cards),
-                ),
-            )
-            .test_support();
-        presence("rail-waiting-presence", present, section)
+            .collect()
     }
+
+    /// The machine `key` was asked on, while it is off.
+    fn off(&self, key: &RequestKey, cx: &gpui_kit::App) -> Option<String> {
+        let page = self.page.upgrade()?;
+        let page = page.read(cx);
+        page.off(page.machine_of(key), cx)
+    }
+}
+
+/// A press on a card leaves the focus where it is: in the words being typed.
+fn keep_the_focus(_: &gpui_kit::MouseDownEvent, window: &mut Window, _: &mut gpui_kit::App) {
+    window.prevent_default();
+}
+
+/// The head of a card: the icon of its kind in its seat, its title, and what is said under it.
+fn head(
+    kind: Icon,
+    title: impl IntoElement,
+    under: Option<impl IntoElement>,
+    p: Palette,
+) -> gpui_kit::Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .items_start()
+        .gap(asked::BESIDE)
+        .child(
+            div()
+                .flex_none()
+                .size(asked::SEAT)
+                .rounded(asked::CORNER)
+                .bg(p.wait.opacity(asked::TINT))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(kind).size(asked::ICON).text_color(p.wait)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(asked::LINE)
+                .child(title)
+                .children(under.map(|under| div().pt(step::HAIR).child(under))),
+        )
+}
+
+/// Why the buttons of a card are off, while its machine is: it unfolds under them, and folds away
+/// once the machine is back.
+pub(crate) fn off_line(
+    id: ElementId,
+    off: Option<&str>,
+    page: WeakEntity<SessionPage>,
+    p: Palette,
+    window: &mut Window,
+    cx: &mut gpui_kit::App,
+) -> impl IntoElement + use<> {
+    let focus = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "stop".into());
+    let focus = stop(focus, window, cx);
+    let said = off.map(|machine| SharedString::from(say!("waiting.off", machine = machine)));
+    let block = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "block".into());
+    let machines = ElementId::NamedChild(std::sync::Arc::new(id.clone()), "machines".into());
+    presence_of(block, said, move |said| {
+        div()
+            .pt(step::WIDE)
+            .child(
+                div()
+                    .border_t_1()
+                    .border_color(p.text.opacity(asked::RULE))
+                    .pt(step::SNUG)
+                    .flex()
+                    .items_center()
+                    .gap(step::SNUG)
+                    .text_interface()
+                    .child(
+                        icon(glyphs::MACHINES)
+                            .size(asked::OFF)
+                            .flex_none()
+                            .text_color(p.mute),
+                    )
+                    .child(
+                        div()
+                            .id(id)
+                            .flex_1()
+                            .min_w_0()
+                            .reads(said.clone())
+                            .child(said)
+                            .test_support(),
+                    )
+                    .child(
+                        Button::quiet(machines, say!("bot_page.off.machines"))
+                            .track_focus(&focus)
+                            .on_click(move |_, window, cx| {
+                                let shell = page.upgrade().map(|page| page.read(cx).shell());
+                                if let Some(shell) = shell.and_then(|shell| shell.upgrade()) {
+                                    shell.update(cx, |shell, cx| {
+                                        shell.open_settings_at(
+                                            crate::settings::Reveal::Machines,
+                                            window,
+                                            cx,
+                                        )
+                                    });
+                                }
+                            }),
+                    ),
+            )
+            .into_any_element()
+    })
 }
 
 /// What tells one list of files from another, for the id of their block.
@@ -1589,24 +1797,37 @@ fn files_block(key: &RequestKey, needs: &Needs, run: &Run, p: Palette) -> impl I
         .test_support()
 }
 
+/// How far the ring of the keyboard is shown around what `focus` is on: a click shows none.
+fn ring(id: ElementId, focus: &FocusHandle, window: &mut Window, cx: &mut gpui_kit::App) -> f32 {
+    let on = focus.is_focused(window) && window.last_input_was_keyboard();
+    let id = ElementId::NamedChild(std::sync::Arc::new(id), "ring".into());
+    fade(id, on, HOVER, window, cx)
+}
+
 /// The "Details" row of a card: its chevron turns as it opens, its ink fades on the hover.
 fn details_toggle(
     id: ElementId,
     open: bool,
     turn: f32,
     p: Palette,
+    ring: f32,
+    focus: &FocusHandle,
     on_click: impl Fn(&gpui_kit::ClickEvent, &mut Window, &mut gpui_kit::App) + 'static,
 ) -> impl IntoElement {
     let row = div()
         .id(id)
         .aria_expanded(open)
-        .aria_label("Details")
+        .aria_label(say!("waiting.details"))
+        .track_focus(focus)
+        .rounded(radius::SMALL)
+        .border_1()
+        .border_color(p.ring_ink().opacity(ring))
         .flex()
         .items_center()
         .gap(space::XS)
         .text_detail()
         .cursor_pointer()
-        .child("Details")
+        .child(say!("waiting.details"))
         .child(
             icon(Icon::Chevron)
                 .size(px(11.))
@@ -1617,10 +1838,7 @@ fn details_toggle(
     hoverable(row, move |d, t| d.text_color(mix(p.faint, p.text, t)))
 }
 
-/// The most the cards take of the rail's height before they scroll.
-const WAITING_HEIGHT: f32 = 500.;
-
-/// What the section scrolls to on a card.
+/// What the stack scrolls to on a card.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Reveal {
     /// A failed card's error and buttons, at its bottom.
@@ -1632,10 +1850,10 @@ enum Reveal {
 /// How long a failure's line takes to unfold, and a frame more: the card is measured after it.
 const UNFOLDED: Duration = Duration::from_millis(PANEL.as_millis() as u64 + 32);
 
-/// The tones of a request held for the user, on the rail's card and on the conversation's line.
+/// The tones of a request held for the user, on its card and on the conversation's line.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HeldTones {
-    /// The class tag.
+    /// Its words.
     pub ink: gpui_kit::Hsla,
     /// The card's border.
     pub card_edge: gpui_kit::Hsla,
@@ -1741,7 +1959,7 @@ mod tests {
     }
 
     #[test]
-    fn the_rail_card_and_the_conversation_line_agree() {
+    fn the_card_and_the_conversation_line_agree() {
         for p in palettes() {
             assert_eq!(held_tones(p).line_edge, p.wait_line);
             assert_eq!(held_tones(p).ink, p.wait_ink());
