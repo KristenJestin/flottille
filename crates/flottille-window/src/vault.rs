@@ -24,6 +24,7 @@ use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, VaultWrite};
+use crate::choice_picture;
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
 };
@@ -1479,7 +1480,8 @@ impl VaultSection {
                 SharedString::from(name.clone()),
                 SharedString::from(name.clone()),
             )
-            .line("Only this project's agents see it."),
+            .line("Only this project's agents see it.")
+            .picture(choice_picture::project(name)),
         });
         let chosen = choices
             .iter()
@@ -1847,13 +1849,15 @@ impl VaultSection {
             .map(|bound| {
                 let this = this.clone();
                 let chosen = bound.clone();
-                MenuItem::new(
+                let item = MenuItem::new(
                     SharedString::from(format!("vault-use-add-{bound}")),
                     SharedString::from(use_title(bound)),
-                )
-                .leading(use_icon(bound))
-                .detail("Connection")
-                .on_click(move |_, cx| {
+                );
+                let item = match choice_picture::brand(bound) {
+                    Some(logo) => item.picture(logo),
+                    None => item.leading(use_icon(bound)),
+                };
+                item.detail("Connection").on_click(move |_, cx| {
                     let chosen = chosen.clone();
                     this.update(cx, |this, cx| {
                         this.uses_open = false;
@@ -1886,7 +1890,7 @@ impl VaultSection {
                     })
                     .ok();
             })
-            .items(items);
+            .entries(items);
         let widens = self
             .bound
             .iter()

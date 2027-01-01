@@ -1047,23 +1047,17 @@ impl Composer {
                 let (shell, row) = (self.shell.clone(), project.row.clone());
                 let choice = ChoiceRow::new(project_choice_id(&project.row), project.title.clone())
                     .description(project.said.clone())
+                    .picture(crate::choice_picture::project(&project.title))
                     .chosen(project.chosen)
                     .on_click(move |window, cx| {
                         shell
                             .update(cx, |shell, cx| shell.compose_project(&row, window, cx))
                             .ok();
                     });
-                let picture =
-                    crate::project_picture::drawn(&project.title, design::CHOICE_PICTURE, cx);
                 Item::new(
                     ElementId::Name(format!("new-session-project-item-{}", line.key).into()),
                     line.placement,
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .child(picture)
-                        .child(div().flex_1().min_w_0().child(choice)),
+                    choice,
                 )
                 .gap(design::list::BETWEEN)
             })

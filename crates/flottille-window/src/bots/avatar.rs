@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use gpui_design_system::motion::PANEL;
-use gpui_design_system::{Icon, SelectOption, fade, icon, palette};
+use gpui_design_system::{Icon, fade, icon, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -318,24 +318,32 @@ pub(crate) fn speaks(
     }
 }
 
-/// The bot as a choice of a select, `key` its key: its name, after a mark of its look (its icon,
-/// or a bot in its colour).
-pub fn option(bot: &Bot, key: String) -> SelectOption {
-    let chosen = SelectOption::new(key, bot.name.clone());
+/// What stands for the bot in a choice: its face, `face` px, at rest whatever the bot does, or its
+/// avatar, `side` px, when its look is none.
+pub fn still(
+    bot: &Bot,
+    face: f32,
+    side: f32,
+    picture: Option<Arc<gpui_kit::Image>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     match &bot.look {
-        BotLook::Icon { name, colour } => {
-            let chosen = chosen.leading(
-                BOT_ICONS
-                    .iter()
-                    .find(|(key, _, _)| key == name)
-                    .map_or(Icon::Terminal, |(_, _, glyph)| *glyph),
-            );
-            match colour {
-                Some(colour) => chosen.tint(face_shade(colour)),
-                None => chosen,
-            }
+        BotLook::Face {
+            head,
+            colour,
+            mouth,
+            style,
+        } => {
+            let id = ElementId::Name(format!("bot-choice-face-{}", bot.id).into());
+            Face::new(id, face_head(head), face_shade(colour), Expression::Awake)
+                .mouth(*mouth)
+                .style(*style)
+                .side(face)
+                .still()
+                .view(window, cx)
         }
-        look => chosen.leading(crate::glyphs::BOT).tint(ground(look)),
+        _ => avatar(bot, side, picture, false, window, cx),
     }
 }
 

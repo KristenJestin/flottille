@@ -82,19 +82,9 @@ pub(crate) fn rule(cx: &App) -> Div {
         .bg(palette(cx).line)
 }
 
-/// The logo of the service `name`, when its name says whose it is and Flottille has it; else the
-/// plug. Its address is not read: any host may have a known name in its own.
+/// The logo of the service `name`, else the plug.
 fn picture(name: &str) -> Icon {
-    let name = name.to_lowercase();
-    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
-    let logo = words.find_map(|word| match word {
-        "github" => Some(glyphs::GITHUB),
-        "gitlab" => Some(glyphs::GITLAB),
-        "jira" => Some(glyphs::JIRA),
-        "bitbucket" => Some(glyphs::BITBUCKET),
-        word => crate::brands::mark(word),
-    });
-    logo.unwrap_or(glyphs::PLUG)
+    crate::brands::of_service(name).unwrap_or(glyphs::PLUG)
 }
 
 /// The one thing a service waits for, when something stops it.

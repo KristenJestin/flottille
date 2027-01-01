@@ -12,7 +12,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Align, Button, Field, Icon, Item, Listing, MenuItem, Modal, Placement, Popover, Select,
@@ -34,7 +33,7 @@ use crate::design::{LABEL, Scale as _, radius, step};
 use crate::face::FaceSize;
 use crate::fleet::{Doing, Fleet, FleetNow, Working};
 use crate::glyphs;
-use crate::machines::{Ask, COLOURS, ICONS, Machine, Machines, Member, how_it_failed, shade};
+use crate::machines::{Ask, COLOURS, ICONS, Machine, Machines, Member, how_it_failed, shade, tile};
 use crate::machines_page::{MachinesSection, Removal};
 use crate::model::{Bot, BotLook};
 use crate::sentences::{say, say_count};
@@ -1465,31 +1464,6 @@ fn holds_hub(url: &str, name: &str, this: bool) -> bool {
             !first.is_empty() && first.eq_ignore_ascii_case(name)
         }
     }
-}
-
-/// A machine's picture: its icon in its colour on a ground of it, `side` wide, greyed as far as it
-/// is `off`.
-fn tile(glyph: &str, colour: &str, side: Pixels, off: f32, cx: &App) -> gpui_kit::Div {
-    let p = palette(cx);
-    let colour = mix(shade(colour), p.faint, off);
-    let (corner, inside) = match side > TILE {
-        true => (radius::DIALOG, 0.52),
-        false => (radius::CONTROL, 0.56),
-    };
-    div()
-        .flex_none()
-        .size(side)
-        .rounded(corner)
-        .flex()
-        .items_center()
-        .justify_center()
-        .bg(colour.opacity(0.18))
-        .opacity(1. - 0.5 * off)
-        .child(
-            icon(glyphs::device(glyph))
-                .size(side * inside)
-                .text_color(mix(p.text, colour, 0.82)),
-        )
 }
 
 // ── A pile ────────────────────────────────────────────────────────────────────────────────────

@@ -37,6 +37,7 @@ use gpui_kit::{
 use serde_json::{Value, json};
 
 use crate::actions::{Command, TrackerKey};
+use crate::choice_picture;
 use crate::commands::{
     CommandsSection, boxed, boxed_short, menu_of, problem_line, section_blocks, spaced, stack,
 };
@@ -2615,9 +2616,10 @@ impl ProjectSettingsPage {
             None => modal,
             Some(Dialog::Repository(path)) => {
                 let form = s.forms.iter().find(|form| form.path == path).cloned();
-                let options = ForgeKind::ALL
-                    .into_iter()
-                    .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
+                let options = ForgeKind::ALL.into_iter().map(|kind| {
+                    let option = SelectOption::new(kind.word(), kind.label()).line(kind.line());
+                    choice_picture::with_logo(option, kind.word())
+                });
                 let chosen = ForgeKind::ALL
                     .iter()
                     .position(|kind| *kind == s.forge_kind)
@@ -2735,9 +2737,10 @@ impl ProjectSettingsPage {
                     .action(save)
             }
             Some(Dialog::Tracker) => {
-                let options = TrackerKind::ALL
-                    .into_iter()
-                    .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
+                let options = TrackerKind::ALL.into_iter().map(|kind| {
+                    let option = SelectOption::new(kind.word(), kind.label()).line(kind.line());
+                    choice_picture::with_logo(option, kind.word())
+                });
                 let chosen = TrackerKind::ALL
                     .iter()
                     .position(|kind| *kind == s.tracker_kind)
@@ -2899,7 +2902,8 @@ impl ProjectSettingsPage {
                     uses.iter().map(|bound| {
                         let said =
                             flottille_core::vault::use_said(bound).unwrap_or_else(|| bound.clone());
-                        SelectOption::new(SharedString::from(bound.clone()), said)
+                        let option = SelectOption::new(SharedString::from(bound.clone()), said);
+                        choice_picture::with_logo(option, bound)
                     }),
                     lend_use,
                 )

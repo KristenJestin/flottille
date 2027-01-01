@@ -1289,6 +1289,11 @@ impl Choice {
     pub fn look_words(&self) -> String {
         format!("{} in {}", self.icon, self.colour)
     }
+
+    /// Its picture, in a choice.
+    fn picture(&self) -> gpui_design_system::Picture {
+        crate::choice_picture::machine(&self.icon, &self.colour)
+    }
 }
 
 /// The icon and the colour, as words, the member list signs `name` with (this machine's own when
@@ -1366,8 +1371,7 @@ pub fn machine_choice(
             .fold(RadioChoices::new(id, label), |radios, choice| {
                 radios
                     .choice(choice.key(), choice.title.clone(), choice.line())
-                    .leading(crate::glyphs::device(&choice.icon))
-                    .tint(shade(&choice.colour))
+                    .picture(choice.picture())
             })
             .chosen(chosen)
             .on_choose(on_choose)
@@ -1380,8 +1384,7 @@ pub fn machine_choice(
                 .filter(|(at, _)| !fixed || *at == chosen)
                 .map(|(_, choice)| {
                     SelectOption::new(choice.key(), choice.title.clone())
-                        .leading(crate::glyphs::device(&choice.icon))
-                        .tint(shade(&choice.colour))
+                        .picture(choice.picture())
                         .line(choice.line())
                 })
                 .collect::<Vec<_>>();
@@ -1528,6 +1531,41 @@ pub fn mark(
                 .text_color(shade(colour)),
         )
         .test_support()
+}
+
+/// A machine's picture: its icon in its colour on a ground of it, `side` wide, greyed as far as it
+/// is `off`.
+pub(crate) fn tile(
+    glyph: &str,
+    colour: &str,
+    side: gpui_kit::Pixels,
+    off: f32,
+    cx: &gpui_kit::App,
+) -> gpui_kit::Div {
+    use crate::design::radius;
+    use gpui_design_system::color::mix;
+    use gpui_kit::{ParentElement as _, Styled as _, div};
+    let p = gpui_design_system::palette(cx);
+    let colour = mix(shade(colour), p.faint, off);
+    let (corner, inside) = match f32::from(side) {
+        side if side > 32. => (radius::DIALOG, 0.52),
+        side if side > 24. => (radius::CONTROL, 0.56),
+        _ => (radius::SMALL, 0.64),
+    };
+    div()
+        .flex_none()
+        .size(side)
+        .rounded(corner)
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(colour.opacity(0.18))
+        .opacity(1. - 0.5 * off)
+        .child(
+            gpui_design_system::icon(crate::glyphs::device(glyph))
+                .size(side * inside)
+                .text_color(mix(p.text, colour, 0.82)),
+        )
 }
 
 /// What a chooser of the machines last had to show: kept so that it can fold away with its
@@ -1688,8 +1726,7 @@ pub fn picker_of(
     let on_choose = std::rc::Rc::new(on_choose);
     let items = choices.iter().enumerate().map(|(at, choice)| {
         let item = MenuItem::new(format!("{entries}-{}", choice.key()), choice.title.clone())
-            .leading(crate::glyphs::device(&choice.icon))
-            .tint(shade(&choice.colour))
+            .picture(choice.picture())
             .detail(choice.detail())
             .selected(at == chosen)
             .checked(at == chosen);
@@ -1707,14 +1744,12 @@ pub fn picker_of(
     });
     let dropdown = match on_all {
         true => Dropdown::new(id, "All machines").leading(crate::glyphs::MACHINES),
-        false => Dropdown::new(id, current.title.clone())
-            .leading(crate::glyphs::device(&current.icon))
-            .tint(shade(&current.colour)),
+        false => Dropdown::new(id, current.title.clone()).picture(current.picture()),
     };
     dropdown
         .open(open)
         .on_toggle(on_toggle)
-        .items(first.into_iter().chain(items))
+        .entries(first.into_iter().chain(items))
         .into_any_element()
 }
 

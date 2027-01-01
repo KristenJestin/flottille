@@ -7,6 +7,7 @@
 //! window opens on a screen.
 
 use crate::common;
+use crate::kit_common::{machine_of, pictured};
 use crate::remote::{Machine, TestHub, pair, pc_and_server_on};
 use flottille_link::Role;
 
@@ -20,9 +21,9 @@ use flottille_window::link::Connect;
 use flottille_window::shell::Selection;
 use flottille_window::tree::project_id;
 use gpui_design_system::omarchy::Environment;
-use gpui_design_system::seen::{colour, seen};
+use gpui_design_system::seen::seen;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-use gpui_kit::{Entity, Hsla, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 /// How long a link, a switch or a read of the machines may take.
@@ -170,23 +171,6 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     })
 }
 
-/// The colour the window draws the machine `name` in (`None`: this one), as the member list signs
-/// it.
-fn shade_of(shell: &Entity<Shell>, name: Option<&str>, cx: &mut VisualTestContext) -> Hsla {
-    shell.read_with(cx, |s, cx| {
-        let read = s
-            .machines()
-            .read(cx)
-            .machines()
-            .expect("the machines are read");
-        let choice = flottille_window::machines::choices(read)
-            .into_iter()
-            .find(|choice| choice.name.as_deref() == name)
-            .expect("a machine of the list");
-        flottille_window::machines::shade(&choice.colour)
-    })
-}
-
 /// How wide the element `id` is drawn, `None` when it is not drawn at all.
 fn width_of(cx: &mut VisualTestContext, id: &str) -> Option<f32> {
     let id = id.to_owned();
@@ -325,17 +309,17 @@ fn settings_show_and_change_another_machine_s(cx: &mut TestAppContext) {
         "no mark drawn beside the chooser"
     );
     assert_eq!(
-        colour("settings-machine-leading"),
-        Some(shade_of(&shell, None, cx)),
+        pictured(cx, "settings-machine-leading"),
+        Some(machine_of(&shell, None, cx)),
         "the chooser's icon"
     );
     assert_eq!(
-        colour("settings-machine-here-leading"),
-        Some(shade_of(&shell, None, cx))
+        pictured(cx, "settings-machine-here-leading"),
+        Some(machine_of(&shell, None, cx))
     );
     assert_eq!(
-        colour("settings-machine-server-leading"),
-        Some(shade_of(&shell, Some("server"), cx))
+        pictured(cx, "settings-machine-server-leading"),
+        Some(machine_of(&shell, Some("server"), cx))
     );
     assert_eq!(seen("settings-machine-here-check"), Some(1.0));
     assert_eq!(seen("settings-machine-server-check"), Some(0.0));
@@ -630,12 +614,12 @@ fn a_project_is_added_on_another_machine_with_its_folder_picked_there(cx: &mut T
     );
     // Each is marked by its icon in its colour, drawn by the kit.
     assert_eq!(
-        colour("add-project-machine-here-leading"),
-        Some(shade_of(&shell, None, cx))
+        pictured(cx, "add-project-machine-here-leading"),
+        Some(machine_of(&shell, None, cx))
     );
     assert_eq!(
-        colour("add-project-machine-server-leading"),
-        Some(shade_of(&shell, Some("server"), cx))
+        pictured(cx, "add-project-machine-server-leading"),
+        Some(machine_of(&shell, Some("server"), cx))
     );
     click(&shell, "add-project-machine-server", cx);
     // The form's machine: the page behind and its machine stay (#1271).
@@ -1096,8 +1080,8 @@ fn the_composer_picks_the_machine_among_those_that_have_the_project(cx: &mut Tes
         "the kit draws the mark"
     );
     assert_eq!(
-        colour("machine-picker-leading"),
-        Some(shade_of(&shell, None, cx))
+        pictured(cx, "machine-picker-leading"),
+        Some(machine_of(&shell, None, cx))
     );
     click(&shell, "machine-picker", cx);
     assert_eq!(
@@ -1107,8 +1091,8 @@ fn the_composer_picks_the_machine_among_those_that_have_the_project(cx: &mut Tes
     );
     assert_eq!(seen("machine-choice-server-check"), Some(0.0));
     assert_eq!(
-        colour("machine-choice-server-leading"),
-        Some(shade_of(&shell, Some("server"), cx))
+        pictured(cx, "machine-choice-server-leading"),
+        Some(machine_of(&shell, Some("server"), cx))
     );
     assert_eq!(
         label(cx, "machine-choice-here-label").as_deref(),
@@ -1133,8 +1117,8 @@ fn the_composer_picks_the_machine_among_those_that_have_the_project(cx: &mut Tes
     settle(&shell, cx);
     assert_eq!(label(cx, "machine-picker").as_deref(), Some("server"));
     assert_eq!(
-        colour("machine-picker-leading"),
-        Some(shade_of(&shell, Some("server"), cx)),
+        pictured(cx, "machine-picker-leading"),
+        Some(machine_of(&shell, Some("server"), cx)),
         "the button's icon follows the machine chosen"
     );
     assert_eq!(label(cx, "place-picker").as_deref(), Some("main"));

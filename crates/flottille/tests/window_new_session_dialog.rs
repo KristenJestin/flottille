@@ -5,6 +5,7 @@
 //! on a screen.
 
 use crate::common;
+use crate::kit_common::pictured;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -354,6 +355,10 @@ fn what_is_chosen_goes_with_the_project(cx: &mut TestAppContext) {
     click(&shell, cx, "start-mode-ask");
     atlas.update(cx, |c, cx| c.pick_model(Some("fake-large".into()), cx));
 
+    assert_eq!(
+        pictured(cx, "new-session-project-borealis-leading").as_deref(),
+        Some("project:borealis")
+    );
     click(&shell, cx, project_choice_id("borealis"));
     assert_eq!(asked_on(&shell, cx).as_deref(), Some("borealis"));
     let borealis = composer(&shell, cx);

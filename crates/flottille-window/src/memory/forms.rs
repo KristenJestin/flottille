@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 
 use super::tab::Then;
 use super::{Entry, Kind, Owner, field_label};
+use crate::choice_picture;
 use crate::commands::{ShellOf, boxed, line_field, perform_later, spaced, stack};
 use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread};
@@ -611,9 +612,14 @@ impl Render for MoveForm {
             Select::new(
                 "memory-move-to",
                 places.iter().map(|place| match place {
-                    Place::Project(project) => SelectOption::new(project.clone(), project.clone()),
+                    Place::Project(project) => SelectOption::new(project.clone(), project.clone())
+                        .picture(choice_picture::project(project)),
                     Place::Bot(bot) => {
-                        crate::bots::option(bot, format!("bot-{}", bot.id)).group("Bots")
+                        let shell = self.shell.upgrade();
+                        let image = shell.and_then(|shell| shell.read(cx).bot_picture(&bot.id));
+                        SelectOption::new(format!("bot-{}", bot.id), bot.name.clone())
+                            .picture(choice_picture::bot(bot, image))
+                            .group("Bots")
                     }
                 }),
                 self.chosen,

@@ -2014,3 +2014,86 @@ fn no_answer_closes_a_form_without_saying_its_opening() {
         );
     }
 }
+
+// ── The pictures of a choice ───────────────────────────────────────────────────────────────────
+
+/// What draws a choice.
+const CHOICES: [&str; 7] = [
+    "SelectOption::new(",
+    "MenuItem::new(",
+    "ChoiceRow::new(",
+    "ChipOption::new(",
+    "RadioChoices::new(",
+    "Segmented::new(",
+    "Dropdown::new(",
+];
+
+/// What draws the picture of a bot, of a project, of a machine or of a brand.
+const PICTURES: [&str; 12] = [
+    "glyphs::device(",
+    "brands::mark(",
+    "brands::of_service(",
+    "project_picture::drawn(",
+    "machines::mark(",
+    "machines::tile(",
+    "avatar(",
+    "bots::face(",
+    "bots::still(",
+    "one_of_many(",
+    "glyphs::GITHUB",
+    "glyphs::JIRA",
+];
+
+/// The functions that draw a choice and a picture of their own in it, or that make a picture of a
+/// choice: what names a bot, a project, a machine or a brand is given the one picture of it
+/// (`choice_picture.rs`), which the choice draws.
+fn pictures_beside_a_choice(source: &str) -> Vec<String> {
+    let holding = |needles: &[&str]| -> Vec<String> {
+        let held = needles
+            .iter()
+            .flat_map(|needle| functions_holding(source, needle));
+        held.collect()
+    };
+    let pictures = holding(&PICTURES);
+    let mut found: Vec<String> = holding(&CHOICES)
+        .into_iter()
+        .filter(|name| pictures.contains(name))
+        .chain(holding(&["Picture::new("]))
+        .collect();
+    found.sort();
+    found.dedup();
+    found
+}
+
+#[test]
+fn a_picture_drawn_beside_a_choice_is_found() {
+    let source = "fn one() {\n    SelectOption::new(key, name).leading(glyphs::device(icon))\n}\n\
+                  fn two() {\n    let mark = project_picture::drawn(&name, side, cx);\n    \
+                  div().child(mark).child(ChoiceRow::new(id, name))\n}\n\
+                  fn three() {\n    Picture::new(name, draw)\n}\n\
+                  fn four() {\n    SelectOption::new(key, name).picture(choice_picture::project(name))\n}\n\
+                  fn five() {\n    row.leading(project_picture::drawn(&name, side, cx))\n}";
+    assert_eq!(pictures_beside_a_choice(source), ["one", "three", "two"]);
+}
+
+#[test]
+fn no_screen_draws_a_picture_of_its_own_beside_a_choice() {
+    // The machine a bot is on, which its settings say and no one chooses.
+    const SAID: (&str, &str) = ("bots/settings.rs", "render");
+    let found: Vec<String> = window()
+        .into_iter()
+        .filter(|(file, _)| !file.ends_with("choice_picture.rs"))
+        .flat_map(|(file, text)| {
+            let file = file.display().to_string().replace('\\', "/");
+            let names = pictures_beside_a_choice(&text);
+            names.into_iter().map(move |name| (file.clone(), name))
+        })
+        .filter(|(file, name)| !(file.ends_with(SAID.0) && name == SAID.1))
+        .map(|(file, name)| format!("{file}: {name}"))
+        .collect();
+    assert!(
+        found.is_empty(),
+        "the picture of what a choice names is `choice_picture`'s, given to its entry:\n{}",
+        found.join("\n")
+    );
+}

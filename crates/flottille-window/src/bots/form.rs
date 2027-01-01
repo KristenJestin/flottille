@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 use super::look::Looks;
 use super::{ALL_PROJECTS, GATE_STAYS_YOURS, Then};
 use crate::a11y::Told as _;
+use crate::choice_picture;
 use crate::commands::{ShellOf, boxed};
 use crate::design::Scale as _;
 use crate::model::Bot;
@@ -368,9 +369,10 @@ pub(super) fn scope_fields<V: 'static>(
         SharedString::from(format!("{scope}-scope-projects")),
         "Projects",
         search,
-        offered
-            .iter()
-            .map(|project| ChipOption::new(project.clone(), project.clone())),
+        offered.iter().map(|project| {
+            ChipOption::new(project.clone(), project.clone())
+                .picture(choice_picture::project(project))
+        }),
         chosen.iter().cloned().map(SharedString::from),
     )
     .placeholder("Add a project…")

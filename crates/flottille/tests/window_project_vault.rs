@@ -358,6 +358,12 @@ fn the_every_project_note_leaves_when_a_project_is_chosen(cx: &mut TestAppContex
     // A project chosen: the entry is no longer every project's, and the note folds away.
     click("vault-project", cx);
     settle(cx);
+    let atlas = crate::kit_common::pictured(cx, "vault-project-atlas-leading");
+    assert_eq!(atlas.as_deref(), Some("project:atlas"));
+    assert_eq!(
+        crate::kit_common::pictured(cx, "vault-project-every-leading"),
+        None
+    );
     click("vault-project-atlas", cx);
     cx.executor().advance_clock(Duration::from_millis(48));
     cx.update(|window, cx| window.simulate_next_frame(cx));

@@ -4,6 +4,7 @@
 //! in-memory keyring, temporary folders, no window on a screen.
 
 use crate::common::User;
+use crate::kit_common::pictured;
 use crate::window_any_machine::{click, present, settle, step, until};
 
 use std::path::{Path, PathBuf};
@@ -583,6 +584,8 @@ fn who_may_use_a_service_stays_until_it_is_chosen_again(cx: &mut TestAppContext)
     };
     change(cx);
     assert_eq!(label(cx, "connection-who").as_deref(), Some("garden"));
+    let garden = Some("project:garden".to_owned());
+    assert_eq!(pictured(cx, "connection-who-leading-garden"), garden);
     save(cx);
     assert_eq!(
         connection(&user, "notes")["except"],
@@ -591,6 +594,7 @@ fn who_may_use_a_service_stays_until_it_is_chosen_again(cx: &mut TestAppContext)
 
     change(cx);
     click(&shell, "connection-who", cx);
+    assert_eq!(pictured(cx, "connection-who-option-garden-leading"), garden);
     click(&shell, "connection-who-all", cx);
     assert_eq!(
         label(cx, "connection-who").as_deref(),

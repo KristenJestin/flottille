@@ -18,6 +18,7 @@ pub mod brands;
 pub mod browsers;
 pub mod chart;
 pub mod check;
+pub mod choice_picture;
 mod chosen;
 pub mod claude;
 mod clock;

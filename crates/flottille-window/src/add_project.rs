@@ -28,6 +28,7 @@ use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::choice_picture;
 use crate::commands::problem_line;
 use crate::design::{self, Scale as _, radius, step};
 use crate::opening::{For, Opened};
@@ -1264,7 +1265,10 @@ impl AddProject {
         let tickets: AnyElement = match detected.on_github() {
             Some(_) => {
                 let options = [
-                    SelectOption::new("issues", say!("new_project.issues")),
+                    choice_picture::with_logo(
+                        SelectOption::new("issues", say!("new_project.issues")),
+                        "github",
+                    ),
                     SelectOption::new("none", say!("new_project.no_tickets")),
                 ];
                 Select::new("add-project-tickets", options, usize::from(!self.issues))
