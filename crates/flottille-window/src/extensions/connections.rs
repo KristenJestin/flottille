@@ -14,14 +14,12 @@ pub(crate) use services::{rule, titled};
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
-use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Button, Confirm, DiffLine, EmptyLine, Field, Grouped, Icon, ListCard, ListRow, Listing, Menu,
-    Modal, Select, SelectOption, Switch, Tag, Toast, Tone, Type as _, changing, fuzzy, icon,
-    palette, presence, presence_of, space, toast,
+    Button, Confirm, DiffLine, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal,
+    Select, SelectOption, Switch, Tag, Toast, changing, fuzzy, icon, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -37,7 +35,7 @@ use crate::commands::{boxed, boxed_short, line_field, perform_later, problem_lin
 use crate::design::Scale as _;
 use crate::glyphs;
 use crate::modals::Modals;
-use crate::opening::{For, Opened, Unread, said_opening};
+use crate::opening::{For, Opened, Unread};
 use crate::providers::next_read;
 use crate::sentences::say;
 use crate::vault::{VaultEntry, VaultSection};

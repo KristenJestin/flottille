@@ -13,11 +13,10 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Confirm, Field, Icon, Listing, Modal, Skeleton, Toast, awaiting, changing, hoverable,
-    icon, palette, presence, presence_of, space, toast,
+    Button, Confirm, Field, Icon, Modal, Skeleton, Toast, awaiting, changing, hoverable, icon,
+    palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,

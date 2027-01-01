@@ -590,35 +590,6 @@ fn the_usage_page_splits_by_account(cx: &mut TestAppContext) {
     assert!(present(cx, "usage-account-unknown"));
 }
 
-#[gpui_kit::test]
-fn an_api_key_where_flottille_runs_is_said_to_override_every_account(cx: &mut TestAppContext) {
-    let user = user().with_env("ANTHROPIC_API_KEY", "not-a-real-key");
-    let (_shell, cx) = on_accounts(&user, cx);
-
-    let said = label(cx, "accounts-api-key-claude").unwrap();
-    assert_eq!(
-        said,
-        flottille_window::accounts::api_key_line("ANTHROPIC_API_KEY", "Claude")
-    );
-    assert!(!said.contains("not-a-real-key"), "{said}");
-}
-
-#[gpui_kit::test]
-fn a_key_that_goes_before_the_accounts_is_said_under_its_own_program(cx: &mut TestAppContext) {
-    let user = user().with_env("CODEX_ACCESS_TOKEN", "not-a-real-key");
-    user.write_providers("[codex]\nenabled = true\n");
-    let (_shell, cx) = on_accounts(&user, cx);
-
-    assert_eq!(
-        label(cx, "accounts-api-key-codex"),
-        Some(flottille_window::accounts::api_key_line(
-            "CODEX_ACCESS_TOKEN",
-            "Codex"
-        ))
-    );
-    assert!(!present(cx, "accounts-api-key-claude"));
-}
-
 /// #2653: OpenCode's list, its command and its key come from the daemon.
 #[gpui_kit::test]
 fn opencode_has_its_list_as_the_others_and_a_key_goes_over_none_of_its_accounts(

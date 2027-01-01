@@ -16,13 +16,13 @@
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Card, Chosen, Field, ListRow, Listing, Menu, Modal, ModelChoice, RadioChoices,
-    Skeleton, Toast, awaiting, changing, palette, presence, presence_of, space, toast,
+    Button, Chosen, Field, ListRow, Listing, Menu, Modal, ModelChoice, RadioChoices, Toast,
+    changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, FocusHandle, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, Window, div, px,
+    IntoElement, ParentElement, Render, SharedString, Styled, TestSupportExt as _, Window, div,
 };
 use serde_json::{Value, json};
 

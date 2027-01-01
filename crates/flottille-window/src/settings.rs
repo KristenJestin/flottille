@@ -31,11 +31,7 @@ use std::collections::HashMap;
 
 use gpui_design_system::appearance::Appearance;
 use gpui_design_system::{Listing, Menu};
-use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, IntoElement, ParentElement, Render, SharedString,
-    Styled, Window,
-};
+use gpui_kit::{AnyElement, Context, Entity, IntoElement, Render, SharedString, Window};
 
 use crate::about::AboutEditor;
 use crate::all_settings::AllSettings;

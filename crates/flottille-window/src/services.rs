@@ -13,16 +13,15 @@ use std::time::Duration;
 use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Confirm, Drawer, Field, Icon, LabelledLine, ListRow, Listing, Menu, Palette, Placement,
-    Section, Switch, Toast, fade, palette, presence, presence_of, space, toast,
+    Button, Drawer, Field, Icon, Listing, Menu, Placement, Section, Switch, Toast, fade, palette,
+    space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Subscription, Task, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    Task, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -30,11 +29,11 @@ use crate::actions::Command;
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
 };
-use crate::opening::{For, Opened, Unread, said_opening};
-use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
+use crate::opening::{For, Opened, Unread};
+use crate::runs::{CommandOutput, CommandPanel, Readied, ready_mark};
 use crate::sentences::say;
 use crate::tasks::{
-    AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
+    AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, ready_and_url,
 };
 
 mod page;

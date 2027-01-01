@@ -1,8 +1,7 @@
 //! What the agents of a machine used (`docs/usage.md`): its page of the settings
 //! (`settings/subjects/usage.rs`), made when it is first shown, and what the daemon answers it.
 
-use gpui_design_system::{Progress, changing};
-use gpui_kit::{AnyElement, AppContext as _, Context, ElementId, Entity, IntoElement};
+use gpui_kit::{AppContext as _, Context, Entity};
 use serde_json::Value;
 
 use crate::commands::ShellOf;

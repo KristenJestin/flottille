@@ -6,7 +6,6 @@
 //! server, the in-memory keyring, temporary folders, no window on a screen.
 
 use crate::common;
-use crate::guard;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -328,6 +327,30 @@ fn open_the_review(shell: &Entity<Shell>, cx: &mut VisualTestContext, name: &str
 // ── The list ─────────────────────────────────────────────────────────────────────────────────
 
 // ── The form ─────────────────────────────────────────────────────────────────────────────────
+
+/// A connection `browser` to a server that says it is Playwright MCP 0.0.86 and serves `names`:
+/// pinned on its first start, or, with `waiting`, added before its script is written, so that it
+/// waits for its first review.
+fn playwright(user: &User, names: &[&str], waiting: bool) {
+    let tool = |name: &str| {
+        json!({"name": name, "description": format!("{name} of the browser."),
+            "inputSchema": {"type": "object", "properties": {}}})
+    };
+    let script = json!({"server": {"name": "Playwright", "version": "1.66.0-alpha-2026-11-18"},
+        "tools": names.iter().map(|name| tool(name)).collect::<Vec<_>>()});
+    if !waiting {
+        write_script(user, "browser", &script);
+    }
+    let command = command_of(user, "browser");
+    user.call(
+        "connection.add",
+        json!({"name": "browser", "about": "A browser.", "command": command}),
+    )
+    .unwrap();
+    if waiting {
+        write_script(user, "browser", &script);
+    }
+}
 
 #[gpui_kit::test]
 fn new_server_declares_one_from_the_form_dialog(cx: &mut TestAppContext) {
@@ -1673,8 +1696,8 @@ fn edit_entry_from_a_connection_s_review_keeps_the_secret_left_empty(cx: &mut Te
     });
     settle(cx);
     assert_eq!(
-        vault.read_with(cx, |v, _| v.form_title()).as_deref(),
-        Some("Edit hippo-token")
+        label(cx, "vault-modal-title").as_deref(),
+        Some("Change hippo-token")
     );
     assert_eq!(
         label(cx, "vault-secret-field-hint").as_deref(),

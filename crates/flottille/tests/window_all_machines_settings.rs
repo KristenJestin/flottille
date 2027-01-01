@@ -19,7 +19,6 @@ use flottille_window::Shell;
 use flottille_window::about::USE_ALL;
 use flottille_window::all_settings::{AllSettings, DEFAULT_SAID};
 use flottille_window::link::Sign;
-use flottille_window::settings::MACHINE_ONLY_LINE;
 use flottille_window::shared_mark::ALL;
 use gpui_kit::base::input::TextareaState;
 use gpui_kit::test::TestWindowExt;
@@ -199,6 +198,12 @@ fn details(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<(String, St
             })
             .collect()
     })
+}
+
+/// The bounds of the element `id`.
+fn bounds_of(cx: &mut VisualTestContext, id: &str) -> gpui_kit::Bounds<gpui_kit::Pixels> {
+    let id = id.to_owned();
+    cx.update(|window, _| window.find(id).bounds())
 }
 
 #[gpui_kit::test]

@@ -9,16 +9,11 @@
 //! when its words change (`changing`), a fix unfolds and folds away with the state it mends
 //! (`presence_of`), and the buttons are the kit's (their hover and press fade).
 
-use gpui_design_system::{Icon, Toast, icon, toast};
-use gpui_kit::{
-    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, Styled,
-    TestSupportExt as _, div, px,
-};
+use gpui_design_system::{Toast, toast};
+use gpui_kit::Context;
 use serde_json::{Value, json};
 
-use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::design::Scale as _;
 use crate::programs::ProgramState;
 use crate::providers::Provider;
 use crate::sentences::say;

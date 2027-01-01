@@ -8,27 +8,19 @@
 //! (`provider.add_account`, `provider.remove_account`, `provider.set_account`), and the section
 //! shows the lists `provider.list` gives next.
 
-use std::collections::HashMap;
-
 use flottille_protocol::accounts::said;
 use gpui_design_system::{
-    Button, Disclosure, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section, Toast,
-    changing, palette, presence, presence_of, space, toast,
+    Button, Disclosure, Field, Modal, Toast, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    App, Context, Entity, EventEmitter, FocusHandle, Focusable as _, IntoElement, ParentElement,
+    SharedString, Styled, Subscription, Window, div,
 };
-use serde_json::{Value, json};
+use serde_json::Value;
 
-use crate::a11y::Told as _;
 use crate::actions::{AccountWrite, Command};
-use crate::commands::{
-    ShellOf, boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced, stack,
-};
-use crate::design::Scale as _;
+use crate::commands::{ShellOf, boxed, boxed_short, line_field, perform_later, problem_line};
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 use crate::providers::Providers;
@@ -834,6 +826,7 @@ impl EventEmitter<Added> for AccountsSection {}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn a_folder_with_a_space_is_quoted_in_the_command_that_signs_in() {

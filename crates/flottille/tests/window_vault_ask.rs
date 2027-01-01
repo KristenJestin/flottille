@@ -1218,8 +1218,8 @@ fn edit_on_a_proposal_opens_the_entry_s_form_with_it(cx: &mut TestAppContext) {
     assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
     // The entry's own form, prefilled with the proposal, its secret left empty to keep it.
     assert_eq!(
-        label_of("vault-modal-title", cx).as_deref(),
-        Some("Edit example-dev-login")
+        label("vault-modal-title", cx).as_deref(),
+        Some("Change example-dev-login")
     );
     assert_eq!(value(&vault, VaultSection::url_field, cx), ACCOUNT_PAGE);
     assert_eq!(
@@ -1340,8 +1340,8 @@ fn a_proposed_name_and_group_show_on_the_card_and_edit_renames(cx: &mut TestAppC
     settle(cx);
     let vault = the_vault(&shell, cx);
     assert_eq!(
-        label_of("vault-modal-title", cx).as_deref(),
-        Some("Edit example-dev-login")
+        label("vault-modal-title", cx).as_deref(),
+        Some("Change example-dev-login")
     );
     // The name is a field of the form: the proposal's is in it, the existing groups offered.
     assert_eq!(

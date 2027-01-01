@@ -21,7 +21,7 @@ use flottille_window::shell::Selection;
 use flottille_window::tree::project_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_design_system::seen::{colour, seen};
-use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Hsla, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 

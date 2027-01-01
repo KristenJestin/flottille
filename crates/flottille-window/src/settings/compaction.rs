@@ -2,7 +2,7 @@
 
 use flottille_protocol::words::provider_title;
 use gpui_design_system::{Chosen, ModelChoice, Select, SelectOption, Toast, toast};
-use gpui_kit::{AppContext as _, Context, Entity, SharedString, WeakEntity};
+use gpui_kit::{Context, Entity, SharedString, WeakEntity};
 use serde_json::{Value, json};
 
 use super::SettingsPage;

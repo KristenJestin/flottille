@@ -27,7 +27,7 @@ use gpui_design_system::{
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
-    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
+    Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::{Value, json};
 

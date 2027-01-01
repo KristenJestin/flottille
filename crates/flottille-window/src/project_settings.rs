@@ -14,10 +14,9 @@ use flottille_core::project::branch_matches;
 use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
     Button, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Section, Select, SelectOption,
-    Toast, Type, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
+    Toast, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Render, SharedString,

@@ -11,11 +11,11 @@
 use std::collections::BTreeMap;
 
 use flottille_core::notification_settings::{
-    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, NO_SOUND, SOUND_KINDS, group_label, kind_of, may_be_off,
-    next_morning, sound_for, sound_label,
+    DAYS, DEFAULT_SOUND, NO_SOUND, SOUND_KINDS, kind_of, may_be_off, next_morning, sound_for,
+    sound_label,
 };
 use gpui_design_system::{
-    Segmented, Skeleton, Toast, awaiting, palette, presence, presence_of, space, toast,
+    Segmented, Skeleton, Toast, awaiting, palette, presence, presence_of, toast,
 };
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{ShellOf, perform_later};
-use crate::design::{Scale as _, radius};
+use crate::design::Scale as _;
 use crate::sentences::say;
 
 /// The volumes the select offers; the daemon's own, when it is another, is added.

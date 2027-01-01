@@ -482,7 +482,7 @@ fn a_project_s_vault_row_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
         settle(cx);
         assert_eq!(
             label_of("vault-modal-title", cx),
-            Some(format!("Edit {name}"))
+            Some(format!("Change {name}"))
         );
         assert_eq!(
             label_of("vault-secret-field-hint", cx).as_deref(),

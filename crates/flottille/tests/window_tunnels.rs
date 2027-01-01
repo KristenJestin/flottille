@@ -21,7 +21,6 @@ use flottille_window::conversation::Block;
 use flottille_window::device::Device;
 use flottille_window::link::{Connect, Sign};
 use flottille_window::session::SessionPage;
-use flottille_window::shell::Selection;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;

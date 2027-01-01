@@ -21,7 +21,7 @@ use flottille_window::shell::Selection;
 use flottille_window::tree::session_id;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
-use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 fn user() -> User {

@@ -15,7 +15,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::programs::ProgramChecks;
-use flottille_window::project_settings::{ProjectSettingsPage, Reveal};
+use flottille_window::project_settings::ProjectSettingsPage;
 use flottille_window::providers::next_read;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
@@ -309,7 +309,7 @@ fn check_again_reads_the_program_s_state_anew(cx: &mut TestAppContext) {
     let user = user_with(&[]);
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
-    let (page, checks) = open_settings(&shell, "desk", cx);
+    let (_page, checks) = open_settings(&shell, "desk", cx);
     show_tracker(cx);
     assert_eq!(
         label_of("tracker-program-state", cx).as_deref(),
@@ -400,7 +400,7 @@ fn a_changed_state_line_moves_and_comes_to_rest(cx: &mut TestAppContext) {
     let user = user_with(&[]);
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
-    let (page, checks) = open_settings(&shell, "desk", cx);
+    let (_page, checks) = open_settings(&shell, "desk", cx);
     show_tracker(cx);
     assert_eq!(pending_frames(cx), 0, "at rest, nothing moves");
 
@@ -863,7 +863,7 @@ fn check_again_beside_the_text_leaves_it_its_room_when_the_line_changes(cx: &mut
     let user = user_with(&[]);
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
-    let (page, checks) = open_settings(&shell, "desk", cx);
+    let (_page, checks) = open_settings(&shell, "desk", cx);
     show_tracker(cx);
     let width = |cx: &mut VisualTestContext| {
         cx.update(|window, _| f32::from(window.find("tracker-program-state").bounds().size.width))
@@ -922,7 +922,7 @@ fn acli_signed_in_to_another_site_says_so_with_the_switch_command(cx: &mut TestA
     desk(&user, None, Some(JIRA));
     user.acli_script(json!({"site": "other.atlassian.net"}));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
-    let (page, _) = open_settings(&shell, "desk", cx);
+    let (_page, _) = open_settings(&shell, "desk", cx);
     show_tracker(cx);
 
     assert_eq!(
