@@ -33,6 +33,7 @@ use crate::conversation::{
 use crate::inline_pictures::Pictures;
 use crate::loading::{CONVERSATION_AFTER, ConversationLoading, Opening};
 use crate::runs;
+use crate::sentences::say;
 use crate::shell::now_ms;
 use crate::to_end::ToEnd;
 use drawn::FRAME;
@@ -1281,17 +1282,19 @@ pub(super) fn is_delivery(kind: &str) -> bool {
 }
 
 /// The pieces of a group's line: how many steps (of the part read, when its start is on an
-/// earlier page), their kinds, how many failed, how long it took or the step running now.
+/// earlier page) and how long they took, how many failed, who let them through, the step running now.
 pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
-    let mut pieces = vec![format!(
+    let steps = format!(
         "{} {}{}",
         summary.steps,
         if summary.steps == 1 { "step" } else { "steps" },
         if cut { " loaded" } else { "" }
-    )];
-    if !summary.kinds.is_empty() {
-        pieces.push(summary.kinds.join(", "));
-    }
+    );
+    let over = match summary.ms {
+        Some(ms) => say!("steps.over", steps = steps, time = took(ms)),
+        None => steps,
+    };
+    let mut pieces = vec![over];
     if summary.failed > 0 {
         pieces.push(format!("{} failed", summary.failed));
     }
@@ -1301,9 +1304,23 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
     if summary.unknown > 0 {
         pieces.push(format!("{} unknown", summary.unknown));
     }
+    pieces.extend(summary.allowed.iter().map(|(who, count)| {
+        // Of the steps that can be let through: a thought or a delivery is none.
+        match *count == summary.calls {
+            true => say!("steps.allowed_by", who = who),
+            false => say!("steps.some_allowed_by", count = count, who = who),
+        }
+    }));
     pieces.extend(summary.running.clone());
-    pieces.extend(summary.ms.map(seconds));
     pieces
+}
+
+/// How long the steps took: `1.2s`, `45s`, `3 min`.
+fn took(ms: u64) -> String {
+    match ms {
+        0..120_000 => seconds(ms),
+        _ => say!("steps.minutes", count = ms / 60_000),
+    }
 }
 
 impl Render for ConversationView {

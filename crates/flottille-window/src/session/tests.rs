@@ -7,23 +7,24 @@ use gpui_design_system::Palette;
 use gpui_kit::{ImageSource, SharedUri, Styled};
 
 use super::about::same_ticket;
-use super::markdown::{markdown_pieces, markdown_style, no_image};
+use super::conversation::group_line;
+use super::markdown::{language, markdown_pieces, markdown_style, no_image};
 use super::menu::{OLDER_TOOLS, older_tools};
 use super::rail::agents::launch_ink;
 use super::rail::tie::{Lines, rail_lines};
 use super::rail::{Node, RailRow, fold_key, rail_rows, review_said};
-use super::row::{ApprovalCard, allowed_said, as_typed, launched_counts, launched_title};
+use super::row::{ApprovalCard, as_typed, launched_counts, launched_title};
 use super::waiting::RequestKey;
 use super::words::{
     blocked_line, blocked_tip, end_sentence, name_of, said_at_offset, seconds, since_at_offset,
     state_of,
 };
-use crate::conversation::{Call, CallState};
+use crate::conversation::{Block, Call, CallState, Summary};
 use crate::session_link::TreeAgent;
 
 use gpui_kit::StyleRefinement;
 
-fn call_allowed_by(by: Option<&str>) -> Call {
+pub(super) fn call_allowed_by(by: Option<&str>) -> Call {
     Call {
         id: "c".into(),
         name: "run".into(),
@@ -42,6 +43,9 @@ fn call_allowed_by(by: Option<&str>) -> Call {
         retried: false,
         reason: None,
         memory: None,
+        answer: None,
+        told: false,
+        made: None,
     }
 }
 
@@ -80,16 +84,18 @@ fn the_words_of_a_launch_that_needs_the_user_take_the_ink_of_its_mark() {
 #[test]
 fn the_folded_steps_say_who_allowed_them_the_judge_or_full_mode() {
     let line = |by: &[Option<&str>]| {
-        allowed_said(&by.iter().map(|by| call_allowed_by(*by)).collect::<Vec<_>>())
+        let calls = by.iter().map(|by| call_allowed_by(*by)).collect();
+        let summary = Summary::of(&[Block::Steps { calls }], &[0]);
+        group_line(&summary, false)[1..].join(" · ")
     };
     assert_eq!(line(&[None, None]), "");
     assert_eq!(
         line(&[Some("the judge"), Some("the judge")]),
-        " · allowed by the judge"
+        "allowed by the judge"
     );
     assert_eq!(
         line(&[Some("Full mode"), Some("Full mode")]),
-        " · allowed by Full mode"
+        "allowed by Full mode"
     );
     assert_eq!(
         line(&[
@@ -98,7 +104,34 @@ fn the_folded_steps_say_who_allowed_them_the_judge_or_full_mode() {
             Some("the judge"),
             Some("Full mode")
         ]),
-        " · 2 allowed by Full mode · 1 allowed by the judge"
+        "2 allowed by Full mode · 1 allowed by the judge"
+    );
+}
+
+#[test]
+fn the_line_over_the_steps_says_how_many_and_how_long_and_no_tool_s_name() {
+    let calls = vec![call_allowed_by(None), call_allowed_by(None)];
+    let line = |took: u64, failed: usize| {
+        let mut summary = Summary::of(
+            &[Block::Steps {
+                calls: calls.clone(),
+            }],
+            &[0],
+        );
+        (summary.ms, summary.failed) = (Some(took), failed);
+        group_line(&summary, false).join(" · ")
+    };
+    assert_eq!(line(190_000, 0), "2 steps, 3 min");
+    assert_eq!(line(45_000, 1), "2 steps, 45s · 1 failed");
+}
+
+#[test]
+fn a_block_of_code_keeps_room_for_its_language() {
+    assert_eq!(language("no code"), 0);
+    assert_eq!(language("```\nplain\n```"), 0);
+    assert_eq!(
+        language("a\n\n```ts\nx\n```\n\n  ```typescript title\ny\n```"),
+        10
     );
 }
 

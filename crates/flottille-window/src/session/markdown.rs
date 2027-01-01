@@ -50,6 +50,7 @@ impl MarkdownText {
                     page: None,
                     draws: false,
                     bytes: piece.len(),
+                    language: language(piece),
                     pictures: None,
                     paths: None,
                     offset: 0,
@@ -116,6 +117,9 @@ pub struct MarkdownPiece {
     pub(super) draws: bool,
     /// The length of the text it was last given, to tell a piece that grew from one that did not.
     pub(super) bytes: usize,
+    /// How long the name of the language of its blocks of code is, the longest of them: their first
+    /// line leaves it room.
+    pub(super) language: usize,
     /// The pictures of the conversation, when it is a piece of the agent's reply: a paragraph
     /// made of one picture is drawn as it (`crate::inline_pictures`).
     pub(super) pictures: Option<Pictures>,
@@ -204,6 +208,10 @@ impl Render for MarkdownPiece {
         let ink = if self.muted { p.mute } else { p.text };
         let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
+        if self.language > 0 {
+            let room = CODE_ACTIONS_ROOM + LANGUAGE_GAPS + LANGUAGE_LETTER * self.language as f32;
+            style = style.with_code_block(code_ground(&p, room));
+        }
         let (offset, arriving) = (self.offset, self.arriving);
         let (mut highlighter, mut corner, mut foot) = (highlighter, None, None);
         if self.run.is_some() {
@@ -312,7 +320,7 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_link(p.acc_ink())
         .with_selection(p.sel)
         .with_code_background(p.card2)
-        .with_code_block(code_block_style(CODE_ACTIONS_ROOM).bg(p.card))
+        .with_code_block(code_ground(p, CODE_ACTIONS_ROOM))
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(p.text),
             // On the page and on a bubble, whose fill is the code's otherwise.
@@ -327,6 +335,9 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
 
 /// What the corner of a code block keeps free on the right: the Copy button, 32 px, and its margin.
 const CODE_ACTIONS_ROOM: Pixels = px(48.);
+/// What the name of its language takes beside Copy: the gaps around it, and a letter of it.
+const LANGUAGE_GAPS: Pixels = px(20.);
+const LANGUAGE_LETTER: Pixels = px(8.);
 /// What Run takes beside Copy: its 32 px and the gap between them.
 const RUN_ROOM: Pixels = px(40.);
 
@@ -336,6 +347,29 @@ fn code_block_style(room: Pixels) -> gpui_kit::StyleRefinement {
         .mono_code()
         .rounded(radius::CARD)
         .pr(room)
+}
+
+/// A code block on its ground, which is its frame, as a shell block's is.
+fn code_ground(p: &Palette, room: Pixels) -> gpui_kit::StyleRefinement {
+    code_block_style(room).bg(p.card).border_color(p.card)
+}
+
+/// How many letters the longest name of a language has among the blocks of code of `text`.
+pub(super) fn language(text: &str) -> usize {
+    let fences = text.lines().filter_map(|line| {
+        let line = line.trim_start();
+        line.strip_prefix("```")
+            .or_else(|| line.strip_prefix("~~~"))
+    });
+    fences
+        .filter_map(|info| {
+            info.trim_start_matches(['`', '~'])
+                .split_whitespace()
+                .next()
+        })
+        .map(|name| name.chars().count())
+        .max()
+        .unwrap_or(0)
 }
 
 /// The corner of a fenced code block: its language, which the view stops drawing once it is given

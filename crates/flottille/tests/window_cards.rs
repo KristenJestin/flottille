@@ -405,7 +405,7 @@ fn a_long_step_stays_inside_its_card(cx: &mut TestAppContext) {
         cx,
     );
     let at = row(&page, |b| matches!(b, Block::Steps { .. }), cx);
-    open(at, "steps-toggle", cx);
+    unfold(&page, at, cx);
     guard::assert_stays_inside(&shell, cx, format!("row-{at}-steps"));
 }
 

@@ -2,6 +2,7 @@
 
 mod drawn;
 pub(super) mod parts;
+pub(super) mod steps;
 
 use crate::a11y::Told as _;
 use crate::design::{Scale as _, radius};
@@ -34,7 +35,7 @@ use super::sending::{NOT_SENT_LINE, RETRY};
 use super::timer::{ThinkingTimer, timed};
 use super::waiting::{Pending, RequestKey, pending_part};
 use crate::coming::ComingRow;
-use crate::conversation::{Block, Call, CallState, DiffLine, MEMORY_KIND, USER};
+use crate::conversation::{Block, Call, CallState, MEMORY_KIND, USER};
 use crate::inline_pictures::Pictures;
 use crate::links_card::LinksCard;
 use crate::shell::Shell;
@@ -312,8 +313,13 @@ pub struct Row {
     pub(super) putting: bool,
     /// It is a message a bot told: its time stands over it, and is not said again under it.
     pub(super) timed: bool,
-    /// The steps of `memory` unfolded to what they read, by their call's id.
-    memory_open: HashSet<String>,
+    /// The lines of its steps, each by the id of its first call, and those that are open.
+    step_lines: Listing<steps::StepLine>,
+    opened: HashSet<String>,
+    /// The files its steps made, by their call's id.
+    made: HashMap<String, super::edit::Edit>,
+    /// The edit it shows.
+    edit: Option<super::edit::Edit>,
     /// It was shown from a quote and is lit, and was ever: only then does it draw a light.
     lit: bool,
     ever_lit: bool,
@@ -432,7 +438,10 @@ impl Row {
                 paths,
                 pictured: false,
                 opens: None,
-                memory_open: HashSet::new(),
+                step_lines: Listing::default().at_rest(),
+                opened: HashSet::new(),
+                made: HashMap::new(),
+                edit: None,
                 lit: false,
                 ever_lit: false,
                 unlight: None,
@@ -952,6 +961,11 @@ impl Row {
                         }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
+                        let language = super::markdown::language(piece);
+                        if markdown.language != language {
+                            markdown.language = language;
+                            cx.notify();
+                        }
                         (markdown.state.clone(), grew)
                     });
                     self.parsed += if grew { piece.len() } else { 0 };
@@ -974,6 +988,7 @@ impl Row {
                         page,
                         draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
+                        language: super::markdown::language(piece),
                         pictures,
                         paths,
                         offset,
@@ -1121,8 +1136,17 @@ impl Row {
                     Some(_) => {}
                 }
             }
+            Block::Diff { path, lines, .. } => {
+                self.edit = Some(super::edit::Edit::new(lines.clone(), path))
+            }
             Block::Steps { calls } => {
                 for (at, call) in calls.iter().enumerate() {
+                    if let (Some(made), Some(path)) = (&call.made, &call.path)
+                        && !self.made.contains_key(&call.id)
+                    {
+                        let edit = super::edit::Edit::new(made.lines.clone(), path);
+                        self.made.insert(call.id.clone(), edit);
+                    }
                     let state = call_state(call);
                     match self.calls.get(at) {
                         Some((status, _)) => {
@@ -1218,33 +1242,6 @@ fn cut_said(id: ElementId, cut: Option<u64>, ink: gpui_kit::Hsla) -> impl IntoEl
         .test_support()
 }
 
-/// The lines of an edit as they are drawn: each after its sign.
-fn diff_text(lines: &[DiffLine]) -> String {
-    let line = |line: &DiffLine| match line {
-        DiffLine::Removed(text) => format!("- {text}"),
-        DiffLine::Added(text) => format!("+ {text}"),
-    };
-    lines.iter().map(line).collect::<Vec<_>>().join("\n")
-}
-
-/// What the folded line of a block of steps says of who let them through: each of the Auto judge
-/// and Full mode, with how many when not all of them.
-pub(super) fn allowed_said(calls: &[Call]) -> String {
-    let mut bys: Vec<(&str, usize)> = Vec::new();
-    for by in calls.iter().filter_map(|call| call.allowed_by.as_deref()) {
-        match bys.iter_mut().find(|(seen, _)| *seen == by) {
-            Some((_, n)) => *n += 1,
-            None => bys.push((by, 1)),
-        }
-    }
-    bys.iter()
-        .map(|(by, n)| match *n == calls.len() {
-            true => format!(" · allowed by {by}"),
-            false => format!(" · {n} allowed by {by}"),
-        })
-        .collect()
-}
-
 /// How many child sessions and helpers a session launched: `2 child sessions · 1 helper`, a kind
 /// it launched none of never said.
 pub(super) fn launched_counts(sessions: usize, helpers: usize) -> String {
@@ -1333,7 +1330,7 @@ pub(super) fn as_typed(text: &str) -> String {
 
 /// The button that copies a file's whole path, the one a line cut with an ellipsis stands for.
 /// Its click is its own: it neither opens the edit nor folds the steps.
-fn copy_path(id: ElementId, path: &str) -> Button {
+pub(super) fn copy_path(id: ElementId, path: &str) -> Button {
     let path = path.to_owned();
     Button::icon(id, Icon::Copy, "Copy the path").on_click(move |_, _, cx| {
         cx.stop_propagation();

@@ -205,12 +205,7 @@ fn args(page: &Entity<SessionPage>, at: usize, n: usize, cx: &mut VisualTestCont
 }
 
 /// Shows the steps of the row `at`, its group unfolded.
-fn open_steps(
-    shell: &Entity<Shell>,
-    page: &Entity<SessionPage>,
-    at: usize,
-    cx: &mut VisualTestContext,
-) {
+fn open_steps(page: &Entity<SessionPage>, at: usize, cx: &mut VisualTestContext) {
     let groups = page.read_with(cx, |page, cx| page.conversation().read(cx).groups());
     if let Some(group) = groups.into_iter().find(|group| group.contains(&at)) {
         let line = page
@@ -221,7 +216,6 @@ fn open_steps(
             settle(cx);
         }
     }
-    click(shell, cx, &format!("row-{at}-steps-toggle"));
 }
 
 fn note_and_file() -> Value {
@@ -273,7 +267,7 @@ fn a_note_is_a_step_that_says_where_it_was_filed(cx: &mut TestAppContext) {
         .is_some()
     });
     let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
-    open_steps(&shell, &page, at, cx);
+    open_steps(&page, at, cx);
     assert_eq!(
         args(&page, at, n, cx),
         "Noted: Build the fake storage server before the upload tests"
@@ -314,7 +308,7 @@ fn a_recall_says_how_many_entries_it_read_and_unfolds_to_them(cx: &mut TestAppCo
         .is_some()
     });
     let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Read { .. })).unwrap();
-    open_steps(&shell, &page, at, cx);
+    open_steps(&page, at, cx);
     assert_eq!(args(&page, at, n, cx), "Recalled 2 entries");
     assert!(
         !present(cx, &format!("step-{at}-{n}-read")),
@@ -455,7 +449,7 @@ fn a_note_s_step_fades_from_waiting_to_filed(cx: &mut TestAppContext) {
         .is_some()
     });
     let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
-    open_steps(&shell, &page, at, cx);
+    open_steps(&page, at, cx);
     let line = format!("step-{at}-{n}-memory");
     shows(&shell, cx, &line, "waits for the memory writer");
 
@@ -508,7 +502,7 @@ fn the_steps_of_an_agent_that_sends_no_call_key_say_their_note_and_count(cx: &mu
         .is_some()
     });
     let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
-    open_steps(&shell, &page, at, cx);
+    open_steps(&page, at, cx);
     shows(
         &shell,
         cx,
@@ -542,7 +536,7 @@ fn a_dropped_note_s_step_says_why_in_a_window_opened_later(cx: &mut TestAppConte
     });
     settle(cx);
     let (at, n) = memory_step(&page, cx, |call| matches!(call, MemoryCall::Note { .. })).unwrap();
-    open_steps(&shell, &page, at, cx);
+    open_steps(&page, at, cx);
     shows(
         &shell,
         cx,

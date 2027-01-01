@@ -569,6 +569,20 @@ its own colours: a control is painted with roles (`Paints`), never with a colour
 **[test]** `design.rs`'s own (every ink at 4.5:1 on each surface, the figures of one width), and
 `a_new_size_or_colour_written_by_hand_is_refused` (`window_rules.rs`).
 
+### What a session did
+
+- **A step is a `Line`** (`session/row/steps.rs`): its icon, its words, what can be done with it while
+  the pointer is on it or it is open, what it ends on, its chevron; open, the line and what it opens
+  are one block on one ground. An edit, a file of its change and a step are the same one. Its
+  sentences are `steps.*` of `en.yml`, with the place of what it is of in them.
+- **A long edit is built by pieces of 40 lines, those in sight alone** (`session/edit.rs`): each is an
+  `in_sight` whose height is known, and is made as it is laid out, never before.
+- **What it changed stands at the right of its talk** (`session/change.rs`), 520 px wide, from a page of
+  1,080 px: the rail gives its room first, the talk keeps 560 px. On a smaller page, in the panel over
+  a bot's page and on a bot's page, it is over the talk, in a drawer of the same width.
+
+**[test]** `window_session_steps.rs`.
+
 ### Two pages at once
 
 A session a bot launched opens over its bot's page (#2685), and both are live: two `SessionPage` of

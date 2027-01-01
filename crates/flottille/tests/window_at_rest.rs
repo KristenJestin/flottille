@@ -175,6 +175,70 @@ fn the_window_draws_no_frame_at_rest_on_the_session_page(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_session_s_steps_with_its_change_beside_the_talk(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    let id = idle_session(&user);
+    let (shell, cx) = window(&user, cx);
+    cx.simulate_resize(gpui_kit::size(gpui_kit::px(1440.), gpui_kit::px(900.)));
+    until(&shell, cx, "the session is in the tree", |cx| {
+        cx.update(|window, _| window.try_find(session_id(&id)).is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(session_id(&id), cx));
+    until(&shell, cx, "the session's conversation", |cx| {
+        shell.read_with(cx, |s, cx| {
+            s.main()
+                .read(cx)
+                .session_page()
+                .is_some_and(|page| !page.read(cx).conversation().read(cx).rows().is_empty())
+        })
+    });
+    let page = shell
+        .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
+        .unwrap();
+    let call = |seq: u64, data: serde_json::Value| flottille_protocol::Event {
+        seq,
+        at: seq,
+        name: "agent.tool_call".into(),
+        data,
+    };
+    page.update(cx, |page, cx| {
+        let token = page.token().unwrap();
+        page.apply(
+            token,
+            flottille_window::session_link::SessionUpdate::History {
+                events: vec![
+                    call(
+                        10_000,
+                        json!({"id": "e", "title": "fs_edit", "status": "in_progress",
+                            "raw_input": {"path": "a.rs", "edits": [{"old": "a", "new": "b"}]}}),
+                    ),
+                    call(
+                        10_001,
+                        json!({"id": "e", "update": true, "status": "completed"}),
+                    ),
+                ],
+                earlier: false,
+            },
+            cx,
+        );
+        page.open_change(Some("a.rs"), cx);
+    });
+    settle(&shell, cx);
+    cx.update(|window, _| {
+        assert!(window.try_find("session-change").is_some());
+        assert!(window.try_find("change-a.rs-lines").is_some());
+    });
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
     cx: &mut TestAppContext,
 ) {

@@ -4,6 +4,7 @@
 //! to the socket or draws: the page turns each change into one row drawn again or one row added.
 
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::Arc;
 
 use flottille_core::question;
 use flottille_protocol::talk::{self, Talk};
@@ -95,10 +96,13 @@ pub enum Block {
     Links {
         links: Vec<ShownLink>,
     },
-    /// The edits of a file it changed.
+    /// The edits of a file it changed. `repository` is the one of its workspace it named, and
+    /// `held` the request that holds the edit: nothing is changed until the user allows it.
     Diff {
         path: String,
-        lines: Vec<DiffLine>,
+        repository: Option<String>,
+        held: Option<u64>,
+        lines: Arc<[DiffLine]>,
     },
     /// A request that reached the user.
     Approval {
@@ -686,6 +690,55 @@ pub struct Call {
     pub reason: Option<String>,
     /// A call of `memory`: what its step says of it (`docs/memory.md`, "In the window").
     pub memory: Option<MemoryCall>,
+    /// The start of what it answered, for its step to open on: none for a call whose answer has a
+    /// row of its own.
+    pub answer: Option<Arc<str>>,
+    /// What it was done is the row after its step: an edit, a command.
+    pub told: bool,
+    /// The file it made, whole.
+    pub made: Option<Made>,
+}
+
+/// A file a call made: every line of it is new.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Made {
+    pub repository: Option<String>,
+    pub lines: Arc<[DiffLine]>,
+}
+
+/// What a session changed in a file, its edits one after the other.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FileChange {
+    /// Its path, after its repository when the session named one.
+    pub path: String,
+    pub edits: Vec<Arc<[DiffLine]>>,
+}
+
+impl FileChange {
+    /// How many lines it gained and lost.
+    pub fn counts(&self) -> (usize, usize) {
+        self.edits.iter().fold((0, 0), |(more, less), lines| {
+            let (added, removed) = counts(lines);
+            (more + added, less + removed)
+        })
+    }
+}
+
+/// How many lines an edit adds and removes.
+pub fn counts(lines: &[DiffLine]) -> (usize, usize) {
+    let added = lines
+        .iter()
+        .filter(|line| matches!(line, DiffLine::Added(_)))
+        .count();
+    (added, lines.len() - added)
+}
+
+/// A path as it is said: after its repository, when one was named.
+pub fn path_in(repository: Option<&str>, path: &str) -> String {
+    match repository {
+        Some(repository) => format!("{repository}/{path}"),
+        None => path.to_owned(),
+    }
 }
 
 /// What a step of `memory` says beyond its line: the note it took, or what a recall read.
@@ -817,6 +870,11 @@ impl Call {
         }
     }
 
+    /// Whether its step is left out of the lines: the row after it says it, and nothing but it.
+    pub fn is_told(&self) -> bool {
+        self.told && self.cut.is_none() && self.pictures.is_empty()
+    }
+
     /// How long it took, once it ended.
     pub fn duration_ms(&self) -> Option<u64> {
         self.until.map(|until| until.saturating_sub(self.since))
@@ -827,6 +885,20 @@ impl Call {
 /// card of links says.
 pub fn is_hidden(block: &Block) -> bool {
     matches!(block, Block::Steps { calls } if !calls.is_empty() && calls.iter().all(Call::hidden))
+}
+
+/// Whether a block of steps has no line of its own: links shown, or calls the rows after it say.
+pub fn says_nothing(block: &Block) -> bool {
+    matches!(block, Block::Steps { calls }
+        if !calls.is_empty() && calls.iter().all(|call| call.hidden() || call.is_told()))
+}
+
+/// Whether a block is drawn as lines of the list of what was done.
+pub fn is_step(block: &Block) -> bool {
+    matches!(
+        block,
+        Block::Steps { .. } | Block::Diff { .. } | Block::Command(_) | Block::Thought { .. }
+    )
 }
 
 /// Whether a block stays in sight between the groups: what the agent said, the messages it was
@@ -984,8 +1056,6 @@ pub fn compacted_text(data: &Value) -> String {
 pub struct Summary {
     /// Its thoughts, calls and deliveries.
     pub steps: usize,
-    /// The kinds of its calls and deliveries, in the order they were first used.
-    pub kinds: Vec<String>,
     pub failed: usize,
     /// The calls refused for their input and made again right.
     pub retried: usize,
@@ -995,6 +1065,10 @@ pub struct Summary {
     pub ms: Option<u64>,
     /// The step running now, as the line names it.
     pub running: Option<String>,
+    /// How many of its steps are calls.
+    pub calls: usize,
+    /// Who let calls through that were not harmless, each with how many.
+    pub allowed: Vec<(String, usize)>,
 }
 
 impl Summary {
@@ -1006,18 +1080,11 @@ impl Summary {
             start = start.min(at);
             end = end.max(at);
         };
-        let mut thought = false;
-        let kind = |kinds: &mut Vec<String>, name: &str| {
-            if !kinds.iter().any(|k| k == name) {
-                kinds.push(name.to_owned());
-            }
-        };
         for (block, &at) in blocks.iter().zip(times) {
             seen(at);
             match block {
                 Block::Thought { since, until, .. } => {
                     summary.steps += 1;
-                    thought = true;
                     seen(*since);
                     if let Some(at) = until {
                         seen(*at);
@@ -1026,7 +1093,13 @@ impl Summary {
                 Block::Steps { calls } => {
                     for call in calls.iter().filter(|call| !call.hidden()) {
                         summary.steps += 1;
-                        kind(&mut summary.kinds, &call.name);
+                        summary.calls += 1;
+                        if let Some(by) = &call.allowed_by {
+                            match summary.allowed.iter_mut().find(|(seen, _)| seen == by) {
+                                Some((_, count)) => *count += 1,
+                                None => summary.allowed.push((by.clone(), 1)),
+                            }
+                        }
                         seen(call.since);
                         call.until.into_iter().for_each(&mut seen);
                         match call.state {
@@ -1038,31 +1111,22 @@ impl Summary {
                         }
                     }
                 }
-                Block::Notice { kind: name, .. } => {
-                    summary.steps += 1;
-                    kind(&mut summary.kinds, name);
-                }
-                Block::Report { .. } => {
-                    summary.steps += 1;
-                    kind(&mut summary.kinds, "report");
-                }
+                Block::Notice { .. } | Block::Report { .. } => summary.steps += 1,
                 _ => {}
             }
-        }
-        if summary.kinds.is_empty() && thought {
-            summary.kinds.push("thought".into());
         }
         summary.ms = (summary.running.is_none() && start <= end).then(|| end - start);
         summary
     }
 }
 
-/// A call that runs, as a group's line names it: a command by its line, else the tool.
+/// A call that runs, as a group's line names it: a command by its line, another by what it does, never
+/// by its tool's raw name.
 fn running(call: &Call) -> String {
     let input: Option<Value> = serde_json::from_str(&call.args).ok();
     match input.as_ref().and_then(|input| input["line"].as_str()) {
         Some(line) => format!("running {line}"),
-        None => format!("running {}", call.name),
+        None => crate::session::step_said(call).unwrap_or_else(|| say!("steps.working").into()),
     }
 }
 
@@ -1150,6 +1214,10 @@ pub struct Conversation {
     /// The arguments of each `fs_edit` call still running, for its diff once it is done: its
     /// updates do not repeat them.
     edits: HashMap<String, Value>,
+    /// The files a request holds, by its number: the step that asked, and what it would write.
+    held_writes: HashMap<u64, (usize, String, Value)>,
+    /// How many edits it knows, or how they stand, changed: see [`Conversation::edited`].
+    edited: usize,
     /// The row of each tool call, by its id.
     calls: HashMap<String, usize>,
     /// The rows of steps with a call still running.
@@ -1295,6 +1363,8 @@ impl Conversation {
             sessions: HashMap::new(),
             held_sessions: HashMap::new(),
             edits: HashMap::new(),
+            held_writes: HashMap::new(),
+            edited: 0,
             calls: HashMap::new(),
             running: HashSet::new(),
             approvals: HashSet::new(),
@@ -1664,7 +1734,7 @@ impl Conversation {
                 if name == "agent_launch" {
                     self.launch(text("id"), &data["raw_input"]);
                 }
-                if name == "fs_edit" && !data["raw_input"].is_null() {
+                if matches!(name.as_str(), "fs_edit" | "fs_write") && !data["raw_input"].is_null() {
                     self.edits.insert(text("id"), data["raw_input"].clone());
                 }
                 if name == "session_send"
@@ -1690,6 +1760,9 @@ impl Conversation {
                     unknown: self.unknown.contains(&text("id")),
                     retried: false,
                     reason: None,
+                    answer: None,
+                    told: false,
+                    made: None,
                 };
                 let mut call = Call {
                     until: (call.state != CallState::Running).then_some(event.at),
@@ -2319,6 +2392,11 @@ impl Conversation {
         if read {
             return event;
         }
+        // The start of what it answered stays, which its step opens on.
+        let answer = match data["update"] == true {
+            true => answer_of(data),
+            false => None,
+        };
         let mut texts = Vec::new();
         strings(&data["raw_output"], &mut texts);
         let notes: Vec<Value> = texts
@@ -2327,6 +2405,9 @@ impl Conversation {
             .map(|note| Value::String(note.to_owned()))
             .collect();
         if let Some(data) = event.data.as_object_mut() {
+            if let Some(answer) = answer {
+                data.insert(ANSWER.into(), Value::String(answer.as_ref().to_owned()));
+            }
             data.remove("content");
             match notes.is_empty() {
                 true => data.remove("raw_output"),
@@ -2612,7 +2693,7 @@ impl Conversation {
             call.path = path_of(&call.name, &data["raw_input"]);
             call.shows = shows_link(&call.name, &data["raw_input"]);
             call.asked |= input_known(&data["raw_input"]);
-            if call.name == "fs_edit" {
+            if matches!(call.name.as_str(), "fs_edit" | "fs_write") {
                 self.edits
                     .insert(call.id.clone(), data["raw_input"].clone());
             }
@@ -2629,6 +2710,9 @@ impl Conversation {
             }
             if let Some(said) = self.memory_said.get(&call.id) {
                 memory_said(call, said);
+            }
+            if call.state == CallState::Done && !answers_in_a_row(&call.name) {
+                call.answer = answer_of(data);
             }
             if call.state == CallState::Done && call.memory.is_some() {
                 let mut texts = Vec::new();
@@ -2652,9 +2736,26 @@ impl Conversation {
             CallState::Running => None,
             _ => self.edits.remove(&call.id),
         };
-        let edit = input.filter(|_| ended).and_then(|input| diff_of(&input));
-        if let Some(diff) = edit {
-            changes.extend(self.push(diff));
+        let input = input.filter(|_| ended);
+        match input {
+            Some(input) if call.name == "fs_write" => {
+                let answer = call.answer.as_deref().unwrap_or_default();
+                if let Some(held) = flottille_protocol::words::held_by(answer) {
+                    self.held_writes.insert(held, (at, id.to_owned(), input));
+                } else if let Some(made) = made_of(&input, answer) {
+                    self.edited += 1;
+                    self.step(at, id, |call| call.made = Some(made));
+                }
+            }
+            Some(input) => {
+                let held = (call.answer.as_deref()).and_then(flottille_protocol::words::held_by);
+                if let Some(diff) = diff_of(&input, held) {
+                    self.edited += 1;
+                    self.step(at, id, |call| call.told = true);
+                    changes.extend(self.push(diff));
+                }
+            }
+            None => {}
         }
         if ended
             && matches!(
@@ -2668,6 +2769,10 @@ impl Conversation {
             if let Some(mut card) = texts.into_iter().find_map(command_card) {
                 if let Some(by) = self.judged.get(&call.id) {
                     card.allowed_by = Some((*by).into());
+                }
+                // A look at a run that goes on is a step of its own: it may have no card beside it.
+                if matches!(call.name.as_str(), "run" | "commands_run") {
+                    self.step(at, id, |call| call.told = true);
                 }
                 changes.extend(self.push(Block::Command(card)));
             }
@@ -2715,6 +2820,75 @@ impl Conversation {
             }
         }
         changes
+    }
+
+    /// Changes the call `id` of the steps at `at`.
+    fn step(&mut self, at: usize, id: &str, change: impl FnOnce(&mut Call)) {
+        if let Some(Block::Steps { calls }) = self.blocks.get_mut(at)
+            && let Some(call) = calls.iter_mut().find(|call| call.id == id)
+        {
+            change(call);
+        }
+    }
+
+    /// How many edits it knows, or how they stand, changed so far: what [`Self::changes`] says is
+    /// the same while this is.
+    pub fn edited(&self) -> usize {
+        self.edited
+    }
+
+    /// What its agent changed, by file, in the order it first touched each: its own edits and the
+    /// files it made, as far as it was read. A command may have changed others.
+    pub fn changes(&self) -> Vec<FileChange> {
+        let mut files: Vec<FileChange> = Vec::new();
+        let mut add = |repository: &Option<String>, path: &str, lines: &Arc<[DiffLine]>| {
+            let path = path_in(repository.as_deref(), path);
+            match files.iter_mut().find(|file| file.path == path) {
+                Some(file) => file.edits.push(lines.clone()),
+                None => files.push(FileChange {
+                    path,
+                    edits: vec![lines.clone()],
+                }),
+            }
+        };
+        for block in &self.blocks {
+            match block {
+                Block::Diff {
+                    path,
+                    repository,
+                    held: None,
+                    lines,
+                } => add(repository, path, lines),
+                Block::Steps { calls } => {
+                    for call in calls {
+                        if let (Some(made), Some(path)) = (&call.made, &call.path) {
+                            add(&made.repository, path, &made.lines);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        files
+    }
+
+    /// The edit or the file the request `number` held was made, with this `result`: it is a change
+    /// from now on.
+    fn file_allowed(&mut self, number: u64, result: &str) -> Option<Change> {
+        if let Some((at, id, input)) = self.held_writes.remove(&number) {
+            let made = made_of(&input, result)?;
+            self.edited += 1;
+            self.step(at, &id, |call| call.made = Some(made));
+            return Some(Change::Changed(at));
+        }
+        let at = self.blocks.iter().rposition(
+            |block| matches!(block, Block::Diff { held: Some(held), .. } if *held == number),
+        )?;
+        if let Block::Diff { held, .. } = &mut self.blocks[at] {
+            *held = None;
+        }
+        self.edited += 1;
+        Some(Change::Changed(at))
     }
 
     /// Whether the agent took the answers of the ask `seq`.
@@ -2794,6 +2968,9 @@ impl Conversation {
                 }
                 let (block, answered) = approved(&body);
                 let mut changes = Vec::new();
+                if let Some((number, result)) = flottille_protocol::words::file_allowed(&body) {
+                    changes.extend(self.file_allowed(number, result));
+                }
                 if let Some(number) = answered {
                     // The card says who allowed the call: the line above it, that the request
                     // was asked and decided, has nothing to add.
@@ -3595,8 +3772,24 @@ fn cut_args(line: String) -> String {
     }
 }
 
+/// The repository of the workspace a file's tool names, when it names one.
+fn repository_of(input: &Value) -> Option<String> {
+    input["repository"].as_str().map(str::to_owned)
+}
+
+/// The file an `fs_write` call made, when it says that it was not there: what a file held before
+/// it was written over is not known.
+fn made_of(input: &Value, answer: &str) -> Option<Made> {
+    flottille_protocol::words::made_a_file(answer).then(|| Made {
+        repository: repository_of(input),
+        lines: (input["content"].as_str().unwrap_or_default().lines())
+            .map(|line| DiffLine::Added(line.to_owned()))
+            .collect(),
+    })
+}
+
 /// The diff of an `fs_edit` call's arguments: each edit's old lines, then its new ones.
-fn diff_of(input: &Value) -> Option<Block> {
+fn diff_of(input: &Value, held: Option<u64>) -> Option<Block> {
     let path = input["path"].as_str()?.to_owned();
     let mut lines = Vec::new();
     for edit in input["edits"].as_array()? {
@@ -3605,7 +3798,12 @@ fn diff_of(input: &Value) -> Option<Block> {
         lines.extend(old.lines().map(|line| DiffLine::Removed(line.to_owned())));
         lines.extend(new.lines().map(|line| DiffLine::Added(line.to_owned())));
     }
-    Some(Block::Diff { path, lines })
+    Some(Block::Diff {
+        path,
+        repository: repository_of(input),
+        held,
+        lines: lines.into(),
+    })
 }
 
 use flottille_core::prompt::is_replay;
@@ -3672,6 +3870,64 @@ fn result_text(data: &Value) -> Option<String> {
     }
     let text = texts.join("\n");
     (!text.trim().is_empty()).then_some(text)
+}
+
+/// What is kept of a call's answer once it was applied ([`Conversation::kept`]).
+const ANSWER: &str = "answer";
+/// The most of it that is kept, in characters: a step says how it went, never a whole file.
+const ANSWER_MOST: usize = 2_000;
+
+/// Whether what a tool answers has a row, or words, of its own in the conversation.
+fn answers_in_a_row(tool: &str) -> bool {
+    matches!(
+        tool,
+        "run"
+            | "run_status"
+            | "commands_run"
+            | "commands_status"
+            | "session_send"
+            | "agent_launch"
+            | "memory"
+            | "ask"
+            | "ask_user"
+    )
+}
+
+/// The text a call answered, whatever its agent wraps it in.
+fn answer_text(data: &Value) -> Option<String> {
+    fn texts<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
+        match value {
+            Value::Array(items) => items.iter().for_each(|item| texts(item, out)),
+            Value::Object(map) => match (map.get("type"), map.get("text")) {
+                (Some(kind), Some(Value::String(text))) if kind == "text" => out.push(text),
+                _ => map.values().for_each(|item| texts(item, out)),
+            },
+            _ => {}
+        }
+    }
+    result_text(data).or_else(|| {
+        let mut found = Vec::new();
+        texts(&data["raw_output"], &mut found);
+        (!found.is_empty()).then(|| found.join("\n"))
+    })
+}
+
+/// The start of what a call answered, without what Flottille pinned on it.
+fn answer_of(data: &Value) -> Option<Arc<str>> {
+    if let Some(kept) = data[ANSWER].as_str() {
+        return Some(kept.into());
+    }
+    let mut text = answer_text(data)?;
+    let notes: Vec<String> = pinned(&text).into_iter().map(str::to_owned).collect();
+    for note in notes {
+        text = text.replace(&note, "");
+    }
+    let text = text.trim();
+    let short = match text.char_indices().nth(ANSWER_MOST) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    };
+    (!short.is_empty()).then(|| short.into())
 }
 
 fn strings<'a>(value: &'a Value, out: &mut Vec<&'a str>) {
@@ -5514,7 +5770,7 @@ mod tests {
         assert!(calls[1].hidden());
         assert!(!is_hidden(&c.blocks()[0]), "the read is still a step");
         let said = Summary::of(c.blocks(), c.times());
-        assert_eq!((said.steps, said.kinds), (1, vec!["fs_read".to_owned()]));
+        assert_eq!(said.steps, 1);
         c.apply(&event(
             4,
             "agent.tool_call",
@@ -5695,12 +5951,172 @@ mod tests {
             c.blocks()[1],
             Block::Diff {
                 path: "src/a.rs".into(),
-                lines: vec![
+                repository: None,
+                held: None,
+                lines: [
                     DiffLine::Removed("a".into()),
                     DiffLine::Removed("b".into()),
                     DiffLine::Added("c".into())
                 ]
+                .into()
             }
+        );
+    }
+
+    /// A call of a file's tool that ended: what it was asked, what it answered.
+    fn file_call(seq: u64, tool: &str, input: Value, answer: &str) -> [Event; 2] {
+        let id = format!("f{seq}");
+        [
+            event(
+                seq,
+                "agent.tool_call",
+                json!({"id": id, "title": format!("mcp__flottille__{tool}"),
+                    "status": "in_progress", "raw_input": input}),
+            ),
+            event(
+                seq + 1,
+                "agent.tool_call",
+                json!({"id": id, "update": true, "status": "completed",
+                    "raw_output": {"content": [{"type": "text", "text": answer}]}}),
+            ),
+        ]
+    }
+
+    #[test]
+    fn what_it_changed_is_by_file_its_edits_and_the_files_it_made() {
+        let edit = |path: &str, old: &str, new: &str| json!({"path": path, "edits": [{"old": old, "new": new}]});
+        let mut other = edit("a.rs", "x", "y");
+        other["repository"] = json!("api");
+        let events = [
+            file_call(
+                1,
+                "fs_edit",
+                edit("a.rs", "1", "2\n3"),
+                "edited a.rs: 1 change(s)",
+            ),
+            file_call(
+                3,
+                "fs_write",
+                json!({"path": "new.rs", "content": "a\nb\n"}),
+                "made new.rs (4 bytes)",
+            ),
+            // What a file held before it was written over is not known: it is no change told.
+            file_call(
+                5,
+                "fs_write",
+                json!({"path": "old.rs", "content": "a"}),
+                "wrote old.rs (1 bytes)",
+            ),
+            file_call(
+                7,
+                "fs_edit",
+                edit("a.rs", "4", ""),
+                "edited a.rs: 1 change(s)",
+            ),
+            file_call(9, "fs_edit", other, "edited a.rs: 1 change(s)"),
+        ]
+        .concat();
+        let said = |c: &Conversation| -> Vec<(String, usize, (usize, usize))> {
+            let changes = c.changes().into_iter();
+            changes
+                .map(|file| (file.path.clone(), file.edits.len(), file.counts()))
+                .collect()
+        };
+        let c = folded(&events);
+        assert_eq!(
+            said(&c),
+            [
+                ("a.rs".into(), 2, (2, 2)),
+                ("new.rs".into(), 1, (2, 0)),
+                // The same path in another repository is another file.
+                ("api/a.rs".into(), 1, (1, 1)),
+            ]
+        );
+        // What is kept of the events says the same.
+        let mut model = folded(&[]);
+        let kept: Vec<Event> = (events.iter())
+            .map(|event| {
+                model.apply(event);
+                model.kept(event.clone())
+            })
+            .collect();
+        assert_eq!(said(&folded(&kept)), said(&c));
+    }
+
+    #[test]
+    fn a_held_edit_is_no_change_until_it_is_allowed() {
+        let mut c = root();
+        for event in file_call(
+            1,
+            "fs_edit",
+            json!({"path": "a.rs", "edits": [{"old": "1", "new": "2"}]}),
+            "Waiting for the user's approval, request #4. This action has not happened; do …",
+        ) {
+            c.apply(&event);
+        }
+        assert!(
+            c.blocks()
+                .iter()
+                .any(|b| matches!(b, Block::Diff { held: Some(4), .. }))
+        );
+        assert_eq!(c.changes(), []);
+        let before = c.edited();
+        c.apply(&event(
+            3,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #4 (fs_edit) was approved by the user, \
+                and Flottille has now done it. Its result:\n\nedited a.rs: 1 change(s)"}),
+        ));
+        assert_eq!(c.changes().len(), 1);
+        assert_ne!(c.edited(), before);
+        // A file it asks to write is the same.
+        for event in file_call(
+            5,
+            "fs_write",
+            json!({"path": "new.rs", "content": "a"}),
+            "Waiting for approval, request #5: your parent decides …",
+        ) {
+            c.apply(&event);
+        }
+        assert_eq!(c.changes().len(), 1);
+        c.apply(&event(
+            7,
+            "agent.prompted",
+            json!({"text": "[flottille:approval]\nRequest #5 (fs_write) was approved by the user, \
+                and Flottille has now done it. Its result:\n\nmade new.rs (1 bytes)"}),
+        ));
+        assert_eq!(c.changes()[1].path, "new.rs");
+    }
+
+    #[test]
+    fn a_step_keeps_the_start_of_what_it_answered_without_what_was_pinned_on_it() {
+        let note = "<flottille-note id=\"d1\">[flottille:child-report]\nDone.</flottille-note>";
+        let long = "é".repeat(3_000);
+        let c = folded(
+            &[
+                file_call(
+                    1,
+                    "fs_list",
+                    json!({"path": "src"}),
+                    &format!("a.rs  file\n{note}"),
+                ),
+                file_call(3, "search", json!({"pattern": "x"}), &long),
+            ]
+            .concat(),
+        );
+        let answers: Vec<String> = (c.blocks().iter())
+            .filter_map(|block| match block {
+                Block::Steps { calls } => Some(calls),
+                _ => None,
+            })
+            .flatten()
+            .filter_map(|call| call.answer.as_deref().map(str::to_owned))
+            .collect();
+        assert_eq!(answers[0], "a.rs  file");
+        assert_eq!(
+            answers[1].chars().count(),
+            ANSWER_MOST + 1,
+            "cut, and it says so"
         );
     }
 

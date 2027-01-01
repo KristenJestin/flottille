@@ -8,7 +8,7 @@
 //! output is untouched.
 
 use crate::a11y::Told as _;
-use crate::design::{Scale as _, line_of, radius, size_of};
+use crate::design::{Scale as _, line_of, radius, size_of, step, steps};
 use crate::glyphs;
 use crate::sentences::say;
 use crate::state::{AgentState, StateIcon, Status};
@@ -482,32 +482,56 @@ pub fn card(
     let p = palette(cx);
     let (mark, color, said) = mark_of(card.ending, &p);
     let id = |part: &str| ElementId::Name(format!("command-{part}-{at}").into());
+    let did = match card.ending {
+        Ending::Running => say!("steps.ran.going", what = '\u{1}'),
+        _ => say!("steps.ran.done", what = '\u{1}'),
+    };
+    let (before, after) = did.split_once('\u{1}').unwrap_or((&did, ""));
+    let words = |said: &str| {
+        let said = SharedString::from(said.trim().to_owned());
+        (!said.is_empty()).then(|| div().flex_none().child(said))
+    };
     let line = div()
         .id(id("card"))
         .aria_label(SharedString::from(card.line.clone()))
+        .w_full()
+        .min_h(steps::LINE)
         .flex()
         .items_center()
-        .gap(space::SM)
-        .px(space::MD)
-        .py(space::SM)
+        .gap(step::SNUG)
+        .px(space::SM)
         .rounded(radius::CONTROL)
-        .border_1()
-        .border_color(p.line)
+        .text_interface()
         .cursor_pointer()
         .presses(open)
-        .child(icon(Icon::Terminal).size(px(13.)).text_color(p.faint))
         .child(
             div()
-                .id(id("line"))
+                .flex_none()
+                .w(steps::ICON)
+                .child(icon(Icon::Play).size(steps::ICON).text_color(p.faint)),
+        )
+        // The line is code: the words around it are the sentence's.
+        .child(
+            div()
                 .flex_1()
                 .min_w_0()
-                .mono_code()
-                .overflow_hidden()
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .noted(SharedString::from(card.line.clone()))
-                .child(SharedString::from(card.line.clone()))
-                .test_support(),
+                .flex()
+                .items_center()
+                .gap(step::TIGHT)
+                .children(words(before))
+                .child(
+                    div()
+                        .id(id("line"))
+                        .min_w_0()
+                        .mono_code()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .noted(SharedString::from(card.line.clone()))
+                        .child(SharedString::from(card.line.clone()))
+                        .test_support(),
+                )
+                .children(words(after)),
         )
         .children(card.allowed_by.as_ref().map(|by| {
             div()
@@ -543,8 +567,18 @@ pub fn card(
                 .text_color(p.faint)
                 .child(SharedString::from(seconds((seconds_taken * 1000.) as u64)))
                 .test_support()
-        }));
-    hoverable(line, move |d, t| d.bg(p.hover.opacity(t))).into_any_element()
+        }))
+        // Its output opens in the panel at the right, not under it.
+        .child(
+            div()
+                .flex_none()
+                .w(steps::CHEVRON)
+                .child(icon(Icon::Next).size(steps::CHEVRON).text_color(p.faint)),
+        );
+    hoverable(line, move |d, t| {
+        d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t))
+    })
+    .into_any_element()
 }
 
 /// The finished runs that stay listed under the running ones, the latest first.

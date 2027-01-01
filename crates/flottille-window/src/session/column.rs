@@ -144,6 +144,12 @@ impl Panel {
     }
 }
 
+/// Whether what a session changed stands beside its talk, on a page as wide as `sheet`: what is
+/// left is a talk that has its room. The rail gives its own first.
+pub(crate) fn stands_beside(sheet: Pixels) -> bool {
+    sheet - design::CHANGE >= NARROW
+}
+
 /// The side of a bot's face beside its field, and how far from the field it starts.
 pub(crate) fn face_place(column: Column) -> (Pixels, Pixels) {
     match column {
@@ -172,6 +178,12 @@ mod tests {
         assert_eq!(place(360.), (88., 260.));
         assert_eq!(Column::Session.place(px(1000.)), (px(110.), px(780.)));
         assert_eq!(Column::Session.place(px(600.)), (px(0.), px(600.)));
+    }
+
+    #[test]
+    fn what_a_session_changed_stands_beside_its_talk_while_it_keeps_its_room() {
+        assert!(stands_beside(px(1080.)));
+        assert!(!stands_beside(px(1079.)));
     }
 
     #[test]

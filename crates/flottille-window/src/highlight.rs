@@ -442,6 +442,35 @@ pub fn highlighter(view: EntityId, made: &Made, cx: &mut App) -> Highlighter {
     Arc::new(colours)
 }
 
+/// The colours of some lines of code `view` draws itself, over the `ink` around them; none until they
+/// are made. Whether they still fade in: the view is then drawn again on the next frame.
+pub(crate) fn lines(
+    lang: Lang,
+    code: Arc<str>,
+    ink: Hsla,
+    view: EntityId,
+    cx: &mut App,
+) -> (Vec<(Range<usize>, Hsla)>, bool) {
+    if code.len() > MOST || code.trim().is_empty() {
+        return (Vec::new(), false);
+    }
+    let (syntax, now) = (
+        gpui_design_system::syntax(cx),
+        cx.background_executor().now(),
+    );
+    let highlights = Highlights::of(cx);
+    let (kept, jobs) = (highlights.kept.clone(), highlights.jobs.clone());
+    let Some((tokens, motion)) = found((lang, code), &kept, &jobs, view) else {
+        return (Vec::new(), false);
+    };
+    let t = motion.value(now);
+    let colours = tokens
+        .iter()
+        .map(|(range, token)| (range.clone(), mix(ink, token.ink(&syntax), t)))
+        .collect();
+    (colours, motion.is_running(now))
+}
+
 /// The tokens of `block`, if it is coloured and they are made; asks for them otherwise.
 fn colours_of(
     block: &CodeBlock,
@@ -460,7 +489,12 @@ fn colours_of(
     {
         return None;
     }
-    let key: Key = (lang, Arc::from(code));
+    found((lang, Arc::from(code)), kept, jobs, view)
+}
+
+/// The tokens of a text, if they are made; asks for them otherwise, and has `view` drawn again once
+/// they are.
+fn found(key: Key, kept: &Shared, jobs: &UnboundedSender<Key>, view: EntityId) -> Option<Found> {
     let mut kept = kept.lock().ok()?;
     if let Some(found) = kept.done.get(&key).cloned() {
         kept.order.retain(|k| *k != key);

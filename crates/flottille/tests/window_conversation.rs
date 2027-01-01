@@ -951,10 +951,10 @@ fn a_ticket_created_in_auto_says_allowed_by_the_judge(cx: &mut TestAppContext) {
     assert_eq!(allowed_by.as_deref(), Some(JUDGE));
 
     // Folded, the steps' line says it; open, the step does.
+    let group = group_of(&page, cx, |b| matches!(b, Block::Steps { .. }));
+    let line = label(line_of(&page, &group, cx), cx).unwrap();
+    assert!(line.contains(" · allowed by the judge"), "{line}");
     unfold(&page, at, cx);
-    let line = label(format!("row-{at}-steps-toggle"), cx).unwrap();
-    assert!(line.ends_with("· allowed by the judge"), "{line}");
-    cx.update(|window, cx| window.click(format!("row-{at}-steps-toggle"), cx));
     at_rest(cx);
     assert_eq!(
         label(format!("step-{at}-{n}-allowed"), cx).as_deref(),
@@ -1020,14 +1020,9 @@ fn a_step_whose_result_was_cut_says_so_with_the_characters_left_out(cx: &mut Tes
     assert!(cut.is_some_and(|left_out| left_out > 8_000), "{found:?}");
     let (short_at, short_n, short_cut) = found[1];
     assert_eq!(short_cut, None, "the short note was not cut");
-    let mut opened = Vec::new();
-    for toggle in [at, short_at] {
-        unfold(&page, toggle, cx);
-        if !opened.contains(&toggle) {
-            cx.update(|window, cx| window.click(format!("row-{toggle}-steps-toggle"), cx));
-            at_rest(cx);
-            opened.push(toggle);
-        }
+    for group in [at, short_at] {
+        unfold(&page, group, cx);
+        at_rest(cx);
     }
     let said = label(format!("step-{at}-{n}-cut"), cx).expect("the cut is said on its step");
     assert!(said.starts_with("cut at the source · "), "{said}");
@@ -1106,7 +1101,6 @@ fn the_picture_a_connection_gave_the_agent_is_shown_on_the_step_of_its_call(
     });
     let (at, n) = step(cx).unwrap();
     unfold(&page, at, cx);
-    cx.update(|window, cx| window.click(format!("row-{at}-steps-toggle"), cx));
     at_rest(cx);
     let tile = cx
         .update(|window, _| window.try_find(format!("step-{at}-{n}-image-0")))
@@ -1454,14 +1448,15 @@ fn steps_between_two_messages_are_one_folded_group(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_group_line_counts_steps_kinds_failures_and_time(cx: &mut TestAppContext) {
+fn the_group_line_counts_steps_failures_and_time(cx: &mut TestAppContext) {
     let user = user();
     let (_shell, page, cx, group) = after_much_work(&user, cx);
     let id = line_of(&page, &group, cx);
     let line = label(id.clone(), cx).expect("the group's line");
-    // A thought and four calls; their kinds in order of first use; the failed read; the time.
-    let (said, time) = line.rsplit_once(" · ").unwrap();
-    assert_eq!(said, "5 steps · fs_list, fs_read, run · 1 failed", "{line}");
+    // A thought and four calls; how long they took; the failed read.
+    let (said, failed) = line.split_once(" · ").unwrap();
+    let (said, time) = said.split_once(", ").unwrap();
+    assert_eq!((said, failed), ("5 steps", "1 failed"), "{line}");
     let seconds: f64 = time.strip_suffix('s').unwrap().parse().unwrap();
     assert!(seconds >= 1.1, "{line}");
     assert_eq!(
@@ -1499,11 +1494,8 @@ fn a_click_unfolds_the_group_into_today_s_view(cx: &mut TestAppContext) {
     settle(cx);
     assert!(has(format!("row-{thought}-thought"), cx));
     assert!(has(format!("row-{steps}-steps"), cx));
-    // Each step keeps its own fold.
-    assert_eq!(
-        label(format!("row-{steps}-steps-toggle"), cx).as_deref(),
-        Some("4 steps · fs_read")
-    );
+    // Each step is a line of its own.
+    assert!(has(format!("step-{steps}-0"), cx));
     assert_eq!(
         cx.update(|window, _| { window.find(line.clone()).expanded() }),
         Some(true)
@@ -1612,7 +1604,7 @@ fn the_group_in_progress_names_its_running_step(cx: &mut TestAppContext) {
     let id = line_of(&page, &group, cx);
     let line = label(id.clone(), cx).unwrap();
     assert!(
-        line.starts_with("2 steps · fs_list, run · running git grep -n TODO"),
+        line.starts_with("2 steps · running git grep -n TODO"),
         "{line}"
     );
     assert!(!has(format!("row-{}-steps", group.start), cx), "folded too");
@@ -1626,10 +1618,7 @@ fn the_group_in_progress_names_its_running_step(cx: &mut TestAppContext) {
     });
     settle(cx);
     let line = label(id, cx).unwrap();
-    assert!(
-        line.starts_with("3 steps · fs_list, run, fs_read"),
-        "{line}"
-    );
+    assert!(line.starts_with("3 steps"), "{line}");
     assert!(!line.contains("running"), "{line}");
     std::fs::write(user.path("fake/again"), "").unwrap();
 }
@@ -1855,7 +1844,7 @@ fn a_lone_thought_is_a_group_of_one_step(cx: &mut TestAppContext) {
     let group = group_of(&page, cx, |b| matches!(b, Block::Thought { .. }));
     assert_eq!(group.len(), 1, "the thought alone");
     let line = label(line_of(&page, &group, cx), cx).unwrap();
-    assert!(line.starts_with("1 step · thought · "), "{line}");
+    assert!(line.starts_with("1 step, "), "{line}");
     assert!(!has(format!("row-{}-thought", group.start), cx), "folded");
     at_rest(cx);
 }
@@ -1883,9 +1872,13 @@ fn an_ask_user_call_folds_with_its_siblings_its_card_says_the_question(cx: &mut 
     assert!(!has(format!("row-{at}-steps"), cx), "in the fold");
     cx.update(|window, cx| window.click(line, cx));
     settle(cx);
-    assert_eq!(
-        label(format!("row-{at}-steps-toggle"), cx).as_deref(),
-        Some("2 steps · ask_user")
+    let Block::Steps { calls } = blocks(&page, cx)[at].clone() else {
+        panic!("the steps")
+    };
+    assert_eq!(calls.len(), 2);
+    assert!(
+        has(format!("step-{at}-1"), cx),
+        "the step that asked has its line"
     );
     at_rest(cx);
 }
@@ -2105,10 +2098,7 @@ fn an_unfolded_group_stays_unfolded_when_earlier_history_loads(cx: &mut TestAppC
         "still unfolded"
     );
     let said = label(line, cx).unwrap();
-    assert!(
-        said.starts_with("1100 steps · fs_list"),
-        "whole now: {said}"
-    );
+    assert!(said.starts_with("1100 steps"), "whole now: {said}");
 }
 
 #[gpui_kit::test]
@@ -2724,7 +2714,7 @@ fn a_long_steps_summary_is_cut_inside_the_conversation(cx: &mut TestAppContext) 
     let id = line_of(&page, &group, cx);
     let line = label(id.clone(), cx).unwrap();
     assert!(
-        line.starts_with("2 steps · fs_list, run · running pnpm --filter"),
+        line.starts_with("2 steps · running pnpm --filter"),
         "{line}"
     );
     let row = bounds_of(id.clone(), cx).expect("the line is drawn");
@@ -2768,8 +2758,6 @@ fn a_long_command_in_a_step_is_cut_and_whole_on_hover(cx: &mut TestAppContext) {
     settle(cx);
     let at = row_of(&page, cx, |b| matches!(b, Block::Steps { .. })).unwrap();
     unfold(&page, at, cx);
-    // Each step keeps its own fold.
-    cx.update(|window, cx| window.click(format!("row-{at}-steps-toggle"), cx));
     settle(cx);
     let args = format!("step-{at}-1-args");
     let (row, line) = (
@@ -3893,7 +3881,7 @@ fn an_input_refusal_retried_right_counts_as_retried_not_failed(cx: &mut TestAppC
     settle(cx);
     let line = label(id.clone(), cx).expect("the group's line");
     assert!(
-        line.starts_with("2 steps · session_title · 1 retried · "),
+        line.starts_with("2 steps, ") && line.ends_with(" · 1 retried"),
         "{line}"
     );
     assert_eq!(
@@ -3972,7 +3960,6 @@ fn a_retried_step_unfolded_shows_its_refusal_faint(cx: &mut TestAppContext) {
     )
     .expect("the steps");
     unfold(&page, at, cx);
-    cx.update(|window, cx| window.click(format!("row-{at}-steps-toggle"), cx));
     at_rest(cx);
 
     let why = label(format!("step-{at}-0-refusal"), cx).expect("the refusal and its reason");
