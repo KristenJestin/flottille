@@ -2576,7 +2576,8 @@ English. Screens of the milestone "The window":
 - a history of the pages shown (project pages, sessions with the agent shown in them, settings),
   as a browser keeps one: it lives as long as the window and is not stored. The mouse's back and
   forward buttons and `Alt+Left` / `Alt+Right` move in it; an open list, modal or drawer takes
-  the button first and closes; a page that no longer exists is skipped.
+  the button first and closes; a page that no longer exists is skipped. A session of a bot's has its bot's page just before it,
+  over which it opens (`bots.md`, "The sessions it launches").
 - **what survives a close of the window** (#1070): the draft of each composer, what the
   sidebar has folded and whether it is closed to its faces, all kept by the daemon (`draft.*` and `window.*`, `docs/protocol.md`, "The
   draft and window methods"), so that they survive the window, a restart of the daemon and are the
@@ -2701,7 +2702,8 @@ window is closed.
   it (a request's and a question's stay until they are answered), and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon
   (`notifications.unshown`), and the desktop shows it instead. Nothing at all, not even a sound,
-  for the session whose page is open: it is in sight, on whichever of the user's machines the
+  for the session whose page is open, nor for the bot whose page is under it (`bots.md`, "The sessions it
+  launches"): it is in sight, on whichever of the user's machines the
   session and the window are (`remote.md`, `in_front`). In sight means somebody is there: a window
   of that machine had an input (a key, a click, the wheel) in the last two minutes, the bound after
   which the phone is told too. Past them, what comes is unread, rings and reaches the phone; the

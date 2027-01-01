@@ -100,8 +100,7 @@ impl Shell {
             Outcome::Answered { .. } | Outcome::Allowing { .. } | Outcome::RequestShown { .. }
         );
         let Some(page) = self
-            .session_page
-            .iter()
+            .open_pages()
             .chain(self.kept_pages.values())
             .find(|page| {
                 let page = page.read(cx);
@@ -214,6 +213,9 @@ impl Shell {
             Update::Snapshot(read, _) => self.copied(machine, read, window, cx),
             Update::Bell(read) => self.bell_read(machine, read, cx),
             Update::EndedThere(read) => self.ended_read(machine, read, window, cx),
+            Update::UpdateShown(shown) => self.machines.update(cx, |section, cx| {
+                section.update_told(&machine, &shown, cx);
+            }),
             Update::BotChanged(id) => self.bot_changed(&id, cx),
             Update::NotReadThere(ids) => {
                 for id in ids {
@@ -326,8 +328,7 @@ impl Shell {
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
-                let page = self.main.read(cx).session_page().cloned();
-                if let Some(page) = page {
+                for page in self.open_pages().cloned().collect::<Vec<_>>() {
                     let rail = page.read(cx).rail().clone();
                     rail.update(cx, |_, cx| cx.notify());
                 }
@@ -513,8 +514,7 @@ impl Shell {
             // what an older one sends is dropped.
             Update::Session { token, update } => {
                 let page = self
-                    .session_page
-                    .iter()
+                    .open_pages()
                     .chain(self.kept_pages.values())
                     .find(|page| page.read(cx).takes(token))
                     .cloned();
@@ -915,13 +915,8 @@ impl Shell {
                 {
                     return self.land(to, window, cx);
                 }
-                if self.main.read(cx).page() != &page {
-                    let forms = self.forms_for(&page, window, cx);
-                    let session = self.session_for(&page, window, cx);
-                    let settings = self.project_settings_for(&page, window, cx);
-                    self.main
-                        .update(cx, |main, cx| main.show(page, forms, session, settings, cx));
-                    self.hold_shown_page(cx);
+                if self.main.read(cx).page() != &page || self.under_changed(&page, cx) {
+                    self.show_page(page, window, cx);
                 }
                 self.say_reading(cx);
                 self.refresh_project(cx);

@@ -77,9 +77,7 @@ impl Shell {
                 return;
             }
             crate::memory::Then::Session(session, then) => {
-                if let Some(page) = self.main.read(cx).session_page().cloned()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.memory_answered(then, answer, cx));
                 }
             }
@@ -89,7 +87,7 @@ impl Shell {
 
     /// The session page shown follows what becomes of its agents' notes.
     fn memory_of_sessions(&mut self, name: &str, data: &serde_json::Value, cx: &mut Context<Self>) {
-        if let Some(page) = self.main.read(cx).session_page().cloned() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             page.update(cx, |page, cx| page.memory_event(name, data, cx));
         }
     }

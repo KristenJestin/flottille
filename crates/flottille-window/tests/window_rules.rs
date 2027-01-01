@@ -235,6 +235,7 @@ const SAID: &[(&str, usize, &str)] = &[
         2,
         "it goes on for minutes, and what it finds comes back",
     ),
+    ("machine_update.rs", 1, "a new version runs there"),
     ("machines_page.rs", 1, "a device joined, from elsewhere"),
     ("memory/tab.rs", 2, "it is now in another place"),
     ("programs.rs", 1, "copied"),

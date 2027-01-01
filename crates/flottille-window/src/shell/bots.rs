@@ -88,7 +88,7 @@ impl Shell {
         }
         self.read_bots(cx);
         self.offer_bots(cx);
-        let selected = self.selected_bot(cx);
+        let selected = self.selected_bot();
         let pictures = self.bot_pictures.clone();
         let listed = bots.clone();
         self.bots_section.update(cx, |section, cx| {
@@ -99,7 +99,7 @@ impl Shell {
         // A hidden bot is named in Settings as the bots are read: after a restart, after a rename.
         self.say_hidden(cx);
         self.mark_bots(cx);
-        if let Some(page) = self.session_page.clone() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             let id = page.read(cx).id().to_owned();
             if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
                 let head = self.bot_head(bot, window, cx);
@@ -135,17 +135,10 @@ impl Shell {
 
     /// The bot whose line shows the page open: its own page, or that of a session it launched, which
     /// has no line of its own in the list.
-    pub(super) fn selected_bot(&self, cx: &gpui_kit::App) -> Option<String> {
+    pub(super) fn selected_bot(&self) -> Option<String> {
         match &self.selected {
             Some(Selection::Bot(id)) => Some(id.clone()),
-            Some(Selection::Session(_)) => {
-                let row = self.highlighted(cx)?;
-                let found = self
-                    .snapshot
-                    .session(&row)
-                    .or(self.snapshot.elsewhere(&row))?;
-                Some(self.snapshot.bot_that_launched(found)?.id.clone())
-            }
+            Some(Selection::Session(id)) => self.bot_over(id),
             _ => None,
         }
     }
@@ -373,7 +366,7 @@ impl Shell {
         }
         self.bots_section
             .update(cx, |section, cx| section.set_shown(shown, cx));
-        if let Some(page) = self.session_page.clone() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             let id = page.read(cx).id().to_owned();
             if let Some(bot) = bots.iter().find(|bot| bot.id == id) {
                 let waiting = self.bots_section.read(cx).waiting(&bot.id) > 0;
@@ -447,7 +440,9 @@ impl Shell {
             .entry(bot.id.clone())
             .or_insert_with(|| cx.new(|_| crate::ask_dock::AskDock::new()))
             .clone();
-        let (follow, layout) = (self.follow.clone(), self.layout);
+        // Its machine's, which is not the one in front under a session of another.
+        let (follow, providers) = self.ways_of(machine.as_deref());
+        let layout = self.layout;
         let page = cx.new(|cx| {
             SessionPage::new(
                 this,
@@ -470,14 +465,10 @@ impl Shell {
             cx,
         );
         let head = self.bot_head(&bot, window, cx);
-        let providers = self.providers.clone();
         page.update(cx, |page, cx| {
             page.set_providers(&providers, cx);
             page.set_bot(Some(head), cx);
         });
-        self.chose_on(&page, &bot.id, cx);
-        self.session_page = Some(page.clone());
-        self.sight_waiting(cx);
         page
     }
 
@@ -492,11 +483,11 @@ impl Shell {
         self.sight_waiting(cx);
     }
 
-    fn sight_waiting(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn sight_waiting(&mut self, cx: &mut Context<Self>) {
         let page = self
-            .session_page
-            .clone()
-            .filter(|page| Some(page.read(cx).id()) == self.seeking.as_deref());
+            .open_pages()
+            .find(|page| Some(page.read(cx).id()) == self.seeking.as_deref())
+            .cloned();
         if let Some(page) = page {
             self.seeking = None;
             page.update(cx, |page, cx| page.seek_waiting(cx));
@@ -508,8 +499,8 @@ impl Shell {
             .update(cx, |dialog, cx| dialog.open(window, cx));
     }
 
-    /// Asks the machine of a bot (`None`: the one in front) a `bot.*` method: another machine's
-    /// is signed by this device and carried there, as any request for it is.
+    /// Asks the machine of a bot (`None`: this one, whichever is in front) a `bot.*` method: another
+    /// machine's is signed by this device and carried there, as any request for it is.
     pub fn ask_bot(
         &mut self,
         method: &str,
@@ -520,12 +511,19 @@ impl Shell {
     ) {
         let then = crate::extensions::Then::Bot(then);
         let method = method.to_owned();
+        let here = machine.is_none();
         match machine.filter(|machine| Some(machine) != self.front.as_ref()) {
-            None => self.actions.send(Command::Ask {
-                method,
-                params,
-                then,
-            }),
+            None => {
+                let asked = Command::Ask {
+                    method,
+                    params,
+                    then,
+                };
+                match here {
+                    true => self.perform_here(asked),
+                    false => self.actions.send(asked),
+                }
+            }
             Some(machine) => self.actions.send(Command::Signed {
                 machine: Some(machine),
                 method,
@@ -671,7 +669,8 @@ impl Shell {
 
     /// A task's card was clicked on its bot's page: the rail shows the task, unfolded, ringing.
     pub fn reveal_bot_task(&mut self, task: u64, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.main.read(cx).session_page().cloned() else {
+        let bot_s = |page: &&Entity<SessionPage>| page.read(cx).is_bot();
+        let Some(page) = self.open_pages().find(bot_s).cloned() else {
             return;
         };
         // The column opens and its Tasks unfold, kept for the bot, here: the page does not reach
@@ -994,9 +993,7 @@ impl Shell {
                 menu.set_switch(&crate::bots::bot_row_work_entry_id(id), shown, cx)
             });
         }
-        if let Some(page) = self.session_page.clone()
-            && page.read(cx).id() == id
-        {
+        if let Some(page) = self.open_page(id, cx) {
             page.update(cx, |page, cx| page.show_bot_work(shown, cx));
         }
     }

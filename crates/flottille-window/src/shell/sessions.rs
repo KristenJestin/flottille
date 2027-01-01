@@ -165,7 +165,11 @@ impl Shell {
             return Some(kept);
         }
         if let Some(bot) = self.snapshot.bot(id).cloned() {
-            return Some(self.bot_page(bot, status.clone(), window, cx));
+            let page = self.bot_page(bot, status.clone(), window, cx);
+            self.chose_on(&page, id, cx);
+            self.session_page = Some(page.clone());
+            self.sight_waiting(cx);
+            return Some(page);
         }
         let (project, started_by, led_by, child_of, folder) = match self.snapshot.session(id) {
             Some(session) => {

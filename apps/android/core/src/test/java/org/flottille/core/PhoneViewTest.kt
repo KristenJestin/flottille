@@ -26,6 +26,7 @@ class PhoneViewTest {
     private fun machine(name: String, state: String) =
         MachineView(
             name = name, role = "runner", online = state == "online", throughHub = false, state = state, since = 5uL, why = "",
+            version = "", toUpdate = false,
         )
 
     private fun session(machine: String, agent: String, pilotMachine: String = "", pilot: String = "") =

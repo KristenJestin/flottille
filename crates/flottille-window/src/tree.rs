@@ -685,6 +685,8 @@ pub struct Sidebar {
     /// Whether the daemon has not told yet what the tree shows: a skeleton stands in until then,
     /// but only while there is no row to show.
     loading: bool,
+    /// How many of the user's other machines are to be updated.
+    older: usize,
     /// The usage limits several wait on, each one line for them all.
     limits: Vec<AccountLine>,
     limit_list: Listing<AccountLine>,
@@ -731,6 +733,7 @@ impl Sidebar {
             asked: HashSet::new(),
             refused: None,
             loading: true,
+            older: 0,
             limits: Vec::new(),
             limit_list: Listing::default(),
             limits_open: HashSet::new(),
@@ -1177,6 +1180,13 @@ impl Sidebar {
     }
 
     /// The daemon answered (or cannot be reached): the tree is not waiting for it any more.
+    pub fn set_older(&mut self, older: usize, cx: &mut Context<Self>) {
+        if self.older != older {
+            self.older = older;
+            cx.notify();
+        }
+    }
+
     pub fn set_loading(&mut self, loading: bool, cx: &mut Context<Self>) {
         if self.loading != loading {
             self.loading = loading;
@@ -1603,7 +1613,7 @@ impl Sidebar {
     /// Settings, the machines and the services at its foot: side by side in its middle, one under the
     /// other once it is closed.
     fn feet(&self, at: At) -> impl IntoElement + use<> {
-        let places = crate::shell::places(&self.shell);
+        let places = crate::shell::places(&self.shell, self.older);
         let step = design::BUTTON + design::list::BETWEEN;
         let all = step * (places.len() - 1) as f32 + design::BUTTON;
         let first = (at.inside() - all) / 2.;

@@ -103,6 +103,8 @@ struct Seen {
     /// Since when, in milliseconds since the Unix epoch.
     since: u64,
     reason: Option<String>,
+    /// Its build, as it last said it: kept once it is off, and of one that speaks another protocol.
+    build: Option<String>,
     /// The link, its generation, and whether this machine dialled it.
     link: Option<(u64, Link, bool)>,
     /// The client link this machine dialled to carry its clients' requests to it.
@@ -129,6 +131,7 @@ impl Seen {
             state: PeerState::Offline,
             since: now(),
             reason: None,
+            build: None,
             link: None,
             client: None,
             offers: None,
@@ -495,7 +498,7 @@ pub(crate) fn hello() -> Hello {
 /// Whether a test makes this machine one of before for `method`: in a test build only, those
 /// `FLOTTILLE_TEST_LOCAL_METHODS` lists are refused as a machine that answers them to its own
 /// clients alone refuses them.
-fn local_as_before(method: &str) -> bool {
+pub(crate) fn local_as_before(method: &str) -> bool {
     cfg!(debug_assertions)
         && std::env::var("FLOTTILLE_TEST_LOCAL_METHODS")
             .is_ok_and(|methods| methods.split(',').any(|local| local == method))
@@ -865,6 +868,7 @@ impl Remote {
                 old.retire(LINKED_ALREADY);
             }
             seen.set(PeerState::Online, None);
+            seen.build = Some(link.theirs().flottille.clone());
             seen.link = Some((generation, link.clone(), dialled));
             seen.accounts = None;
             seen.models = None;
@@ -1076,6 +1080,9 @@ impl Remote {
             }
             let changed = seen.state != state || seen.reason.as_deref() != Some(reason.as_str());
             seen.set(state, Some(reason.clone()));
+            if let LinkError::NeedsUpdate(refusal) = error {
+                seen.build = Some(refusal.build());
+            }
             seen.dialling = false;
             seen.next_try = Instant::now() + seen.wait;
             seen.wait = (seen.wait * 2).min(LONGEST_WAIT);
@@ -1153,16 +1160,13 @@ impl Remote {
                     "reached": seen.link.as_ref().map(|(_, _, dialled)| {
                         json!({"address": "the hub", "dialled": dialled})
                     }),
-                    // Its build, as its link said it: one of another build that speaks the same
-                    // protocol links, and is said as such (`docs/remote.md`, "The version").
-                    "version": seen
-                        .link
-                        .as_ref()
-                        .map(|(_, link, _)| number(&link.theirs().flottille)),
+                    // Its build, as it last said it: one of another build is said as such, linked,
+                    // off or refused for its protocol (`docs/remote.md`, "The version").
+                    "version": seen.build.as_deref().map(number),
                     "behind": seen
-                        .link
-                        .as_ref()
-                        .and_then(|(_, link, _)| behind(&link.theirs().flottille, &self.hello.flottille)),
+                        .build
+                        .as_deref()
+                        .and_then(|theirs| behind(theirs, &self.hello.flottille)),
                 })
             })
             .collect();

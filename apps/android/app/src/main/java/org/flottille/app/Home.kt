@@ -5,6 +5,8 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -92,7 +94,11 @@ internal fun Home(app: App) {
             ) {
                 Boat(palette.text)
                 Label("Flottille", Modifier.weight(1f).padding(start = Space.Snug), Type.Brand)
-                IconButton(Icons.Machines, "Machines", { pages.open(MachinesPage) }, Modifier.testTag("open-machines"))
+                val older = view.machines.count { it.toUpdate }
+                Box {
+                    IconButton(Icons.Machines, if (older == 0) "Machines" else "Machines, $older to update", { pages.open(MachinesPage) }, Modifier.testTag("open-machines"))
+                    OlderDot(older > 0, Modifier.align(Alignment.TopEnd))
+                }
                 IconButton(Icons.Gear, "Settings", { pages.open(SettingsPage) }, Modifier.testTag("open-settings"))
             }
             // A picture shared to the app waits for the session it goes to.
@@ -112,6 +118,20 @@ internal fun Home(app: App) {
             Entrance(0, Modifier.weight(1f)) { HomeList(app) }
         }
         Thumb(onNew = { pages.open(NewSessionPage) }.takeIf { view.role != "viewer" })
+    }
+}
+
+/** The dot of a machine that is to be updated, on the icon that leads to it. */
+@Composable
+private fun OlderDot(shown: Boolean, modifier: Modifier) {
+    val palette = LocalPalette.current
+    AnimatedVisibility(
+        shown,
+        modifier,
+        enter = fadeIn(Motion.spec(Motion.ENTER)) + scaleIn(Motion.spec(Motion.ENTER), initialScale = 0.3f),
+        exit = fadeOut(Motion.spec(Motion.HOVER)) + scaleOut(Motion.spec(Motion.HOVER), targetScale = 0.3f),
+    ) {
+        Box(Modifier.padding(top = Space.Sm, end = Space.Sm).size(8.dp).background(palette.wait, CircleShape).testTag("machines-older"))
     }
 }
 

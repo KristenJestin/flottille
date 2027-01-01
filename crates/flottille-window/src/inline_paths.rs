@@ -42,9 +42,16 @@ struct Held {
     said: HashMap<String, ShownPath>,
     /// The files of another machine whose copy is being fetched, by the event that said them.
     fetching: HashSet<u64>,
+    /// The machine of the session (`None`: this one).
+    machine: Option<String>,
 }
 
 impl Paths {
+    /// The conversation is one of `machine` (`None`: this one).
+    pub fn of_machine(&self, machine: Option<&str>) {
+        self.0.lock().unwrap().machine = machine.map(str::to_owned);
+    }
+
     /// The paths the conversation said: the sources said since the last look, whose replies are
     /// drawn again with them.
     pub fn said(&self, paths: &HashMap<String, ShownPath>) -> Vec<String> {
@@ -292,7 +299,7 @@ pub fn open(paths: &Paths, path: &ShownPath, window: &mut Window, cx: &mut App) 
     paths.0.lock().unwrap().fetching.insert(seq);
     cx.refresh_windows();
     let paths = paths.clone();
-    let machine = crate::machines::shown_machine(cx);
+    let machine = paths.0.lock().unwrap().machine.clone();
     crate::tunnels::open_link_then(&path.link, machine, window, cx, move |cx| {
         paths.0.lock().unwrap().fetching.remove(&seq);
         cx.refresh_windows();

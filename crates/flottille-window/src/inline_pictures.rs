@@ -105,6 +105,8 @@ struct Held {
     /// A turn of the agent runs: a picture of its messages the daemon has not said yet may
     /// still be, and is awaited.
     waiting: bool,
+    /// The machine of the session (`None`: this one).
+    machine: Option<String>,
 }
 
 /// The pictures of one conversation, shared by its page, which reads them, and the Markdown views
@@ -136,6 +138,15 @@ fn picture_type(path: &str) -> Option<&'static str> {
 }
 
 impl Pictures {
+    /// The conversation is one of `machine` (`None`: this one).
+    pub fn of_machine(&self, machine: Option<&str>) {
+        self.0.lock().unwrap().machine = machine.map(str::to_owned);
+    }
+
+    pub fn machine(&self) -> Option<String> {
+        self.0.lock().unwrap().machine.clone()
+    }
+
     /// A click on a picture opens it in `viewer`.
     pub fn view_with(&self, viewer: &Entity<PictureViewer>) {
         let mut held = self.0.lock().unwrap();

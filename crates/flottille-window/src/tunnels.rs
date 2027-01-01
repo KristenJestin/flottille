@@ -383,13 +383,12 @@ pub struct TunnelLines {
 }
 
 impl TunnelLines {
-    /// Takes the tunnels held to the machine shown: on each render of the view that draws them,
-    /// which this makes draw again when they change.
-    pub fn sync<T: 'static>(&mut self, cx: &mut Context<T>) {
+    /// Takes the tunnels held to `shown`, the machine of the page: on each render of the view that
+    /// draws them, which this makes draw again when they change.
+    pub fn sync<T: 'static>(&mut self, shown: Option<String>, cx: &mut Context<T>) {
         if self.watching.is_none() {
             self.watching = Some(cx.observe_global::<Tunnels>(|_, cx| cx.notify()));
         }
-        let shown = crate::machines::shown_machine(cx);
         let held: Vec<(String, Tunnel)> = cx
             .try_global::<Tunnels>()
             .map(|held| {

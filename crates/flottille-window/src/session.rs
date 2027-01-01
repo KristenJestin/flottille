@@ -25,6 +25,7 @@ mod launched;
 mod markdown;
 mod memory;
 mod menu;
+mod over;
 mod pictures;
 mod quoting;
 mod rail;
@@ -41,7 +42,7 @@ mod waiting;
 mod words;
 
 pub use bot::{BotHead, Works, WorksIn};
-pub(crate) use column::{Column, face_place};
+pub(crate) use column::{Column, Panel, face_place};
 pub use conversation::{ConversationView, group_line};
 pub use follow::{Follow, Opened};
 pub use launched::{LAUNCHED_BY, LAUNCHER_ANSWERS, LED_NOTE, Launch, NOT_STOPPED, STOP_SHOWN};
@@ -323,6 +324,8 @@ pub struct SessionPage {
     asking_reply: bool,
     /// The page is a bot's (`docs/bots.md`): its header is the bot's, and its rail the bot's work.
     bot: Option<BotHead>,
+    /// The bot whose page it is over, when it is in the panel there (#2685).
+    over: Option<SharedString>,
     /// The room the page has, as it was last laid out.
     sheet: Option<Size<Pixels>>,
     /// A bot's: where it works, and its work when it stands in a bubble, each under its button.
@@ -440,6 +443,10 @@ impl SessionPage {
         };
         let talk = cx.new(|_| crate::ask_dock::Talk::new(this, ask_dock.clone(), says));
         let coming = rail.read(cx).dates.clone();
+        // Its runs are its machine's, whichever is shown.
+        let commands = rail.read(cx).commands.clone();
+        commands.update(cx, |list, _| list.of_machine(machine.clone()));
+        command_panel.update(cx, |panel, _| panel.of_machine(machine.clone()));
         let mut page = Self {
             shell: shell.clone(),
             machine,
@@ -527,6 +534,7 @@ impl SessionPage {
             _launched_reply: None,
             asking_reply: false,
             bot: None,
+            over: None,
             sheet: None,
             bot_works: None,
             bot_work: None,
@@ -986,25 +994,28 @@ impl Render for SessionPage {
         let place = self.opened.place.clone();
         // The machine the session runs on, when the user has several: `[icon] server / main`.
         let machine = self.shell.upgrade().and_then(|shell| {
-            let shown = crate::machines::shown_machine(cx);
             shell
                 .read(cx)
                 .machines()
                 .read(cx)
                 .machines()
-                .and_then(|read| crate::machines::front_choice(read, shown.as_deref()))
+                .and_then(|read| crate::machines::front_choice(read, self.machine.as_deref()))
         });
         let header = div()
             .id("session-header")
             .flex_none()
-            .h(px(44.))
-            .pl(if narrow { space::MD } else { space::XL })
-            .pr(space::MD)
+            .map(|d| match (&self.over, narrow) {
+                (Some(_), true) => d.h(design::HEADER).pl(space::LG).pr(step::WIDE),
+                (Some(_), false) => d.h(design::HEADER).pl(space::XXL).pr(step::WIDE),
+                (None, true) => d.h(px(44.)).pl(space::MD).pr(space::MD),
+                (None, false) => d.h(px(44.)).pl(space::XL).pr(space::MD),
+            })
             .flex()
             .items_center()
             .gap(space::MD)
-            .border_b_1()
-            .border_color(p.line)
+            // In its panel no rule is under it, as under a bot's.
+            .when(self.over.is_none(), |d| d.border_b_1().border_color(p.line))
+            .children(self.over_bot(cx))
             .child(self.header_title(window, cx))
             .children(machine.map(|machine| {
                 enter(
@@ -1082,6 +1093,7 @@ impl Render for SessionPage {
                 }
                 d.child(agents)
             })
+            .children(self.close_panel())
             .test_support();
         // A bot's work opens and closes where it stands on its page, remembered for the bot
         // (#2124). Until the window read what the daemon keeps, and the page was laid out, it is
@@ -1133,7 +1145,7 @@ impl Render for SessionPage {
         let machines = self.shell.clone();
         let dock = column
             .frame(window)
-            .when(narrow && column == Column::Session, |d| d.px(space::MD))
+            .when(narrow && self.bot.is_none(), |d| d.px(space::MD))
             .relative()
             .children(face)
             // Built on every frame: the line unfolds when the session falls behind its role's

@@ -133,6 +133,8 @@ pub struct MachinesSection {
     rename: Option<Entity<InputState>>,
     /// What the page of the settings opened of it.
     pub(crate) opened: crate::settings::subjects::machines::Opens,
+    /// The updates of the other machines.
+    pub(crate) updates: crate::machine_update::Updates,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -164,6 +166,7 @@ impl MachinesSection {
             renaming: None,
             rename: None,
             opened: Default::default(),
+            updates: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -180,6 +183,10 @@ impl MachinesSection {
 
     pub(crate) fn modals(&self) -> &Entity<Modals> {
         &self.modals
+    }
+
+    pub(crate) fn remote(&self) -> &Remote {
+        &self.remote
     }
 
     /// Whether remote is being turned on or off.
@@ -324,6 +331,7 @@ impl MachinesSection {
                 }
                 if self.read.as_ref() != Some(&read) {
                     self.read = Some(read);
+                    self.updates_read(cx);
                     cx.notify();
                 }
             }
@@ -407,6 +415,7 @@ impl MachinesSection {
                     );
                 }
             }
+            (Asked::Update(name), done) => self.update_answered(&name, done),
             // The list shows it.
             (Asked::Rename(_) | Asked::Remove(_) | Asked::Look(_) | Asked::Card(_), Ok(_)) => {
                 self.changing = false
@@ -1045,6 +1054,8 @@ impl MachinesSection {
             "this machine".to_owned()
         } else {
             match read.seen(member) {
+                // Its build is said by its update, when there is one.
+                Some(machine) if self.update_of(machine).is_none() => machine.build_words(),
                 Some(machine) => machine.state_words(),
                 None if member.machine.is_none() => "no machine".to_owned(),
                 None => "not linked".to_owned(),
@@ -1070,6 +1081,12 @@ impl MachinesSection {
                     cx,
                 )
             });
+        let update = (!this_one)
+            .then(|| read.seen(member))
+            .flatten()
+            .and_then(|machine| self.update_of(machine));
+        let section = cx.entity().downgrade();
+        let update = crate::machine_update::control(section, &name, update, window, cx);
         let (icon, colour) = member.look();
         let words = SharedString::from(member.look_words());
         let leading = div()
@@ -1111,6 +1128,9 @@ impl MachinesSection {
             .flex()
             .flex_col()
             .when_some(link, |column, link| column.child(link))
+            .when_some(update, |column, update| {
+                column.child(div().pt(space::SM).flex().child(update))
+            })
             .child(role_block);
         ListRow::new(ElementId::Name(format!("member-{name}").into()), name)
             .leading(leading)

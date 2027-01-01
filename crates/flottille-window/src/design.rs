@@ -99,6 +99,9 @@ pub const WORK: Pixels = px(340.);
 /// wide; else over it: this high.
 pub const WORK_BESIDE: Pixels = px(1080.);
 pub const WORK_OVER: Pixels = px(1180.);
+/// A session opened over its bot's page: how wide its panel is, and the most of the page it takes.
+pub const PANEL: Pixels = px(720.);
+pub const PANEL_MOST: f32 = 0.92;
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};
@@ -484,6 +487,16 @@ pub fn shadow(afloat: Afloat, p: &Palette) -> Vec<BoxShadow> {
 /// The ground of a bot's work on its page: between the page's own and the one behind it.
 pub fn work(p: &Palette) -> Hsla {
     mix(p.bg, p.body, 0.62)
+}
+
+/// The colours of what stands on a raised ground, a panel's: what is raised elsewhere is the page's
+/// own colour there, or it would not be seen.
+pub fn on_raised(p: Palette) -> Palette {
+    Palette {
+        card: p.bg,
+        shell: p.bg,
+        ..p
+    }
 }
 
 /// Starts the kit in Flottille's look.

@@ -12,8 +12,8 @@ use std::time::Duration;
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, Palette, Type as _, changing, fade, icon, palette, presence, presence_of,
-    pressable, space, tipped,
+    Badge, Button, DotKind, Icon, Palette, Type as _, changing, fade, icon, palette, presence,
+    presence_of, pressable, space, tipped,
 };
 use gpui_kit::{
     Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels, Render, SharedString,
@@ -22,7 +22,7 @@ use gpui_kit::{
 };
 
 use super::{RECONNECTING, Selection, Shell};
-use crate::sentences::say;
+use crate::sentences::{say, say_count};
 use crate::settings::Reveal;
 use crate::slide::{At, Slide};
 use crate::tree::SessionRow;
@@ -137,8 +137,9 @@ pub(super) fn restart_flottille(program: std::io::Result<std::path::PathBuf>) {
     }
 }
 
-/// What is gone to from the list's foot: Settings, the machines, the services of this one.
-pub(crate) fn places(shell: &WeakEntity<Shell>) -> [Button; 3] {
+/// What is gone to from the list's foot: Settings, the machines, of which `older` are to be updated,
+/// the services of this one.
+pub(crate) fn places(shell: &WeakEntity<Shell>, older: usize) -> [Button; 3] {
     let opens = |id: &'static str,
                  icon,
                  tip: &'static str,
@@ -148,6 +149,18 @@ pub(crate) fn places(shell: &WeakEntity<Shell>) -> [Button; 3] {
             shell.update(cx, |shell, cx| open(shell, window, cx)).ok();
         })
     };
+    let machines = opens(
+        "machines",
+        glyphs::MACHINES,
+        say!("list.machines"),
+        |shell, window, cx| shell.open_settings_at(Reveal::Machines, window, cx),
+    );
+    let machines = match older {
+        0 => machines,
+        older => machines
+            .tooltip(say_count!("list.machines_to_update", older as u64))
+            .badge(Badge::dot(DotKind::Needs)),
+    };
     [
         opens(
             "settings",
@@ -155,12 +168,7 @@ pub(crate) fn places(shell: &WeakEntity<Shell>) -> [Button; 3] {
             say!("list.settings"),
             |shell, window, cx| shell.open(Selection::Settings, window, cx),
         ),
-        opens(
-            "machines",
-            glyphs::MACHINES,
-            say!("list.machines"),
-            |shell, window, cx| shell.open_settings_at(Reveal::Machines, window, cx),
-        ),
+        machines,
         opens(
             "services",
             glyphs::SERVICE,
