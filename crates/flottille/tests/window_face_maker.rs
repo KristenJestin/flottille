@@ -692,7 +692,11 @@ fn the_grids_cost_no_frame_at_rest_and_nothing_once_closed(cx: &mut TestAppConte
     };
     let first = builds(cx);
     cx.update(|window, _| window.reset_layout_stats());
-    for _ in 0..625 {
+    // Each face moves when its chance says: ten seconds of them, more while few did.
+    for frame in 0..2500 {
+        if frame >= 625 && builds(cx) - first > 10. {
+            break;
+        }
         step(&shell, cx);
     }
     let frames = cx.update(|window, _| window.layout_stats().frames) as f32;
