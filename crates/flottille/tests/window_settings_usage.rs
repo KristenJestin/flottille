@@ -5,6 +5,7 @@
 
 use crate::common::User;
 use crate::kit_common::client::Client;
+use crate::kit_common::pictured;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -679,9 +680,17 @@ fn one_project_s_usage_is_its_own(cx: &mut TestAppContext) {
     let (shell, cx) = on_usage(&user, cx);
     total_is(&shell, cx, "7k");
 
+    assert_eq!(pictured(cx, "used-project-leading"), None, "all of them");
     click(&shell, "used-project", cx);
+    let app = Some("project:app".to_owned());
+    assert_eq!(pictured(cx, "used-project-project-app-leading"), app);
     click(&shell, "used-project-project-app", cx);
     total_is(&shell, cx, "2k");
+    assert_eq!(
+        pictured(cx, "used-project-leading"),
+        app,
+        "the same, closed"
+    );
     // There is no split of one project by project.
     assert!(!present(cx, "used-by-project"));
     assert!(present(cx, "used-by-bot"));

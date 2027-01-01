@@ -203,6 +203,7 @@ class BotMenuTest {
         val phone = phone()
         start(phone)
         choose("settings")
+        rule.onNode(hasTestTag("project:app") and hasAnyAncestor(hasTestTag("bot-settings-scope")), useUnmergedTree = true).assertExists()
         rule.onNode(hasText("All projects") and hasAnyAncestor(hasTestTag("bot-settings-scope"))).performScrollTo().performClick()
         rule.onNodeWithTag("bot-settings-save").performScrollTo().performClick()
         rule.waitForIdle()

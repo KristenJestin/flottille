@@ -21,6 +21,7 @@ use super::{
     ConnectionsSection, FORM_MODAL, FormFields, KEY_HEADER, KEY_PREFIX, Reach, ServerSecret,
     VaultEntry, drives_a_browser,
 };
+use crate::choice_picture;
 use crate::commands::{problem_line, spaced};
 use crate::design::{self, Scale as _, radius};
 use crate::sentences::say;
@@ -285,6 +286,7 @@ impl ConnectionsSection {
                     SharedString::from(name.clone()),
                     SharedString::from(name.clone()),
                 )
+                .picture(choice_picture::project(name))
             })
             .collect();
         let every = say!("settings.subjects.connections.form.every_project");

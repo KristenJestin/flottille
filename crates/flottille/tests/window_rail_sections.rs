@@ -338,13 +338,15 @@ fn the_rail_s_headings_are_aligned(cx: &mut TestAppContext) {
             .map(|(heading, name, _)| (*name, left(cx, &format!("{heading}-{part}"))))
             .collect()
     };
-    for part in ["chevron", "title"] {
-        let edges = edge(cx, part);
-        let first = edges[0].1;
-        assert!(
-            edges.iter().all(|(_, x)| *x == first),
-            "every {part} at the same left edge: {edges:?}"
-        );
+    let titles = edge(cx, "title");
+    assert!(
+        titles.iter().all(|(_, x)| *x == titles[0].1),
+        "every name at the same left edge: {titles:?}"
+    );
+    // In plain words, the count is beside the name and the chevron after them.
+    let (counts, chevrons) = (edge(cx, "count"), edge(cx, "chevron"));
+    for ((title, count), chevron) in titles.iter().zip(counts).zip(chevrons) {
+        assert!(title.1 < count.1 && count.1 <= chevron.1, "{}", title.0);
     }
 }
 

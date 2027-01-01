@@ -4,6 +4,8 @@
 
 use gpui_design_system::Icon;
 
+use crate::glyphs;
+
 macro_rules! brands {
     ($($key:literal,)+) => {
         /// Each mark: its path, and its drawing.
@@ -33,6 +35,25 @@ brands![
     "xai",
     "zai",
 ];
+
+/// The logo of `key`: a forge's, a tracker's, a program's or a maker's.
+fn logo(key: &str) -> Option<Icon> {
+    match key {
+        "github" => Some(glyphs::GITHUB),
+        "gitlab" => Some(glyphs::GITLAB),
+        "jira" => Some(glyphs::JIRA),
+        "bitbucket" => Some(glyphs::BITBUCKET),
+        key => mark(key),
+    }
+}
+
+/// The logo of the service `name`, when one of the words of its name says whose it is. Its address
+/// is not read: any host may have a known name in its own.
+pub fn of_service(name: &str) -> Option<Icon> {
+    let name = name.to_lowercase();
+    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    words.find_map(logo)
+}
 
 /// The mark of the program or the maker `key`, `None` for one that has none here: it is said by its
 /// name alone.

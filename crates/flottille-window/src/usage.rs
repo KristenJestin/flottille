@@ -35,6 +35,7 @@ use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::choice_picture;
 use crate::commands::ShellOf;
 use crate::design::Scale as _;
 use crate::settings::subjects::usage::UsagePage;
@@ -1167,11 +1168,10 @@ impl UsageSection {
             .map(|shell| shell.read(cx).projects_on(self.shell.machine()))
             .unwrap_or_default();
         let mut options = vec![SelectOption::new("all", "Every project")];
-        options.extend(
-            projects
-                .iter()
-                .map(|name| SelectOption::new(SharedString::from(name.clone()), name.clone())),
-        );
+        options.extend(projects.iter().map(|name| {
+            SelectOption::new(SharedString::from(name.clone()), name.clone())
+                .picture(choice_picture::project(name))
+        }));
         let chosen = self
             .project
             .as_ref()

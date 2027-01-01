@@ -87,9 +87,8 @@ pub const SERVICE: Pixels = px(32.);
 pub const SERVICE_PICTURE: Pixels = px(18.);
 /// What is between two groups of fields of a dialog.
 pub const GROUPS: Pixels = px(28.);
-/// The picture of what a line of a choice names, and how high a list of them gets before it
-/// scrolls: five lines with what each says under it.
-pub const CHOICE_PICTURE: Pixels = px(20.);
+/// How high a list of what one chooses from gets before it scrolls: five lines with what each says
+/// under it.
 pub const FIVE_CHOICES: Pixels = px(308.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
@@ -521,6 +520,7 @@ fn tokens() -> Tokens {
         })
         .ring(px(2.))
         .icon(px(18.))
+        .plain_headings()
         .paints(Paints {
             secondary: Some(Role::Card2),
             hover_over: Some(Role::Card2),

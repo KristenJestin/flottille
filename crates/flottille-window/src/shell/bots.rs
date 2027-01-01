@@ -24,6 +24,11 @@ const BOT_READ_AGAIN: Duration = Duration::from_secs(30);
 
 /// The bots (`docs/bots.md`): the sidebar's section, their pages, their dialogs.
 impl Shell {
+    /// The bot's own picture, when its look is one and it is read.
+    pub fn bot_picture(&self, id: &str) -> Option<std::sync::Arc<gpui_kit::Image>> {
+        self.bot_pictures.get(id).cloned()
+    }
+
     pub fn bots_section(&self) -> &Entity<crate::bots::BotsSection> {
         &self.bots_section
     }

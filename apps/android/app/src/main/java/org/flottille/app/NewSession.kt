@@ -249,11 +249,12 @@ private fun Projects(view: PhoneView, zone: ZoneId, query: String, onQuery: (Str
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     val on = known?.let { stateLine(it, zone).lowercase() } ?: "not known"
-                    MachineMark(members[listed.machine], badgeOf(known?.state), said = "${listed.machine}, $on")
+                    ChoicePicture.project(listed.name)()
                     Column(Modifier.weight(1f)) {
                         Label(listed.name, style = Type.Body.copy(fontWeight = FontWeight.Medium))
                         Label(listed.machine, style = Type.Small, color = palette.faint)
                     }
+                    MachineMark(members[listed.machine], badgeOf(known?.state), said = "${listed.machine}, $on")
                 }
             }
         }
@@ -378,7 +379,7 @@ private fun Form(
                 val shown = choices ?: return@Column
                 Section("Agent") {
                     shown.agents.forEach {
-                        Choice(it.title, form.agent == it.name, { form.agent = it.name }, Modifier.testTag("agent:${it.name}"))
+                        Choice(it.title, form.agent == it.name, { form.agent = it.name }, Modifier.testTag("agent:${it.name}"), picture = ChoicePicture.brand(it.name))
                     }
                 }
                 Message(warning, tag = "new-session-warning", failed = false)

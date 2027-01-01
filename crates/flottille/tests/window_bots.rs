@@ -1219,8 +1219,8 @@ fn shade_of(
 
 #[gpui_kit::test]
 fn new_bot_shows_each_machine_with_its_icon_in_its_colour(cx: &mut TestAppContext) {
+    use crate::kit_common::{machine_of, pictured};
     use crate::remote::{Machine, pc_and_server_on};
-    use gpui_design_system::seen::colour;
     let (_hub, pc, _server) = pc_and_server_on(
         Machine::of(User::with_fake_agent()),
         User::with_fake_agent(),
@@ -1235,13 +1235,13 @@ fn new_bot_shows_each_machine_with_its_icon_in_its_colour(cx: &mut TestAppContex
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
     assert_eq!(
-        colour("new-bot-machine-here-leading"),
-        Some(shade_of(&shell, None, cx)),
+        pictured(cx, "new-bot-machine-here-leading"),
+        Some(machine_of(&shell, None, cx)),
         "this machine, its icon in its colour"
     );
     assert_eq!(
-        colour("new-bot-machine-server-leading"),
-        Some(shade_of(&shell, Some("server"), cx)),
+        pictured(cx, "new-bot-machine-server-leading"),
+        Some(machine_of(&shell, Some("server"), cx)),
         "the server, its icon in its colour"
     );
     click(&shell, cx, "new-bot-machine-server");

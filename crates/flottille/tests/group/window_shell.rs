@@ -12,6 +12,8 @@
 mod common;
 #[path = "../guard/mod.rs"]
 mod guard;
+#[path = "../kit_common/mod.rs"]
+mod kit_common;
 #[path = "../remote/mod.rs"]
 mod remote;
 
@@ -47,6 +49,8 @@ mod window_bots;
 mod window_bots_section;
 #[path = "../window_centre.rs"]
 mod window_centre;
+#[path = "../window_choice_pictures.rs"]
+mod window_choice_pictures;
 #[path = "../window_clicks.rs"]
 mod window_clicks;
 #[path = "../window_code_copy.rs"]

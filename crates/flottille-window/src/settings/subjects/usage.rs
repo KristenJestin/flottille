@@ -42,6 +42,7 @@ use self::figures::{Clock, Grain, Inside, PERIODS, Period, Span, Spot, monday};
 use super::groups;
 use crate::a11y::Told as _;
 use crate::actions::Command;
+use crate::choice_picture;
 use crate::commands::{ShellOf, perform_later};
 use crate::design::{Scale as _, step};
 use crate::glyphs;
@@ -1542,7 +1543,8 @@ impl UsagePage {
         let every = say!("settings.subjects.usage.every_project");
         let mut options = vec![SelectOption::new("every", every)];
         options.extend((projects.iter()).map(|name| {
-            SelectOption::new(format!("project-{name}"), name.clone()).leading(Icon::Folder)
+            SelectOption::new(format!("project-{name}"), name.clone())
+                .picture(choice_picture::project(name))
         }));
         let chosen = (self.project.as_ref())
             .and_then(|chosen| projects.iter().position(|name| name == chosen))

@@ -290,11 +290,11 @@ private fun Section(title: String, sentence: String, modifier: Modifier = Modifi
 
 /** Choices laid in rows of [perRow], each as wide as the others. */
 @Composable
-private fun <T> ChoiceRows(items: List<T>, perRow: Int, said: (T) -> String, chosen: (T) -> Boolean, onChoose: (T) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+private fun <T> ChoiceRows(items: List<T>, perRow: Int, said: (T) -> String, chosen: (T) -> Boolean, onChoose: (T) -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, picture: (T) -> (@Composable () -> Unit)? = { null }) {
     Column(modifier, verticalArrangement = Arrangement.spacedBy(Space.Sm)) {
         items.chunked(perRow).forEach { row ->
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.Sm)) {
-                row.forEach { Choice(said(it), chosen(it), { onChoose(it) }, Modifier.weight(1f), enabled) }
+                row.forEach { Choice(said(it), chosen(it), { onChoose(it) }, Modifier.weight(1f), enabled, picture(it)) }
                 repeat(perRow - row.size) { Box(Modifier.weight(1f)) }
             }
         }
@@ -507,7 +507,7 @@ private fun BotSettingsSheet(
                 val projects = (view.listed.map { it.name } + asked.scope).distinct().sorted()
                 Section("Scope", "The projects it may act in.", Modifier.testTag("bot-settings-scope")) {
                     Choice("All projects", asked.all, { asked.all = true }, Modifier.fillMaxWidth(), enabled)
-                    ChoiceRows(projects, 2, { it }, { !asked.all && it in asked.scope }, asked::project, enabled = enabled)
+                    ChoiceRows(projects, 2, { it }, { !asked.all && it in asked.scope }, asked::project, enabled = enabled, picture = ChoicePicture::project)
                 }
                 Section("Mode", "Applied to the bot and to the sessions it launches.", Modifier.testTag("bot-settings-mode")) {
                     ChoiceRows(MODES, 3, { it.second }, { it.first == asked.mode }, { asked.mode = it.first }, enabled = enabled)

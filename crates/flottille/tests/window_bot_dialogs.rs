@@ -7,6 +7,7 @@
 //! opens on a screen.
 
 use crate::common;
+use crate::kit_common::pictured;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -525,7 +526,15 @@ fn the_scope_switch_off_unfolds_the_projects_as_chips_sent_at_creation(cx: &mut 
     until(&shell, cx, "site offered", |cx| {
         shown(cx, "new-bot-scope-projects-item-site")
     });
+    assert_eq!(
+        pictured(cx, "new-bot-scope-projects-item-site-leading").as_deref(),
+        Some("project:site")
+    );
     click(&shell, cx, "new-bot-scope-projects-item-site");
+    assert_eq!(
+        pictured(cx, "new-bot-scope-projects-chip-site-leading").as_deref(),
+        Some("project:site")
+    );
     assert!(shown(cx, "new-bot-scope-projects-chip-site"), "a chip");
     assert!(!shown(cx, "new-bot-scope-home"), "no line of a home");
     assert!(!shown(cx, "new-bot-home"), "no Home project field");

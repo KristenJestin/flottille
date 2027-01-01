@@ -9787,6 +9787,14 @@ fn the_tracker_select_unfolds_jira_s_fields(cx: &mut TestAppContext) {
     });
     cx.update(|window, cx| window.click("tracker-kind", cx));
     settle(cx);
+    for (option, logo) in [
+        ("github", Some("brand:github")),
+        ("jira", Some("brand:jira")),
+        ("none", None),
+    ] {
+        let drawn = crate::kit_common::pictured(cx, &format!("tracker-kind-{option}-leading"));
+        assert_eq!(drawn.as_deref(), logo);
+    }
     cx.update(|window, cx| window.click("tracker-kind-jira", cx));
     settle(cx);
     assert_eq!(

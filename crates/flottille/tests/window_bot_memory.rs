@@ -6,6 +6,7 @@
 //! opens on a screen.
 
 use crate::common;
+use crate::kit_common::pictured;
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -499,9 +500,9 @@ fn a_project_entry_moved_into_a_bot_leaves_the_list_and_is_in_the_bots_memory(
     let option = format!("memory-move-to-bot-{ada}");
     shows(&shell, cx, &option, "Ada");
     assert_eq!(
-        gpui_design_system::seen::colour(format!("{option}-leading")),
-        gpui_design_system::color::parse_hex("#4f8cf7"),
-        "its look: a bot in its colour"
+        pictured(cx, &format!("{option}-leading")),
+        Some(format!("bot:{ada}")),
+        "its look"
     );
     click(&shell, cx, &option);
     click(&shell, cx, "memory-move-save");

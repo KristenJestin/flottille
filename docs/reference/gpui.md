@@ -446,6 +446,15 @@ the wrong code first).
     scan refusing any line that closes a form by hand outside `close` and `.on_close(..)`, with
     those that may, listed; one `a_late_<answer>_does_not_close_<form>_opened_since` per form, and one
     `<a form>_of_a_page_made_again_shows_what_was_saved` (`window_page_made_again.rs`).
+18. **What has a picture is never named without it in a choice** (#2772): a bot (its face, still), a
+    project (its picture), a machine (its icon in its colour), a brand (its logo). One place says each
+    (`choice_picture.rs`: `bot`, `project`, `machine`, `brand`, `with_logo`) and the entry of the choice
+    takes it (`.picture(..)` of a `SelectOption`, of an entry of a `Menu`, of a `MenuItem`, a
+    `Dropdown`, a `Segmented`, a `RadioChoices`, a `ChoiceRow`, a `ChipOption`): the kit draws the same
+    one closed and in the list, 22 px, and the names of those that have none start at the same place. A
+    `Dropdown` is given its entries by `.entries(..)`. Not in a sentence. The phone's is
+    `ChoicePicture.kt`. **[test]** `window_rules.rs` refuses a picture a screen draws beside a choice;
+    `window_choice_pictures.rs`, `NewSessionTest`.
 
 The components that hold them:
 
@@ -466,7 +475,7 @@ The components that hold them:
 | `ChipPicker::new(id, label, &input, options, chosen)` | a list that grows with the data (a service's or a task's needs, a repository's dependencies) is never a switch per item: it is this multi-select of keys. `ChipOption::new(key, label).detail(line)`, `.placeholder(p)`, `.on_change(f)` (given the whole list, in the order added); chips (`RemovableChip`, each its label, a detail and a remove button) unfold in and fold away, a count after the label, a line when none, a field that opens a menu of what is not chosen yet (searched with `fuzzy`, arrows and Enter add, Backspace removes the last); ids `<id>-chip-<key>`, `<id>-chip-<key>-remove`, `<id>-search`, `<id>-menu`, `<id>-item-<key>`, `<id>-count`, `<id>-none` |
 | `Segmented::new(id, label, choices, chosen)` | at most four choices, in a dialog only to choose between its ways; `.unavailable(i)` shows a choice that cannot be taken here, faded over `HOVER` and with no hover, a line beside it saying why |
 | `RadioChoices::new(id, label)` | `.choice(key, title, line)`, `.leading(Icon)`, `.chosen(i)`, `.on_choose(f)`; two to four |
-| `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; `.searchable(label)` for a list too long to look through (the sounds): a search field above the options, which filters them by title and `.group(g)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
+| `Select::new(id, options, chosen)` | `SelectOption::new(key, title).line(l)`, `.tone(t)`, `.compact()`, `.fit()`, `.disabled(b)`, `.on_choose(f)`; `.picture(p)` for what has one (rule 18); `.searchable(label)` for a list too long to look through (the sounds): a search field above the options, which filters them by title and `.group(g)`; the composer's mode (`start-mode`, `reply-mode`) is a compact one, Full in `Tone::Fail` |
 | `ModelPicker::new(id, chosen)` | rule 15's button and its panel: `.models(entries)`, `.providers(..)`, `.words(..)`, `.effort(e)`, `.account(a)`, `.on_choose(f)`, `.on_account(f)`, `.on_see(f)`; ids `<id>-search`, `<id>-provider-<key>`, `<id>-model-<provider>-<model>` (its `-note`, its `-end`), `<id>-effort-<level>`, `<id>-account`, `<id>-account-<key>`, `<id>-lacks`; the composer (`agent-picker`) and the Reply dock (`session-agent-picker`, its provider only) build it through `composer::agent_picker` |
 | `Drawer::detail(id, view, cx)` | a run's detail: 520 px from the right, no scrim, Escape closes; `.show(window, cx)` |
 | `Card::new().id(id).block(Block)` | a card whose separators are drawn only between blocks with content |
