@@ -123,6 +123,8 @@ mod window_sent_in_sight;
 mod window_session_options;
 #[path = "../window_session_over_bot.rs"]
 mod window_session_over_bot;
+#[path = "../window_session_steps.rs"]
+mod window_session_steps;
 #[path = "../window_session_subject.rs"]
 mod window_session_subject;
 #[path = "../window_session_titles.rs"]

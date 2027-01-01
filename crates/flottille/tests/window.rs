@@ -3598,17 +3598,16 @@ fn a_call_left_running_shows_interrupted_when_the_conversation_is_read(cx: &mut 
         p.conversation().read(cx).rows()[1].read(cx).marks(cx)
     });
     assert_eq!(marks, [AgentState::Stopped], "no spinner at rest");
+    cx.update(|window, _| assert!(window.try_find("step-1-0").is_none(), "folded"));
     unfold(&page, 1, cx);
-    cx.update(|window, cx| {
+    settle(cx);
+    cx.update(|window, _| {
+        assert!(window.try_find("step-1-0").is_some());
         assert_eq!(
-            window.find("row-1-steps-toggle").label(),
-            Some("1 step · fs_read")
+            window.find("step-1-0-interrupted").label(),
+            Some("interrupted")
         );
-        assert!(window.try_find("step-1-0").is_none(), "folded");
-        window.click("row-1-steps-toggle", cx);
     });
-    frame(cx);
-    cx.update(|window, _| assert!(window.try_find("step-1-0").is_some()));
 }
 
 #[gpui_kit::test]
@@ -6633,14 +6632,14 @@ fn a_long_path_keeps_the_count_inside_the_edit_card(cx: &mut TestAppContext) {
     let (card, chevron, count) = (
         edit_bounds(at, "diff", cx),
         edit_bounds(at, "diff-chevron", cx),
-        edit_bounds(at, "diff-card-meta", cx),
+        edit_bounds(at, "diff-count", cx),
     );
     assert!(card.size.width < px(420.), "the card is narrow: {card:?}");
     assert!(chevron.right() <= card.right(), "{chevron:?} in {card:?}");
     assert!(count.right() <= card.right(), "{count:?} in {card:?}");
     assert!(
-        chevron.right() <= count.left(),
-        "the chevron comes before the count"
+        count.right() <= chevron.left(),
+        "the count comes before the chevron"
     );
 }
 
@@ -6746,7 +6745,6 @@ fn read_of<'a>(
         .position(|b| matches!(b, Block::Steps { .. }))
         .expect("the read is a step");
     unfold(&page, at, cx);
-    cx.update(|window, cx| window.click(format!("row-{at}-steps-toggle"), cx));
     settle(cx);
     (page, at, cx)
 }
@@ -6789,6 +6787,9 @@ fn a_path_can_be_copied_whole(cx: &mut TestAppContext) {
     let (_page, at, cx) = edit_of(DEEP_PATH, 420., cx);
     let shown = cx.update(|window, _| window.find(format!("row-{at}-diff-path")).bounds());
     assert!(shown.size.width < px(DEEP_PATH.len() as f32 * 6.), "cut");
+    // What one does with a line comes as the pointer is on it.
+    cx.update(|window, cx| window.hover(format!("row-{at}-diff-toggle"), cx));
+    settle(cx);
     cx.update(|window, cx| window.click(format!("row-{at}-diff-copy"), cx));
     settle(cx);
     assert_eq!(copied(cx).as_deref(), Some(DEEP_PATH));
@@ -6805,6 +6806,8 @@ fn a_path_can_be_copied_whole(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_file_step_s_path_can_be_copied_whole(cx: &mut TestAppContext) {
     let (_page, at, cx) = read_of(DEEP_PATH, 420., cx);
+    cx.update(|window, cx| window.hover(format!("step-{at}-0-toggle"), cx));
+    settle(cx);
     cx.update(|window, cx| window.click(format!("step-{at}-0-copy"), cx));
     settle(cx);
     assert_eq!(copied(cx).as_deref(), Some(DEEP_PATH));
@@ -11113,9 +11116,7 @@ fn add_project_is_disabled_until_a_usable_result(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn agent_steps_are_folded_until_clicked_and_stay_open_while_the_session_is_shown(
-    cx: &mut TestAppContext,
-) {
+fn agent_steps_are_a_line_each_and_stay_open_while_the_session_is_shown(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, _mcp, _) = lead_in_w(&user);
     let (shell, cx) = open_session(&user, &lead, 1280., cx);
@@ -11135,18 +11136,10 @@ fn agent_steps_are_folded_until_clicked_and_stay_open_while_the_session_is_shown
         cx,
     );
     frame(cx);
-    unfold(&page, 0, cx);
-
     cx.update(|window, _| {
-        assert_eq!(
-            window.find("row-0-steps-toggle").label(),
-            Some("2 steps · fs_list"),
-            "how many, and the last one's name"
-        );
         assert!(window.try_find("step-0-0").is_none(), "folded");
     });
-
-    cx.update(|window, cx| window.click("row-0-steps-toggle", cx));
+    unfold(&page, 0, cx);
     settle(cx);
     cx.update(|window, _| {
         assert!(window.find("step-0-0").visible());
@@ -11155,17 +11148,10 @@ fn agent_steps_are_folded_until_clicked_and_stay_open_while_the_session_is_shown
 
     // Opened, it stays so while the session goes on.
     live(&page, call(3, "c", "fs_edit"), cx);
-    frame(cx);
-    cx.update(|window, _| assert!(window.find("step-0-2").visible()));
-
-    cx.update(|window, cx| window.click("row-0-steps-toggle", cx));
     settle(cx);
     cx.update(|window, _| {
-        assert!(window.try_find("step-0-0").is_none());
-        assert_eq!(
-            window.find("row-0-steps-toggle").label(),
-            Some("3 steps · fs_edit")
-        );
+        assert!(window.find("step-0-0").visible());
+        assert!(window.find("step-0-2").visible());
     });
 }
 

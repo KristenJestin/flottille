@@ -472,6 +472,52 @@ picture:
   smaller: "Smaller"
   larger: "Larger"
 
+steps:
+  read:
+    done: "Read %{what}"
+    going: "Reading %{what}"
+  files:
+    one: "Read %{count} file"
+    other: "Read %{count} files"
+  listed:
+    done: "Listed %{what}"
+    going: "Listing %{what}"
+  folders:
+    one: "Listed %{count} folder"
+    other: "Listed %{count} folders"
+  made: "Made %{what}"
+  wrote:
+    done: "Wrote %{what}"
+    going: "Writing %{what}"
+  changed:
+    done: "Changed %{what}"
+    going: "Changing %{what}"
+    asked: "Asks to change %{what}"
+  searched:
+    done: "Searched for %{what}"
+    going: "Searching for %{what}"
+  ran:
+    done: "Ran %{what}"
+    going: "Running %{what}"
+  allowed_by: "allowed by %{who}"
+  some_allowed_by: "%{count} allowed by %{who}"
+  interrupted: "interrupted"
+  working: "working"
+  over: "%{steps}, %{time}"
+  minutes: "%{count} min"
+  beside: "Show beside the talk"
+  change:
+    title: "Its change"
+    files:
+      one: "%{count} file"
+      other: "%{count} files"
+    open_all: "Open all"
+    close_all: "Close all"
+    close: "Close its change"
+    commands: "These are its own edits. A file it wrote over whole, or that a command changed, is not here."
+    earlier: "The start of its talk is not read: it may have changed more."
+    show_earlier: "Show earlier"
+
 runs:
   open: "Open"
 

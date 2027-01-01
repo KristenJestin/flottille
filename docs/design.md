@@ -2199,11 +2199,23 @@ English. Screens of the milestone "The window":
   rows unfolding staggered, folding away and sliding, a number that changed fading back in. Bars of a chart are not drawn here until
   the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
-  to the one after it, and no time when it lasted less than a tenth of a second), tool calls with
-  their result (a result cut at the source says so on its step, with the number of characters left out), the children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports and an edit's diff, each folded to one line until a click unfolds it), one compact line for each command a
-  tool call ran (an icon, the line, how it ended, how long: a click opens the output panel the
+  to the one after it, and no time when it lasted less than a tenth of a second), what it did
+  between two messages, folded to one line that says how many steps and how long they took, how many failed, who let
+  them through; open, it is **one line for each step, which opens alone** (#2686):
+  `Read src/a.rs`, `Searched for waitFor`, `Changed src/a.rs +4 −2`. A step opens on what it was
+  asked and the start of what it answered (2,000 characters at most), a file it made on its lines, an edit on its
+  diff; files read one after the other are one line, `Read 6 files`, which opens on a line for each.
+  An edit or a command has one line, its own, never that of its call too. A step not done yet, or that
+  failed, says so by the mark in the place of its icon. A result cut at the source says so on its step, with the number of characters left out. The children launched, a session started for the user as one line, `started the session "<title>"` (it is no sub-agent), reports, each folded to one line until a click unfolds it), one line for each command a
+  tool call ran (`Ran npm test`, how it ended, how long: a click opens the output panel the
   rail opens, and the output itself is only there; the rail's own row for a command of the root
-  agent does not name it, the conversation being the page it is on), one line for each request that reached the
+  agent does not name it, the conversation being the page it is on), **its change beside its talk**:
+  the button of an edit's line opens that file at the right of the talk, with every other file it
+  changed folded under the same title, each opening on its edits, or all of them at once (Open all).
+  It is made of the session's own edits and of the files it made, as far as its talk was read, and it
+  says that a file it wrote over whole (what it held before is not known) and what a command changed are
+  not in it; an edit held for the user joins it once it is made.
+  It follows the session while it is shown. One line for each request that reached the
   user, neutral ("Request #1 · Run pnpm test", which lights its card above the field, then, once
   answered, the outcome), one quiet line, with no button, for each request of the agent for a vault
   entry (`asked for the vault entry hippocampe-key · waiting for you`, then `… · saved` or `… ·

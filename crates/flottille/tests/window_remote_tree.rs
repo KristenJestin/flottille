@@ -1566,7 +1566,7 @@ fn the_page_of_a_held_launch_says_it_waits_for_the_user_s_decision(cx: &mut Test
         .iter()
         .map(|line| label(cx, line.clone().into()))
         .collect();
-    // No step was run: the line over its request says what it waits for, not `0 steps · 0.0s`.
+    // No step was run: the line over its request says what it waits for, not `0 steps, 0.0s`.
     assert_eq!(
         said,
         [Some("Waits for your decision".to_owned())],

@@ -14,7 +14,7 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
     Button, Card, Icon, Item, ListRow, TokenText, Type, changing, fade, growing, hoverable, icon,
-    palette, path_line, presence, presence_of, space, tipped_when_cut, turning,
+    palette, presence, space, tipped_when_cut, turning,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -24,14 +24,11 @@ use gpui_kit::{
 };
 
 use super::parts::{quoted_blocks, said};
-use super::{
-    QUIET, Row, SubAgent, allowed_said, copy_path, cut_said, diff_text, launched_title,
-    sub_agents_said, thumbnails,
-};
+use super::{QUIET, Row, SubAgent, launched_title, sub_agents_said, thumbnails};
 use crate::commands::spaced;
 use crate::conversation::{
-    Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, Call, CallState, DiffLine, MEMORY_KIND,
-    ROUTINE_KIND, STARTED_SESSION_KIND, TIME_LOGGING_KIND, WAKE_KIND, WOKEN_BY_KIND, is_hidden,
+    Block, COMPACTED_KIND, COMPACTION_FAILED_KIND, MEMORY_KIND, ROUTINE_KIND, STARTED_SESSION_KIND,
+    TIME_LOGGING_KIND, WAKE_KIND, WOKEN_BY_KIND, is_hidden,
 };
 use crate::links_card::Open;
 use crate::project_settings::Reveal as ProjectReveal;
@@ -39,11 +36,10 @@ use crate::runs;
 use crate::session::conversation::is_delivery;
 use crate::session::markdown::markdown_view;
 use crate::session::memory::OPEN_ITS_MEMORY;
-use crate::session::rail::workspace::memory_step;
 use crate::session::status_line::ruled;
 use crate::session::timer::timed;
 use crate::session::waiting::pending_part;
-use crate::session::words::{clock, seconds};
+use crate::session::words::clock;
 use crate::session::{BOTS_DIGEST, SessionPage};
 use crate::shell::Selection;
 use flottille_protocol::QuoteSource;
@@ -663,298 +659,7 @@ impl Row {
             }
             // The calls that show a link are the card of links': the steps say the others.
             Block::Steps { .. } if is_hidden(&block) => div().into_any_element(),
-            Block::Steps { calls } => {
-                let running = calls
-                    .iter()
-                    .filter(|c| !c.hidden() && c.state == CallState::Running)
-                    .count();
-                let counted = calls.iter().filter(|c| !c.hidden()).count();
-                let done = counted - running;
-                let meta = match running {
-                    0 => format!("{done} of {counted}"),
-                    _ => "running".to_owned(),
-                };
-                let rows = calls
-                    .iter()
-                    .zip(&self.calls)
-                    .enumerate()
-                    .filter(|(_, (call, _))| !call.hidden())
-                    .map(|(at, (call, (_, mark)))| {
-                        div()
-                            .id(ElementId::Name(format!("step-{}-{at}", self.at).into()))
-                            // Its name and what it was called with; its mark says its state.
-                            .role(Role::ListItem)
-                            .aria_label(SharedString::from(format!(
-                                "{} {}",
-                                call.name,
-                                call.path.as_ref().unwrap_or(&call.args)
-                            )))
-                            .flex()
-                            .gap(space::MD)
-                            .px(space::XS)
-                            .py(space::SM)
-                            .child(mark.clone())
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(
-                                        div()
-                                            .flex()
-                                            .items_center()
-                                            .gap(space::SM)
-                                            .mono_code()
-                                            .child(SharedString::from(call.name.clone()))
-                                            .children(call.allowed_by.as_ref().map(|by| {
-                                                let said =
-                                                    SharedString::from(format!("allowed by {by}"));
-                                                div()
-                                                    .id(ElementId::Name(
-                                                        format!("step-{}-{at}-allowed", self.at)
-                                                            .into(),
-                                                    ))
-                                                    .text_small()
-                                                    .text_color(p.faint)
-                                                    .reads(said.clone())
-                                                    .child(said)
-                                                    .test_support()
-                                            }))
-                                            .when(call.state == CallState::Interrupted, |d| {
-                                                d.child(
-                                                    div()
-                                                        .mono_small()
-                                                        .medium()
-                                                        .text_color(p.faint)
-                                                        .child("INTERRUPTED"),
-                                                )
-                                            }),
-                                    )
-                                    .child(match &call.path {
-                                        Some(path) => div()
-                                            .text_color(p.faint)
-                                            .child(path_line(
-                                                ElementId::Name(
-                                                    format!("step-{}-{at}-path", self.at).into(),
-                                                ),
-                                                path,
-                                                11.5,
-                                                window,
-                                                cx,
-                                            ))
-                                            .into_any_element(),
-                                        None => {
-                                            let line = tipped_when_cut(
-                                                div()
-                                                    .id(ElementId::Name(
-                                                        format!("step-{}-{at}-args", self.at)
-                                                            .into(),
-                                                    ))
-                                                    .mono_small()
-                                                    .text_color(p.faint)
-                                                    .overflow_hidden()
-                                                    .whitespace_nowrap()
-                                                    .text_ellipsis()
-                                                    .child(SharedString::from(call.args.clone())),
-                                                SharedString::from(call.args.clone()),
-                                                window,
-                                                cx,
-                                            )
-                                            .into_any_element();
-                                            // A step of the memory fades to its new words as it
-                                            // answers: `Recalls` becomes `Recalled 6 entries`.
-                                            match call.memory.is_some() {
-                                                true => changing(
-                                                    ElementId::Name(
-                                                        format!(
-                                                            "step-{}-{at}-args-change",
-                                                            self.at
-                                                        )
-                                                        .into(),
-                                                    ),
-                                                    SharedString::from(call.args.clone()),
-                                                    move |_| line,
-                                                )
-                                                .into_any_element(),
-                                                false => line,
-                                            }
-                                        }
-                                    })
-                                    .child({
-                                        let row = self.at;
-                                        let open = self.memory_open.contains(&call.id);
-                                        let this = cx.entity().downgrade();
-                                        let toggled = call.id.clone();
-                                        memory_step(
-                                            &self.page,
-                                            call,
-                                            &|part| {
-                                                ElementId::Name(
-                                                    format!("step-{row}-{at}-{part}").into(),
-                                                )
-                                            },
-                                            open,
-                                            move |_, cx| {
-                                                let toggled = toggled.clone();
-                                                this.update(cx, |row, cx| {
-                                                    if !row.memory_open.remove(&toggled) {
-                                                        row.memory_open.insert(toggled);
-                                                    }
-                                                    cx.notify();
-                                                })
-                                                .ok();
-                                            },
-                                            p,
-                                            cx,
-                                        )
-                                    })
-                                    .child(presence_of(
-                                        ElementId::Name(
-                                            format!("step-{}-{at}-refusal-line", self.at).into(),
-                                        ),
-                                        call.reason
-                                            .clone()
-                                            .filter(|_| call.retried || call.unknown)
-                                            .map(SharedString::from),
-                                        {
-                                            let id = ElementId::Name(
-                                                format!("step-{}-{at}-refusal", self.at).into(),
-                                            );
-                                            let ink = p.faint;
-                                            move |why| {
-                                                div()
-                                                    .id(id)
-                                                    .mono_small()
-                                                    .text_color(ink)
-                                                    .reads(why.clone())
-                                                    .child(why)
-                                                    .test_support()
-                                                    .into_any_element()
-                                            }
-                                        },
-                                    ))
-                                    .child(presence(
-                                        ElementId::Name(
-                                            format!("step-{}-{at}-cut-line", self.at).into(),
-                                        ),
-                                        call.cut.is_some(),
-                                        cut_said(
-                                            ElementId::Name(
-                                                format!("step-{}-{at}-cut", self.at).into(),
-                                            ),
-                                            call.cut,
-                                            p.faint,
-                                        ),
-                                    ))
-                                    // The pictures its result carried to the agent unfold under
-                                    // the call once the first is read.
-                                    .child({
-                                        let page = self.page.upgrade();
-                                        let pictures: Vec<Option<Arc<gpui_kit::Image>>> = call
-                                            .pictures
-                                            .iter()
-                                            .map(|name| {
-                                                page.as_ref()?.read(cx).pictures.get(name).cloned()
-                                            })
-                                            .collect();
-                                        let row = self.at;
-                                        presence(
-                                            ElementId::Name(
-                                                format!("step-{row}-{at}-pictures-line").into(),
-                                            ),
-                                            pictures.iter().any(Option::is_some),
-                                            div().pt(space::SM).child(thumbnails(
-                                                &|part| {
-                                                    ElementId::Name(
-                                                        format!("step-{row}-{at}-{part}").into(),
-                                                    )
-                                                },
-                                                "pictures",
-                                                &pictures,
-                                                page.as_ref(),
-                                                (px(120.), px(72.), 1.0),
-                                                &p,
-                                                cx,
-                                            )),
-                                        )
-                                    }),
-                            )
-                            .children(call.path.as_ref().map(|path| {
-                                copy_path(
-                                    ElementId::Name(format!("step-{}-{at}-copy", self.at).into()),
-                                    path,
-                                )
-                            }))
-                            .child(div().flex_none().mono_small().text_color(p.faint).child(
-                                SharedString::from(call.duration_ms().map_or("…".into(), seconds)),
-                            ))
-                            .test_support()
-                    })
-                    .collect::<Vec<_>>();
-                let toggle = || {
-                    cx.listener(|this, _, _, cx| {
-                        this.open = !this.open;
-                        cx.notify();
-                    })
-                };
-                let chevron = |turn: f32| {
-                    icon(Icon::Chevron)
-                        .size(px(12.))
-                        .text_color(p.faint)
-                        .with_transformation(Transformation::rotate(radians(-FRAC_PI_2 * turn)))
-                };
-                // Folded to one discreet line until a click opens it: a long run of calls
-                // would push the conversation down. The line and the card fold into each other.
-                let said: Vec<&Call> = calls.iter().filter(|call| !call.hidden()).collect();
-                let last = said.last().expect("a block of steps holds a call");
-                let count = said.len();
-                let line = SharedString::from(format!(
-                    "{count} {} · {}{}",
-                    if count == 1 { "step" } else { "steps" },
-                    last.name,
-                    allowed_said(calls)
-                ));
-                let folded = hoverable(
-                    div()
-                        .id(id("steps-toggle"))
-                        .flex()
-                        .items_center()
-                        .gap(space::SM)
-                        .py(space::XS)
-                        .cursor_pointer()
-                        .mono_code()
-                        .child(chevron(1.))
-                        .aria_label(line.clone())
-                        .aria_expanded(false)
-                        .child(changing(id("steps-said"), line, |line| {
-                            div().child(line).into_any_element()
-                        }))
-                        .presses(toggle()),
-                    move |d, t| d.text_color(mix(p.faint, p.mute, t)),
-                );
-                let card = Card::new()
-                    .title(hoverable(
-                        div()
-                            .id(id("steps-toggle"))
-                            .aria_label("Agent steps")
-                            .aria_expanded(true)
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .cursor_pointer()
-                            .child("Agent steps")
-                            .child(chevron(0.))
-                            .presses(toggle()),
-                        move |d, t| d.text_color(mix(p.mute, p.text, t)),
-                    ))
-                    .meta(meta)
-                    .child(div().px(space::MD).py(space::SM).children(rows));
-                div()
-                    .id(id("steps"))
-                    .child(presence(id("steps-folded"), !self.open, folded))
-                    .child(presence(id("steps-open"), self.open, card))
-                    .test_support()
-                    .into_any_element()
-            }
+            Block::Steps { calls } => self.render_steps(calls, window, cx),
             Block::SubAgents => {
                 let by = self.label().unwrap_or_default();
                 for agent in &self.sub_agents {
@@ -1557,94 +1262,12 @@ impl Row {
                 }
             }
             // Folded to its path and its count until a click opens it.
-            Block::Diff { path, lines } => {
-                let added = lines
-                    .iter()
-                    .filter(|l| matches!(l, DiffLine::Added(_)))
-                    .count();
-                let removed = lines.len() - added;
-                let turn = turning(id("diff-toggle"), self.open, window, cx);
-                div()
-                    .id(id("diff"))
-                    .child(
-                        Card::new()
-                            .id(id("diff-card"))
-                            .title(hoverable(
-                                div()
-                                    .id(id("diff-toggle"))
-                                    .aria_label(SharedString::from(format!("Changes of {path}")))
-                                    .aria_expanded(self.open)
-                                    .flex()
-                                    .items_center()
-                                    .gap(space::SM)
-                                    .flex_1()
-                                    .min_w_0()
-                                    .cursor_pointer()
-                                    .child(icon(Icon::File).flex_none().text_color(p.faint))
-                                    .child(path_line(id("diff-path"), path, 12.5, window, cx))
-                                    .child(copy_path(id("diff-copy"), path))
-                                    .child(
-                                        div()
-                                            .id(id("diff-chevron"))
-                                            .flex_none()
-                                            .ml_auto()
-                                            .child(
-                                                icon(Icon::Chevron)
-                                                    .size(px(12.))
-                                                    .text_color(p.faint)
-                                                    .with_transformation(Transformation::rotate(
-                                                        radians(-FRAC_PI_2 * turn),
-                                                    )),
-                                            )
-                                            .test_support(),
-                                    )
-                                    .presses(cx.listener(|this, _, _, cx| {
-                                        this.open = !this.open;
-                                        cx.notify();
-                                    })),
-                                move |d, t| d.text_color(mix(p.mute, p.text, t)),
-                            ))
-                            .meta(format!("+{added} −{removed}"))
-                            .child(presence(
-                                id("diff-body"),
-                                self.open,
-                                div()
-                                    .id(id("diff-lines"))
-                                    // Folded, it is copied for nobody.
-                                    .when(self.open, |d| d.reads(diff_text(lines)))
-                                    .py(space::SM)
-                                    .mono_code()
-                                    .children(lines.iter().enumerate().map(|(at, line)| {
-                                        let (text, bg, ink) = match line {
-                                            DiffLine::Removed(text) => {
-                                                (format!("- {text}"), p.del, p.fail)
-                                            }
-                                            DiffLine::Added(text) => {
-                                                (format!("+ {text}"), p.add, p.ok)
-                                            }
-                                        };
-                                        let text = SharedString::from(text);
-                                        tipped_when_cut(
-                                            div()
-                                                .id(id(&format!("diff-line-{at}")))
-                                                .px(space::LG)
-                                                .bg(bg)
-                                                .text_color(ink)
-                                                .overflow_hidden()
-                                                .whitespace_nowrap()
-                                                .text_ellipsis()
-                                                .child(text.clone()),
-                                            text,
-                                            window,
-                                            cx,
-                                        )
-                                    }))
-                                    .test_support(),
-                            )),
-                    )
-                    .test_support()
-                    .into_any_element()
-            }
+            Block::Diff {
+                path,
+                repository,
+                held,
+                ..
+            } => self.render_edit(path, repository.as_deref(), held.is_some(), window, cx),
             Block::Approval { number } => self.render_card(*number, window, cx).into_any_element(),
             Block::Question {
                 seq,

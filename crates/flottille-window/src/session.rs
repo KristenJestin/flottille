@@ -17,8 +17,10 @@
 mod about;
 mod bot;
 mod browser;
+mod change;
 mod column;
 mod conversation;
+mod edit;
 mod ending;
 mod follow;
 mod held;
@@ -72,6 +74,7 @@ pub use reply::{
 };
 pub use requests::Asker;
 pub use row::parts::{HIDE_ITS_WORK, SEE_ITS_WORK};
+pub(crate) use row::steps::said as step_said;
 pub(crate) use row::thumbnails;
 pub use row::{ApprovalCard, RemoteMark, Row, SubAgent, command_chips};
 pub use sending::{AGENT_ENDED, AGENT_FAILED, NEVER_READ, NOT_INTERRUPTED, NOT_SENT_LINE, RETRY};
@@ -217,6 +220,11 @@ pub struct SessionPage {
     command_panel: Entity<CommandPanel>,
     /// The drawer the detail of a run slides in with.
     run_drawer: Entity<Drawer>,
+    /// What the session changed, whether it is shown, and the drawer that holds it where there is no
+    /// room beside the talk.
+    change: Entity<change::ChangeView>,
+    change_open: bool,
+    change_drawer: Entity<Drawer>,
     /// The command whose output the link reads, when its panel is open.
     watching: Option<String>,
     /// The launch of another machine of the tree whose link reads that output, by its row's
@@ -317,6 +325,7 @@ pub struct SessionPage {
     /// A session being started: what stands in over the conversation until it shows the message.
     starting: Option<Entity<SessionStarting>>,
     _run_drawer: Subscription,
+    _change_drawer: Subscription,
     _reply: Subscription,
     /// The composer of the session launched to last that is shown (#1696): the shell's, as on
     /// its own page. Kept once made, so that it folds away when the page shows another agent.
@@ -401,6 +410,11 @@ impl SessionPage {
         let _run_drawer = cx.subscribe(&run_drawer, |this, _, _: &Closed, cx| {
             this.close_command(cx);
         });
+        let change = cx.new(|cx| change::ChangeView::new(page.clone(), cx));
+        let change_drawer = cx.new(|cx| Drawer::detail("change-drawer", change.clone(), cx));
+        let _change_drawer = cx.subscribe(&change_drawer, |this, _, _: &Closed, cx| {
+            this.change_drawer_closed(cx);
+        });
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let shown = opened.id.clone();
         let waiting = cx.new(|_| Waiting::new(page.clone()));
@@ -478,6 +492,9 @@ impl SessionPage {
             queued: cx.new(|_| QueuedMessages::new(shell, opened.id.clone()).asking(asks.clone())),
             command_panel,
             run_drawer,
+            change,
+            change_open: false,
+            change_drawer,
             watching: None,
             watching_via: None,
             restart_read: None,
@@ -526,6 +543,7 @@ impl SessionPage {
             arrived: false,
             renders: 0,
             _run_drawer,
+            _change_drawer,
             _reply,
             launched_reply: None,
             _launched_reply: None,
@@ -1263,25 +1281,7 @@ impl Render for SessionPage {
             .test_support();
         let under = match (self.bot.is_some(), work) {
             (true, work) => self.with_work(talk, work, window, cx),
-            (false, _) => div()
-                .size_full()
-                .flex()
-                .child(talk)
-                .when(wide, |d| {
-                    d.child(
-                        div()
-                            .id("session-rail")
-                            .flex_none()
-                            .w(px(RAIL))
-                            .h_full()
-                            .bg(p.side)
-                            .border_l_1()
-                            .border_color(p.line)
-                            .child(self.rail.clone())
-                            .test_support(),
-                    )
-                })
-                .into_any_element(),
+            (false, _) => self.with_change(talk, wide, window, cx),
         };
         div()
             .id("session-page")
@@ -1294,6 +1294,7 @@ impl Render for SessionPage {
             .when(!wide && self.bot.is_none(), |d| {
                 d.child(self.drawer.clone())
             })
+            .child(self.change_drawer.clone())
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
             .children(self.coming_dialogs.clone())
