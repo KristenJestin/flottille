@@ -440,6 +440,32 @@ pub fn session_message(body: &str) -> String {
     }
 }
 
+/// The request a call's answer says holds it, in the daemon's own words (`approvals.rs`): nothing
+/// was done yet.
+pub fn held_by(answer: &str) -> Option<u64> {
+    let (_, rest) = answer
+        .strip_prefix("Waiting for ")?
+        .split_once("request #")?;
+    let digits: String = rest.chars().take_while(char::is_ascii_digit).collect();
+    digits.parse().ok()
+}
+
+/// The request of a file's edit or write the user allowed, and its result, once the daemon says that
+/// it did it.
+pub fn file_allowed(body: &str) -> Option<(u64, &str)> {
+    let (number, rest) = body.strip_prefix("Request #")?.split_once(" (")?;
+    let (tool, rest) = rest.split_once(") ")?;
+    let (_, result) = rest.split_once("has now done it. Its result:\n\n")?;
+    matches!(tool, "fs_edit" | "fs_write")
+        .then(|| Some((number.parse().ok()?, result)))
+        .flatten()
+}
+
+/// Whether `fs_write` answers that it made the file: none was there before.
+pub fn made_a_file(answer: &str) -> bool {
+    answer.starts_with("made ")
+}
+
 /// The line that says what woke the agent, from the text of a `subscription` delivery
 /// (`subscriptions.rs` of the daemon), the same in the window and on the phone: `checks of #12 ended, 1 failed`, `the timer: <why>`.
 pub fn woken_by(body: &str) -> String {

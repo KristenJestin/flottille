@@ -435,6 +435,7 @@ impl SessionPage {
                     self.sync_command_cards(cx);
                 }
                 self.note_activity(cx);
+                self.sync_change(cx);
                 if matches!(
                     event.name.as_str(),
                     "agent.prompted" | "agent.tool_served" | "agent.tool_call"
@@ -608,6 +609,7 @@ impl SessionPage {
         self.refresh_conversation(cx);
         self.sync_command_cards(cx);
         self.note_activity(cx);
+        self.sync_change(cx);
         self.fetch_pictures(cx);
     }
 

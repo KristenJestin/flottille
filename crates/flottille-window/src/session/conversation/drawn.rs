@@ -1,7 +1,8 @@
 //! The conversation drawn: a group's line, its head, the hour, a row that folds.
 
 use crate::a11y::{Told as _, article};
-use crate::design::Scale as _;
+use crate::design::list::BETWEEN;
+use crate::design::{Scale as _, radius, step, steps};
 use std::f32::consts::FRAC_PI_2;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,7 @@ use gpui_kit::{
 };
 
 use super::{ConversationView, Load, Segment, TIME_LINE, UNMEASURED, group_line, row_gap};
-use crate::conversation::{Block, USER, is_hidden};
+use crate::conversation::{Block, USER, is_hidden, is_step, says_nothing};
 use crate::session::row::parts::ItsWork;
 use crate::session::waiting::pending_part;
 use crate::session::words::said_at;
@@ -76,7 +77,7 @@ impl ConversationView {
         // failure into a retried call.
         let first = tint(
             id("-ink"),
-            if failed.is_some() { p.fail } else { p.faint },
+            if failed.is_some() { p.fail } else { p.mute },
             HOVER,
             window,
             cx,
@@ -99,13 +100,10 @@ impl ConversationView {
                 } else {
                     None
                 };
-                let counted = [
-                    (&failed, "-failed", p.fail),
-                    (&retried, "-retried", p.faint),
-                ]
-                .into_iter()
-                .find(|(said, ..)| said.as_ref() == Some(&piece))
-                .map(|(_, part, ink)| (part, ink));
+                let counted = [(&failed, "-failed", p.fail), (&retried, "-retried", p.mute)]
+                    .into_iter()
+                    .find(|(said, ..)| said.as_ref() == Some(&piece))
+                    .map(|(_, part, ink)| (part, ink));
                 match (counted, part) {
                     (Some((part, ink)), _) => div()
                         .flex()
@@ -148,15 +146,19 @@ impl ConversationView {
                 }
             })
             .collect();
-        hoverable(
+        let line = hoverable(
             div()
                 .id(id(""))
+                .min_w_0()
+                .h(steps::HEAD)
                 .flex()
                 .items_center()
                 .gap(space::SM)
-                .py(space::XS)
+                .pl(space::SM)
+                .pr(step::SNUG)
+                .rounded(radius::CONTROL)
                 .cursor_pointer()
-                .mono_code()
+                .text_detail()
                 .aria_label(said.clone())
                 .aria_expanded(open)
                 .child(
@@ -176,9 +178,10 @@ impl ConversationView {
                         .into_any_element()
                 }))
                 .presses(cx.listener(move |this, _, _, cx| this.toggle(segment, cx))),
-            move |d, t| d.text_color(mix(p.faint, p.mute, t)),
-        )
-        .into_any_element()
+            move |d, t| d.bg(p.hover.opacity(t)).text_color(mix(p.mute, p.text, t)),
+        );
+        // As wide as its words.
+        div().w_full().flex().child(line).into_any_element()
     }
 
     /// The first item while earlier events remain: "Show earlier", the fallback and the keys'
@@ -615,8 +618,13 @@ impl ConversationView {
             {
                 div().into_any_element()
             }
-            Some(Segment::Group(_)) if piece == 0 => {
+            Some(Segment::Group(group)) if piece == 0 => {
+                let open = group.open;
                 let line = self.render_group_line(segment, window, cx);
+                // Its steps are right under it: the gap closes as they unfold.
+                let id = format!("{}-chevron", self.line_id(segment));
+                let folded = turning(ElementId::Name(id.into()), open, window, cx);
+                let gap = space::XS + (gap - space::XS) * folded;
                 centred(column(gap).child(line))
             }
             Some(Segment::Group(group)) => {
@@ -624,6 +632,14 @@ impl ConversationView {
                     return div().into_any_element();
                 };
                 let (at, motion, height) = (shown.at, shown.motion, shown.height.clone());
+                // Two steps are two lines of one list; a step whose row comes after it has none.
+                let steps = |at: usize| is_step(&self.model.blocks()[at]);
+                let next = group.items.get(piece).map(|next| next.at);
+                let gap = match next {
+                    _ if says_nothing(&self.model.blocks()[at]) => px(0.),
+                    Some(next) if steps(at) && steps(next) => BETWEEN,
+                    _ => gap,
+                };
                 let now = cx.background_executor().now();
                 let running = motion.is_running(now);
                 let open = motion.target() == 1.0;

@@ -33,6 +33,7 @@ use crate::conversation::{
 use crate::inline_pictures::Pictures;
 use crate::loading::{CONVERSATION_AFTER, ConversationLoading, Opening};
 use crate::runs;
+use crate::sentences::say;
 use crate::shell::now_ms;
 use crate::to_end::ToEnd;
 use drawn::FRAME;
@@ -1301,6 +1302,13 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
     if summary.unknown > 0 {
         pieces.push(format!("{} unknown", summary.unknown));
     }
+    pieces.extend(summary.allowed.iter().map(|(who, count)| {
+        // Of the steps that can be let through: a thought or a delivery is none.
+        match *count == summary.calls {
+            true => say!("steps.allowed_by", who = who),
+            false => say!("steps.some_allowed_by", count = count, who = who),
+        }
+    }));
     pieces.extend(summary.running.clone());
     pieces.extend(summary.ms.map(seconds));
     pieces

@@ -96,6 +96,21 @@ pub const WORK_OVER: Pixels = px(1180.);
 /// A session opened over its bot's page: how wide its panel is, and the most of the page it takes.
 pub const PANEL: Pixels = px(720.);
 pub const PANEL_MOST: f32 = 0.92;
+/// What a session changed, beside its talk.
+pub const CHANGE: Pixels = px(520.);
+/// The steps of a session: a line for each.
+pub mod steps {
+    use gpui_kit::{Pixels, px};
+
+    /// The line over them, which says how many they are, and one of them.
+    pub const HEAD: Pixels = px(28.);
+    pub const LINE: Pixels = px(32.);
+    /// The icon a line leads with, and the chevron it ends on.
+    pub const ICON: Pixels = px(16.);
+    pub const CHEVRON: Pixels = px(12.);
+    /// Where the words of a line start: its side, its icon and the gap after it.
+    pub const INDENT: Pixels = px(8. + 16. + 10.);
+}
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};

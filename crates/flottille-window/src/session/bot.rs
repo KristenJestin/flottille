@@ -388,6 +388,10 @@ impl SessionPage {
             }
             self.place_talk(cx);
             cx.notify();
+        } else if self.change_open {
+            self.sync_change(cx);
+            self.place_change(cx);
+            cx.notify();
         }
     }
 
@@ -420,7 +424,8 @@ impl SessionPage {
     }
 
     /// Another conversation is shown: what stood over the page leaves it.
-    pub(super) fn leave_panels(&self, cx: &mut Context<Self>) {
+    pub(super) fn leave_panels(&mut self, cx: &mut Context<Self>) {
+        self.show_change(false, cx);
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
         self.bubble_wanted.set(Some(false));
     }

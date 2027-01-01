@@ -312,7 +312,12 @@ pub fn markdown_style(p: &Palette, muted: bool) -> TextViewStyle {
         .with_link(p.acc_ink())
         .with_selection(p.sel)
         .with_code_background(p.card2)
-        .with_code_block(code_block_style(CODE_ACTIONS_ROOM).bg(p.card))
+        .with_code_block(
+            code_block_style(CODE_ACTIONS_ROOM)
+                .bg(p.card)
+                // Its ground is its frame, as a shell block's is.
+                .border_color(p.card),
+        )
         .with_inline_code(gpui_kit::HighlightStyle {
             color: Some(p.text),
             // On the page and on a bubble, whose fill is the code's otherwise.
