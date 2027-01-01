@@ -247,6 +247,12 @@ fn a_choice_of_a_session_s_rules_acts_at_once(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, "sessions", cx);
     let settings = page(&shell, cx);
+    until(&shell, cx, "the sessions are read", |cx| {
+        settings.read_with(cx, |page, _| {
+            page.sessions_known() && page.remind_said().is_some() && page.filters_said().is_some()
+        })
+    });
+    settle(&shell, cx);
 
     click(&shell, "sessions-days", cx);
     assert!(

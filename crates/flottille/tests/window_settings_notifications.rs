@@ -197,17 +197,19 @@ fn the_quiet_hours_unfold_under_their_switch(cx: &mut TestAppContext) {
     until_settings(&shell, &user, "they are on", cx, |said| {
         said["quiet"]["on"] == true
     });
-    // Beside the 22:00 chosen, where the list opens.
-    choose(&shell, "notify-quiet-from", "", "23:00", cx);
+    // By the arrows, two above the 22:00 chosen: the list shows only some of the hours.
+    click(&shell, "notify-quiet-from", cx);
+    cx.simulate_keystrokes("up up enter");
+    settle(&shell, cx);
     click(&shell, "notify-quiet-days-sun", cx);
 
     until_settings(
         &shell,
         &user,
-        "they start at 23:00 but on Sundays",
+        "they start at 21:00 but on Sundays",
         cx,
         |said| {
-            said["quiet"]["from"] == "23:00"
+            said["quiet"]["from"] == "21:00"
                 && said["quiet"]["days"] == json!(["mon", "tue", "wed", "thu", "fri", "sat"])
         },
     );
