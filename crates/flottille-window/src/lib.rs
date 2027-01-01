@@ -74,6 +74,7 @@ pub mod modals;
 pub mod mode;
 pub mod model;
 mod model_choice;
+pub mod new_session;
 pub mod no_bot;
 mod not_ready;
 pub mod notification_settings;

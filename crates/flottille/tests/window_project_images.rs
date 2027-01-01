@@ -118,7 +118,7 @@ fn frames(cx: &mut VisualTestContext) {
     }
 }
 
-/// `atlas`'s page, open in a window, with its composer.
+/// `atlas`'s page, open in a window, and over it the dialog of a new session, with its composer.
 fn open_atlas<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
@@ -133,6 +133,8 @@ fn open_atlas<'a>(
     until(&shell, cx, "the project's page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
     });
+    settle(cx);
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
     settle(cx);
     let composer = shell
         .read_with(cx, |s, _| s.composer_of("atlas").cloned())

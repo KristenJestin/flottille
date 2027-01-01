@@ -855,6 +855,7 @@ fn a_chip_pasted_in_the_new_session_composer_is_its_words(cx: &mut TestAppContex
     until(&shell, cx, "the project's composer", |cx| {
         shell.read_with(cx, |s, _| s.composer_of("app").is_some())
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
     settle(cx);
     let composer = shell.read_with(cx, |s, _| s.composer_of("app").cloned().unwrap());
     let focus = composer.read_with(cx, |c, cx| c.field().read(cx).focus_handle(cx));

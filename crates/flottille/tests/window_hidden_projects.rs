@@ -979,10 +979,12 @@ fn a_hidden_project_is_not_offered_to_the_switcher_new_session_or_a_task_copy(
     shell.update_in(cx, |s, window, cx| s.new_session(window, cx));
     settle(&shell, cx);
     assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("bravo".into())),
+        asked_on(&shell, cx).as_deref(),
+        Some("bravo"),
         "the first project is hidden: the next one is"
     );
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
 
     // The dialog of a task's copy offers the shown projects only.
     shell.update_in(cx, |s, window, cx| {
@@ -1010,6 +1012,15 @@ fn a_hidden_project_is_not_offered_to_the_switcher_new_session_or_a_task_copy(
         !present(cx, "copy-task-to-abacus"),
         "a hidden project is not"
     );
+}
+
+/// The project the dialog of a new session is open on.
+fn asked_on(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
+    shell.read_with(cx, |s, cx| {
+        let form = s.new_session_form().read(cx);
+        let on = form.on().filter(|_| form.is_open())?;
+        Some(on.1.clone())
+    })
 }
 
 #[gpui_kit::test]
@@ -1079,8 +1090,8 @@ fn a_new_session_never_starts_in_a_hidden_project(cx: &mut TestAppContext) {
     shell.update_in(cx, |s, window, cx| s.new_session(window, cx));
     settle(&shell, cx);
     assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("bravo".into())),
+        asked_on(&shell, cx).as_deref(),
+        Some("bravo"),
         "from the page of a hidden project"
     );
 
@@ -1091,8 +1102,8 @@ fn a_new_session_never_starts_in_a_hidden_project(cx: &mut TestAppContext) {
     shell.update_in(cx, |s, window, cx| s.new_session(window, cx));
     settle(&shell, cx);
     assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("bravo".into())),
+        asked_on(&shell, cx).as_deref(),
+        Some("bravo"),
         "from a session of a hidden project"
     );
 }

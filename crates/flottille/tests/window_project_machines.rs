@@ -694,6 +694,12 @@ fn shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| s.machine_shown())
 }
 
+/// The dialog of a new session of `project`, open over its page.
+fn ask_session(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |s, window, cx| s.new_session_in(project, window, cx));
+    settle(shell, cx);
+}
+
 #[gpui_kit::test]
 fn its_page_lists_the_sessions_of_both_machines(cx: &mut TestAppContext) {
     let (_hub, pc, server) = ready_machines();
@@ -725,6 +731,7 @@ fn its_page_lists_the_sessions_of_both_machines(cx: &mut TestAppContext) {
     );
 
     // The server's page of it lists this machine's session the same way.
+    ask_session(&shell, "app", cx);
     click(&shell, "machine-picker", cx);
     click(&shell, "machine-choice-server", cx);
     until(
@@ -781,8 +788,9 @@ fn starting_a_session_runs_on_this_machine_when_it_can_else_asks(cx: &mut TestAp
     // This machine has it and can run it: the session runs here, nothing asked.
     show(&shell, Selection::Project("app".into()), cx);
     until(&shell, cx, "app's composer", |cx| {
-        present(cx, "place-picker")
+        present(cx, "project-new-session")
     });
+    ask_session(&shell, "app", cx);
     let providers = shell.read_with(cx, |s, _| {
         let p = s.providers();
         format!(
@@ -798,12 +806,20 @@ fn starting_a_session_runs_on_this_machine_when_it_can_else_asks(cx: &mut TestAp
     // Not here, on one machine online: there, nothing asked.
     show(&shell, Selection::Project("site".into()), cx);
     until(&shell, cx, "site's page on the server", |cx| {
-        shown(&shell, cx).as_deref() == Some("server") && present(cx, "place-picker")
+        shown(&shell, cx).as_deref() == Some("server") && present(cx, "project-new-session")
     });
+    ask_session(&shell, "site", cx);
+    assert!(present(cx, "place-picker"));
     assert!(!present(cx, "composer-ask"));
 
     // Not here, on two: the start asks which, and starts nothing before.
     show(&shell, Selection::Project("web".into()), cx);
+    until(&shell, cx, "web's page", |cx| {
+        shell.read_with(cx, |s, _| {
+            s.selected() == Some(&Selection::Project("web".into()))
+        }) && present(cx, "project-new-session")
+    });
+    ask_session(&shell, "web", cx);
     until(&shell, cx, "web's composer asks", |cx| {
         present(cx, "composer-ask") && present(cx, "machine-picker")
     });
@@ -833,8 +849,9 @@ fn starting_a_session_runs_on_this_machine_when_it_can_else_asks(cx: &mut TestAp
     });
     show(&shell, Selection::Project("web".into()), cx);
     until(&shell, cx, "web on the laptop again", |cx| {
-        shown(&shell, cx).as_deref() == Some("laptop") && present(cx, "place-picker")
+        shown(&shell, cx).as_deref() == Some("laptop") && present(cx, "project-new-session")
     });
+    ask_session(&shell, "web", cx);
     assert!(!present(cx, "composer-ask"));
     eventually("the daemon keeps the choice", || {
         pc.user
@@ -923,6 +940,7 @@ fn a_project_cloned_under_another_name_is_the_same_shared_project(cx: &mut TestA
     assert_eq!(shown(&shell, cx), None, "this machine's page of it");
 
     // The start choice offers the server, and takes it to the server's page of its `web-app`.
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "app's composer offers the server", |cx| {
         present(cx, "machine-picker")
     });
@@ -982,8 +1000,9 @@ fn two_projects_of_the_same_name_with_other_remotes_are_not_one(cx: &mut TestApp
     // does not offer the server.
     show(&shell, Selection::Project("app".into()), cx);
     until(&shell, cx, "app's composer", |cx| {
-        present(cx, "place-picker")
+        present(cx, "project-new-session")
     });
+    ask_session(&shell, "app", cx);
     settle(&shell, cx);
     assert_eq!(shown(&shell, cx), None);
     assert!(!present(cx, machine_block_id("server")));
@@ -1028,8 +1047,9 @@ fn a_row_of_another_machine_alone_opens_that_machine_s_project(cx: &mut TestAppC
             && shell.read_with(cx, |s, _| {
                 s.selected() == Some(&Selection::Project("app2".into()))
             })
-            && present(cx, "place-picker")
+            && present(cx, "project-new-session")
     });
+    ask_session(&shell, "app2", cx);
     settle(&shell, cx);
     assert!(!present(cx, "machine-picker"), "only the server has it");
 
@@ -1040,8 +1060,9 @@ fn a_row_of_another_machine_alone_opens_that_machine_s_project(cx: &mut TestAppC
             && shell.read_with(cx, |s, _| {
                 s.selected() == Some(&Selection::Project("notes".into()))
             })
-            && present(cx, "place-picker")
+            && present(cx, "project-new-session")
     });
+    ask_session(&shell, "notes", cx);
     settle(&shell, cx);
     assert!(
         !present(cx, "machine-picker"),

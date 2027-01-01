@@ -764,9 +764,13 @@ fn escape_a_click_outside_and_close_close_what_is_new(cx: &mut TestAppContext) {
         cx.update(|_, cx| shell.read(cx).composer_of("app").is_some())
     });
     open(&shell, cx, Selection::Project("app".into()));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.new_session_in("app", window, cx)
+    });
+    settle(cx);
     let composer = shell
         .read_with(cx, |shell, _| shell.composer_of("app").cloned())
-        .expect("the project's page has its composer");
+        .expect("the project's dialog has its composer");
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
     cx.update(|window, cx| window.focus(&focus, cx));

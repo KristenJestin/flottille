@@ -541,11 +541,43 @@ sign_in:
     waits: "It goes on by itself once you are signed in."
     not_yet: "You are not signed in yet. Is the terminal done?"
 
+new_session:
+  title: "New session"
+  start: "Start"
+  what: "What do you want done?"
+  example: "Find out why the nightly runs twice"
+  where: "Where"
+  holds:
+    one: "%{folder} · 1 repository"
+    other: "%{folder} · %{count} repositories"
+  there: "On %{machines}"
+  place:
+    label: "Works in"
+    folder: "project folder"
+    new: "New workspace…"
+    not_ready: "not ready"
+    blocked: "%{place} is not ready: a session starts there once it is prepared"
+  machine: "Runs on"
+  machine_off: "%{machine} is %{state}: pick another machine, or wait for it."
+  which_machine: "Choose where it runs: %{machines}."
+  model: "Model"
+  projects_model: "%{model} · the project's"
+  the_provider: "the provider"
+  no_such_model: "provider %{provider} offers no model %{model}, the project's: it offers %{offered}"
+  no_provider: "No provider is ready."
+  open_settings: "Open Settings"
+  mode: "What it may do alone"
+  scaling: "A picture is still being scaled down: change the project once it is there."
+  starting: "Starting…"
+  not_started: "The session was not started"
+  agents:
+    one: "1 agent"
+    other: "%{count} agents"
+
 new_project:
   title: "New project"
   title_there: "New project on %{machine}"
   from_form: "New project"
-  menu: "New project…"
   way: "What it starts from"
   folder:
     title: "A folder"

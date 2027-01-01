@@ -707,7 +707,7 @@ follow. A page of another machine says its machine once, where the page names wh
 While the machine of the page shown is off, or this
 device is a `viewer` there, one line above the page says why (`server offline since 22:14`, `This
 device may only view server`), and the controls that write (Settings' sections, a project's
-settings, a project page's composer and its tab, Add project's button) fade their ink and take no
+settings, a project page's New session and its tab, Add project's button) fade their ink and take no
 click, while the page still scrolls and its tabs still read; nothing is sent, nothing is kept. While
 its machine is off, a session's model picker fades its ink the same way and a click on it says why
 in a toast; on, it offers what its own machine offers, read from that machine (#1784). A
@@ -1049,14 +1049,14 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   are ordered by last exchange, as on one machine. A session of another machine carries that
   machine's name as a tag (`server`); a session of this machine carries none. The machine is
   chosen where a page is a machine's: Settings' header and Add project's `On` (#1182, #1244), and
-  in a project's composer (the machine picker) and its settings' header (#1266); the
+  in a new session's dialog (its machine picker) and a project's settings' header (#1266); the
   machines' states (online, offline since, needs an update) are in those choosers and in Settings,
   Machines.
 - **A shared project's page** (#1266) lists, after its places, the sessions of each other machine
   that has it, a block a machine with its icon, its name and its state, each session with the
   machine's icon (`docs/design.md` §10). A session starts on this machine when it has the project
   and can run an agent, else on the one machine online that has it; when several do and this one
-  cannot, the composer asks which before it starts anything, and the answer is kept for the
+  cannot, the dialog asks which before it starts anything, and the answer is kept for the
   project by the window. Its settings switch between the machines that
   have it, this one first. The page, the start choice and the settings switch follow the
   sidebar's grouping (#1410): the machines they offer are exactly those the project's row marks,
@@ -3398,13 +3398,13 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   the same tint). Nothing is drawn beside the kit's chooser. A chooser that stops having a choice
   (the project is on one machine only, the last runner is gone) folds away with its words. The
   choosers offer the runners only: a controller holds no project.
-- **The composer's machine picker lists the machines that have the project** (#1182): the runners
+- **The machine picker of a new session lists the machines that have the project** (#1182): the runners
   that offered it over their link, or whose light list of sessions names it (kept while a machine is
   off, which offers nothing). One that is off is greyed and says `offline since 22:14`; it is not
-  picked. A project on one machine has no picker. Choosing a machine shows that machine's page of
-  the project, like every page of another machine, and the place is `main` again. The machine of the
-  page that goes off says under the composer to pick another or wait; the composer stays free for
-  the picker, and nothing is started.
+  picked. A project on one machine has no picker. Choosing a machine takes what is written there, the
+  place `main` again; the page behind, when it is the one of that project, becomes that machine's
+  (#2698). The machine chosen that goes off is said under the fields, to pick another or wait; the
+  picker stays free, and nothing is started.
 - **A session started on another machine is a row of its pilot's rail** (#1182): its machine's icon
   and its title in the rail's Agents, and, for a child, a line of the sub-agents list; both open
   its page, that machine's. The header of a session names the machine it runs on when the user

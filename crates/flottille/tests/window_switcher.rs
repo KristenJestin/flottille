@@ -643,13 +643,13 @@ fn escape_gives_the_focus_back_to_the_composer_that_had_it(cx: &mut TestAppConte
     let (shell, cx) = ready(&world, cx);
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.open(Selection::Project("app".into()), window, cx)
+            shell.open(Selection::Session(world.login.clone()), window, cx)
         })
     });
     settle(cx);
     let composer = shell
-        .read_with(cx, |shell, _| shell.composer_of("app").cloned())
-        .expect("the project's page has its composer");
+        .read_with(cx, |shell, _| shell.reply_of(&world.login).cloned())
+        .expect("the session's page has its composer");
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
     cx.update(|window, cx| window.focus(&focus, cx));

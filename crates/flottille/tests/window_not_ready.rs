@@ -134,6 +134,7 @@ fn a_program_not_ready_is_said_where_a_session_s_model_is_chosen_until_it_is_rea
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_project(&shell, cx);
+    click(&shell, cx, "project-new-session");
     said(&shell, cx, "composer-codex-not-ready");
     let offered = |cx: &mut VisualTestContext| {
         let composer = shell.read_with(cx, |s, _| s.composer_of("app").cloned());
