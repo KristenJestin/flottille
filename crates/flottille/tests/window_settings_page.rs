@@ -344,6 +344,19 @@ fn a_narrow_page_has_one_column(cx: &mut TestAppContext) {
     assert!(present(cx, "settings-subject-memory") && present(cx, "settings-body"));
 }
 
+/// The page's width is its sheet's: the list and the gap with the edge are no room of it.
+#[gpui_kit::test]
+fn the_sheet_s_width_says_how_many_columns_the_page_has(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, (1045., 800.), cx);
+    open(&shell, cx);
+    assert!(present(cx, "settings-subject-memory") && present(cx, "settings-body"));
+    cx.simulate_resize(size(px(1044.), px(800.)));
+    settle(&shell, cx);
+    assert!(present(cx, "settings-subject-memory"));
+    assert!(!present(cx, "settings-body"));
+}
+
 #[gpui_kit::test]
 fn the_settings_stay_the_dialog_of_before(cx: &mut TestAppContext) {
     let user = user();

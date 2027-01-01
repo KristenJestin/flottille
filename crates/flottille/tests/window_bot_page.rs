@@ -606,6 +606,30 @@ fn the_sheet_s_own_size_chooses_the_place_of_its_work(cx: &mut TestAppContext) {
     assert_eq!(place(560., 1180.), None);
 }
 
+/// What the window leaves the sheet, its gap with the edges left out, is what its work goes by.
+#[gpui_kit::test]
+fn the_gap_round_the_sheet_is_no_room_of_its_work(cx: &mut TestAppContext) {
+    let user = user();
+    ada_with_a_date(&user);
+    let (shell, cx) = window(&user, (1440., 900.), cx);
+    let page = its_page(&shell, cx);
+    its_work_read(&shell, &page, cx);
+    let mut place = |wide: f32, high: f32| {
+        cx.simulate_resize(size(px(wide), px(high)));
+        settle(&shell, cx);
+        let sheet = bounds(cx, "session-page").size;
+        assert_eq!(sheet, size(px(wide - 272. - 8.), px(high - 16.)));
+        present(cx, "session-rail").then(|| {
+            let (work, field) = (bounds(cx, "session-rail"), bounds(cx, "reply"));
+            work.left() >= field.right()
+        })
+    };
+    assert_eq!(place(1360., 900.), Some(true));
+    assert_eq!(place(1359., 900.), None);
+    assert_eq!(place(1359., 1196.), Some(false));
+    assert_eq!(place(1359., 1195.), None);
+}
+
 // ── A long talk ───────────────────────────────────────────────────────────────────────────────
 
 #[gpui_kit::test]

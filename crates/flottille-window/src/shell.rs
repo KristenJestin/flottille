@@ -35,12 +35,12 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use futures::StreamExt as _;
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
-use gpui_design_system::{ToastStack, Type, dismiss_top_overlay, keys_held, palette};
+use gpui_design_system::{Palette, ToastStack, Type, dismiss_top_overlay, keys_held, palette};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
     KeyDownEvent, Modifiers, MouseButton, NavigationDirection, ParentElement, Pixels, Render,
-    Styled, Subscription, Task, WeakEntity, Window, div,
+    Styled, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div,
 };
 
 use crate::actions::{Actions, Command, Pick};
@@ -1328,9 +1328,10 @@ impl Shell {
         cx.notify();
     }
 
-    /// The page knows the width the list leaves it, once the list is where it goes.
+    /// The page knows the width of its sheet, once the list is where it goes.
     pub(super) fn page_follows(&mut self, window: &Window, cx: &mut Context<Self>) {
-        let width = window.viewport_size().width - self.slide.read(cx).rests_at();
+        let beside = self.slide.read(cx).rests_at() + design::sheet::GAP;
+        let width = window.viewport_size().width - beside;
         self.main.update(cx, |main, cx| main.set_width(width, cx));
     }
 
@@ -1400,6 +1401,47 @@ impl Shell {
     }
 }
 
+/// The sheet the page is on: a gap between it and the edges of the window, its corners round, a line
+/// round it. What the page draws to its very corners is under a band of the window's ground, cut to
+/// the sheet, rather than in a rounded clip: GPUI Fast copies all a rounded clip holds into a scene
+/// of its own on each frame.
+fn on_sheet(page: Entity<MainArea>, p: &Palette) -> impl IntoElement {
+    use design::sheet::{CORNER, GAP, GROUND_CORNER, LINE, LINE_CORNER};
+    div()
+        .id("sheet")
+        .absolute()
+        .top(GAP - LINE)
+        .right(GAP - LINE)
+        .bottom(GAP - LINE)
+        .left(-LINE)
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .inset(LINE)
+                .rounded(CORNER)
+                .bg(p.bg)
+                .child(page),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset(LINE - GAP)
+                .rounded(GROUND_CORNER)
+                .border(GAP)
+                .border_color(p.side),
+        )
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(LINE_CORNER)
+                .border(LINE)
+                .border_color(p.line),
+        )
+        .test_support()
+}
+
 impl Render for Shell {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.renders += 1;
@@ -1425,15 +1467,15 @@ impl Render for Shell {
             .relative()
             .flex()
             // The list has a width of its own, which moves as it closes.
+            .child(div().flex_none().h_full().child(self.sidebar.clone()))
             .child(
                 div()
-                    .flex_none()
+                    .flex_1()
+                    .min_w_0()
                     .h_full()
-                    .border_r_1()
-                    .border_color(p.line)
-                    .child(self.sidebar.clone()),
-            )
-            .child(div().flex_1().min_w_0().h_full().child(self.main.clone()));
+                    .relative()
+                    .child(on_sheet(self.main.clone(), &p)),
+            );
         div()
             .id("shell")
             .track_focus(&self.focus)
@@ -1465,7 +1507,7 @@ impl Render for Shell {
             .on_scroll(cx.listener(|this, _, window, cx| this.wheel_turned(window, cx)))
             .size_full()
             .relative()
-            .bg(p.bg)
+            .bg(p.side)
             .text_color(p.text)
             .ui_text()
             .flex()

@@ -541,6 +541,7 @@ them; what the window draws itself takes the same ones by their name:
 | a radius | `design::radius::{SMALL, CONTROL, CARD, DIALOG}`, `BUBBLE` and `TAIL` for a message; what is round is `.rounded_full()` |
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
+| the sheet of a page | `design::sheet`: 8 px from the edges of the window and from the lines of the list, its corners at 18, a line of 1 px outside it, on the ground the list has too. The window's frame draws it (`on_sheet`, `shell.rs`), for every page: none draws a sheet, a ground or a line at its left of its own. Its corners are hidden under the ground, not clipped: what is drawn in a page may go to its corners. **[test]** `window_sheet.rs` |
 | where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
 | a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once") |
 | what stands on a raised ground (that panel's) | `design::on_raised(palette)`: a card there is the page's colour |

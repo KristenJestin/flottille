@@ -598,8 +598,7 @@ fn its_head_and_its_foot_open_what_they_say(cx: &mut TestAppContext) {
     });
     settle(&shell, cx);
     let list = bounds(cx, "sidebar");
-    // Its edge is in its width.
-    assert_eq!(list.size.width, px(272. - 1.));
+    assert_eq!(list.size.width, px(272.));
     assert_eq!(list.top(), px(0.), "no bar over it");
     for id in [
         "top-search",
@@ -633,7 +632,7 @@ fn a_medium_window_has_a_narrower_list(cx: &mut TestAppContext) {
         present(cx, project_id("app"))
     });
     settle(&shell, cx);
-    assert_eq!(bounds(cx, "sidebar").size.width, px(236. - 1.));
+    assert_eq!(bounds(cx, "sidebar").size.width, px(236.));
 }
 
 #[gpui_kit::test]

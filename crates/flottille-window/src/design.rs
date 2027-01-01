@@ -102,6 +102,20 @@ pub const WORK_OVER: Pixels = px(1180.);
 /// A session opened over its bot's page: how wide its panel is, and the most of the page it takes.
 pub const PANEL: Pixels = px(720.);
 pub const PANEL_MOST: f32 = 0.92;
+/// The sheet every page is on, beside the list (`shell.rs` draws it, no page does).
+pub mod sheet {
+    use gpui_kit::{Pixels, px};
+
+    /// What is between it and the edges of the window; the list keeps as much at its own right.
+    pub const GAP: Pixels = px(8.);
+    /// The line round it, outside its room.
+    pub const LINE: Pixels = px(1.);
+    /// How round its corners are, and the line outside them.
+    pub const CORNER: Pixels = super::radius::DIALOG;
+    pub const LINE_CORNER: Pixels = px(18. + 1.);
+    /// The corner, on its outer side, of a band of the window's ground as wide as the gap.
+    pub const GROUND_CORNER: Pixels = px(18. + 8.);
+}
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};
@@ -111,11 +125,10 @@ pub mod list {
     pub const WIDTH_MEDIUM: Pixels = px(236.);
     /// How wide it is closed to its faces.
     pub const CLOSED: Pixels = px(76.);
-    /// The line at its right, and what its two sides take: 10 px, 8 px and that line.
-    pub const BORDER: Pixels = px(1.);
-    pub const SIDES: Pixels = px(10. + 8. + 1.);
+    /// What its two sides take: 10 px and 8 px. No line is at its right: the sheet has its own.
+    pub const SIDES: Pixels = px(10. + 8.);
     /// The room between its sides once it is closed: what a button there takes.
-    pub const INSIDE_CLOSED: Pixels = px(76. - 10. - 8. - 1.);
+    pub const INSIDE_CLOSED: Pixels = px(76. - 10. - 8.);
     /// Between two lines one can touch, whatever the list: the light of one never meets the next.
     pub const BETWEEN: Pixels = super::step::HAIR;
     /// A line of one line of text: a session, a project.

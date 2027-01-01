@@ -1573,6 +1573,8 @@ English. Screens of the milestone "The window":
   (`sessions_open`, `projects_open`). Two lines are always 2 px apart (`design::list::BETWEEN`). When
   the list has no room for everything, the sessions alone give way, down to a third of the window's
   height, and scroll within: the projects stay in sight; past that the whole list scrolls.
+  It is on the ground of the window, with no line at its right: the page beside it is a sheet, its
+  corners round and a thin line round it, 8 px from the edges of the window (#2831).
   **The list closed** (#2680): its edge (a line comes under the pointer) or `Ctrl B` closes it to
   76 px and opens it, which the daemon keeps (`list-closed`); an open dialog or list keeps the key.
   Under 760 px it closes by itself, with no edge, and opens again with the room. It keeps the bots'

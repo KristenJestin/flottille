@@ -29,9 +29,9 @@ use crate::window_list::{
     tools_of, until, user, window,
 };
 
-/// The width of the list closed, the line at its right left out.
-const CLOSED: Pixels = px(76. - 1.);
-const OPEN: Pixels = px(272. - 1.);
+/// The width of the list closed, and open.
+const CLOSED: Pixels = px(76.);
+const OPEN: Pixels = px(272.);
 
 fn width(cx: &mut VisualTestContext) -> Pixels {
     bounds(cx, "sidebar").size.width
@@ -211,7 +211,7 @@ fn under_760_px_the_list_closes_by_itself_and_opens_again_with_room(cx: &mut Tes
         present(cx, session_id(&id)) && present(cx, bot_row_id(&ada))
     });
     settle(&shell, cx);
-    assert_eq!(width(cx), px(236. - 1.));
+    assert_eq!(width(cx), px(236.));
 
     cx.simulate_resize(size(px(740.), px(900.)));
     settle(&shell, cx);
