@@ -217,7 +217,29 @@ fn rests(user: &User, id: &str) -> bool {
 fn answered(user: &User, id: &str, message: &str) {
     let before = ended(user, id);
     send(user, id, message);
-    eventually("its turn", || ended(user, id) > before && rests(user, id));
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !(ended(user, id) > before && rests(user, id)) {
+        if Instant::now() > deadline {
+            let shown = user.call("agent.show", json!({"agent": id}));
+            let all = user.call("agent.list", json!({}));
+            let providers = user.call("provider.list", json!({}));
+            let log = std::fs::read_to_string(user.path("state/flottille/daemon.log"));
+            let mut got: Vec<String> = user
+                .provider_received("opencode")
+                .iter()
+                .map(|e| {
+                    let text = e.to_string();
+                    text.chars().take(400).collect()
+                })
+                .collect();
+            got.truncate(60);
+            panic!(
+                "DIAG before {before} ended {} \nSHOWN {shown:#?}\nALL {all:#?}\nPROV {providers:#?}\nLOG {log:?}\nGOT {got:#?}",
+                ended(user, id)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 /// The bot does its work on `provider`, is given its helper's report, and is woken by the end of its

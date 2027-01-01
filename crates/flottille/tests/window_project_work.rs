@@ -413,6 +413,13 @@ fn a_piece_opens_over_its_page_and_is_left_by_each_way(cx: &mut TestAppContext) 
         label(cx, "piece-panel-pull-api-#12").as_deref(),
         Some("Pull request #12")
     );
+    if !present(cx, piece::check_id("#12", "build")) {
+        let began = Instant::now();
+        until(&shell, cx, "DIAG its checks", |cx| {
+            present(cx, piece::check_id("#12", "build"))
+        });
+        panic!("DIAG its checks came {:?} later", began.elapsed());
+    }
     for check in ["build", "test"] {
         assert!(present(cx, piece::check_id("#12", check)), "{check}");
     }

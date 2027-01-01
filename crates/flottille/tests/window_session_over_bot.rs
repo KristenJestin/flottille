@@ -350,6 +350,14 @@ fn two_talks_that_stream_together_keep_their_budget(cx: &mut TestAppContext) {
         "{PIECES} pieces, the page then its talk built: the bot {bot_alone:?} ({bot_took:?} a \
          piece), its session {session_alone:?} ({session_took:?}), both {both:?} ({took:?})"
     );
+    for (name, page) in [("under", &under), ("panel", &panel)] {
+        let blocks = page.read_with(cx, |page, cx| {
+            format!("{:?}", page.conversation().read(cx).blocks())
+        });
+        let blocks: String = blocks.chars().take(1500).collect();
+        println!("DIAG {name} {blocks}");
+    }
+    println!("DIAG state {}", user.call("agent.list", json!({})).unwrap());
     assert!(
         bot_alone[0][1] > 0 && session_alone[1][1] > 0,
         "they stream"

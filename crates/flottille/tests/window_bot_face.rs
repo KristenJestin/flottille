@@ -652,11 +652,32 @@ fn a_message_seen_takes_the_unread_face_away_in_its_row_and_on_its_page(cx: &mut
         label(cx, row_face_id(&id)).as_deref() == Some("Has a message for you")
     });
     // Its page opened, in front: seen.
+    let bell = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, _| {
+            let all = s.snapshot().bell.iter();
+            all.map(|i| (i.id, i.kind.clone(), i.read, i.session.clone()))
+                .collect::<Vec<_>>()
+        })
+    };
+    let at_click = bell(cx);
     click(&shell, cx, flottille_window::bots::bot_row_id(&id));
-    until(&shell, cx, "awake once it is seen", |cx| {
-        label(cx, row_face_id(&id)).as_deref() == Some("Awake")
-            && label(cx, page_face_id(&id)).as_deref() == Some("Awake")
-    });
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        step(&shell, cx);
+        let (row, page) = (label(cx, row_face_id(&id)), label(cx, page_face_id(&id)));
+        if row.as_deref() == Some("Awake") && page.as_deref() == Some("Awake") {
+            break;
+        }
+        if Instant::now() > deadline {
+            let centre = user.call("notifications.list", json!({}));
+            panic!(
+                "DIAG row {row:?} page {page:?} bell at the click {at_click:?} now {:?}\ncentre {centre:#?}\nbots {:#?}",
+                bell(cx),
+                bots(&user)
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
 }
 
 #[gpui_kit::test]

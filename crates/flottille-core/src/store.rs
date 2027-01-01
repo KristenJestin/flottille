@@ -2858,25 +2858,24 @@ impl Store {
             repositories,
             ticket,
             teardown,
-        ) = self.connection.query_row(
+        ) = (self.connection.prepare_cached(
             "SELECT project, name, branch, folder, project_folder, created_at, variables, \
              repositories, ticket, teardown FROM workspaces WHERE id = ?1",
-            params![id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, String>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, u64>(5)?,
-                    row.get::<_, String>(6)?,
-                    row.get::<_, String>(7)?,
-                    row.get::<_, Option<String>>(8)?,
-                    row.get::<_, String>(9)?,
-                ))
-            },
-        )?;
+        )?)
+        .query_row(params![id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, u64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+            ))
+        })?;
         let mut statement = self.connection.prepare_cached(
             "SELECT position, repository, action, state, failed_doing, failed_output, \
              started_at, ended_at, duration_ms FROM workspace_steps WHERE workspace = ?1 \

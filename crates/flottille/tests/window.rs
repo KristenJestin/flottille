@@ -9757,10 +9757,41 @@ fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it(cx: &mut TestApp
         assert!(window.find("forge-kind").visible());
         assert!(window.find("forge-repository-field-label").visible());
     });
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
+    let save = cx.update(|window, _| {
+        let save = window.find("save-settings-modal");
+        (save.bounds(), save.visible(), window.viewport_size())
     });
+    cx.update(|window, cx| window.click("save-settings-modal", cx));
+    let deadline = Instant::now() + Duration::from_secs(12);
+    loop {
+        shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        cx.run_until_parked();
+        if page.read_with(cx, |page, _| page.dialog().is_none()) {
+            break;
+        }
+        if Instant::now() > deadline {
+            let error = page.read_with(cx, |page, _| page.dialog_error().map(str::to_owned));
+            let file = std::fs::read_to_string(user.project_file("atlas"));
+            let now = cx.update(|window, _| {
+                let save = window.find("save-settings-modal");
+                (
+                    save.bounds(),
+                    save.visible(),
+                    save.label().map(str::to_owned),
+                )
+            });
+            let toast = cx.update(|window, _| {
+                window
+                    .try_find("toast-1")
+                    .map(|t| (t.bounds(), t.label().map(str::to_owned)))
+            });
+            panic!(
+                "DIAG save {save:?} now {now:?} error {error:?} toast {toast:?} file {file:?} settings {:?}",
+                user.call("project.settings", json!({"name": "atlas"}))
+            );
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
     assert!(
         std::fs::read_to_string(user.project_file("atlas"))
             .unwrap()

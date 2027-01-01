@@ -1,0 +1,187 @@
+diff --git a/crates/flottille-core/src/store.rs b/crates/flottille-core/src/store.rs
+index b644327d6..9c11b0920 100644
+--- a/crates/flottille-core/src/store.rs
++++ b/crates/flottille-core/src/store.rs
+@@ -2858,25 +2858,24 @@ impl Store {
+             repositories,
+             ticket,
+             teardown,
+-        ) = self.connection.query_row(
++        ) = (self.connection.prepare_cached(
+             "SELECT project, name, branch, folder, project_folder, created_at, variables, \
+              repositories, ticket, teardown FROM workspaces WHERE id = ?1",
+-            params![id],
+-            |row| {
+-                Ok((
+-                    row.get::<_, String>(0)?,
+-                    row.get::<_, String>(1)?,
+-                    row.get::<_, String>(2)?,
+-                    row.get::<_, String>(3)?,
+-                    row.get::<_, String>(4)?,
+-                    row.get::<_, u64>(5)?,
+-                    row.get::<_, String>(6)?,
+-                    row.get::<_, String>(7)?,
+-                    row.get::<_, Option<String>>(8)?,
+-                    row.get::<_, String>(9)?,
+-                ))
+-            },
+-        )?;
++        )?)
++        .query_row(params![id], |row| {
++            Ok((
++                row.get::<_, String>(0)?,
++                row.get::<_, String>(1)?,
++                row.get::<_, String>(2)?,
++                row.get::<_, String>(3)?,
++                row.get::<_, String>(4)?,
++                row.get::<_, u64>(5)?,
++                row.get::<_, String>(6)?,
++                row.get::<_, String>(7)?,
++                row.get::<_, Option<String>>(8)?,
++                row.get::<_, String>(9)?,
++            ))
++        })?;
+         let mut statement = self.connection.prepare_cached(
+             "SELECT position, repository, action, state, failed_doing, failed_output, \
+              started_at, ended_at, duration_ms FROM workspace_steps WHERE workspace = ?1 \
+diff --git a/crates/flottille/src/project_work.rs b/crates/flottille/src/project_work.rs
+index c5f320f13..f94e22a8e 100644
+--- a/crates/flottille/src/project_work.rs
++++ b/crates/flottille/src/project_work.rs
+@@ -17,6 +17,7 @@ use flottille_core::item::{Filter, Item};
+ use flottille_core::project::Project;
+ use flottille_core::store::{Store, now_ms};
+ use flottille_core::ticket::Key;
++use flottille_core::workspace::Workspace;
+ use flottille_protocol::refs::{Ref, Reference, short_title};
+ use flottille_protocol::words;
+ use serde::{Deserialize, Serialize};
+@@ -248,7 +249,12 @@ fn held(store: &Store, agent: &Agent) -> flottille_core::Result<Held> {
+         None => None,
+     };
+     let (in_hand, _) = store.agent_subject(&agent.id)?;
+-    let linked = workspace.as_ref().and_then(|own| own.ticket.clone());
++    Ok(holds_of(agent, workspace.as_ref(), &in_hand))
++}
++
++/// [`held`], of a session whose workspace and what it has in hand are read.
++fn holds_of(agent: &Agent, workspace: Option<&Workspace>, in_hand: &Value) -> Held {
++    let linked = workspace.and_then(|own| own.ticket.clone());
+     let took = in_hand["ticket"]["key"].as_str().map(str::to_owned);
+     let opened = &in_hand["pull"];
+     let opened = opened["branch"].as_str().map(|name| Branch {
+@@ -259,14 +265,18 @@ fn held(store: &Store, agent: &Agent) -> flottille_core::Result<Held> {
+     let own = workspace
+         .filter(|_| linked.is_some() || took.is_none())
+         .map(|own| Branch {
+-            name: own.branch,
+-            repositories: own.repositories.into_iter().map(|one| one.path).collect(),
++            name: own.branch.clone(),
++            repositories: own
++                .repositories
++                .iter()
++                .map(|one| one.path.clone())
++                .collect(),
+             since: own.created_at,
+         });
+-    Ok(Held {
++    Held {
+         ticket: linked.or(took),
+         branch: own.or(opened),
+-    })
++    }
+ }
+ 
+ /// A ticket of the project's tracker, `None` while no round read it.
+@@ -321,7 +331,9 @@ struct Found<'a> {
+     by_branch: HashMap<String, Vec<usize>>,
+     tasks: Vec<Task>,
+     sessions: Vec<Working>,
+-    /// The workspaces linked to a ticket, by its place: each one's name and when it was made.
++    /// The workspaces of the project on this machine.
++    copies: Vec<Workspace>,
++    /// Those linked to a ticket, by its place: each one's name and when it was made.
+     workspaces: BTreeMap<usize, Vec<(String, u64)>>,
+ }
+ 
+@@ -410,7 +422,10 @@ impl<'a> Found<'a> {
+             open_or_since: Some(crate::session_read::shown_date(since)),
+             ..Filter::default()
+         };
+-        let items = daemon.read(|store| store.items(&project.name, &filter))?;
++        let (items, copies) = daemon.read(|store| {
++            let items = store.items(&project.name, &filter)?;
++            Ok((items, store.workspaces(Some(&project.name))?))
++        })?;
+         let mut found = Found {
+             daemon,
+             project,
+@@ -420,6 +435,7 @@ impl<'a> Found<'a> {
+             by_branch: HashMap::new(),
+             tasks: Vec::new(),
+             sessions: Vec::new(),
++            copies,
+             workspaces: BTreeMap::new(),
+         };
+         for item in items {
+@@ -440,7 +456,7 @@ impl<'a> Found<'a> {
+             }
+         }
+         let mut drawn = Drawn::default();
+-        found.sessions = sessions(daemon, project, &mut drawn)?;
++        found.sessions = sessions(daemon, project, &found.copies, &mut drawn)?;
+         let here: HashSet<&str> = found.sessions.iter().map(Working::id).collect();
+         let tasks = daemon.read(|store| store.bot_tasks_open_or_done_since(since))?;
+         for task in tasks {
+@@ -576,8 +592,7 @@ impl<'a> Found<'a> {
+     fn ties(&mut self) -> Result<Vec<(Part, Part)>, Failure> {
+         let mut ties = Vec::new();
+         // The ticket a workspace is linked to, and the pull requests of its branch.
+-        let name = self.project.name.as_str();
+-        for workspace in self.daemon.read(|store| store.workspaces(Some(name)))? {
++        for workspace in std::mem::take(&mut self.copies) {
+             let Some(key) = &workspace.ticket else {
+                 continue;
+             };
+@@ -884,6 +899,7 @@ impl Working {
+ fn sessions(
+     daemon: &Daemon,
+     project: &Project,
++    copies: &[Workspace],
+     drawn: &mut Drawn,
+ ) -> Result<Vec<Working>, Failure> {
+     let mut agents = daemon.read(Store::live_agents)?;
+@@ -893,14 +909,23 @@ fn sessions(
+             && !crate::across::remote_child(daemon, agent)
+     });
+     crate::bot_tasks::draw_here(daemon, &agents, drawn);
++    // Read once for them all: each on its own, they are most of what this costs.
++    let copies: HashMap<&str, &Workspace> =
++        (copies.iter().map(|copy| (copy.name.as_str(), copy))).collect();
++    let ids: Vec<String> = agents.iter().map(|agent| agent.id.clone()).collect();
++    let subjects = daemon.read(|store| store.agent_subjects(&ids))?;
+     let mut found = Vec::new();
+     for agent in &agents {
++        let own = (agent.workspace.as_deref()).and_then(|name| copies.get(name).copied());
++        let in_hand = subjects
++            .get(&agent.id)
++            .map_or(&Value::Null, |(held, _)| held);
+         let drawing = crate::bot_tasks::drawing(daemon, &agent.id, drawn);
+         found.push(Working {
+             asks: asked(daemon, &drawing),
+             workspace: agent.workspace.clone(),
+             drawing,
+-            held: daemon.read(|store| held(store, agent))?,
++            held: holds_of(agent, own, in_hand),
+             own: agent.routine.is_none() && crate::tree::users_session(daemon, agent),
+             began: agent.created_at,
+         });
+@@ -983,7 +1008,7 @@ mod tests {
+     use flottille_core::agent::AgentState;
+     use flottille_core::item::Check;
+     use flottille_core::protocol::Event;
+-    use flottille_core::workspace::{Base, Workspace, Worktree};
++    use flottille_core::workspace::{Base, Worktree};
+ 
+     /// What a workspace or a session of these tests was made at.
+     const MADE: u64 = 1_792_843_730_808;

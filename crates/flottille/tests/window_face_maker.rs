@@ -438,7 +438,25 @@ fn surprise_me_keeps_what_is_locked_and_makes_no_twin_of_a_bot_of_another_machin
         click(&shell, cx, &format!("new-bot-face-{family}-lock"));
     }
     let was = being(&shell, cx);
+    let locks = |cx: &mut VisualTestContext| {
+        Part::ALL.map(|part| label(cx, &format!("new-bot-face-{}-lock", part.key())))
+    };
+    let before = locks(cx);
+    let looks = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| {
+            format!("{:?}", s.bots_section().read(cx).bots())
+        })
+    };
+    let listed = looks(cx);
     click(&shell, cx, "new-bot-face-surprise");
+    if label(cx, "new-bot-face-nothing-left").is_none() {
+        let now = being(&shell, cx);
+        panic!(
+            "DIAG was {was:?}\nnow {now:?}\nlocks {before:#?}\nkeeps {:?}\nlisted {listed}\nnow listed {}",
+            label(cx, "new-bot-face-keeps"),
+            looks(cx)
+        );
+    }
     assert_eq!(
         label(cx, "new-bot-face-nothing-left").as_deref(),
         Some(nothing_left())
