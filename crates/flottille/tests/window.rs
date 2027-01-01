@@ -377,20 +377,22 @@ fn a_root_s_question_marks_its_session_and_is_counted_until_the_user_writes(
     });
 
     send(&user, &id, "ask me");
+    // That its first turn is done is in the bell too, and waits for nothing.
+    let asked = |s: &Shell| {
+        let mut waiting = s.snapshot().bell.iter().filter(|item| item.needs_you);
+        waiting.next().cloned()
+    };
     // The mark comes from `agent.trees` and the count from `agent.list` and the question's own
     // read: one snapshot can hold the first and not yet the others.
     until(&shell, cx, "the question waits for the user", |cx| {
         mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
             && shell.read_with(cx, |s, cx| {
                 s.top().read(cx).waiting() == 1
-                    && s.snapshot()
-                        .bell
-                        .first()
-                        .is_some_and(|item| item.detail == "Which database?")
+                    && asked(s).is_some_and(|item| item.detail == "Which database?")
             })
     });
     assert_eq!(shell.read_with(cx, |s, cx| s.top().read(cx).waiting()), 1);
-    let item = shell.read_with(cx, |s, _| s.snapshot().bell[0].clone());
+    let item = shell.read_with(cx, |s, _| asked(s)).unwrap();
     assert_eq!(item.session.as_deref(), Some(id.as_str()));
     assert_eq!(item.detail, "Which database?");
 

@@ -133,11 +133,16 @@ impl Shell {
         self.main.update(cx, |main, cx| main.set_no_bot(no_bot, cx));
     }
 
+    /// Whether the page shown is that of the bot `id`, alone or under all its sessions.
+    pub(super) fn shows_bot(&self, id: &str) -> bool {
+        matches!(&self.selected, Some(Selection::Bot(on) | Selection::BotSessions(on)) if on == id)
+    }
+
     /// The bot whose line shows the page open: its own page, or that of a session it launched, which
     /// has no line of its own in the list.
     pub(super) fn selected_bot(&self) -> Option<String> {
         match &self.selected {
-            Some(Selection::Bot(id)) => Some(id.clone()),
+            Some(Selection::Bot(id) | Selection::BotSessions(id)) => Some(id.clone()),
             Some(Selection::Session(id)) => self.bot_over(id),
             _ => None,
         }
@@ -1102,7 +1107,7 @@ impl Shell {
                 if refused.is_none() {
                     self.forget_bot_rail(&id);
                     // Its page gives way to the next bot's, else to the first project's.
-                    if self.selected == Some(Selection::Bot(id.clone())) {
+                    if self.shows_bot(&id) {
                         match asked.flatten() {
                             Some(then) => self.open(then, window, cx),
                             None => {
@@ -1188,6 +1193,7 @@ impl Shell {
                     cx,
                 ),
             },
+            crate::bots::Then::Sessions(id) => self.bot_sessions_answered(&id, answer, cx),
             crate::bots::Then::Notebook(id) => match answer {
                 Ok(read) => {
                     let name = self

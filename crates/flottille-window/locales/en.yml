@@ -234,6 +234,25 @@ bot_page:
 
 over_bot:
   close: "Close this session"
+  back: "Back to all its sessions"
+
+bot_sessions:
+  entry: "All its sessions"
+  find: "Find a session"
+  close: "Close"
+  waiting_for_you: "Waiting for you"
+  at_work: "At work"
+  at_rest: "At rest"
+  done: "Done"
+  for_task: "For “%{task}”"
+  for_task_there: "For “%{task}”, on %{machine}"
+  there: "On %{machine}"
+  untitled: "No title yet"
+  none: "No session yet. %{bot} starts them when you give it work."
+  not_found: "No session by that title."
+  not_read: "Its sessions could not be read: %{why}"
+  not_opened: "The session was not opened"
+  not_reached: "%{machine} cannot be reached now."
 
 coming:
   title: "Coming up"

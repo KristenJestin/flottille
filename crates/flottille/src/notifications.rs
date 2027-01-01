@@ -638,7 +638,10 @@ pub fn turn_ended(daemon: &Daemon, id: &str, stop_reason: &str) {
         .pop()
         .unwrap_or_default();
     let text = crate::mcp::cut(&last, DONE_TEXT);
-    crate::agents::record(daemon, id, DONE, json!({"text": text}), false);
+    // An event of its own, none of the conversation's: that one ends with its turn.
+    if let Err(error) = daemon.emit(DONE, json!({"agent": id, "text": text})) {
+        eprintln!("flottille daemon: the end of agent {id} is not said: {error}");
+    }
 }
 
 /// A session another agent started and still leads, on this machine or another (its leader stood

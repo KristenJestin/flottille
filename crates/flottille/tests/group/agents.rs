@@ -75,6 +75,8 @@ mod bot_rules;
 mod bot_scope;
 #[path = "../bot_sessions.rs"]
 mod bot_sessions;
+#[path = "../bot_sessions_all.rs"]
+mod bot_sessions_all;
 #[path = "../bot_talk.rs"]
 mod bot_talk;
 #[path = "../bot_tasks.rs"]

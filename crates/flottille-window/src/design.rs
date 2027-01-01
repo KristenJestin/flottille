@@ -122,6 +122,8 @@ pub mod sheet {
     pub const GROUND_CORNER: Pixels = px(18. + 8.);
 }
 
+/// A line of a list in that panel, of one line of text or of two.
+pub const PANEL_LINE: Pixels = px(56.);
 /// The card of what waits for the user, above the field.
 pub mod asked {
     use gpui_kit::{Pixels, px};

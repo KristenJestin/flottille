@@ -666,13 +666,13 @@ fn the_ended_group_of_another_machine_holds_the_latest_whatever_runs_there() {
     let user = User::with_fake_agent();
     let ended = with_many_ended(&user);
 
-    let read = link::read_ended(&connect(&user, None, false, &Read::default()), WAIT).unwrap();
+    let read = link::read_ended(&connect(&user, None, false, &Read::default()), &[], WAIT).unwrap();
     assert_eq!(read.not_read, Vec::<String>::new());
     assert_eq!(read.sessions.len(), link::ENDED_THERE);
     assert_eq!(missing(&read, &ended[10..]), Vec::<String>::new());
 
     // A released daemon gives the newest of every agent, and the group says it may not be all.
-    let read = link::read_ended(&connect(&user, None, true, &Read::default()), WAIT).unwrap();
+    let read = link::read_ended(&connect(&user, None, true, &Read::default()), &[], WAIT).unwrap();
     assert_eq!(read.not_read, [TOO_OLD]);
     assert_eq!(missing(&read, &ended[10..]), Vec::<String>::new());
 }
@@ -1221,7 +1221,7 @@ fn an_ended_session_is_titled_by_the_list_alone() {
     }
     let read = Read::default();
 
-    let ended = link::read_ended(&connect(&user, None, false, &read), WAIT).unwrap();
+    let ended = link::read_ended(&connect(&user, None, false, &read), &[], WAIT).unwrap();
 
     let greeted = ended.session("greeted0000").unwrap();
     assert_eq!(greeted.title, "Fix the export");
