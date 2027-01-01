@@ -483,7 +483,9 @@ impl Shell {
     /// the page they were opened from, and Settings the machine chosen in it.
     pub(super) fn machine_of(&self, selection: &Selection, cx: &App) -> Option<String> {
         match selection {
-            Selection::Bot(id) => self.snapshot.bot(id).and_then(|bot| bot.machine.clone()),
+            Selection::Bot(id) | Selection::BotSessions(id) => {
+                self.snapshot.bot(id).and_then(|bot| bot.machine.clone())
+            }
             Selection::Session(id) => self
                 .snapshot
                 .elsewhere(id)

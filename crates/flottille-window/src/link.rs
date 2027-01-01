@@ -1375,7 +1375,7 @@ impl Known {
         unread: &mut Vec<String>,
     ) -> Value {
         match failed {
-            Some(why) if why.starts_with("unknown method") => read,
+            Some(why) if unknown_method(&why) => read,
             Some(why) => {
                 unread.push(pages::not_read(method, &why));
                 let known = self.lists.get(method).filter(|known| !known.is_null());
@@ -1460,6 +1460,11 @@ pub(crate) fn whole(
     params: Value,
 ) -> Result<(Value, Option<String>)> {
     whole_by(method, params, |params| conn.ask(method, params))
+}
+
+/// Whether a daemon refused a request for a method it does not know: one of before it.
+pub(crate) fn unknown_method(why: &str) -> bool {
+    why.contains("unknown method")
 }
 
 /// Whether a daemon of a version before an argument refused it.
@@ -1936,8 +1941,9 @@ pub fn read_there(connect: Connect, params: Value, ids: Vec<u64>, updates: Updat
 pub const ENDED_THERE: usize = 50;
 
 /// The sessions that ended on the machine `connect` reaches, the latest [`ENDED_THERE`], each
-/// titled as its own window titles it (#1280), by a connection of their own.
-pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
+/// titled as its own window titles it (#1280), by a connection of their own; and those of `wanted`,
+/// which one opened from a longer list, however long ago they ended.
+pub fn read_ended(connect: &Connect, wanted: &[String], bound: Duration) -> Result<Snapshot> {
     let stream = connect().map_err(|error| format!("cannot reach it: {error}"))?;
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
     let mut list = |params: Value| {
@@ -1967,6 +1973,23 @@ pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
         .collect();
     ended.sort_by_key(|agent| std::cmp::Reverse(agent["ended_at"].as_u64().unwrap_or(0)));
     ended.truncate(ENDED_THERE);
+    for id in wanted {
+        if ended.iter().any(|root| root["id"] == id.as_str()) {
+            continue;
+        }
+        // One that is gone since is left out.
+        let Ok(tree) = conn.ask_within("agent.tree", json!({"agent": id}), bound)? else {
+            continue;
+        };
+        let agents = tree["agents"].as_array().into_iter().flatten();
+        let root = agents
+            .map(|entry| &entry["agent"])
+            .find(|agent| agent["id"] == id.as_str());
+        ended.extend(
+            root.filter(|root| matches!(root["state"].as_str(), Some("ended" | "failed")))
+                .cloned(),
+        );
+    }
     let mut briefs = HashMap::new();
     for root in ended.iter().filter(|root| !says_its_title(root)) {
         let Some(id) = root["id"].as_str() else {

@@ -1794,8 +1794,9 @@ no report nor question in that turn, no message queued for it, no request that w
 its that ends, no agent of its at work, no wake it set, no usage limit it waits for. What it follows
 (a pull request) does not count. Said once for each such end, and not at all while its page is in
 front of the user (`docs/design.md` §11). Never for a bot, a session a bot or another session leads
-(its leader is woken), nor a routine's run. It is a row of the notification centre (`report`), and no
-sign of activity.
+(its leader is woken), nor a routine's run. It is a row of the notification centre (`report`), no
+sign of activity, and no event of its conversation: `agent.show` does not give it, and the last event
+of a session at rest is still the end of its turn.
 
 | Field | |
 |---|---|

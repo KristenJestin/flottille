@@ -1,6 +1,6 @@
 //! The main area: the page of what is open, a project's ([`ProjectPage`]) or a session's
 //! ([`SessionPage`]). A session a bot launched opens over its bot's page, in a panel at its right:
-//! both pages are drawn and live (#2685).
+//! both pages are drawn and live (#2685). So do all the sessions of a bot (#2689), in the same panel.
 
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
@@ -18,6 +18,7 @@ use gpui_kit::{
     size,
 };
 
+use crate::bots::all_sessions::AllSessions;
 use crate::composer::Composer;
 use crate::history::Way;
 use crate::model::Place;
@@ -51,6 +52,11 @@ pub enum Page {
         /// The model the session's row reads.
         status: Entity<Status>,
     },
+    /// All the sessions of the bot `bot`, in the panel over its page.
+    BotSessions {
+        bot: String,
+        list: Entity<AllSessions>,
+    },
     Settings,
     /// A project's own settings: its forges and tracker.
     ProjectSettings {
@@ -68,14 +74,13 @@ pub struct MainArea {
     project: Option<Entity<ProjectPage>>,
     /// The open session's page, in the panel while a bot's page is under it.
     session: Option<Entity<SessionPage>>,
-    /// The page of the bot that launched the open session, which stays under its panel.
+    /// The page of the bot that launched the open session, or whose sessions are listed, which stays
+    /// under its panel.
     under: Option<Entity<SessionPage>>,
-    /// The session whose panel was closed, drawn while it slides away.
-    left_panel: Option<Entity<SessionPage>>,
-    /// The piece of the project's work in the panel over the project's page, and the one that was,
-    /// while it slides away.
+    /// What the panel held as it was closed, drawn while it slides away.
+    left_panel: Option<AnyView>,
+    /// The piece of the project's work in the panel over the project's page.
     piece: Option<Entity<PiecePanel>>,
-    left_piece: Option<Entity<PiecePanel>>,
     panel_gone: Option<Task<()>>,
     /// The panel's own focus: what has it as the panel opens.
     panel_focus: FocusHandle,
@@ -136,7 +141,6 @@ impl MainArea {
             under: None,
             left_panel: None,
             piece: None,
-            left_piece: None,
             panel_gone: None,
             panel_focus: cx.focus_handle(),
             settings,
@@ -164,8 +168,22 @@ impl MainArea {
     /// area draws itself.
     fn measured(&mut self, cx: &mut Context<Self>) {
         self.lay_out(cx);
-        if self.under.is_some() || self.piece.is_some() {
+        if self.in_panel().is_some() {
             cx.notify();
+        }
+    }
+
+    /// What is in the panel: the session open over its bot's page, all those of the bot, or a piece of
+    /// the work of the project shown.
+    fn in_panel(&self) -> Option<AnyView> {
+        match &self.page {
+            Page::BotSessions { list, .. } => Some(list.clone().into()),
+            Page::Session { .. } => {
+                let session = self.session.clone().filter(|_| self.under.is_some())?;
+                Some(session.into())
+            }
+            Page::Project { .. } => self.piece.clone().map(Into::into),
+            _ => None,
         }
     }
 
@@ -184,9 +202,7 @@ impl MainArea {
                 piece.update(cx, |piece, cx| piece.set_room(room, cx));
             }
         }
-        let (Some(session), sheet) = (&self.session, self.sheet.get()) else {
-            return;
-        };
+        let sheet = self.sheet.get();
         // In its panel a session's page is never wide: its rail is its drawer.
         let inside = match self.layout {
             Layout::Wide => Layout::Medium,
@@ -202,14 +218,17 @@ impl MainArea {
                 });
             };
         let room = sheet.map(|sheet| sheet.width);
-        match &self.under {
-            None => give(session, self.layout, room, cx),
-            Some(under) => {
-                let panel = room.map(Panel::of);
-                let leaves = panel.zip(room).map(|(panel, room)| panel.leaves(room));
-                give(under, self.layout, leaves, cx);
-                give(session, inside, panel.map(|panel| panel.width), cx);
+        let Some(under) = &self.under else {
+            if let Some(session) = &self.session {
+                give(session, self.layout, room, cx);
             }
+            return;
+        };
+        let panel = room.map(Panel::of);
+        let leaves = panel.zip(room).map(|(panel, room)| panel.leaves(room));
+        give(under, self.layout, leaves, cx);
+        if let Some(session) = &self.session {
+            give(session, inside, panel.map(|panel| panel.width), cx);
         }
     }
 
@@ -396,7 +415,7 @@ impl MainArea {
         }
         let was = std::mem::replace(&mut self.piece, piece);
         if self.piece.is_none() {
-            self.left_piece = was;
+            self.left_panel = was.map(Into::into);
             self.let_panel_go(cx);
         }
         self.lay_out(cx);
@@ -409,7 +428,6 @@ impl MainArea {
             cx.background_executor().timer(PANEL * 2).await;
             this.update(cx, |this, cx| {
                 this.left_panel = None;
-                this.left_piece = None;
                 cx.notify();
             })
             .ok();
@@ -501,16 +519,15 @@ impl MainArea {
         };
         // A piece is its page's: another page has none of it.
         if self.project != was_project {
-            (self.piece, self.left_piece) = (None, None);
+            self.piece = None;
         }
         let (session, under) = match &page {
-            Page::Session { .. } => (session, under),
+            Page::Session { .. } | Page::BotSessions { .. } => (session, under),
             _ => (None, None),
         };
-        let (was, was_under) = (
-            std::mem::replace(&mut self.session, session),
-            std::mem::replace(&mut self.under, under),
-        );
+        let was = self.in_panel();
+        self.session = session;
+        let was_under = std::mem::replace(&mut self.under, under);
         // The bot's page is shown alone again: the panel leaves it.
         let closed = self.under.is_none() && was_under.is_some() && was_under == self.session;
         self.left_panel = was.filter(|_| closed);
@@ -601,13 +618,12 @@ impl Render for MainArea {
             false => self.no_bot_page = None,
         }
         // Asked on each frame, whatever the page: a panel that opens slides in from a closed one.
-        let under = self.under.is_some();
-        let panel_shown = fade("session-panel-open", under, PANEL, window, cx);
-        let sessions =
-            matches!(self.page, Page::Session { .. }).then(|| self.session_layer(panel_shown, cx));
-        let piece_shown = fade("piece-panel-open", self.piece.is_some(), PANEL, window, cx);
+        let open = self.in_panel().is_some();
+        let panel_shown = fade("session-panel-open", open, PANEL, window, cx);
+        let sessions = matches!(self.page, Page::Session { .. } | Page::BotSessions { .. })
+            .then(|| self.session_layer(panel_shown, cx));
         let project =
-            matches!(self.page, Page::Project { .. }).then(|| self.project_layer(piece_shown, cx));
+            matches!(self.page, Page::Project { .. }).then(|| self.project_layer(panel_shown, cx));
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
@@ -651,7 +667,7 @@ impl Render for MainArea {
                     }),
             ),
             Page::Project { .. } => page.children(project),
-            Page::Session { .. } => page.children(sessions),
+            Page::Session { .. } | Page::BotSessions { .. } => page.children(sessions),
             // A modal, never the page under it.
             Page::ProjectSettings { .. } => page,
             Page::Settings => page.children(self.settings_frame.clone()).child(said),
@@ -678,55 +694,33 @@ impl Render for MainArea {
 }
 
 impl MainArea {
-    /// The session shown; or the page of the bot that launched it with the session in its panel,
-    /// which slides in from the right, and away: beside the bot's page, whose room eases, or over
-    /// it (`session/column.rs`).
+    /// The session shown; or the page of a bot with a session it launched, or all of them, in the
+    /// panel.
     fn session_layer(&self, shown: f32, cx: &mut Context<Self>) -> AnyElement {
-        let open = self.under.is_some();
-        let (page, panel) = match &self.under {
-            Some(under) => (Some(under), self.session.as_ref()),
-            None => (self.session.as_ref(), self.left_panel.as_ref()),
-        };
-        let (page, panel) = (
-            page.map(|page| page.clone().into()),
-            panel.map(|panel| panel.clone().into()),
-        );
-        self.layer(
-            ("session-under", "session-panel"),
-            page,
-            panel,
-            (open, shown),
-            cx,
-        )
+        let page = self.under.as_ref().or(self.session.as_ref());
+        let page = page.map(|page| page.clone().into());
+        self.layer(("session-under", "session-panel"), page, shown, cx)
     }
 
     /// The project's page, with the piece of its work open in the same panel over it.
     fn project_layer(&self, shown: f32, cx: &mut Context<Self>) -> AnyElement {
-        let panel = self.piece.as_ref().or(self.left_piece.as_ref());
-        let (page, panel) = (
-            self.project.as_ref().map(|page| page.clone().into()),
-            panel.map(|panel| panel.clone().into()),
-        );
-        let open = self.piece.is_some();
-        self.layer(
-            ("piece-under", "piece-panel"),
-            page,
-            panel,
-            (open, shown),
-            cx,
-        )
+        let page = self.project.as_ref().map(|page| page.clone().into());
+        self.layer(("piece-under", "piece-panel"), page, shown, cx)
     }
 
-    /// `page` under `panel`, which is `open` and `shown` so far.
+    /// `page` under the panel, which slides in from the right, and away: beside the page, whose room
+    /// eases, or over it (`session/column.rs`).
     fn layer(
         &self,
         (under_id, panel_id): (&'static str, &'static str),
         page: Option<AnyView>,
-        panel: Option<AnyView>,
-        (open, shown): (bool, f32),
+        shown: f32,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = palette(cx);
+        let panel = self.in_panel();
+        let open = panel.is_some();
+        let panel = panel.or_else(|| self.left_panel.clone());
         // The page under is drawn in the one place, the panel there or not: what its elements keep
         // between frames stays theirs.
         let layer = |page: Option<AnyView>, width: Option<Pixels>| {
