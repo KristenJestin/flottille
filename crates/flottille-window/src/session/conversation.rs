@@ -1290,10 +1290,11 @@ pub fn group_line(summary: &Summary, cut: bool) -> Vec<String> {
         if summary.steps == 1 { "step" } else { "steps" },
         if cut { " loaded" } else { "" }
     );
-    let mut pieces = vec![match summary.ms {
+    let over = match summary.ms {
         Some(ms) => say!("steps.over", steps = steps, time = took(ms)),
         None => steps,
-    }];
+    };
+    let mut pieces = vec![over];
     if summary.failed > 0 {
         pieces.push(format!("{} failed", summary.failed));
     }
