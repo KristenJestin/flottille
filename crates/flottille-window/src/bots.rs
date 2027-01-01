@@ -145,7 +145,10 @@ const BOT_MENU: &str = "bot-menu";
 pub fn bot_settings_entry_id() -> ElementId {
     "bot-menu-settings".into()
 }
-
+/// All its sessions, in a bot's page's "⋯" (#2689).
+pub fn bot_sessions_entry_id() -> ElementId {
+    "bot-menu-sessions".into()
+}
 pub fn bot_notebook_entry_id() -> ElementId {
     "bot-menu-notebook".into()
 }
