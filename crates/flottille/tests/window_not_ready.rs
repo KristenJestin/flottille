@@ -108,6 +108,8 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
 
 fn said(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     until(shell, cx, id, |cx| read(cx, id).as_deref() == Some(SAID));
+    // It unfolds as it comes: what it holds is there to click once it has.
+    settle(shell, cx);
 }
 
 /// Settings is in front, and the dialog the link was in is closed.

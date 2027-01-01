@@ -113,12 +113,16 @@ fn boat(page: &Entity<NoBot>, cx: &mut VisualTestContext) -> (f32, f32, f32) {
     page.read_with(cx, |page, cx| page.sea().read(cx).boat())
 }
 
-/// The frames drawn over `seconds` of the window's clock, and the animation frames asked.
-fn frames(shell: &Entity<Shell>, cx: &mut VisualTestContext, seconds: f32) -> (u64, usize) {
+/// The frames drawn over `seconds` of the window's clock, and the animation frames asked. What the
+/// daemon answers meanwhile waits: it has the window drawn again for itself, not for the sea.
+fn frames(cx: &mut VisualTestContext, seconds: f32) -> (u64, usize) {
     cx.update(|window, _| window.reset_layout_stats());
     let mut asked = 0;
     for _ in 0..(seconds / FRAME.as_secs_f32()) as usize {
-        asked += step(shell, cx);
+        cx.executor().advance_clock(FRAME);
+        cx.run_until_parked();
+        asked += cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
     }
     (cx.update(|window, _| window.layout_stats().frames), asked)
 }
@@ -163,14 +167,17 @@ fn at_rest_no_frame_is_drawn_and_what_happens_moves_the_water_again(cx: &mut Tes
     run(&shell, cx, 1.);
     assert!(waves(&page, cx) > 2., "it moves as it is shown");
 
-    // While it moves, the sea alone is drawn, thirty times a second at most.
+    // While it moves, the sea alone is drawn, thirty times a second at most: fifteen in a window
+    // that has not the focus (`clock.rs`), so thirty in two seconds, one more or less by where the
+    // first falls between two ticks.
+    assert!(!cx.update(|window, _| window.is_window_active()));
     let renders = |cx: &mut VisualTestContext| {
         let of_the_shell = shell.read_with(cx, |shell, _| shell.renders());
         (of_the_shell, page.read_with(cx, |page, _| page.renders()))
     };
     let before = renders(cx);
-    let (drawn, asked) = frames(&shell, cx, 2.);
-    assert!((30..=61).contains(&drawn), "{drawn} frames in 2 s");
+    let (drawn, asked) = frames(cx, 2.);
+    assert!((29..=31).contains(&drawn), "{drawn} frames in 2 s");
     assert_eq!(asked, 0, "on the window's clock");
     assert_eq!(renders(cx), before, "nothing around it is built again");
 
@@ -178,7 +185,7 @@ fn at_rest_no_frame_is_drawn_and_what_happens_moves_the_water_again(cx: &mut Tes
         run(&shell, cx, 10.);
         assert!(!moves(&page, cx), "it rests after {after}");
         assert_eq!(waves(&page, cx), 0., "flat after {after}");
-        assert_eq!(frames(&shell, cx, 10.), (0, 0), "at rest after {after}");
+        assert_eq!(frames(cx, 10.), (0, 0), "at rest after {after}");
     };
     rests(cx, "its arrival");
 
@@ -212,7 +219,7 @@ fn with_reduced_motion_the_sea_is_flat_and_the_boat_still(cx: &mut TestAppContex
     holds(cx, "as it is shown");
     pass_over(cx);
     holds(cx, "under the pointer");
-    assert_eq!(frames(&shell, cx, 5.), (0, 0));
+    assert_eq!(frames(cx, 5.), (0, 0));
     cx.update(|window, cx| window.click("first-bot", cx));
     holds(cx, "as New bot opens");
 }

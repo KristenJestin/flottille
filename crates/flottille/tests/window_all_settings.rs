@@ -103,8 +103,13 @@ fn choose(shell: &Entity<Shell>, key: &str, cx: &mut VisualTestContext) {
 fn all_machines(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     settings(shell, "general", cx);
     choose(shell, "all", cx);
-    until(shell, cx, "All machines' sections are shown", |cx| {
+    // Its sections are drawn before: what the first read brings is there at once, not unfolded.
+    until(shell, cx, "All machines' values are read", |cx| {
         present(cx, "all-connections-title")
+            && shell.read_with(cx, |s, cx| {
+                let page = s.main().read(cx).settings_page().cloned();
+                page.is_some_and(|page| page.read(cx).all_settings().read(cx).shown().is_some())
+            })
     });
     settle(shell, cx);
 }

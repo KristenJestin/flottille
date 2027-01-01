@@ -345,8 +345,10 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_co
     assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
 
     send(&user, &id, "read the env");
+    // The mark and the count come from two answers: one snapshot can hold the first alone.
     until(&shell, cx, "the session waits for the user", |cx| {
         mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
+            && shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
     assert_eq!(
         project.read_with(cx, |p, _| p.mark()),
@@ -13408,7 +13410,16 @@ fn the_developer_mode_is_switched_in_settings_with_its_log_s_path_beside_the_swi
     until(&shell, cx, "the page knows the developer mode", |cx| {
         page.read_with(cx, |page, _| page.developer().is_some())
     });
+    // The last of the tab, under what Check Flottille finds on this machine: a line more there and
+    // it is under the fold, where a click meets nothing.
+    until(&shell, cx, "what is above it is read", |cx| {
+        let check = page.read_with(cx, |page, _| page.check().clone());
+        check.read_with(cx, |check, _| {
+            !check.is_checking() && !check.providers().is_empty()
+        })
+    });
     settle(cx);
+    scroll_settings_to(&shell, cx, "developer-switch");
     assert!(!page.read_with(cx, |page, _| page.developer_on()));
     cx.update(|window, _| {
         assert!(window.find("developer-switch-label").visible());

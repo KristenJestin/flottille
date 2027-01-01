@@ -479,6 +479,11 @@ fn a_click_goes_in_and_the_way_back_leads_out(cx: &mut TestAppContext) {
     let day = day_of(one);
     click(&shell, &format!("used-bar-{}", monday(one)), cx);
     assert!(label(cx, "used-when").unwrap().starts_with("Week of "));
+    // The week's own days are asked of the daemon as it is gone into.
+    until(&shell, cx, "the days of the week", |cx| {
+        present(cx, &format!("used-bar-{day}"))
+    });
+    settle(&shell, cx);
     click(&shell, &format!("used-bar-{day}"), cx);
     total_is(&shell, cx, "4k");
     assert!(label(cx, "used-back").unwrap().starts_with("Week of "));
