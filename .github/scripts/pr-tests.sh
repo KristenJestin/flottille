@@ -23,6 +23,7 @@
 #   pull request (#1680: a change of the window's source broke one of its unit tests unseen).
 # - for a changed file of a fake program's `src/` (`crates/flottille-fake-<name>/`), that crate's own
 #   tests, which say what the fake answers (#2303: the fake `bkt` changed and they did not run).
+# - the test files that name what the change touches (#2849), beside all of those: `add_named`, below.
 #
 # The output is the arguments of `cargo nextest run` on one line: `-p <crate>` for each crate whose
 # unit tests run and, beside them, each crate of a binary (so that `--lib` builds those crates'
@@ -287,6 +288,121 @@ if [ -n "$line" ]; then
     fi
   done
 fi
+
+# The test files that name what the change touches, whatever `Tests:` forgot (#2849). Two bounds: a
+# word held by more than `named_everywhere` files says nothing, and no more than `named_most` files
+# are added, three minutes of the runner at the median (docs/releases.md, "What CI checks").
+named_everywhere=10
+named_most=6
+
+# The words of the changed lines (added or removed) of the sources and the sentences, as the tests
+# would hold them, one a line: a string is looked for with its quotes, so that `"new-session"` is not
+# found in `"new-session-main"`; what is beside a hole (`"allow-{number}"`) with the quote it has,
+# `"allow-`; a piece of a sentence as it is, as a test may hold it with its values. A sentence of
+# `locales/` gives its value and its key.
+changed_words() {
+  {
+    git diff -U0 --no-renames "$BASE...$HEAD" -- 'crates/*/src/*.rs' &&
+      # Whole: a key is under those of the lines above it.
+      git diff -U1000000 --no-renames "$BASE...$HEAD" -- 'crates/*/locales/*.yml'
+  } | LC_ALL=C awk '
+    # What follows a hole and is no sentence is left out: an id is known by how it starts.
+    function word(piece, left, right) {
+      if (piece !~ /[A-Za-z][A-Za-z][A-Za-z]/ || length(piece) < 4) return
+      if (piece ~ / / && length(piece) >= 12) { gsub(/^ +| +$/, "", piece); print piece }
+      else if (left != "") print left piece right
+    }
+    function text(said, n, i, pieces) {
+      n = split(said, pieces, /%?[{][^}]*[}]/)
+      for (i = 1; i <= n; i++) word(pieces[i], i == 1 ? "\"" : "", i == n ? "\"" : "")
+    }
+    /^diff --git / { head = 1; next }
+    /^@@ / { head = 0; next }
+    head { if (/^(---|[+][+][+]) ./ && !/dev\/null$/) yml = /[.]yml$/; next }
+    { sign = substr($0, 1, 1); line = substr($0, 2) }
+    yml {
+      if (!match(line, /^ *[A-Za-z0-9_]+:/)) next
+      key = substr(line, 1, RLENGTH - 1); value = substr(line, RLENGTH + 1)
+      depth = match(key, /[^ ]/); keys[depth] = substr(key, depth)
+      if (sign == " ") next
+      path = ""
+      for (i = 1; i <= depth; i += 2) path = path (i > 1 ? "." : "") keys[i]
+      gsub(/^ *"?|"? *$/, "", value)
+      if (value != "") { print "\"" path "\""; text(value) }
+      next
+    }
+    sign == " " || line ~ /^ *\/\// { next }
+    {
+      gsub(/\047\\?"\047/, "", line)
+      while (match(line, /"([^"\\]|\\.)*"/)) {
+        text(substr(line, RSTART + 1, RLENGTH - 2))
+        line = substr(line, RSTART + RLENGTH)
+      }
+    }
+  ' | LC_ALL=C sort -u
+}
+
+# Whether the test file $2 of crate $1 runs already.
+runs_already() {
+  local main binary=$2
+  main=$(group_of "$1" "$2")
+  if [ -n "$main" ]; then
+    binary=$(group_binary "$1" "$main")
+    if has "$binary:$2" ${filtered[@]+"${filtered[@]}"}; then return 0; fi
+  fi
+  has "$binary" ${binaries[@]+"${binaries[@]}"}
+}
+
+# Adds the files that hold the words, the most precise first: a word counts for one shared between
+# the files that hold it. Says in the run's summary why each was taken, and all that was left out.
+add_named() {
+  local words tests=() path kind file why crate name ranked taken=0 took="" left="" wide="" said
+  words=$(changed_words)
+  for path in crates/*/tests/*.rs; do
+    # The window's own tests all run in the job `guards` for a change of a source or a sentence.
+    if [ -f "$path" ] && [[ $path != crates/flottille-window/* ]]; then tests+=("$path"); fi
+  done
+  if [ -z "$words" ] || [ ${#tests[@]} -eq 0 ]; then return 0; fi
+  ranked=$({ LC_ALL=C grep -oHF -f <(printf '%s\n' "$words") "${tests[@]}" || [ $? -eq 1 ]; } |
+    LC_ALL=C sort -u | LC_ALL=C awk -v most="$named_everywhere" '
+      { at = index($0, ":"); file[NR] = substr($0, 1, at - 1); word[NR] = substr($0, at + 1); held[word[NR]]++ }
+      # A word of the pull request, in the summary: short, and with nothing that Markdown reads.
+      function shown(w) { gsub(/[`<>|]/, "", w); return "`" (length(w) > 60 ? substr(w, 1, 60) "..." : w) "`" }
+      END {
+        for (i = 1; i <= NR; i++) if (held[word[i]] <= most) {
+          f = file[i]; score[f] += 1 / held[word[i]]; n[f]++
+          if (n[f] <= 3) why[f] = why[f] (n[f] > 1 ? ", " : "") shown(word[i])
+        }
+        for (f in score) printf "file\t%.4f\t%s\t%s%s\n", score[f], f, why[f], (n[f] > 3 ? " and " n[f] - 3 " more" : "")
+        for (w in held) if (held[w] > most) printf "wide\t%d\t%d\t%s\n", held[w], held[w], shown(w)
+      }' | LC_ALL=C sort -t $'\t' -k1,1 -k2,2gr -k3,3)
+  while IFS=$'\t' read -r kind _ file why; do
+    if [ -z "$kind" ]; then continue; fi
+    if [ "$kind" = wide ]; then wide+="- $why: $file files"$'\n'; continue; fi
+    crate=${file#crates/}
+    crate=${crate%%/*}
+    name=$(basename "$file" .rs)
+    if runs_already "$crate" "$name"; then continue; fi
+    # In a crate with groups, a file no group declares is no test binary.
+    if [ -d "crates/$crate/tests/group" ] && [ -z "$(group_of "$crate" "$name")" ]; then continue; fi
+    if [ "$taken" -lt "$named_most" ]; then
+      add_file "$crate" "$name"
+      taken=$((taken + 1))
+      took+="- \`$name\`: $why"$'\n'
+    else
+      left+="- \`$name\`: $why"$'\n'
+    fi
+  done <<< "$ranked"
+  if [ -z "$took$left$wide" ]; then return 0; fi
+  said="### Tests: the files that name what the change touches"$'\n\n'
+  said+="This check runs a part of the tests: the whole suite runs after the merge."$'\n'
+  if [ -n "$took" ]; then said+=$'\n'"Added, by the words they hold:"$'\n\n'"$took"; fi
+  if [ -n "$left" ]; then said+=$'\n'"**Left out**, past $named_most files (name on \`Tests:\` those that matter):"$'\n\n'"$left"; fi
+  if [ -n "$wide" ]; then said+=$'\n'"Words that say nothing, held by more than $named_everywhere files:"$'\n\n'"$wide"; fi
+  echo "::notice::Test files added by what the change touches: $taken; left out: $(grep -c . <<< "$left" || true). The run's summary says why." >&2
+  if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then printf '%s\n' "$said" >> "$GITHUB_STEP_SUMMARY"; fi
+}
+add_named
 
 # A binary run whole needs no filter on its files; the binaries in one order, whatever the order
 # the files were read in.
