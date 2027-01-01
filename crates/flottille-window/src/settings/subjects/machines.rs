@@ -6,7 +6,8 @@
 //! What moves: a row unfolds, folds away and slides (`Item`); a face or a project comes into its
 //! pile and leaves it sideways; a pile spreads over `PANEL` under the mouse or the keyboard; the
 //! state fades to the next one; a machine that goes off fades; the details, the warnings and the
-//! list itself unfold and fold away.
+//! list itself unfold and fold away. The update of a machine (`crate::machine_update`) moves as it
+//! says.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,6 +52,17 @@ pub static SUBJECT: Subject<SettingsPage> = Subject::new(
     LINES,
 )
 .shown(|page, cx| !page.is_of_all(cx))
+.waits(|page, cx| {
+    let older = page.machines().read(cx).to_update() as u64;
+    let said = || say_count!("settings.subjects.machines.to_update", older);
+    (older > 0).then(|| said().into())
+})
+.read(|page, cx| {
+    let section = page.machines().clone();
+    // Its row says how many are to be updated, whichever subject is shown.
+    let follows = cx.observe(&section, |_, _, cx| cx.notify());
+    section.update(cx, |section, _| section.opened.followed = Some(follows));
+})
 .draw(draw);
 
 const LINES: &[Line<SettingsPage>] = &[
@@ -112,6 +124,8 @@ pub(crate) struct Opens {
     look: Look,
     guides: bool,
     guide: Guide,
+    /// Kept while a page of settings is open: what its row says follows the machines.
+    followed: Option<Subscription>,
 }
 
 /// The machine whose look is being chosen, and what is chosen, by its place in `ICONS` and
@@ -642,9 +656,17 @@ impl MachinesPage {
             window,
             cx,
         );
+        let section = self.section.read(cx);
+        let said = (seen.machine.as_ref()).and_then(|machine| section.update_of(machine));
+        // Its update takes the place of its number.
+        let older = (seen.machine.as_ref())
+            .filter(|machine| said.is_none() && section.is_older(machine))
+            .and_then(|machine| machine.version.clone());
+        let section = self.section.downgrade();
+        let update = crate::machine_update::control(section, name, said, window, cx);
         let version = chip(
             part("member-version", name),
-            seen.older.clone().map(SharedString::from),
+            older.map(SharedString::from),
             say!("settings.subjects.machines.tag_old_means"),
             window,
             cx,
@@ -677,7 +699,8 @@ impl MachinesPage {
                     )
                     .child(role)
                     .children(hub)
-                    .children(version),
+                    .children(version)
+                    .children(update),
             )
             .child(
                 div()
@@ -1390,7 +1413,11 @@ impl Seen {
         }
         said.extend(self.since());
         if self.doing == Doing::Apart {
-            said.push(say!("settings.subjects.machines.apart_means").into());
+            let older = (self.machine.as_ref()).is_some_and(|m| m.behind == Some(true));
+            said.push(match older {
+                true => say!("settings.subjects.machines.apart_older").into(),
+                false => say!("settings.subjects.machines.apart_means").into(),
+            });
         }
         if let Some(older) = &self.older {
             said.push(say!("settings.subjects.machines.still_on", version = older).into());

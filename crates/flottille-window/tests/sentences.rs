@@ -66,7 +66,7 @@ const NOT_MOVED: &[(&str, usize)] = &[
     ("listens.rs", 13),
     ("live_view.rs", 19),
     ("loading.rs", 7),
-    ("machines.rs", 58),
+    ("machines.rs", 56),
     ("machines_page.rs", 75),
     ("memory/forms.rs", 25),
     ("memory/mod.rs", 9),

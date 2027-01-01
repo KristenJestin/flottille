@@ -27,7 +27,6 @@ impl Shell {
         self.machines
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
-        self.say_build(cx);
         self.forget_gone_machines(window, cx);
         // A key a page could not read (a locked keyring) is read again at each news of the
         // machines, as the bells' is: its pages ask again (#1981).
@@ -304,18 +303,6 @@ impl Shell {
             cx.set_global(crate::machines::Held(holding));
             cx.refresh_windows();
         }
-    }
-
-    /// The line over the pages of the machine in front when it runs another build than this one
-    /// (`docs/remote.md`, "The version"): what this window reads of it may be missing or hidden.
-    pub(super) fn say_build(&mut self, cx: &mut Context<Self>) {
-        let said = self.front.as_deref().and_then(|front| {
-            let read = self.machines.read(cx).machines()?;
-            read.machine(front)?
-                .build_line(read.this_version.as_deref()?)
-        });
-        self.main
-            .update(cx, |main, cx| main.set_machine_build(said, cx));
     }
 
     /// The online machine among the homes of the row `row`, while this machine has no such

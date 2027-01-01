@@ -7,9 +7,13 @@ import androidx.compose.ui.semantics.SemanticsProperties
 import androidx.compose.ui.semantics.getOrNull
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.filterToOne
 import androidx.compose.ui.test.getBoundsInRoot
+import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onChildren
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTextInput
@@ -255,6 +259,31 @@ class HomeTest {
         assertTrue("none is not none that answers", !there("no-machine-answers"))
         tap("open-machines")
         rule.onNodeWithTag("no-machine").assertIsDisplayed()
+    }
+
+    @Test
+    fun a_machine_to_update_has_a_dot_and_its_number_and_no_button() {
+        val server = Machine("server", MachineState.Online, now, version = "0.7.9", toUpdate = true)
+        val phone = start(view().copy(machines = listOf(server)))
+        fun says(tag: String, words: String) = rule.onNodeWithTag(tag, useUnmergedTree = true).onChildren().filterToOne(hasText(words)).assertExists()
+        assertTrue(there("machines-older"))
+        tap("open-machines")
+        says("machine-version:server", "0.7.9")
+        rule.onNode(hasText("Update")).assertDoesNotExist()
+        // Off, its number stays.
+        change(phone) { it.copy(machines = listOf(server.copy(state = MachineState.Offline, toUpdate = false))) }
+        says("machine-version:server", "0.7.9")
+        // Of an older protocol, its menu says where it is updated.
+        change(phone) { it.copy(machines = listOf(server.copy(state = MachineState.NeedsUpdate))) }
+        says("machine-state:server", "Not linked")
+        tap("machine-more:server")
+        rule.onNodeWithTag("machine-why").assertTextContains("update it on the machine itself", substring = true)
+        rule.onNodeWithTag("machine-still").assertTextContains("0.7.9", substring = true)
+        rule.onNode(hasContentDescription("Close")).performClick()
+        change(phone) { it.copy(machines = listOf(Machine("server", MachineState.Online, now))) }
+        assertTrue(!there("machine-version:server"))
+        tap("machines-back")
+        assertTrue(!there("machines-older"))
     }
 
     @Test
