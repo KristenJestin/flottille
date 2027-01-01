@@ -242,13 +242,11 @@ impl SessionPage {
 
     /// Opens the dialog of an agent's request to write a connection.
     pub fn open_connection_request(&mut self, key: RequestKey, cx: &mut Context<Self>) {
+        // Read and answered on the machine it was asked on, whichever is shown.
+        let machine = self.machine_of(&key);
         self.shell
-            .update(cx, |shell, cx| match key.origin {
-                Origin::Page => shell.open_connection_request(key.number, cx),
-                // A launch of another machine's request is read and answered there.
-                Origin::Machine(machine) => {
-                    shell.open_connection_request_on(key.number, machine, cx)
-                }
+            .update(cx, |shell, cx| {
+                shell.open_connection_request_on(key.number, machine, cx)
             })
             .ok();
     }

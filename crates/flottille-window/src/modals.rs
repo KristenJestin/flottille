@@ -263,6 +263,12 @@ impl Modals {
         self.noted = window.focused(cx);
     }
 
+    /// What had the focus before the last press or key: what the press or the key opens gives it
+    /// back to.
+    pub(crate) fn noted(&self) -> Option<FocusHandle> {
+        self.noted.clone()
+    }
+
     /// Whether `level` is in the window: a page that is left keeps its dialog open, and shows it
     /// again when the user comes back.
     fn shows(&self, level: &Level) -> bool {

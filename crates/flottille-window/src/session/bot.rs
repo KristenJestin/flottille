@@ -366,6 +366,7 @@ impl SessionPage {
     /// The column of its talk.
     pub(super) fn column(&self) -> Column {
         match (&self.bot, self.sheet) {
+            (None, _) if self.over.is_some() => Column::Panel,
             (None, _) => Column::Session,
             (Some(_), sheet) => {
                 Column::of_bot(sheet.map_or(design::WORK_BESIDE, |sheet| sheet.width))

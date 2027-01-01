@@ -410,17 +410,32 @@ impl Shell {
     }
 
     /// Tells the daemon whether this window is focused and which session it shows.
-    pub(super) fn tell_window_presence(&self, window: &Window) {
+    pub(super) fn tell_window_presence(&mut self, window: &Window) {
         // A bot's page is its conversation in sight: its requests ring no toast over its rail.
         let session = match &self.selected {
             Some(Selection::Session(id)) => Some(id.clone()),
             Some(Selection::Bot(id)) => self.bot_session(id),
             _ => None,
         };
-        self.presence.tell(crate::presence::State {
-            focused: self.following && window.is_window_active(),
-            session,
-        });
+        let focused = self.following && window.is_window_active();
+        self.presence
+            .tell(crate::presence::State { focused, session });
+        // The bot's page under a session is in front too. A connection tells one page: the bot's has
+        // its own, which a daemon of before understands as another window.
+        let under = match &self.selected {
+            Some(Selection::Session(id)) => self.bot_over(id),
+            _ => None,
+        };
+        let under = under.and_then(|bot| self.bot_session(&bot));
+        if under.is_some() || self.under_presence.is_some() {
+            let local = self.local.clone();
+            self.under_presence
+                .get_or_insert_with(|| crate::presence::Presence::spawn(local))
+                .tell(crate::presence::State {
+                    focused: focused && under.is_some(),
+                    session: under,
+                });
+        }
     }
 
     /// The daemon rang a notification in this window, which is focused and does not show its
@@ -638,7 +653,7 @@ impl Shell {
                 *questions.entry(bot.id.clone()).or_default() += 1;
             }
         }
-        if let Some(page) = self.session_page.clone() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             let waiting = questions.get(page.read(cx).id()).is_some_and(|n| *n > 0);
             page.update(cx, |page, cx| page.set_bot_waiting(waiting, cx));
         }

@@ -224,8 +224,7 @@ impl Shell {
                 // The page that asked: of the machine that answered, shown or kept.
                 let machine = self.answering.clone();
                 let page = self
-                    .session_page
-                    .iter()
+                    .open_pages()
                     .chain(self.kept_pages.values())
                     .find(|page| {
                         let page = page.read(cx);
@@ -273,10 +272,11 @@ impl Shell {
                     crate::question_card::answers_sent(&session, seq, delivery, cx);
                 }
                 // The page of the session, or the one that shows the agent it launched that asked.
-                if let Some(page) = self.session_page.clone().filter(|page| {
+                let of = |page: &&Entity<crate::session::SessionPage>| {
                     let page = page.read(cx);
                     page.id() == session || page.shown() == session
-                }) {
+                };
+                if let Some(page) = self.open_pages().find(of).cloned() {
                     page.update(cx, |page, cx| {
                         page.question_answered(seq, refused, window, cx)
                     });
@@ -302,10 +302,7 @@ impl Shell {
                 edit,
                 taken,
             } => {
-                let queued = self
-                    .session_page
-                    .clone()
-                    .filter(|page| page.read(cx).id() == session);
+                let queued = self.open_page(&session, cx);
                 let queued = queued.map(|page| page.read(cx).queued().clone());
                 // Gone from the queue whether it was taken back, or the root read it first.
                 let left = match &taken {
@@ -336,10 +333,7 @@ impl Shell {
                 delivery,
                 refused,
             } => {
-                let queued = self
-                    .session_page
-                    .clone()
-                    .filter(|page| page.read(cx).id() == session);
+                let queued = self.open_page(&session, cx);
                 if let Some(queued) = queued.map(|page| page.read(cx).queued().clone()) {
                     let left = refused.as_deref() == Some(crate::queued::ALREADY_READ);
                     queued.update(cx, |list, cx| list.answered(&delivery, left, cx));
@@ -355,12 +349,12 @@ impl Shell {
                 self.sidebar.update(cx, |sidebar, cx| {
                     sidebar.answered(&session, refused.clone(), cx)
                 });
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.end_answered(refused, cx));
-                } else if let Some(page) = self.session_page.clone()
-                    && page.read(cx).shown() == session
+                } else if let Some(page) = (self
+                    .open_pages()
+                    .find(|page| page.read(cx).shown() == session))
+                .cloned()
                 {
                     // An agent the session launched, stopped from its page: the page says it.
                     page.update(cx, |page, cx| page.stop_answered(refused, cx));
@@ -372,9 +366,7 @@ impl Shell {
                 self.sidebar.update(cx, |sidebar, cx| {
                     sidebar.led_read(&session, led.clone(), cx)
                 });
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.led_read(led, cx));
                 }
             }
@@ -382,9 +374,7 @@ impl Shell {
                 self.sidebar.update(cx, |sidebar, cx| {
                     sidebar.answered(&session, refused.clone(), cx)
                 });
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.resumed(refused, cx));
                 }
             }
@@ -555,9 +545,7 @@ impl Shell {
                 after_turn,
                 refused,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.tools_reloaded(after_turn, refused, cx));
                 } else if let Some(why) = refused {
                     gpui_design_system::toast(
@@ -624,16 +612,12 @@ impl Shell {
                 }
             }
             Outcome::RunAnswered { session, answer } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.command_answered(answer, cx));
                 }
             }
             Outcome::LineChecked { session, ask, read } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.line_checked(ask, read, cx));
                 }
             }
@@ -642,9 +626,7 @@ impl Shell {
                 ask,
                 started,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.line_started(ask, started, cx));
                 }
             }
@@ -656,30 +638,22 @@ impl Shell {
             }
             Outcome::BrowserRefreshed => {}
             Outcome::BrowserShown { session, refused } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.browser_answered(refused, cx));
                 }
             }
             Outcome::SubscriptionCancelled { session, refused } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.subscription_answered(refused, cx));
                 }
             }
             Outcome::ExceptionWithdrawn { session, refused } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.exception_answered(refused, cx));
                 }
             }
             Outcome::LeaveWithdrawn { session, refused } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.leave_answered(refused, cx));
                 }
             }
@@ -696,9 +670,7 @@ impl Shell {
                 decision,
                 refused,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     let key = crate::session::RequestKey::page(number);
                     page.update(cx, |page, cx| page.answered(key, decision, refused, cx));
                 }
@@ -708,9 +680,7 @@ impl Shell {
                 number,
                 text,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     let key = crate::session::RequestKey::page(number);
                     page.update(cx, |page, cx| page.request_shown(key, text, cx));
                 }
@@ -722,9 +692,7 @@ impl Shell {
                 step,
                 why,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     let key = crate::session::RequestKey::page(number);
                     page.update(cx, |page, cx| page.allowing(key, at, step, why, cx));
                 }
@@ -1404,9 +1372,7 @@ impl Shell {
                 after_turn,
                 refused,
             } => {
-                if let Some(page) = self.session_page.clone()
-                    && page.read(cx).id() == session
-                {
+                if let Some(page) = self.open_page(&session, cx) {
                     page.update(cx, |page, cx| page.compacting(after_turn, refused, cx));
                 } else if let Some(why) = refused {
                     gpui_design_system::toast(

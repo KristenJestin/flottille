@@ -4305,7 +4305,8 @@ of this machine (`local`).
 user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
 machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
 belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
-longer there, and the daemon counts the user as away. The window says it again on any change, and
+longer there, and the daemon counts the user as away. A window that shows two
+pages, a session over its bot's, tells the second on a connection of its own. The window says it again on any change, and
 every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
 (a window that hangs) counts as away. A client says it is focused once it follows the events
 (`events.watch`), which is how it hears of what to draw. Only a client of this machine (`local`). With a focused window

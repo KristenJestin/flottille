@@ -119,6 +119,7 @@ impl Shell {
                 self.bring(None, window, cx);
                 self.selected = None;
                 self.session_page = None;
+                self.under_page = None;
                 self.project_settings = None;
                 // The first of this machine's projects, never a page that says there is none.
                 self.show_next(self.first_shown(), window, cx);
@@ -157,9 +158,14 @@ impl Shell {
             self.started_there.retain(|(of, _)| *of != machine);
             // What a page showed of it is let go: its link stops reaching for it.
             self.reaches.remove(&Some(machine.clone()));
+            // Its bot's page goes from under a session of another machine.
+            if (self.under_page.as_ref())
+                .is_some_and(|page| page.read(cx).machine() == Some(machine.as_str()))
+            {
+                self.under_page = None;
+            }
             let pages: Vec<_> = self
-                .session_page
-                .iter()
+                .open_pages()
                 .chain(self.kept_pages.values())
                 .cloned()
                 .collect();

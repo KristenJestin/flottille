@@ -282,6 +282,8 @@ pub struct Row {
     sent: Option<Sent>,
     /// The lines of a card of links, and the pictures among them.
     links: LinksCard,
+    /// What it needs of its page, given to it: two pages may be drawn at once (#2685).
+    home: Home,
     /// The pictures of the conversation, which its reply draws where it wrote them.
     pictures: Option<Pictures>,
     /// The paths of files the daemon said, which its reply draws as links where it wrote them.
@@ -312,6 +314,15 @@ pub struct Row {
     ever_lit: bool,
     unlight: Option<Task<()>>,
     renders: usize,
+}
+
+/// What a row needs of the page it is in.
+pub(super) struct Home {
+    /// The machine of its session (`None`: this one), and what asks it for a file.
+    pub(super) machine: Option<String>,
+    pub(super) files: Option<crate::link::Connect>,
+    /// It is a session's in its panel, whose ground is raised.
+    pub(super) raised: bool,
 }
 
 /// What a row of a bot's page draws of the bot.
@@ -411,6 +422,7 @@ impl Row {
                 asking,
                 sent: None,
                 links: LinksCard::default(),
+                home: page.home(cx),
                 pictures,
                 paths,
                 pictured: false,
@@ -475,6 +487,17 @@ impl Row {
     }
 
     /// The bot whose page it is on changed: the rows that say something of it are drawn again.
+    /// Its page came in a panel, or left it: what is raised in it changes its colour.
+    pub(super) fn set_raised(&mut self, raised: bool, cx: &mut Context<Self>) {
+        self.home.raised = raised;
+        for piece in &self.markdown {
+            piece.update(cx, |piece, cx| {
+                piece.raised = raised;
+                cx.notify();
+            });
+        }
+    }
+
     pub(super) fn set_bot(&mut self, bot: Option<Rc<OfBot>>, cx: &mut Context<Self>) {
         self.bot = bot;
         let says = match &*self.block {
@@ -934,6 +957,7 @@ impl Row {
                     let scope = self.scope;
                     self.parsed += piece.len();
                     let page = Some(self.page.clone());
+                    let raised = self.home.raised;
                     self.markdown.push(cx.new(|_| MarkdownPiece {
                         state,
                         muted,
@@ -950,6 +974,7 @@ impl Row {
                         offset,
                         depth,
                         run: block.map(|block| crate::run_block::RunBlock::new(self.seq, block)),
+                        raised,
                         renders: 0,
                     }));
                 }
@@ -986,7 +1011,9 @@ impl Row {
     pub(super) fn set_block(&mut self, block: Block, cx: &mut Context<Self>) {
         self.pictured = matches!(block, Block::Text { .. });
         if let Block::Links { links } = &block {
-            self.links.show(links, cx, |row: &mut Row| &mut row.links);
+            let home = (self.home.machine.as_deref(), self.home.files.clone());
+            self.links
+                .show(links, home, cx, |row: &mut Row| &mut row.links);
         }
         if let Block::Text { text }
         | Block::Thought { text, .. }

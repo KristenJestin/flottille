@@ -208,6 +208,9 @@ bot_page:
     meanwhile: "You can read everything. What you write goes when it is on again."
     machines: "See Machines"
 
+over_bot:
+  close: "Close this session"
+
 coming:
   title: "Coming up"
   comes_back: "Comes back"

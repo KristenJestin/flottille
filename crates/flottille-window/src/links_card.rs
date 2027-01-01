@@ -109,13 +109,19 @@ fn read(path: PathBuf) -> Option<Arc<gpui_kit::Image>> {
 }
 
 impl LinksCard {
-    /// The card shows these links: the pictures among them are read, once each.
-    pub fn show<T: 'static>(&mut self, links: &[ShownLink], cx: &mut Context<T>, of: Of<T>) {
+    /// The card shows these links: the pictures among them are read, once each. `machine` is the
+    /// session's (`None`: this one), which `connect` asks for its files.
+    pub fn show<T: 'static>(
+        &mut self,
+        links: &[ShownLink],
+        (machine, connect): (Option<&str>, Option<crate::link::Connect>),
+        cx: &mut Context<T>,
+        of: Of<T>,
+    ) {
         // A file of another machine is that machine's: a path of the same name here is none of
         // its picture, so that machine is asked for it (`crate::shown_files`).
         // One a bot showed may be on another than its session's, which serves it all the same.
-        let session_there = crate::machines::shown_machine(cx).is_some();
-        let connect = crate::shown_files::connect(cx);
+        let session_there = machine.is_some();
         for link in links {
             let Some(mime) = picture_type(&link.target) else {
                 continue;
@@ -167,6 +173,7 @@ impl LinksCard {
         &mut self,
         at: usize,
         links: &[ShownLink],
+        machine: Option<&String>,
         open: &Open,
         cx: &mut Context<T>,
     ) -> AnyElement {
@@ -180,7 +187,6 @@ impl LinksCard {
             cx.background_executor().now(),
             cx.reduce_motion(),
         );
-        let machine = crate::machines::shown_machine(cx);
         let lines: Vec<AnyElement> = self
             .lines
             .rows()
@@ -192,7 +198,7 @@ impl LinksCard {
                 let elsewhere = link
                     .machine
                     .as_ref()
-                    .or(machine.as_ref())
+                    .or(machine)
                     .filter(|_| is_file(&link.target));
                 let video = crate::shown_files::is_video(&link.target);
                 let media = picture_type(&link.target).is_some() || video;
@@ -251,10 +257,10 @@ impl LinksCard {
                 type Opens = Rc<dyn Fn(&str, &mut gpui_kit::Window, &mut App)>;
                 let opens: Opens = match elsewhere {
                     Some(_) => {
-                        let link = link.clone();
+                        let (link, machine) = (link.clone(), machine.cloned());
                         Rc::new(
                             move |_: &str, window: &mut gpui_kit::Window, cx: &mut App| {
-                                let machine = crate::machines::shown_machine(cx);
+                                let machine = machine.clone();
                                 crate::tunnels::open_link_then(&link, machine, window, cx, |_| {})
                             },
                         )

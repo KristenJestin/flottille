@@ -112,6 +112,11 @@ impl AskDock {
         }
     }
 
+    /// The page opened under another: an ask that waited takes no focus.
+    pub(crate) fn take_no_focus(&mut self) {
+        self.opening = false;
+    }
+
     /// The card of the ask `seq`, while it waits, or while its answers do.
     pub fn card(&self, seq: u64, cx: &App) -> Option<&Entity<QuestionCard>> {
         let mut cards = self.cards.iter().chain(&self.given);
