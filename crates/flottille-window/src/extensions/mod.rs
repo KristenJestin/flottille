@@ -283,6 +283,8 @@ pub enum Then {
     Bot(crate::bots::Then),
     /// What was done (`done`): the shell gives the answer to the project's tab or the bot's dialog.
     Done(crate::done::Then),
+    /// A project's work (`project/work.rs`): the shell gives the answer to the open page.
+    Work(crate::project::work::Then),
 }
 
 /// How long the events that change what is listed must stop before it is read again: a switch
@@ -615,6 +617,7 @@ impl Registry {
             | Then::Routines(_)
             | Then::Memory(_)
             | Then::Done(_)
+            | Then::Work(_)
             | Then::Bot(_) => {}
         }
     }

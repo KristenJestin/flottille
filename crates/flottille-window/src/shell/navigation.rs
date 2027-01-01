@@ -211,6 +211,10 @@ impl Shell {
             selection => selection,
         };
         if machine == self.front {
+            // Its project asked for, the page is shown alone.
+            if self.selected.as_ref() == Some(&selection) && self.piece_shown(cx).is_some() {
+                return self.close_piece(window, cx);
+            }
             self.select(selection, window, cx);
         } else {
             self.reach(machine, selection, window, cx);
@@ -276,6 +280,12 @@ impl Shell {
             && *id == under
         {
             self.close_panel_to(at, window, cx);
+            return;
+        }
+        // The project's page under the piece open: it is there too.
+        if self.piece_shown(cx).is_some() && self.history.under_piece() == Some(at) {
+            self.history.move_to(at);
+            self.leave_piece(window, cx);
             return;
         }
         // The page of the machine it was a page of; the history moves there once it is reached.
@@ -348,6 +358,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.choose(tab, cx));
                 self.feed_progress(cx);
             }
+            self.show_piece(visit.piece.as_deref(), window, cx);
         }
         self.leave_panels(window, cx);
         // The page that held the focus is gone.

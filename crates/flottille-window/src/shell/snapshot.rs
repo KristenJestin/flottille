@@ -496,6 +496,12 @@ impl Shell {
                     items.update(cx, |items, cx| items.changed(item, cx));
                 }
             }
+            Update::Work { .. } if !self.pages_shown() => {}
+            Update::Work { project } => {
+                if let Some(work) = self.work_of(&project, cx) {
+                    work.update(cx, |work, cx| work.read(cx));
+                }
+            }
             Update::TextChanged { project, .. } => {
                 // A project's editor shows the global rules above its own.
                 if project.is_none()

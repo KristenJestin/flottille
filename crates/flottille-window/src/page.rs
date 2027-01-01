@@ -12,9 +12,10 @@ use gpui_design_system::motion::PANEL;
 use gpui_design_system::{Afloat, Modal, Type, fade, palette, presence_of, space};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
-    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Render, SharedString,
-    Size, Styled, Task, TestSupportExt as _, WeakEntity, Window, canvas, div, px, size,
+    AnyElement, AnyView, App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement,
+    IntoElement, MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Render,
+    SharedString, Size, Styled, Task, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
+    size,
 };
 
 use crate::composer::Composer;
@@ -22,6 +23,7 @@ use crate::history::Way;
 use crate::model::Place;
 use crate::no_bot::NoBot;
 use crate::progress::ProgressPage;
+use crate::project::piece::PiecePanel;
 use crate::project::{NewWorkspace, ProjectPage};
 use crate::project_settings::ProjectSettingsPage;
 use crate::services::ServicesPage;
@@ -70,6 +72,10 @@ pub struct MainArea {
     under: Option<Entity<SessionPage>>,
     /// The session whose panel was closed, drawn while it slides away.
     left_panel: Option<Entity<SessionPage>>,
+    /// The piece of the project's work in the panel over the project's page, and the one that was,
+    /// while it slides away.
+    piece: Option<Entity<PiecePanel>>,
+    left_piece: Option<Entity<PiecePanel>>,
     panel_gone: Option<Task<()>>,
     /// The panel's own focus: what has it as the panel opens.
     panel_focus: FocusHandle,
@@ -129,6 +135,8 @@ impl MainArea {
             session: None,
             under: None,
             left_panel: None,
+            piece: None,
+            left_piece: None,
             panel_gone: None,
             panel_focus: cx.focus_handle(),
             settings,
@@ -156,7 +164,7 @@ impl MainArea {
     /// area draws itself.
     fn measured(&mut self, cx: &mut Context<Self>) {
         self.lay_out(cx);
-        if self.under.is_some() {
+        if self.under.is_some() || self.piece.is_some() {
             cx.notify();
         }
     }
@@ -164,6 +172,18 @@ impl MainArea {
     /// Gives the session's page shown, and the bot's under it, the room each has for itself: they
     /// place their parts by it.
     fn lay_out(&self, cx: &mut Context<Self>) {
+        if let (Some(project), Some(sheet)) = (&self.project, self.sheet.get()) {
+            let panel = self
+                .piece
+                .as_ref()
+                .map(|piece| (piece, Panel::of(sheet.width)));
+            let leaves = panel.map_or(sheet.width, |(_, panel)| panel.leaves(sheet.width));
+            project.update(cx, |page, cx| page.set_width(leaves, cx));
+            if let Some((piece, panel)) = panel {
+                let room = size(panel.width, sheet.height);
+                piece.update(cx, |piece, cx| piece.set_room(room, cx));
+            }
+        }
         let (Some(session), sheet) = (&self.session, self.sheet.get()) else {
             return;
         };
@@ -363,12 +383,33 @@ impl MainArea {
         &self.panel_focus
     }
 
+    /// The piece of the project's work in the panel.
+    pub fn piece(&self) -> Option<&Entity<PiecePanel>> {
+        self.piece.as_ref()
+    }
+
+    /// Shows `piece` in the panel over the project's page, or the page alone: what was there slides
+    /// away.
+    pub(crate) fn set_piece(&mut self, piece: Option<Entity<PiecePanel>>, cx: &mut Context<Self>) {
+        if self.piece == piece {
+            return;
+        }
+        let was = std::mem::replace(&mut self.piece, piece);
+        if self.piece.is_none() {
+            self.left_piece = was;
+            self.let_panel_go(cx);
+        }
+        self.lay_out(cx);
+        cx.notify();
+    }
+
     /// The panel closed: its page is drawn while it slides away, then let go.
     fn let_panel_go(&mut self, cx: &mut Context<Self>) {
         self.panel_gone = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(PANEL * 2).await;
             this.update(cx, |this, cx| {
                 this.left_panel = None;
+                this.left_piece = None;
                 cx.notify();
             })
             .ok();
@@ -431,6 +472,7 @@ impl MainArea {
         }
         self.modal = None;
         cx.set_global(crate::machines::UnderModal(false));
+        let was_project = self.project.clone();
         // Another project's page is a new one: its content enters, the old one is gone.
         self.project = match (&page, forms) {
             (Page::Project { name }, Some((_, new_workspace))) => {
@@ -457,6 +499,10 @@ impl MainArea {
             }
             _ => None,
         };
+        // A piece is its page's: another page has none of it.
+        if self.project != was_project {
+            (self.piece, self.left_piece) = (None, None);
+        }
         let (session, under) = match &page {
             Page::Session { .. } => (session, under),
             _ => (None, None),
@@ -559,6 +605,9 @@ impl Render for MainArea {
         let panel_shown = fade("session-panel-open", under, PANEL, window, cx);
         let sessions =
             matches!(self.page, Page::Session { .. }).then(|| self.session_layer(panel_shown, cx));
+        let piece_shown = fade("piece-panel-open", self.piece.is_some(), PANEL, window, cx);
+        let project =
+            matches!(self.page, Page::Project { .. }).then(|| self.project_layer(piece_shown, cx));
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
@@ -601,7 +650,7 @@ impl Render for MainArea {
                             })
                     }),
             ),
-            Page::Project { .. } => page.children(self.project.clone()),
+            Page::Project { .. } => page.children(project),
             Page::Session { .. } => page.children(sessions),
             // A modal, never the page under it.
             Page::ProjectSettings { .. } => page,
@@ -632,17 +681,56 @@ impl MainArea {
     /// The session shown; or the page of the bot that launched it with the session in its panel,
     /// which slides in from the right, and away: beside the bot's page, whose room eases, or over
     /// it (`session/column.rs`).
-    fn session_layer(&self, shown: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = palette(cx);
+    fn session_layer(&self, shown: f32, cx: &mut Context<Self>) -> AnyElement {
         let open = self.under.is_some();
         let (page, panel) = match &self.under {
             Some(under) => (Some(under), self.session.as_ref()),
             None => (self.session.as_ref(), self.left_panel.as_ref()),
         };
+        let (page, panel) = (
+            page.map(|page| page.clone().into()),
+            panel.map(|panel| panel.clone().into()),
+        );
+        self.layer(
+            ("session-under", "session-panel"),
+            page,
+            panel,
+            (open, shown),
+            cx,
+        )
+    }
+
+    /// The project's page, with the piece of its work open in the same panel over it.
+    fn project_layer(&self, shown: f32, cx: &mut Context<Self>) -> AnyElement {
+        let panel = self.piece.as_ref().or(self.left_piece.as_ref());
+        let (page, panel) = (
+            self.project.as_ref().map(|page| page.clone().into()),
+            panel.map(|panel| panel.clone().into()),
+        );
+        let open = self.piece.is_some();
+        self.layer(
+            ("piece-under", "piece-panel"),
+            page,
+            panel,
+            (open, shown),
+            cx,
+        )
+    }
+
+    /// `page` under `panel`, which is `open` and `shown` so far.
+    fn layer(
+        &self,
+        (under_id, panel_id): (&'static str, &'static str),
+        page: Option<AnyView>,
+        panel: Option<AnyView>,
+        (open, shown): (bool, f32),
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
         // The page under is drawn in the one place, the panel there or not: what its elements keep
         // between frames stays theirs.
-        let layer = |page: Option<Entity<SessionPage>>, width: Option<Pixels>| {
-            let under = div().id("session-under").h_full().children(page);
+        let layer = |page: Option<AnyView>, width: Option<Pixels>| {
+            let under = div().id(under_id).h_full().children(page);
             div().size_full().relative().child(match width {
                 Some(width) => under.w(width).test_support(),
                 None => under.w_full().test_support(),
@@ -650,7 +738,7 @@ impl MainArea {
         };
         let panel = panel.filter(|_| open || shown > 0.);
         let (Some(panel), Some(sheet)) = (panel, self.sheet.get()) else {
-            return layer(page.cloned(), None);
+            return layer(page, None).into_any_element();
         };
         let place = Panel::of(sheet.width);
         let taken = match place.beside {
@@ -665,48 +753,50 @@ impl MainArea {
                 shell.update(cx, |shell, cx| shell.go(way, window, cx)).ok();
             }
         };
-        layer(page.cloned(), Some(sheet.width - taken)).child(
-            div()
-                .id("session-panel")
-                .track_focus(&self.panel_focus)
-                // Nothing under it is pointed at, the window's root neither: what the root does of a
-                // press or of the wheel is done here.
-                .occlude()
-                .on_scroll(move |_, window, cx| {
-                    turned
-                        .update(cx, |shell, cx| shell.wheel_turned(window, cx))
-                        .ok();
-                })
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Back),
-                    goes(Way::Back),
-                )
-                .on_mouse_down(
-                    MouseButton::Navigate(NavigationDirection::Forward),
-                    goes(Way::Forward),
-                )
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .right_0()
-                .w(place.width * shown)
-                .bg(p.card)
-                .when(!place.beside, |d| {
-                    d.shadow(crate::design::shadow(Afloat::Detail, &p))
-                })
-                // What it holds keeps its width: it comes from the right, whole.
-                .child(
-                    div().size_full().overflow_hidden().child(
-                        div()
-                            .w(place.width)
-                            .h_full()
-                            .border_l_1()
-                            .border_color(p.line)
-                            .child(panel.clone()),
-                    ),
-                )
-                .test_support(),
-        )
+        layer(page, Some(sheet.width - taken))
+            .child(
+                div()
+                    .id(panel_id)
+                    .track_focus(&self.panel_focus)
+                    // Nothing under it is pointed at, the window's root neither: what the root does of a
+                    // press or of the wheel is done here.
+                    .occlude()
+                    .on_scroll(move |_, window, cx| {
+                        turned
+                            .update(cx, |shell, cx| shell.wheel_turned(window, cx))
+                            .ok();
+                    })
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Back),
+                        goes(Way::Back),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Navigate(NavigationDirection::Forward),
+                        goes(Way::Forward),
+                    )
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right_0()
+                    .w(place.width * shown)
+                    .bg(p.card)
+                    .when(!place.beside, |d| {
+                        d.shadow(crate::design::shadow(Afloat::Detail, &p))
+                    })
+                    // What it holds keeps its width: it comes from the right, whole.
+                    .child(
+                        div().size_full().overflow_hidden().child(
+                            div()
+                                .w(place.width)
+                                .h_full()
+                                .border_l_1()
+                                .border_color(p.line)
+                                .child(panel),
+                        ),
+                    )
+                    .test_support(),
+            )
+            .into_any_element()
     }
 
     /// A project's settings left are kept while their modal folds out, then let go: what they

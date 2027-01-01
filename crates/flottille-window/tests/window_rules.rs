@@ -271,6 +271,11 @@ const SAID: &[(&str, usize, &str)] = &[
     ),
     ("shell/groups.rs", 1, "undone"),
     (
+        "shell/pieces.rs",
+        1,
+        "a ticket is handed to a bot in its talk, on another page",
+    ),
+    (
         "shell/snapshot.rs",
         4,
         "an agent of another session shares it",

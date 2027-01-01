@@ -477,6 +477,21 @@ impl Composer {
         }
     }
 
+    /// Writes `text` after what is written in it.
+    pub(crate) fn add(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let held = self.field.read(cx).value().to_string();
+        let text = match held.trim().is_empty() {
+            true => text.to_owned(),
+            false => format!("\n\n{text}"),
+        };
+        self.focus_end(window, cx);
+        self.field
+            .update(cx, |field, cx| field.insert(text, window, cx));
+        self.has_text = true;
+        self.draft_changed(cx);
+        cx.notify();
+    }
+
     fn show_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
         let Draft { text, pictures, .. } = draft;
         let restored = self

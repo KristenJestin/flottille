@@ -1224,6 +1224,10 @@ impl Shell {
                 }
             }
             Outcome::Asked {
+                then: crate::extensions::Then::Work(then),
+                answer,
+            } => self.work_answered(then, answer, window, cx),
+            Outcome::Asked {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
