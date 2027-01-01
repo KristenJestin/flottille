@@ -26,6 +26,7 @@ mod bot_models;
 mod bot_past;
 mod bot_proofs;
 mod bot_sessions;
+mod bot_sessions_all;
 mod bot_talk;
 mod bot_tasks;
 mod bot_tell;

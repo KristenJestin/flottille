@@ -208,6 +208,8 @@ pub enum LaunchFilter<'a> {
     Unplaced(u64),
     /// Those whose agent is still to be stopped, its stop dropped while its machine was away.
     Unstopped,
+    /// Those this agent made.
+    CalledBy(&'a str),
 }
 
 /// A run's process recorded while it runs (`run_processes`), what a daemon started after a crash
@@ -3440,6 +3442,27 @@ impl Store {
         rows.map(|row| row?).collect()
     }
 
+    /// The sessions of this machine the agent `pilot` leads, ended ones included, the oldest first,
+    /// in one query.
+    pub fn sessions_led_by(&self, pilot: &str) -> Result<Vec<Agent>> {
+        let mut statement = self.connection.prepare_cached(&format!(
+            "SELECT {AGENT_COLUMNS}, {OTHER_ACCOUNTS} FROM agents WHERE launched_by = ?1 \
+             AND led = 1 AND parent IS NULL AND id NOT LIKE '%@%' ORDER BY created_at, id"
+        ))?;
+        let rows = statement.query_map(params![pilot], agent_row)?;
+        rows.map(|row| row?).collect()
+    }
+
+    /// When each delivery stored under a name came to `agent`, the oldest first: a launch on another
+    /// machine names those it sends (`<launch>-…`).
+    pub fn deliveries_at(&self, agent: &str) -> Result<Vec<(String, u64)>> {
+        let mut statement = self.connection.prepare_cached(
+            "SELECT id, created_at FROM deliveries WHERE agent = ?1 ORDER BY created_at, rowid",
+        )?;
+        let rows = statement.query_map(params![agent], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// The agents of the tree of `root` (`root` included), the oldest first, in one query: its
     /// descendants, and the sessions an agent of it launched and leads (no parent here), theirs
     /// with them.
@@ -6587,8 +6610,14 @@ impl Store {
         filter: LaunchFilter<'_>,
     ) -> Result<Vec<Launch>> {
         let unstopped = matches!(filter, LaunchFilter::Unstopped);
+        let caller = match filter {
+            LaunchFilter::CalledBy(caller) => Some(caller),
+            _ => None,
+        };
         let (launch, agent, request, agents, unplaced) = match filter {
-            LaunchFilter::All | LaunchFilter::Unstopped => (None, None, None, None, None),
+            LaunchFilter::All | LaunchFilter::Unstopped | LaunchFilter::CalledBy(_) => {
+                (None, None, None, None, None)
+            }
             LaunchFilter::Named(launch) => (Some(launch), None, None, None, None),
             LaunchFilter::Agent(agent) => (None, Some(agent), None, None, None),
             LaunchFilter::Agents(agents) => {
@@ -6605,11 +6634,12 @@ impl Store {
              AND (?4 IS NULL OR agent = ?4) AND (?5 IS NULL OR request = ?5) \
              AND (?6 IS NULL OR agent IN (SELECT value FROM json_each(?6))) \
              AND (?7 IS NULL OR (agent IS NULL AND at < ?7)) \
-             AND (NOT ?8 OR json_type(asked, '$.unstopped') = 'object') ORDER BY at, launch",
+             AND (NOT ?8 OR json_type(asked, '$.unstopped') = 'object') \
+             AND (?9 IS NULL OR caller = ?9) ORDER BY at, launch",
         )?;
         let rows = statement.query_map(
             params![
-                way, machine, launch, agent, request, agents, unplaced, unstopped
+                way, machine, launch, agent, request, agents, unplaced, unstopped, caller
             ],
             |row| {
                 Ok((

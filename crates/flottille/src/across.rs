@@ -4576,7 +4576,7 @@ pub(crate) fn launched(daemon: &Daemon) -> Result<Value, String> {
     Ok(json!({"launches": listed}))
 }
 
-fn machine_name(daemon: &Daemon, launch: &Launch) -> String {
+pub(crate) fn machine_name(daemon: &Daemon, launch: &Launch) -> String {
     name_of(daemon, &launch.machine)
 }
 
