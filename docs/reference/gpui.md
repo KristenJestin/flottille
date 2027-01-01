@@ -549,6 +549,7 @@ them; what the window draws itself takes the same ones by their name:
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
 | the quick switcher | `design::switcher`: its field, a bot's line, the seat, the faces and the picture its lines lead with |
+| a project's page as its work | `design::project`: its two columns, the lines of its pieces, the seat of who has one |
 | a project's picture | `project_picture::drawn(name, side, cx)`: its shapes are assets made from the paths of `flottille_protocol::project_pictures` |
 | a colour | a role of `palette(cx)`. A word in the primary is `p.acc_ink()`, a word of what waits for the user `p.wait_ink()`: by day the orange is a fill, never a word. The faintest ink over `card2` or `sel` is `p.faint_over(1.)` |
 
@@ -585,7 +586,14 @@ the same code, drawn by the main area, `session-panel` and `session-under`. What
   bot's tree asks is there (`waiting.rs`). Answered in one, it leaves both. Its name on the bot's card
   opens the panel, on the agent that asks.
 
-**[test]** `window_session_over_bot.rs`.
+**A piece of a project's work opens in the same panel** (#2711), over the project's page: `MainArea::layer`
+draws both (`piece-panel` and `piece-under`), by the same widths, and it is left the same way
+(`shell/pieces.rs`). It is no page: the place shown is the project's, and the history holds the piece beside
+it (`Visit::piece`). What someone asks for the piece is answered on **the card of their own page**: the shell
+makes that page as it makes any, holds it (`Shell::asker`, one of `open_pages`), and the panel draws its
+`AskDock` alone, with the room it has. So an answer has one way in, and no second card is written.
+
+**[test]** `window_session_over_bot.rs`, `window_project_work.rs`.
 
 ## The sentences
 

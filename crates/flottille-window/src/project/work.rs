@@ -16,7 +16,6 @@ use gpui_design_system::{
     enter, fade, hoverable, icon, palette, presence, selectable, space, tipped, tipped_when_cut,
     turning,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Div, ElementId, Entity, Global, InteractiveElement,
     IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString,
@@ -490,6 +489,14 @@ impl WorkPage {
     /// The piece `id`, as last read.
     pub fn piece(&self, id: &str) -> Option<&Piece> {
         self.work()?.pieces.iter().find(|piece| piece.id == id)
+    }
+
+    /// The piece called `title`, as last read.
+    pub fn piece_titled(&self, title: &str) -> Option<&Piece> {
+        self.work()?
+            .pieces
+            .iter()
+            .find(|piece| piece.title == title)
     }
 
     /// Asks the daemon for the work.

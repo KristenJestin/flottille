@@ -6,9 +6,10 @@
 use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::color::mix;
+use gpui_design_system::motion::PANEL;
 use gpui_design_system::{
-    Button, Icon, ListRow, Popover, Skeleton, awaiting, changing, enter, hoverable, icon, palette,
-    presence, space, tipped_when_cut,
+    Button, Icon, ListRow, Popover, Skeleton, awaiting, changing, enter, fade, hoverable, icon,
+    palette, presence, space, tipped_when_cut,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -710,9 +711,13 @@ impl Render for PiecePanel {
             .h(step::WIDE);
         let about = awaiting("piece-panel-about-wait", pending, skeleton, about);
         let whose = self.whose(cx);
-        let card = self.asker().map(|page| {
-            let dock = page.read(cx).ask_dock().clone();
-            div().id(ASKS).w_full().child(dock).test_support()
+        let dock = self.asker().map(|page| page.read(cx).ask_dock().clone());
+        let waits = dock.as_ref().is_some_and(|dock| dock.read(cx).waits(cx));
+        // The space over the card goes with it.
+        let above = fade("piece-panel-asks-space", waits, PANEL, window, cx);
+        let card = dock.filter(|dock| dock.read(cx).is_open(cx)).map(|dock| {
+            let card = div().id(ASKS).w_full().child(dock).test_support();
+            div().pt(space::LG * above).child(card)
         });
         let checks = self.checks(window, cx);
         let changed = self.changed(window, cx);
@@ -737,7 +742,7 @@ impl Render for PiecePanel {
                     .pb(space::XXL)
                     .child(enter(key("about"), 1, about))
                     .child(enter(key("whose"), 2, div().pt(space::SM).child(whose)))
-                    .children(card.map(|card| div().pt(space::LG).child(card)))
+                    .children(card)
                     .children(
                         parts
                             .enumerate()

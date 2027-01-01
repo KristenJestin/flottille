@@ -463,7 +463,6 @@ project_work:
       one: "%{count} check passed"
       other: "%{count} checks passed"
     changes: "Changes"
-    folder: "In the project folder"
     sessions: "Sessions"
     talk: "Talk to %{bot}"
     open_pull: "Open the pull request"

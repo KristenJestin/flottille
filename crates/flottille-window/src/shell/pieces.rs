@@ -78,7 +78,7 @@ impl Shell {
     }
 
     /// Opens the piece `id` of the project shown, in the panel over its page.
-    pub(crate) fn open_piece(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_piece(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(work) = self.work_open(cx) else {
             return;
         };
@@ -151,10 +151,18 @@ impl Shell {
     /// answered as on that page. Another machine's is made once it can be asked.
     pub(super) fn keep_asker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let panel = self.main.read(cx).piece().cloned();
+        // The page's machine names this one as any other of the user's.
+        let this = (self.machines.read(cx).machines()).and_then(|read| read.this.clone());
         let wanted = panel
             .as_ref()
             .and_then(|panel| panel.read(cx).piece().asks.clone())
-            .map(|asks| (asks.agent, asks.machine.or(self.front.clone())));
+            .map(|asks| {
+                let machine = asks.machine.or(self.front.clone());
+                (
+                    asks.agent,
+                    machine.filter(|name| Some(name) != this.as_ref()),
+                )
+            });
         let held = self.asker.as_ref().map(|page| {
             let page = page.read(cx);
             (page.id().to_owned(), page.machine().map(str::to_owned))
