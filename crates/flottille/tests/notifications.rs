@@ -127,6 +127,19 @@ fn the_end_of_a_session_is_said_once() {
 }
 
 #[test]
+fn that_a_session_is_done_is_no_event_of_its_conversation() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    let (id, _) = launched(&user, "hello");
+
+    titled(&user, "Is done");
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    let last = shown["events"].as_array().unwrap().last().unwrap();
+    assert_eq!(last["name"], "agent.turn_ended", "{last}");
+}
+
+#[test]
 fn the_end_of_a_session_whose_page_is_in_front_is_not_said() {
     let user = User::with_fake_agent();
     project(&user);
