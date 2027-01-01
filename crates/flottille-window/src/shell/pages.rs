@@ -172,7 +172,6 @@ impl Shell {
                 .reach_with(connect);
         }
         self.say_held(cx);
-        self.say_build(cx);
         let settings = self.settings.clone();
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));

@@ -155,13 +155,18 @@ private fun About(one: Listed, zone: ZoneId) {
         Label(role, Modifier.testTag("machine-role"))
         if (one.machine != null) {
             Label(stateLine(one.machine, zone), Modifier.testTag("machine-since"), Type.Label, palette.mute)
-            if (one.machine.state != MachineState.Online && one.machine.why.isNotEmpty()) {
-                Label(one.machine.why, Modifier.testTag("machine-why"), Type.Label, palette.mute)
+            val why = if (one.machine.tooOld()) "Too old to talk with the others: update it on the machine itself." else one.machine.why
+            if (one.machine.state != MachineState.Online && why.isNotEmpty()) {
+                Label(why, Modifier.testTag("machine-why"), Type.Label, palette.mute)
             }
+            if (one.machine.version.isNotEmpty()) Label("Still on version ${one.machine.version}", Modifier.testTag("machine-still"), Type.Label, palette.mute)
         }
         if (one.member?.addedBy?.isNotEmpty() == true) Label("Added by ${one.member.addedBy}", style = Type.Label, color = palette.faint)
     }
 }
+
+/** It speaks an older protocol: nothing can be asked of it. */
+private fun Machine.tooOld() = state == MachineState.NeedsUpdate && toUpdate
 
 /** How a machine is, the first that holds. */
 private enum class How { Off, Update, Waits, Works, On }
@@ -182,6 +187,15 @@ private fun MachineRow(app: App, one: Listed, spread: String?, onSpread: (String
                 val runs = one.machine != null || one.member?.role == "runner"
                 Glyph(if (runs) Icons.Bot else Icons.Message, palette.faint, Modifier.semantics { contentDescription = if (runs) "Runs your bots" else "Runs no bot" }, size = 16.dp)
                 if (one.member?.you == true) Tag("This phone")
+                // Its number, kept while it folds away.
+                var number by remember { mutableStateOf("") }
+                val version = one.machine?.version.orEmpty()
+                if (version.isNotEmpty()) number = version
+                AnimatedVisibility(
+                    version.isNotEmpty(),
+                    enter = fadeIn(Motion.spec(Motion.ENTER)) + expandHorizontally(Motion.spec(Motion.ENTER)),
+                    exit = fadeOut(Motion.spec(Motion.HOVER)) + shrinkHorizontally(Motion.spec(Motion.PANEL)),
+                ) { Tag(number, Modifier.testTag("machine-version:${one.name}")) }
             }
             if (one.machine != null) {
                 val waits = view.requests.count { it.machine == one.name } + view.asks.count { it.machine == one.name }
@@ -236,7 +250,7 @@ private fun Status(machine: Machine, waits: Int, works: Int) {
     }
     val said = when (how) {
         How.Off -> "Off"
-        How.Update -> "Needs an update"
+        How.Update -> if (machine.tooOld()) "Not linked" else "Needs an update"
         How.Waits -> if (waits == 1) "1 waits for you" else "$waits wait for you"
         How.Works -> "$works at work"
         How.On -> "On"

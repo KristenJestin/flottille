@@ -1635,6 +1635,50 @@ async fn a_phone_that_left_is_not_joined_when_it_starts_again() {
     place.served.stop().await;
 }
 
+/// A machine for which a newer version is ready: its number and that it is to be updated; once it
+/// waits for its work to end, its number alone (#2790).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_machine_to_update_says_its_number_and_only_its_number_once_it_waits() {
+    let place = Place::new().await;
+    let shown = |latest: Value, restart: Value| json!({"version": "0.7.9", "latest": latest, "restart": restart});
+    let mut old = hello();
+    old.flottille = "0.6.2 (stable, 0123456789ab)".to_owned();
+    old.protocols = vec![0];
+    let behaviour = Behaviour {
+        hello: Some(old),
+        ..Behaviour::default()
+    };
+    place.runner_as("old", 3, behaviour).await;
+    let runner = &place.runner;
+    runner.answer("update.show", shown(json!("0.8.0"), Value::Null));
+    let (phone, _taken) = place.linked().await;
+    let says = |number: &'static str, to_update: bool| {
+        move |view: &ViewState| {
+            let machine = view.machines.iter().find(|m| m.name == "server");
+            machine.is_some_and(|m| m.version == number && m.to_update == to_update)
+        }
+    };
+    until(&phone, "it is to be updated", says("0.7.9", true)).await;
+
+    // One of another protocol cannot be asked: what it said of itself is enough.
+    let view = until(&phone, "the one not linked", |view| {
+        view.machines
+            .iter()
+            .any(|m| m.name == "old" && m.state == "needs an update")
+    })
+    .await;
+    let old = machine(&view, "old");
+    assert_eq!((old.version.as_str(), old.to_update), ("0.6.2", true));
+
+    runner.answer("update.show", shown(json!("0.8.0"), json!("idle")));
+    runner.emit("update.changed", json!({}));
+    until(&phone, "it waits", says("0.7.9", false)).await;
+    runner.answer("update.show", shown(Value::Null, Value::Null));
+    runner.emit("update.changed", json!({}));
+    until(&phone, "nothing is ready any more", says("", false)).await;
+    place.served.stop().await;
+}
+
 /// The view's line of the runner `name`.
 fn machine(view: &ViewState, name: &str) -> flottille_mobile::MachineView {
     view.machines

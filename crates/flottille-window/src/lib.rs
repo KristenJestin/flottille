@@ -62,6 +62,7 @@ pub mod listens;
 pub mod live_view;
 pub mod loading;
 pub mod look;
+mod machine_update;
 pub mod machines;
 pub mod machines_page;
 pub mod memory;

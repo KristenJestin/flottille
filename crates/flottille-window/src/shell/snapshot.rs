@@ -214,6 +214,9 @@ impl Shell {
             Update::Snapshot(read, _) => self.copied(machine, read, window, cx),
             Update::Bell(read) => self.bell_read(machine, read, cx),
             Update::EndedThere(read) => self.ended_read(machine, read, window, cx),
+            Update::UpdateShown(shown) => self.machines.update(cx, |section, cx| {
+                section.update_told(&machine, &shown, cx);
+            }),
             Update::BotChanged(id) => self.bot_changed(&id, cx),
             Update::NotReadThere(ids) => {
                 for id in ids {

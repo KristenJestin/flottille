@@ -833,6 +833,12 @@ impl Shell {
             }
         })
         .detach();
+        // The dot of the machines, in the list.
+        cx.observe(&machines, |shell, machines, cx| {
+            let older = machines.read(cx).to_update();
+            (shell.sidebar).update(cx, |sidebar, cx| sidebar.set_older(older, cx));
+        })
+        .detach();
         let new_bot = {
             let this = this.clone();
             cx.new(|cx| crate::bots::NewBot::new(this, window, cx))

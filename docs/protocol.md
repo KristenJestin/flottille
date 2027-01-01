@@ -1923,9 +1923,10 @@ was removed on 2026-11-21).
 - `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
   [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
   this machine's member name (`null` until it is set up), its public key and its build; then each
-  machine it trusts, its build while it is linked (`version`, as its link said it, else `null`) and
+  machine it trusts, its build as it last said it (`version`: linked, off since, or refused for
+  its protocol; `null` when it said none since this daemon started) and
   `behind`, `true` when that build is older than this machine's, `false` when newer, `null` for the
-  same or while it is not linked (`docs/remote.md`, "The version"), its
+  same or an unknown one (`docs/remote.md`, "The version"), its
   `state` `online`, `offline` or `needs an update`, `since` when it is so (milliseconds since the
   Unix epoch), `reason` why it is not online (`server refused the link: …`, the sentence of
   `docs/remote.md`, "The version"), or `null`, and `reached` its live link (`{"address",

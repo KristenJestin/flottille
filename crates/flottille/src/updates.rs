@@ -213,7 +213,7 @@ fn shown(daemon: &Daemon) -> Value {
     let staged = binary().and_then(|binary| update::staged(&binary));
     let (channel, branch) = update::followed_now(paths);
     let check = check_of(paths);
-    json!({
+    let mut shown = json!({
         "version": update::VERSION,
         "full": crate::VERSION,
         "build_channel": update::CHANNEL,
@@ -236,7 +236,14 @@ fn shown(daemon: &Daemon) -> Value {
         "holds": daemon.updates.holds.load(Ordering::SeqCst),
         "refused": REFUSED.get(),
         "stops": stops(daemon),
-    })
+    });
+    // A machine of before, which a test makes, says nothing of what it can install.
+    if crate::link::local_as_before("update.download") {
+        shown
+            .as_object_mut()
+            .map(|shown| shown.remove("cannot_install"));
+    }
+    shown
 }
 
 /// The sessions a restart stops: each whose agent, or one of its sub-agents, has a process,

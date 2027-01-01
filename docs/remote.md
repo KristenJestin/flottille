@@ -846,14 +846,27 @@ leaves the number: that machine says it so in its log, and nothing else of the l
 **Another build that speaks the same protocol is said, never silent (#2105).** Two machines of
 different builds that share a protocol link, and a change that kept the number can still show
 less there than here: a window reads a bot of a build before `tell` (#2075) as a bot whose answers
-are its work, hidden. So each machine says the build of each machine linked to it
-(`remote.machines`, `version`, and `behind` when it is older or newer than this one), and the
-window says it, never a page that is silently empty or short: the state of the machine on its rows
-is `online · older build 0.7.0-next.54` (or `newer`), and every page of it the window shows has a
-line above it, which unfolds and fades in, and folds away once the builds are the same or another
-machine's page is shown: `server runs Flottille 0.7.0-next.54, this machine 0.7.0-next.70: what its
-pages show here may be missing or hidden. Update it: flottille update on server.`, or, this machine
-being the older, `… Update this machine: flottille update.`
+are its work, hidden. So each machine says the build of each other one
+(`remote.machines`, `version`, and `behind` when it is older or newer than this one), as it last
+said it: linked, off, or refused for its protocol, until this daemon restarts.
+
+**It is said once, where the machines are (#2790), never over a machine's pages.** Something is to be
+done when a version is ready for that machine in its own channel (`update.show`, which the window and
+the phone read at each link and again once it changed), not because it runs another build than this
+one: that is its number on its row, and nothing more. The window then has a dot on the icon of the
+machines and how many there are by Machines in Settings, and on the machine's row, in place of its
+number, a button that opens what it means:
+
+- **Update**: `update.download`, then `update.restart {"when": "idle"}`. It says "Updates…", then a
+  toast says its new version;
+- **Update by hand**: what to do there. It is linked and of before that call (its `update.show` has
+  no `cannot_install`), it speaks an older protocol (**Not linked**), or it cannot install a version
+  by itself;
+- **Waits to update**: its restart waits for its work to end. No dot: there is nothing to do;
+- **Not updated**: why, and **Try again**.
+
+A machine that is off keeps its number, with no button and no dot. This computer updates another only
+as a `runner`: another role, and the phone, have the dot and the number.
 
 **A machine is updated from another one (#2789).** `flottille --machine server update` sends the
 server `update.check`, `update.download` and `update.restart {"when": "idle"}`, which run there
