@@ -504,6 +504,12 @@ impl Shell {
                         project: Some(open),
                     });
                 }
+                // The bots' text follows the sessions' until they have one.
+                if project.is_none() && self.selected == Some(Selection::Settings) {
+                    self.settings
+                        .clone()
+                        .update(cx, |page, cx| page.read_bots(cx));
+                }
                 self.actions.send(Command::RulesRead { project })
             }
             // The open page's link and those of the other machines' pages kept are listened to:

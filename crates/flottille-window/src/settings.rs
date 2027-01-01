@@ -153,6 +153,10 @@ fn in_dialog(subject: &'static str, place: &'static str) -> Option<(&'static str
         "connections" => ("features", View::Feature(connections::NAME)),
         "web" => ("features", View::Feature(WEB)),
         "judge-guidance" => ("approvals", View::Block("guidance")),
+        // The dialog has one text for the bots and the sessions, and no start of a bot.
+        "bot-rules" | "bot-starts" => ("agents", View::Block("rules")),
+        "compaction-guidance" => ("features", View::Feature(COMPACTION)),
+        "review-checks" | "review-told" => ("features", View::Feature("review")),
         // The phone is told from the machines' tab.
         "notifications-phone" => ("machines", View::Top),
         "providers" | "accounts" | "forges" | "new-sessions" | "title-rule" | "rules"
@@ -250,6 +254,9 @@ pub struct SettingsPage {
     /// The settings of all machines a machine often overrides: chosen on All machines, marked on
     /// a machine.
     all_settings: Entity<AllSettings>,
+    /// What every bot is told, and what a new one starts with, edited on this page.
+    bot_rules: Entity<RulesEditor>,
+    starts: Entity<crate::bots::NewBotStarts>,
     /// The Auto judge's guidance, edited on this page.
     judge_guidance: Entity<RulesEditor>,
     /// The compactor's guidance, edited on this page.
@@ -356,6 +363,8 @@ pub struct SettingsPage {
     feature: Option<String>,
     /// The views of the parts the page draws inside a `Subpage` or a `Fold`, made once.
     parts: HashMap<Part, Entity<PagePart>>,
+    /// "How it is summed up" is unfolded, on the page.
+    summing_open: bool,
     /// The compaction's rare settings, folded under "More settings".
     more: Option<Entity<Fold>>,
     /// The web search's key, masked, emptied as soon as it is sent; made when its page is drawn.
@@ -410,6 +419,8 @@ impl SettingsPage {
         shell: crate::commands::ShellOf,
         rules: Entity<RulesEditor>,
         about: Entity<AboutEditor>,
+        bot_rules: Entity<RulesEditor>,
+        starts: Entity<crate::bots::NewBotStarts>,
         judge_guidance: Entity<RulesEditor>,
         compaction_guidance: Entity<RulesEditor>,
         workspaces: Entity<WorkspacesFolder>,
@@ -444,6 +455,8 @@ impl SettingsPage {
             version,
             rules,
             about,
+            bot_rules,
+            starts,
             judge_guidance,
             compaction_guidance,
             compaction: None,
@@ -495,6 +508,7 @@ impl SettingsPage {
             tab: 0,
             feature: None,
             parts: HashMap::new(),
+            summing_open: false,
             more: None,
             web_key: None,
             web_saving: false,
@@ -576,6 +590,22 @@ impl SettingsPage {
 
     pub fn rules(&self) -> &Entity<RulesEditor> {
         &self.rules
+    }
+
+    /// What every bot is told.
+    pub fn bot_rules(&self) -> &Entity<RulesEditor> {
+        &self.bot_rules
+    }
+
+    /// What a new bot starts with.
+    pub fn starts(&self) -> &Entity<crate::bots::NewBotStarts> {
+        &self.starts
+    }
+
+    /// Asks the daemon for both.
+    pub(crate) fn read_bots(&mut self, cx: &mut Context<Self>) {
+        self.bot_rules.update(cx, |rules, cx| rules.read(cx));
+        self.starts.update(cx, |starts, cx| starts.read(cx));
     }
 
     pub fn about(&self) -> &Entity<AboutEditor> {

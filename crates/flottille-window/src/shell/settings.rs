@@ -46,6 +46,8 @@ pub(super) fn settings_of(
     let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
     let rules = cx.new(|_| RulesEditor::new(asks.clone(), None));
     let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone(), modals.clone()));
+    let bot_rules = cx.new(|_| RulesEditor::bots(asks.clone()));
+    let starts = cx.new(|_| crate::bots::NewBotStarts::new(asks.clone()));
     let judge_guidance = cx.new(|_| RulesEditor::judge(asks.clone()));
     let compaction_guidance = cx.new(|_| RulesEditor::compaction(asks.clone()));
     let workspaces =
@@ -81,6 +83,8 @@ pub(super) fn settings_of(
             asks.clone(),
             rules.clone(),
             about.clone(),
+            bot_rules,
+            starts,
             judge_guidance.clone(),
             compaction_guidance.clone(),
             workspaces.clone(),

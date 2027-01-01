@@ -21,13 +21,16 @@ use gpui_kit::{
     ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     TestSupportExt as _, Transformation, Window, div, px, radians,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, spaced, stack};
 use crate::design::{Scale as _, radius};
+use crate::sentences::say;
 use crate::settings::Reveal;
+use crate::settings::card::SettingsCard;
+use crate::settings::frame::as_page;
 
 /// What a project's editor says when its text starts with the global one.
 pub const REPEATS: &str = "These rules repeat the global ones; you can remove that part.";
@@ -53,6 +56,8 @@ pub enum Source {
     Project,
     /// All machines', which this machine follows while it has none of its own.
     All,
+    /// The user's for their bots, which follow the sessions' until there is one.
+    Bots,
 }
 
 /// The rules as the daemon says them (`rules.show`).
@@ -86,6 +91,7 @@ impl Shown {
                 Some("project") => Source::Project,
                 Some("global") => Source::Global,
                 Some("all") => Source::All,
+                Some("bots") => Source::Bots,
                 _ => Source::Default,
             },
             global: value["global"].as_str().unwrap_or_default().to_owned(),
@@ -107,6 +113,8 @@ pub struct RulesEditor {
     shell: crate::commands::ShellOf,
     /// The project it edits the rules of; the user's own for every project when none.
     project: Option<String>,
+    /// It edits what every bot is told, in place of the rules for every project.
+    bots: bool,
     /// It edits the Auto judge's guidance, not the rules.
     judge: bool,
     /// It edits the compactor's guidance, not the rules.
@@ -141,6 +149,7 @@ impl RulesEditor {
         Self {
             shell,
             project,
+            bots: false,
             judge: false,
             compaction: false,
             part: None,
@@ -155,6 +164,14 @@ impl RulesEditor {
             problem: None,
             scope: Default::default(),
             _subscriptions: Vec::new(),
+        }
+    }
+
+    /// The editor of what every bot is told.
+    pub fn bots(shell: crate::commands::ShellOf) -> Self {
+        Self {
+            bots: true,
+            ..Self::new(shell, None)
         }
     }
 
@@ -217,7 +234,9 @@ impl RulesEditor {
     /// Asks the daemon for the rules.
     pub fn read(&self, cx: &mut Context<Self>) {
         let project = self.project.clone();
-        let command = if let Some((name, part, _)) = &self.check {
+        let command = if self.bots {
+            Self::of_bots("rules.show", json!({"bots": true}), false)
+        } else if let Some((name, part, _)) = &self.check {
             Command::GuidanceRead {
                 name: name.clone(),
                 part: Some(part.clone()),
@@ -237,10 +256,24 @@ impl RulesEditor {
         perform_later(&self.shell, command, cx);
     }
 
+    /// What is asked of the bots' text: the answer comes back to this editor.
+    fn of_bots(method: &str, params: Value, written: bool) -> Command {
+        Command::Ask {
+            method: method.into(),
+            params,
+            then: crate::extensions::Then::BotRules { written },
+        }
+    }
+
     /// Saves `text`, or with none resets to the default.
     fn write(&self, text: Option<String>, cx: &mut Context<Self>) {
         let project = self.project.clone();
-        let command = if let Some((name, part, _)) = &self.check {
+        let command = if self.bots {
+            match text {
+                Some(text) => Self::of_bots("rules.set", json!({"bots": true, "text": text}), true),
+                None => Self::of_bots("rules.reset", json!({"bots": true}), true),
+            }
+        } else if let Some((name, part, _)) = &self.check {
             Command::GuidanceWrite {
                 name: name.clone(),
                 part: Some(part.clone()),
@@ -354,6 +387,7 @@ impl RulesEditor {
     pub fn is_own(&self) -> bool {
         let own = match self.project {
             Some(_) => Source::Project,
+            None if self.bots => Source::Bots,
             None => Source::Global,
         };
         self.shown
@@ -391,7 +425,9 @@ impl RulesEditor {
     }
 
     fn make_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
-        let example = if self.check.is_some() {
+        let example = if self.bots {
+            say!("settings.subjects.bots.told.example")
+        } else if self.check.is_some() {
             "what this check should look for"
         } else if self.part.is_some() {
             "what its agents should look for"
@@ -422,7 +458,7 @@ impl RulesEditor {
             field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
         }
         self.field = Some(field.clone());
-        if !self.is_guidance() {
+        if !self.is_guidance() && !self.bots {
             let added = cx.new(|cx| {
                 let mut field = TextareaState::new(window, cx)
                     .auto_grow(2, 12)
@@ -542,7 +578,7 @@ impl RulesEditor {
             (true, _, Some(Source::Global)) => "your own",
             (true, _, Some(Source::All)) => "all machines'",
             (true, _, Some(_)) => "Flottille's own",
-            (false, None, Some(Source::Global)) => "your own",
+            (false, None, Some(Source::Global | Source::Bots)) => "your own",
             (false, None, Some(Source::All)) => "all machines'",
             (false, None, Some(_)) => "Flottille's own",
             (false, Some(_), Some(Source::Project)) => "this project's own",
@@ -555,6 +591,9 @@ impl RulesEditor {
     ///
     /// The rules say it in the toast that follows a save, never in a line under the editor.
     fn footer(&self) -> Option<&'static str> {
+        if self.bots {
+            return (!self.is_own()).then(|| say!("settings.subjects.bots.told.follows"));
+        }
         if self.compaction {
             return Some(COMPACTION_REACH);
         }
@@ -579,7 +618,7 @@ impl Render for RulesEditor {
             None => self.make_field(window, cx),
         };
         let scope = self.project.clone().unwrap_or_default();
-        let judge = self.judge;
+        let (bots, judge) = (self.bots, self.judge);
         let compaction = self.compaction;
         let named = match &self.check {
             Some((name, part, _)) => Some(format!("{name}-{part}")),
@@ -587,7 +626,9 @@ impl Render for RulesEditor {
         };
         let id = |part: &str| {
             ElementId::Name(
-                if let Some(name) = &named {
+                if bots {
+                    format!("bot-rules-{part}")
+                } else if let Some(name) = &named {
                     format!("{name}-guidance-{part}")
                 } else if judge {
                     format!("judge-guidance-{part}")
@@ -823,79 +864,110 @@ impl Render for RulesEditor {
                     .into_any_element()
             }
         };
+        let body = stack(space::MD)
+            .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
+            .children(global_body)
+            .children(alone_switch.map(|switch| spaced(space::MD, switch)))
+            .child(spaced(space::MD, text))
+            .child(
+                presence_of(
+                    id("repeats-block"),
+                    self.shown
+                        .as_ref()
+                        .filter(|shown| shown.repeats)
+                        .map(|_| SharedString::from(REPEATS)),
+                    note(id("repeats")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("cut-block"),
+                    self.shown
+                        .as_ref()
+                        .and_then(|shown| shown.cut.clone())
+                        .map(|cut| SharedString::from(format!("Cut: {cut}."))),
+                    line(id("cut")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("error-block"),
+                    self.shown
+                        .as_ref()
+                        .and_then(|shown| shown.error.clone())
+                        .map(|error| {
+                            SharedString::from(if let Some((_, title)) = &self.part {
+                                format!("{title} does not run until this is fixed: {error}.")
+                            } else if compaction {
+                                format!("Every compaction fails until this is fixed: {error}.")
+                            } else {
+                                format!(
+                                    "The judge asks you about every call until this is \
+                                             fixed: {error}."
+                                )
+                            })
+                        }),
+                    line(id("error")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("problem-block"),
+                    self.problem.clone(),
+                    line(id("problem")),
+                )
+                .space(space::MD),
+            )
+            .child(spaced(space::MD + space::XS, footer))
+            .child(self.added_block(&id, cx));
+        // The page of the settings has its own words for each text, over a card as its others.
+        if let Some((title, sentence)) = self.page_words().filter(|_| as_page(cx)) {
+            return SettingsCard::new(section)
+                .title(title)
+                .sentence(sentence)
+                .line(div().pb(space::MD).child(body))
+                .into_any_element();
+        }
         crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
             .tag(self.origin())
             .sentence(sentence)
-            .child(
-                stack(space::MD)
-                    .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
-                    .children(global_body)
-                    .children(alone_switch.map(|switch| spaced(space::MD, switch)))
-                    .child(spaced(space::MD, text))
-                    .child(
-                        presence_of(
-                            id("repeats-block"),
-                            self.shown
-                                .as_ref()
-                                .filter(|shown| shown.repeats)
-                                .map(|_| SharedString::from(REPEATS)),
-                            note(id("repeats")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("cut-block"),
-                            self.shown
-                                .as_ref()
-                                .and_then(|shown| shown.cut.clone())
-                                .map(|cut| SharedString::from(format!("Cut: {cut}."))),
-                            line(id("cut")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("error-block"),
-                            self.shown
-                                .as_ref()
-                                .and_then(|shown| shown.error.clone())
-                                .map(|error| {
-                                    SharedString::from(if let Some((_, title)) = &self.part {
-                                        format!(
-                                            "{title} does not run until this is fixed: {error}."
-                                        )
-                                    } else if compaction {
-                                        format!(
-                                            "Every compaction fails until this is fixed: {error}."
-                                        )
-                                    } else {
-                                        format!(
-                                            "The judge asks you about every call until this is \
-                                             fixed: {error}."
-                                        )
-                                    })
-                                }),
-                            line(id("error")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("problem-block"),
-                            self.problem.clone(),
-                            line(id("problem")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(spaced(space::MD + space::XS, footer))
-                    .child(self.added_block(&id, cx)),
-            )
+            .child(body)
             .into_any_element()
     }
 }
 
 impl RulesEditor {
+    /// The title and the sentence of this text on the page of the settings; none for a project's and
+    /// for a check's.
+    fn page_words(&self) -> Option<(&'static str, &'static str)> {
+        Some(match &self.part {
+            _ if self.project.is_some() || self.check.is_some() => return None,
+            Some(_) => (
+                say!("settings.subjects.reviews.told.title"),
+                say!("settings.subjects.reviews.told.line"),
+            ),
+            None if self.bots => (
+                say!("settings.subjects.bots.told.title"),
+                say!("settings.subjects.bots.told.line"),
+            ),
+            None if self.judge => (
+                say!("settings.subjects.approvals.told"),
+                say!("settings.subjects.approvals.told_line"),
+            ),
+            None if self.compaction => (
+                say!("settings.subjects.sessions.keeps.title"),
+                say!("settings.subjects.sessions.keeps.line"),
+            ),
+            None => (
+                say!("settings.subjects.sessions.told.title"),
+                say!("settings.subjects.sessions.told.line"),
+            ),
+        })
+    }
+
     /// What was added from the memory, under the text: shown while there is some, editable in
     /// place as the text is, its Save unfolding once it differs from what is saved. It unfolds
     /// when an entry is first copied and folds away when it is emptied and saved.

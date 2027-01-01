@@ -251,6 +251,6 @@ fn a_line_of_a_subject_has_its_place_in_the_dialog() {
     // A subject alone is where its first setting is.
     assert_eq!(
         in_dialog("sessions", ""),
-        Some(("agents", View::Block("new-sessions")))
+        Some(("agents", View::Block("rules")))
     );
 }

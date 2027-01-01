@@ -281,6 +281,14 @@ pub enum Then {
     Memory(crate::memory::Then),
     /// A bot's (`bots`): the shell takes it.
     Bot(crate::bots::Then),
+    /// What every bot is told (`rules.show {bots}`): the shell gives the answer to its editor in
+    /// Settings, `written` after a save.
+    BotRules {
+        written: bool,
+    },
+    /// What a new bot starts with (`bots/starts.rs`): the shell gives the answer to its card in
+    /// Settings.
+    Starts(crate::bots::StartsThen),
     /// What was done (`done`): the shell gives the answer to the project's tab or the bot's dialog.
     Done(crate::done::Then),
 }
@@ -614,6 +622,8 @@ impl Registry {
             | Then::Tunnels(_)
             | Then::Routines(_)
             | Then::Memory(_)
+            | Then::BotRules { .. }
+            | Then::Starts(_)
             | Then::Done(_)
             | Then::Bot(_) => {}
         }

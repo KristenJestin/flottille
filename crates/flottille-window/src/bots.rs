@@ -14,6 +14,7 @@ mod new;
 mod notebook;
 pub mod sessions;
 mod settings;
+mod starts;
 
 pub use avatar::{
     avatar, avatar_face_id, colour_hex, face, face_expression, face_of, face_shade, off_mark,
@@ -31,6 +32,7 @@ pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
 pub use settings::{BotSettings, NO_ROUTINES};
+pub use starts::{NewBotStarts, Then as StartsThen};
 
 use gpui_design_system::Icon;
 use gpui_kit::ElementId;

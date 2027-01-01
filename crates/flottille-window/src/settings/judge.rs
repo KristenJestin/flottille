@@ -73,7 +73,7 @@ impl SettingsPage {
 
     /// The judge's switch: off writes no judge (`judge = "none"`), on asks the daemon to pick
     /// one as for a user who never chose.
-    fn flip_judge(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn flip_judge(&mut self, cx: &mut Context<Self>) {
         if self.judge_pending {
             return;
         }
@@ -105,13 +105,8 @@ impl SettingsPage {
         cx.notify();
     }
 
-    pub(super) fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let on = self.judge_on();
-        let switch = Switch::new("judge-switch", on, say!("settings.judge.switch"))
-            .hint(say!("settings.judge.hint"))
-            .disabled(self.judge_pending)
-            .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
+    /// The judge's model, `label` its visible name.
+    pub(super) fn judge_choice(&self, label: &'static str, cx: &mut Context<Self>) -> ModelChoice {
         let chosen = match &self.providers.judge {
             Some((provider, model)) => self.providers.chosen_running(provider, model.as_deref()),
             None => Chosen::First,
@@ -126,9 +121,7 @@ impl SettingsPage {
             .model_entries_giving(&smallest)
             .into_iter()
             .map(|entry| entry.efforts(Vec::<String>::new()));
-        let model = ModelChoice::new("judge", say!("settings.judge.model"), chosen);
-        let model = self
-            .dressed(model)
+        self.dressed(ModelChoice::new("judge", label, chosen))
             .models(models)
             .picked(self.providers.judge_picked)
             .cost(judge_quota())
@@ -142,7 +135,17 @@ impl SettingsPage {
                     this.update(cx, |this, cx| this.choose_judge(Some(judge), cx))
                         .ok();
                 }
-            });
+            })
+    }
+
+    pub(super) fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let on = self.judge_on();
+        let switch = Switch::new("judge-switch", on, say!("settings.judge.switch"))
+            .hint(say!("settings.judge.hint"))
+            .disabled(self.judge_pending)
+            .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
+        let model = self.judge_choice(say!("settings.judge.model"), cx);
         let unready = crate::not_ready::not_ready(
             "judge",
             &self.providers,

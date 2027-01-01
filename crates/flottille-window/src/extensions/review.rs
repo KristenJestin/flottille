@@ -4,6 +4,8 @@
 //! checks as one card, a line per check with its switch and its model, each check's own
 //! instructions folded under its line.
 
+pub(crate) mod page;
+
 use std::rc::Rc;
 
 use gpui_design_system::{Card, Disclosure, SetHere, Switch, Toast, enter, palette, space, toast};
