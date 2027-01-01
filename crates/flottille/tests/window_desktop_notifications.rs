@@ -539,8 +539,10 @@ fn a_bot_s_held_session_read_is_a_card_with_allow_in_the_rail_and_no_toast(
 
     let number = held_number(mcp.call("session_read", json!({"session": target, "last": 6})));
 
-    // Its card is in the rail, Deny and the action, which answers it.
+    // Its card is in the rail, Deny and the action, which answers it. A bot with nothing has its
+    // work closed: it opens for the request, which takes some frames.
     until(&shell, cx, "the card's Allow", |cx| {
+        settle(cx);
         allow_of(number, cx).is_some()
     });
     settle(cx);
