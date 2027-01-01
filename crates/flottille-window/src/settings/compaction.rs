@@ -1,4 +1,4 @@
-//! Features, Compaction: whether it is on, when it compacts, what it keeps.
+//! The compaction, in Sessions: whether it is on, when it compacts, what it keeps.
 
 use flottille_protocol::words::provider_title;
 use gpui_design_system::{Chosen, ModelChoice, Select, SelectOption, Toast, toast};
@@ -11,8 +11,7 @@ use crate::providers::Providers;
 use crate::rules::RulesEditor;
 use crate::sentences::{say, say_count};
 
-/// The row of Features that is the compaction's, and its place among the declared ones: after
-/// Review, before Connections.
+/// The compaction, as a link to it names it.
 pub const COMPACTION: &str = "compaction";
 
 /// The compaction as the daemon says it (`compaction.show`).

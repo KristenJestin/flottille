@@ -135,7 +135,7 @@ pub fn project_hide_id(key: &str) -> ElementId {
 /// What the menu of a project's row says of hiding it.
 pub const HIDE_LABEL: &str = "Hide on this machine";
 
-/// Settings…, first in the menu of a project's row: the project's settings, as a modal (#1145).
+/// Settings…, first in the menu of a project's row: the project's settings.
 pub fn project_open_settings_id(key: &str) -> ElementId {
     ElementId::Name(format!("project-open-settings-{key}").into())
 }

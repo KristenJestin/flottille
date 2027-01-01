@@ -514,7 +514,7 @@ pub struct Shell {
     /// which its page says it does not answer.
     heard: bool,
     silent: Option<Task<()>>,
-    /// The front machine's Settings, Features and connections were read once.
+    /// The front machine's settings, extensions and connections were read once.
     pages_read: bool,
     /// What a page of another machine reads before anything of it was.
     nothing: Snapshot,

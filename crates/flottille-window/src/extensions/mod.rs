@@ -1,6 +1,5 @@
 //! The places the window gives the parts of Flottille the user can turn off (`docs/extensions.md`,
-//! "In the window"): each one's row of Settings' Features and the page it opens, and its section
-//! of a project's settings, drawn here from what it declares (`extension.list`), never by the part
+//! "In the window"): its settings, from what it declares (`extension.list`), never by the part
 //! itself; and its screens (a project tab, a page, an action on a row), shown only where it is on.
 //! The window never says what these parts are called in the code: each is a feature of the app,
 //! under its own title.
@@ -117,13 +116,6 @@ pub struct Listed {
     pub title: String,
     /// What it does and what it costs: the line its page shows with its switch while it is off.
     pub sentence: String,
-    /// It touches a project: a project may turn it off, and its settings have a section there.
-    pub per_project: bool,
-    /// Its row of Features: the icon (a Lucide file name), the line that says what it is for, and
-    /// its place among the rows.
-    pub icon: String,
-    pub line: String,
-    pub order: u64,
     /// The label of its switch, and the usage line under it (`**` around the words found
     /// elsewhere in the window).
     pub switch: String,
@@ -165,10 +157,6 @@ impl Listed {
             name: text(&value["name"]),
             title: text(&value["title"]),
             sentence: text(&value["sentence"]),
-            per_project: value["scope"] == "project",
-            icon: text(&value["place"]["icon"]),
-            line: text(&value["place"]["line"]),
-            order: value["place"]["order"].as_u64().unwrap_or(u64::MAX),
             switch: text(&value["switch"]),
             usage: text(&value["usage"]),
             enabled: value["enabled"] == true,
@@ -269,13 +257,13 @@ pub enum Then {
     Findings(crate::findings::Then),
     /// The health check's own: the shell gives the answer to Check Flottille in Settings.
     Check(crate::check::Then),
-    /// Usage's own: the shell gives the answer to the Usage tab of Settings.
+    /// Usage's own: the shell gives the answer to Usage.
     Usage(crate::usage::Then),
     /// The tunnels' own: the shell gives the answer to the Tunnels section of the services page.
     Tunnels(crate::tunnels::Then),
     /// The Routines tab of a project: the shell gives the answer to the open page's tab.
     Routines(crate::routines::Then),
-    /// The memory's: the shell gives the answer to its tab of Settings, a project's Memory tab or
+    /// The memory's: the shell gives the answer to its subject of Settings, a project's Memory tab or
     /// a project's settings.
     Memory(crate::memory::Then),
     /// A bot's (`bots`): the shell takes it.
@@ -377,18 +365,6 @@ impl Registry {
     pub fn active(&self, name: &str, project: &str) -> bool {
         self.listed(name)
             .is_some_and(|listed| listed.active_in(project))
-    }
-
-    /// The rows of Settings' Features they have, in their order.
-    pub fn rows(&self) -> Vec<&Listed> {
-        let mut rows: Vec<&Listed> = self.list.iter().collect();
-        rows.sort_by_key(|listed| listed.order);
-        rows
-    }
-
-    /// The parts that touch a project, in their order: a row of its Features tab.
-    pub fn project_rows(&self) -> Vec<&Listed> {
-        self.rows().into_iter().filter(|l| l.per_project).collect()
     }
 
     /// The projects that turn `name` off while it is on globally.

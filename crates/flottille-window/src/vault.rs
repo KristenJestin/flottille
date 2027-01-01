@@ -129,7 +129,7 @@ pub struct FeatureKeyRow {
     /// `set`, `missing` or `refused`.
     pub state: String,
     /// The project whose Settings hold its setting, at its tracker; none for a setting of
-    /// Settings' own (the web search's, on the page `at` of Features).
+    /// Settings' own (the web search's, the setting `at`).
     pub project: Option<String>,
     pub at: Option<String>,
     /// The vault entry the upgrade moved into it, or made it from, until the window said so.
@@ -765,7 +765,7 @@ impl VaultSection {
         self.unread.is_awaited(name, cx)
     }
 
-    /// "Edit" from Settings, or from a project's tab (`of_project`). An entry whose save is not
+    /// "Edit" from Settings, or from a project's settings (`of_project`). An entry whose save is not
     /// read again yet opens once it is: filled with what it was, it would be saved back so, a use
     /// just removed given back.
     fn edit(&mut self, name: &str, of_project: bool, window: &mut Window, cx: &mut Context<Self>) {

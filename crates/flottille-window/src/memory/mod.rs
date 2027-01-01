@@ -19,7 +19,7 @@ use serde_json::Value;
 /// that asked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
-    /// The memory's tab of Settings.
+    /// The memory's subject of Settings.
     Settings(settings::Then),
     /// A project's Memory tab, by its project.
     Tab(String, tab::Then),

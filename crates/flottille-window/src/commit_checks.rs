@@ -1,4 +1,4 @@
-//! Each repository's commit checks, in the Instructions tab of the project's Settings
+//! Each repository's commit checks, in Their pull requests of the project's settings
 //! (`docs/projects.md`, "Commit checks"): one command line each, run before an agent's commit in
 //! the repository (pre-commit) and on its message (commit-msg). The page says them and holds
 //! Edit, which opens the repository's dialog (#1650): never a field typed on the page. What the

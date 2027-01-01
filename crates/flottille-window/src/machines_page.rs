@@ -1293,7 +1293,7 @@ impl MachinesSection {
         }
     }
 
-    /// The sections of the tab, top to bottom, each entering on its own: whether remote is on, then
+    /// The sections of the page, top to bottom, each entering on its own: whether remote is on, then
     /// (while it is) the hub and the devices: every link goes through the hub, so no address
     /// is shown. They
     /// fold away, as they were, when remote is turned off.

@@ -25,8 +25,8 @@ pub fn of_all(cx: &gpui_kit::App) -> bool {
 }
 
 impl SettingsPage {
-    /// `block`, a card of the page, under where its values come from when all machines share some: the
-    /// block `part` of the dialog of before.
+    /// `block`, a card of the page, under where its values come from when all machines share some: `part` is
+    /// the block's name there.
     pub(super) fn marked(&self, part: &'static str, block: AnyElement, cx: &App) -> AnyElement {
         crate::all_settings::around(
             &self.all_settings,
@@ -59,7 +59,7 @@ impl SettingsPage {
     /// that run agents, each with its state; choosing one shows it (`Shell::choose_machine`), as
     /// opening one of its sessions does. None while this machine is in no member list or knows no
     /// other runner.
-    /// The machine's picker, in the modal's header beside its title, which is its label. Made
+    /// The machine's picker, beside the page's title, which is its label. Made
     /// with the page read: the main area draws it and writes nothing of the page (#2016).
     pub fn machine_chooser(
         this: &Entity<Self>,
@@ -154,8 +154,8 @@ impl SettingsPage {
         )
     }
 
-    /// One line at the top of what scrolls, under the tabs, while another machine is shown,
-    /// whichever tab: the appearance and the version are this window's, and stay this machine's.
+    /// One line at the top of what scrolls while another machine is shown,
+    /// whichever subject: the appearance and the version are this window's, and stay this machine's.
     /// It scrolls with the sections, never a fixed line that they could pass under.
     pub(super) fn own_line(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let p = palette(cx);

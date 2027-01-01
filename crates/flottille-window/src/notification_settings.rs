@@ -1,6 +1,6 @@
 //! What rings, and when, chosen in the window (`docs/design.md` §10 and §11, #1003): the
-//! Notifications tab of Settings (Do not disturb, what each kind does, its sound, the volume, the
-//! quiet hours) and the Notifications tab of a project (its own level for each kind). The window writes nothing itself: a choice is the daemon's
+//! Notifications of Settings (Do not disturb, what each kind does, its sound, the volume, the
+//! quiet hours) and what rings in a project, its settings' Overview (its own level for each kind). The window writes nothing itself: a choice is the daemon's
 //! (`notifications.set_settings`), and what is drawn is what the daemon says next
 //! (`notifications.settings`), so that a change made anywhere, the command line included, is seen
 //! at once (`notifications.settings_changed`).
@@ -278,7 +278,7 @@ pub fn dnd_patch(on: bool, how: usize, now: u64) -> Value {
     }
 }
 
-/// The view that holds what the daemon said and sends the choices: the Settings tab's, or one
+/// The view that holds what the daemon said and sends the choices: the settings', or one
 /// project's.
 pub struct NotificationSettings {
     shell: ShellOf,

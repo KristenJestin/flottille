@@ -1,11 +1,11 @@
-//! The memory's tab of Settings (`docs/memory.md`, "In the window"): the switch "Keep the memory of
+//! The memory of Settings (`docs/memory.md`, "In the window"): the switch "Keep the memory of
 //! the work" at its top; what a session is given (the digest's size); how long it is kept; the
 //! memory writer (its model, the notes waiting, why, and File now); the types (New type, Edit,
 //! Retire); and, while this machine holds some, the entries of no project that the global memory
 //! (removed, #2629) left. Every value is edited in a
 //! dialog (rule 13), opened over Settings by the window's host. The window writes nothing
 //! itself: each change is the daemon's (`memory.set`, `memory.file_now`, `memory.type_set`,
-//! `memory.type_retire`), and the tab shows what the daemon says next.
+//! `memory.type_retire`), and the page shows what the daemon says next.
 //!
 //! What moves: the sections enter one after the other, and fold away with the switch; the line of
 //! the notes waiting, a refusal under a field, the notice of a model Flottille picked unfold and
@@ -52,7 +52,7 @@ fn named(id: String) -> ElementId {
     ElementId::Name(id.into())
 }
 
-/// What the daemon's answers to the tab's requests lead to.
+/// What the daemon's answers to the page's requests lead to.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Then {
     /// `memory.settings`, the read `asked`.
@@ -90,7 +90,7 @@ pub struct MemorySettings {
     shell: ShellOf,
     modals: Entity<Modals>,
     providers: Providers,
-    /// Read the first time the tab is shown.
+    /// Read the first time the page is shown.
     started: bool,
     asked: u64,
     /// `memory.settings`, once answered.
@@ -191,7 +191,7 @@ impl MemorySettings {
         self.started
     }
 
-    /// Reads it all the first time the tab is shown.
+    /// Reads it all the first time the page is shown.
     pub fn ensure(&mut self, cx: &mut Context<Self>) {
         if !self.started {
             self.started = true;
@@ -202,7 +202,7 @@ impl MemorySettings {
         }
     }
 
-    /// Asks the daemon for everything the tab says.
+    /// Asks the daemon for everything the page says.
     pub fn read(&mut self, cx: &mut App) {
         self.started = true;
         self.read_settings(cx);
@@ -240,7 +240,7 @@ impl MemorySettings {
         self.ask("memory.types", json!({}), Then::Types { asked }, cx);
     }
 
-    /// An event of the memory: what it changes is read again, once the tab was shown.
+    /// An event of the memory: what it changes is read again, once the page was shown.
     pub fn changed(&mut self, name: &str, cx: &mut Context<Self>) {
         if !self.started {
             return;
@@ -258,7 +258,7 @@ impl MemorySettings {
         }
     }
 
-    /// What the daemon answered to a request of the tab.
+    /// What the daemon answered to a request of the page.
     pub fn answered(
         &mut self,
         then: Then,

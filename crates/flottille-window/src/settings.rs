@@ -25,7 +25,7 @@ pub use judge::{Judge, judge_quota};
 pub use machine::{SettingsOfAll, of_all};
 pub use sessions::{DAYS, REMIND_MINUTES};
 pub use tool_results::LIMITS;
-pub use web::{WEB, WEB_KEY, web_sentence};
+pub use web::{WEB, WEB_KEY};
 
 use std::collections::HashMap;
 

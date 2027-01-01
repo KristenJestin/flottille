@@ -35,7 +35,7 @@ pub(super) struct Pages {
     forms: HashMap<String, Forms>,
     project_settings: Option<Entity<ProjectSettingsPage>>,
     details_of: Option<(String, Work)>,
-    /// Its Settings, its Features and its connections were read once.
+    /// Its settings, its extensions and its connections were read once.
     read: bool,
 }
 

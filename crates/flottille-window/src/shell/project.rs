@@ -42,7 +42,7 @@ impl Shell {
         (page.name() == project).then(|| page.memory().clone())
     }
 
-    /// The daemon's answer to a request of the memory: to its tab of Settings, to the Memory tab
+    /// The daemon's answer to a request of the memory: to its subject of Settings, to the Memory tab
     /// of the project page that asked, or to the project's settings.
     pub(super) fn memory_answered(
         &mut self,

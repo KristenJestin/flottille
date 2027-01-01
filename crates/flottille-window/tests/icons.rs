@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use flottille_window::extensions::icon_named;
 use flottille_window::glyphs::{self, Assets, DRAWN, UNDRAWN};
 use gpui_design_system::Icon;
 use gpui_kit::AssetSource;
@@ -160,14 +159,6 @@ fn an_icon_the_kit_draws_that_the_list_has_no_file_for_is_refused() {
             served.contains(body.trim_end().strip_suffix("</svg>").unwrap().trim_end())
         });
         assert!(ours, "{icon:?} is no drawing of the list: {served}");
-    }
-}
-
-/// The web took a connection's plug: the name was not in the table, and fell to the last arm.
-#[test]
-fn a_feature_wears_the_icon_of_what_it_is() {
-    for (named, drawing) in [("scan-search", "eye"), ("globe", "globe"), ("plug", "plug")] {
-        assert_eq!(asked(icon_named(named)), drawing, "{named}");
     }
 }
 

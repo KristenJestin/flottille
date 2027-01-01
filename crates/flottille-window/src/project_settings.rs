@@ -398,7 +398,7 @@ enum RepositoryRow {
 
 /// Where the settings were opened at, from the project page or a link: a repository's row (its
 /// chip), the tracker (the tickets' "Open Settings"), the tasks ("Edit in Settings") or the page
-/// of a feature, by its name, in the Features tab.
+/// of a feature, by its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reveal {
     Repository(String),
@@ -441,9 +441,9 @@ pub struct ProjectSettingsPage {
     lend_use: usize,
     /// The vault's entries as last listed (their metadata, never a secret): the project sees some.
     vault: Vec<VaultEntry>,
-    /// The Vault tab's rows as drawn: an entry added or removed unfolds or folds away.
+    /// The vault's rows as drawn: an entry added or removed unfolds or folds away.
     vault_rows: Listing<VaultEntry>,
-    /// The daemon listed the vault once: before, the tab says nothing of an empty list.
+    /// The daemon listed the vault once: before, it says nothing of an empty list.
     vault_read: bool,
     /// The repository dialog's base branches and dependencies, as edited and not yet saved.
     bases: Vec<String>,
@@ -569,7 +569,7 @@ impl ProjectSettingsPage {
         let removal = cx.new(|_| ProjectRemoval::new(shell.clone(), name.clone()));
         let observed = cx.observe(&repositories, |_, _, cx| cx.notify());
         let checked = cx.observe(&programs, |_, _, cx| cx.notify());
-        // The window taking the focus back while the Repositories tab is shown: the programs and
+        // The window taking the focus back while the repositories are shown: the programs and
         // the repositories are read again, in silence. GPUI says it on activation and on
         // deactivation alike.
         let focused = cx.observe_window_activation(window, |this, window, cx| {
@@ -1416,7 +1416,7 @@ impl ProjectSettingsPage {
         cx.notify();
     }
 
-    /// The entries the project sees, as its Vault tab lists them: its own by name, then every
+    /// The entries the project sees, as its settings list them: its own by name, then every
     /// project's by name.
     pub fn vault_seen(&self) -> Vec<VaultEntry> {
         let mut seen: Vec<VaultEntry> = self
@@ -1565,7 +1565,7 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// The branch prefix's dialog, drawn beside the settings' modal: open while editing.
+    /// The branch prefix's dialog, drawn beside the settings: open while editing.
     fn branch_prefix_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> AnyElement {
         let s = this.read(cx);
         let name = s.name.clone();
@@ -2092,9 +2092,9 @@ impl ProjectSettingsPage {
         self.workspaces.update(cx, |section, cx| section.read(cx));
     }
 
-    /// Reads what the Repositories tab shows again, in silence: the programs its forges and
-    /// tracker need and the repositories of the folder. Asked when the tab opens and each time
-    /// the window takes the focus back while it is shown; nothing while another tab is.
+    /// Reads what the repositories show again, in silence: the programs its forges and
+    /// tracker need and the repositories of the folder. Asked when they are shown and each time
+    /// the window takes the focus back while they are; nothing while another subject is.
     fn read_again(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.subject, "repositories" | "tickets") {
             return;
@@ -2327,7 +2327,7 @@ impl Render for ProjectSettingsPage {
 }
 
 impl ProjectSettingsPage {
-    /// Its dialogs: drawn by the window beside its modal, after it, so that they open over it
+    /// Its dialogs: drawn by the window after the page, so that they open over it
     /// and under the dialogs of the window's host (a vault entry the tracker's dialog adds).
     pub fn dialogs(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Vec<AnyElement> {
         let page = this.read(cx);

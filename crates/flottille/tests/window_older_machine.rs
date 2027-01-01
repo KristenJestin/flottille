@@ -223,10 +223,9 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     })
 }
 
-/// The window of `machine` on its machines: the page of the settings, or today's dialog.
+/// The window of `machine` on its machines: a subject of the settings.
 fn machines<'a>(
     machine: &Machine,
-    page: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(machine, cx);
@@ -264,7 +263,7 @@ fn one_machine_to_update_two_none_and_one_that_goes_off(cx: &mut TestAppContext)
     releases.newer(&programs.newer());
     let (hub, pc, server) = linked(&releases, &programs);
     let desk = old(&hub, &pc, "desk", reading(&releases), &others);
-    let (shell, cx) = machines(&pc, true, cx);
+    let (shell, cx) = machines(&pc, cx);
 
     // None is ready: another version than this one is its number, and nothing more.
     says(&shell, cx, "member-version-server", OLD);
@@ -299,7 +298,7 @@ fn a_machine_is_updated_from_its_row_and_a_toast_says_it(cx: &mut TestAppContext
     let (releases, programs) = (Releases::serve(), Programs::new());
     releases.newer(&programs.newer());
     let (_hub, pc, server) = linked(&releases, &programs);
-    let (shell, cx) = machines(&pc, true, cx);
+    let (shell, cx) = machines(&pc, cx);
     server.user.call("update.check", json!({})).unwrap();
     says(&shell, cx, "member-update-server", "Update");
     settle(&shell, cx);
@@ -339,7 +338,7 @@ fn an_update_that_fails_says_why_and_is_tried_again(cx: &mut TestAppContext) {
     releases.newer(&programs.newer());
     let right = releases.spoil();
     let (_hub, pc, server) = linked(&releases, &programs);
-    let (shell, cx) = machines(&pc, true, cx);
+    let (shell, cx) = machines(&pc, cx);
     server.user.call("update.check", json!({})).unwrap();
     says(&shell, cx, "member-update-server", "Update");
     settle(&shell, cx);
@@ -387,7 +386,7 @@ fn a_machine_at_work_says_that_its_update_waits(cx: &mut TestAppContext) {
     project(&server.user, "app");
     let asked = json!({"project": "app", "message": "Look at the tests"});
     let started = server.user.call("agent.start", asked).unwrap();
-    let (shell, cx) = machines(&pc, true, cx);
+    let (shell, cx) = machines(&pc, cx);
     server.user.call("update.check", json!({})).unwrap();
     says(&shell, cx, "member-update-server", "Update");
     settle(&shell, cx);
@@ -471,7 +470,7 @@ fn a_machine_too_old_to_be_asked_says_what_to_do_there(cx: &mut TestAppContext) 
     let attic = Machine::of(runner().with_env("FLOTTILLE_TEST_LINK_HELLO", &apart));
     pair(&hub, &attic, "attic", "runner");
     pc.wait_for("attic", "needs an update");
-    let (shell, cx) = machines(&pc, true, cx);
+    let (shell, cx) = machines(&pc, cx);
 
     says(&shell, cx, "member-update-attic", "Update by hand");
     says(&shell, cx, "member-state-attic", "Not linked");
@@ -512,28 +511,3 @@ fn a_machine_too_old_to_be_asked_says_what_to_do_there(cx: &mut TestAppContext) 
 
 /// What the log of a machine says of an update another asked.
 const INSTALL: &str = "update.download asked";
-
-#[gpui_kit::test]
-fn the_dialog_of_today_updates_a_machine_too(cx: &mut TestAppContext) {
-    let (releases, programs) = (Releases::serve(), Programs::new());
-    releases.newer(&programs.newer());
-    let (_hub, pc, server) = linked(&releases, &programs);
-    let (shell, cx) = machines(&pc, false, cx);
-    server.user.call("update.check", json!({})).unwrap();
-    says(&shell, cx, "member-update-server", "Update");
-    settle(&shell, cx);
-    click(&shell, "member-update-server", cx);
-    assert_eq!(
-        label(cx, "member-update-go-server").as_deref(),
-        Some("Update")
-    );
-    click(&shell, "member-update-go-server", cx);
-    until(&shell, cx, "the toast", |cx| {
-        let mut said = toasts(&shell, cx).into_iter();
-        said.any(|(title, _)| title == "server is up to date")
-    });
-    assert_ne!(
-        server.user.call("update.show", json!({})).unwrap(),
-        Value::Null
-    );
-}

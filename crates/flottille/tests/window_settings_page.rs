@@ -1,7 +1,6 @@
 //! The page of the settings (#2699, `docs/reference/gpui.md`, "A subject of the settings"): its
 //! subjects in groups, the search that finds a setting and lights its line, one column in a narrow
-//! page, and the way back. It is behind a switch of the code: today's dialog is what a user sees.
-//! On GPUI's test platform in front of a real daemon in temporary folders, its providers the fake
+//! page, and the way back. On GPUI's test platform in front of a real daemon in temporary folders, its providers the fake
 //! ones. No window opens on a screen.
 
 use crate::common::User;
@@ -21,8 +20,8 @@ use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton,
-    NavigationDirection, ParentElement as _, Render, SharedString, Styled as _, TestAppContext,
-    VisualTestContext, Window, div, point, px, size,
+    NavigationDirection, ParentElement as _, Render, ScrollDelta, ScrollEvent, SharedString,
+    Styled as _, TestAppContext, VisualTestContext, Window, div, point, px, size,
 };
 use serde_json::json;
 
@@ -36,7 +35,7 @@ fn user() -> User {
     user
 }
 
-/// A window of that size whose settings are the page.
+/// A window of that size.
 fn window<'a>(
     user: &User,
     (width, height): (f32, f32),
@@ -139,6 +138,64 @@ fn a_link_to_a_setting_opens_its_line(cx: &mut TestAppContext) {
     });
     settle(&shell, cx);
     assert!(present(cx, "settings-place-judge-lit"));
+}
+
+/// The user reads what is above the line a link leads to: the wheel moves the page, and nothing
+/// takes it back.
+#[gpui_kit::test]
+fn the_wheel_ends_the_way_to_a_line(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, (1440., 480.), cx);
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_at(Reveal::Guidance, window, cx)
+    });
+    let down = |cx: &mut VisualTestContext| {
+        cx.update(|window, _| {
+            let place = window.find("settings-place-judge-guidance").bounds();
+            place.top() - window.find("settings-body").bounds().top()
+        })
+    };
+    until(&shell, cx, "the line lights", |cx| {
+        present(cx, "settings-place-judge-guidance-lit")
+    });
+    settle(&shell, cx);
+    let there = down(cx);
+    let over = cx.update(|window, _| window.find("settings-body").bounds().center());
+    cx.simulate_event(ScrollEvent {
+        position: over,
+        delta: ScrollDelta::Pixels(point(px(0.), px(120.))),
+        ..Default::default()
+    });
+    settle(&shell, cx);
+    assert!(down(cx) > there + px(60.), "{there:?}, {:?}", down(cx));
+}
+
+/// A window started again by an update opens the page it was on, by its name.
+#[gpui_kit::test]
+fn a_window_started_again_opens_the_settings_where_they_were(cx: &mut TestAppContext) {
+    let user = user();
+    let folder = user.path("work/app");
+    user.git_init(&folder);
+    std::fs::write(folder.join("README.md"), "app\n").unwrap();
+    user.git(&folder, &["add", "."]);
+    user.git(&folder, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": folder, "name": "app"}))
+        .unwrap();
+    let (shell, cx) = window(&user, WIDE, cx);
+    let name = |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.page_name(cx));
+    for (named, opens) in [
+        ("settings:vault", "settings:vault"),
+        ("project-settings:app/told", "project-settings:app/told"),
+        // As a window of 0.7 named them: the tab by its place, the services a page of their own.
+        ("settings:0", "settings:programs"),
+        ("settings:7", "settings:usage"),
+        ("settings:8", "settings:general"),
+        ("project-settings:app", "project-settings:app/overview"),
+        ("services", "settings:services"),
+    ] {
+        shell.update(cx, |shell, _| shell.reopen(named));
+        until(&shell, cx, named, |cx| name(cx).as_deref() == Some(opens));
+    }
 }
 
 #[gpui_kit::test]

@@ -15,7 +15,7 @@ use common::User;
 use flottille_core::store::Store;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
-use flottille_window::settings::{SettingsPage, web_sentence};
+use flottille_window::settings::SettingsPage;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};

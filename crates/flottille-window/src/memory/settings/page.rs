@@ -1,8 +1,8 @@
 //! The memory as a subject of the page of the settings: one switch, and under it what a session
 //! is given, how long notes are kept, what sorts them and, folded, their limits; then the kinds of
-//! notes. A value is chosen among a few at once; any other is typed in the dialog of before, which
-//! the last choice of each list opens. What is asked of the daemon is the tab's
-//! ([`super::MemorySettings`]).
+//! notes. A value is chosen among a few at once; any other is typed in the dialog that
+//! the last choice of each list opens. What is asked of the daemon is
+//! [`super::MemorySettings`]'s.
 //!
 //! What moves: the lines unfold and fold away with the switch, and so do the limits, the kinds and
 //! each kind; the rest is the kit's.
@@ -67,7 +67,7 @@ impl MemorySettings {
         cx.notify();
     }
 
-    /// The page, drawn by the tab's own view.
+    /// The page, drawn by the memory's own view.
     pub(super) fn page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let on = self.on();
         let name = say!("settings.subjects.memory.switch");

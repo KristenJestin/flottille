@@ -1798,8 +1798,6 @@ settings:
     not_changed: "The judge was not changed"
     title: "Auto judge"
     quota: "Each decision is a turn of this model, on your own quota."
-  web:
-    sentence: "Agents read pages and search the web through Flottille. A search asks Brave Search first when its key is set, then DuckDuckGo when Brave refuses; without a key, DuckDuckGo alone."
   compaction:
     not_changed: "The compaction was not changed"
     own_agent: "The session's own agent"

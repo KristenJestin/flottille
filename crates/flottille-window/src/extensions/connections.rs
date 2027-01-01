@@ -1,7 +1,6 @@
-//! Connections in the window (`docs/extensions.md`, "Connections"): under the page of its row of
-//! Settings › Features, while it is on, the user's MCP servers in the list pattern (rule 7), the
-//! form dialog that declares one or edits it, and the review of what a server announces against
-//! what was accepted, in a large dialog. Everything is a `connection.*` method of the daemon,
+//! Connections in the window (`docs/extensions.md`, "Connections"): the user's MCP servers, in
+//! Settings, Connections, while they are on, the form dialog that declares one or edits it, and the
+//! review of what a server announces against what was accepted, in a large dialog. Everything is a `connection.*` method of the daemon,
 //! read again when a `connection.*` event says one changed; a result is a toast. A server's
 //! secrets are vault entries: the window names them and never holds a value.
 
@@ -1197,11 +1196,6 @@ impl ConnectionsSection {
         self.form_error.as_ref().map(ToString::to_string)
     }
 
-    /// The review's search field, once the dialog has drawn it.
-    pub fn review_search(&self) -> Option<Entity<InputState>> {
-        self.review_ref().and_then(|review| review.search.clone())
-    }
-
     /// The review, read.
     fn review_ref(&self) -> Option<Ref<'_, Review>> {
         self.review.as_ref().map(|review| review.borrow())
@@ -1210,12 +1204,6 @@ impl ConnectionsSection {
     /// The review, to change it.
     fn review_mut(&self) -> Option<RefMut<'_, Review>> {
         self.review.as_ref().map(|review| review.borrow_mut())
-    }
-
-    /// How many times an action was matched with what is typed in the review's search: once per
-    /// action when the text changes, never on a frame that draws the same text again.
-    pub fn review_matches(&self) -> usize {
-        self.review_ref().map_or(0, |r| r.found.matched)
     }
 
     fn ask(&self, method: &str, params: Value, then: Then, cx: &mut Context<Self>) {

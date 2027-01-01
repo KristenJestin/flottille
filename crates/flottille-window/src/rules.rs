@@ -701,7 +701,7 @@ impl Render for RulesEditor {
             )
             // Save is not drawn at rest: it unfolds beside the field once it differs from what is
             // saved, and folds away after it is saved or set back (rule 4). The global editor's is
-            // the view's one primary; a project's sits among the Instructions tab's own Saves, so
+            // the view's one primary; a project's sits among the other Saves of its subject, so
             // it is secondary.
             .child(
                 // A presence is as wide as its parent: the button keeps its own width beside the

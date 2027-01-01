@@ -8,7 +8,7 @@
 //! A folder of one's own is typed in a dialog, never on the page (#1145, #1650): choosing "A
 //! folder you choose" (in a project's settings, "A folder for this project") opens it, and the
 //! page then says the folder and holds Change. Settings' dialog is drawn by the window's host, a
-//! project's beside its settings' modal, as its other dialogs are.
+//! project's beside its settings, as its other dialogs are.
 
 use gpui_design_system::{
     Button, Field, Modal, Toast, follow_theme, palette, presence_of, space, toast,

@@ -1,4 +1,4 @@
-//! Features, Web search: its key and what it says.
+//! The web search, in Connections: its key and what it says.
 
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 
@@ -9,14 +9,8 @@ use crate::sentences::say;
 /// The feature whose key is the web search's (`docs/vault.md`, "Feature keys").
 pub const WEB_KEY: &str = "web:brave";
 
-/// The row of Features that is the web tool's (`docs/tools.md`, "The web"), after Connections:
-/// where the web search's key is set.
+/// The web tool (`docs/tools.md`, "The web"), as a link to where its search's key is set names it.
 pub const WEB: &str = "web";
-
-/// What the web's page says under its title.
-pub fn web_sentence() -> &'static str {
-    say!("settings.web.sentence")
-}
 
 impl SettingsPage {
     /// The state of the web search's key as the vault lists it: `set`, `missing` or `refused`.
@@ -57,7 +51,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The daemon's answer to a key set from a page of Features: the page says that it is set, the
+    /// The daemon's answer to a key set from Connections: its line says that it is set, the
     /// refusal is under the field.
     pub fn feature_key_answered(
         &mut self,

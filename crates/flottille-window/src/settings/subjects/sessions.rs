@@ -1,5 +1,5 @@
 //! Sessions: their rules, from their start to their end. What is chosen acts at once, by the same
-//! calls as the dialog's sections (`settings/new_sessions.rs`, `sessions.rs`, `compaction.rs`,
+//! calls as their own files (`settings/new_sessions.rs`, `sessions.rs`, `compaction.rs`,
 //! `tool_results.rs`), whose controls with a state of their own it shares.
 //!
 //! What moves: a line that needs another one's switch unfolds with it and folds away; the fold "How
