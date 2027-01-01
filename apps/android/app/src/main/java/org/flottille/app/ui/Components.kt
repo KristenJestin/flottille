@@ -131,10 +131,18 @@ fun FButton(
 
 /**
  * A choice among a few (one is chosen): its fill and ring move over [Motion.PANEL] when the choice
- * changes. One that cannot be chosen now fades over [Motion.HOVER] and takes no tap.
+ * changes. One that cannot be chosen now fades over [Motion.HOVER] and takes no tap. [picture] is
+ * that of what it names, before its name.
  */
 @Composable
-fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
+fun Choice(
+    text: String,
+    chosen: Boolean,
+    onChoose: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    picture: (@Composable () -> Unit)? = null,
+) {
     val palette = LocalPalette.current
     val fill by animateColorAsState(if (chosen) palette.sel else palette.card, Motion.spec(Motion.PANEL), label = "choice fill")
     val ring by animateColorAsState(if (chosen) palette.focus else palette.line, Motion.spec(Motion.PANEL), label = "choice ring")
@@ -156,7 +164,10 @@ fun Choice(text: String, chosen: Boolean, onChoose: () -> Unit, modifier: Modifi
             .padding(horizontal = Space.Lg, vertical = Space.Snug),
         contentAlignment = Alignment.Center,
     ) {
-        Label(text, color = if (chosen) palette.text else palette.mute)
+        Row(horizontalArrangement = Arrangement.spacedBy(Space.Sm), verticalAlignment = Alignment.CenterVertically) {
+            picture?.invoke()
+            Label(text, color = if (chosen) palette.text else palette.mute)
+        }
     }
 }
 

@@ -28,13 +28,24 @@ class IconsTest {
     }
 
     @Test
+    fun a_program_s_mark_is_the_window_s_drawing() {
+        val brands = File("src/main/java/org/flottille/app/ui/Brands.kt").readText()
+        val marks = Regex("= mark\\(\\s*\"(\\w+)\",\\s*\"([^\"]*)\"").findAll(brands).map { it.groupValues[1] to it.groupValues[2] }.toList()
+        assertEquals(listOf("claude", "codex", "opencode"), marks.map { it.first })
+        for ((name, path) in marks) {
+            val file = File("../../../crates/flottille-window/assets/brands/$name.svg").readText()
+            assertEquals(name, Regex("\\sd=\"([^\"]*)\"").findAll(file).map { it.groupValues[1] }.toList(), listOf(path))
+        }
+    }
+
+    @Test
     fun one_drawing_is_never_there_twice() {
         assertEquals(drawn.map { it.first }.distinct(), drawn.map { it.first })
     }
 
     @Test
     fun a_screen_draws_no_icon_of_its_own() {
-        val screens = File("src/main/java").walk().filter { it.extension == "kt" && it.name != "Icons.kt" }
+        val screens = File("src/main/java").walk().filter { it.extension == "kt" && it.name !in listOf("Icons.kt", "Brands.kt") }
         val own = screens.filter { "ImageVector.Builder" in it.readText() || "addPathNodes" in it.readText() }
         assertEquals(emptyList<String>(), own.map { it.name }.toList())
     }

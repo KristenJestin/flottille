@@ -8,6 +8,8 @@ import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsEnabled
 import androidx.compose.ui.test.assertIsNotEnabled
 import androidx.compose.ui.test.assertTextContains
+import androidx.compose.ui.test.assertTextEquals
+import androidx.compose.ui.test.hasAnyAncestor
 import androidx.compose.ui.test.hasAnyDescendant
 import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasTestTag
@@ -109,6 +111,30 @@ class NewSessionTest {
         rule.waitForIdle()
         rule.onNodeWithTag("listed:$machine:$project").performClick()
         rule.waitForIdle()
+    }
+
+    @Test
+    fun a_project_and_a_program_have_their_picture_in_their_choice_and_are_said_once() {
+        val phone = FakePhone(joined())
+        phone.choices["server:atlas"] = StartChoices(
+            agents = listOf(StartAgent("claude", "Claude"), StartAgent("other", "Another one")),
+            agent = "claude",
+            mode = "auto",
+        )
+        start(phone)
+        rule.onNodeWithTag("new-session").performClick()
+        rule.waitForIdle()
+        fun within(row: String, picture: String) =
+            rule.onNode(hasTestTag(picture) and hasAnyAncestor(hasTestTag(row)), useUnmergedTree = true)
+        within("listed:server:atlas", "project:atlas").assertExists()
+        rule.onNodeWithTag("listed:server:atlas").performClick()
+        rule.waitForIdle()
+        within("agent:claude", "brand:claude").assertExists()
+        // One with no logo is its name alone, in its place.
+        within("agent:other", "brand:other").assertDoesNotExist()
+        rule.onNodeWithTag("agent:claude").assertTextEquals("Claude")
+        val said = rule.onNodeWithTag("agent:claude").fetchSemanticsNode().config
+        assertEquals(null, said.getOrNull(SemanticsProperties.ContentDescription))
     }
 
     @Test
