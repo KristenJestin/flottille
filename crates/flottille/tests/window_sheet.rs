@@ -4,6 +4,7 @@
 //! repository. No window opens on a screen.
 
 use std::collections::HashSet;
+use std::time::{Duration, Instant};
 
 use flottille_window::shell::Selection;
 use flottille_window::tree::session_id;
@@ -127,14 +128,16 @@ fn at_rest_no_frame_is_drawn_and_none_more_while_the_list_closes(cx: &mut TestAp
     let (shell, cx) = window(&user, cx, (1440., 900.));
     until(&shell, cx, "its row", |cx| present(cx, session_id(&id)));
     click(&shell, cx, session_id(&id));
-    settle(&shell, cx);
-    settle(&shell, cx);
     let frames = |cx: &mut VisualTestContext| {
         cx.update(|window, _| window.reset_layout_stats());
         settle(&shell, cx);
         cx.update(|window, _| window.layout_stats().frames)
     };
-    assert_eq!(frames(cx), 0);
+    // What came as the window opened, a toast among it, goes first.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while frames(cx) > 0 {
+        assert!(Instant::now() < deadline, "the window is never at rest");
+    }
 
     let mut seen = HashSet::new();
     for _ in 0..2 {

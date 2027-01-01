@@ -13190,11 +13190,12 @@ fn a_run_row_opens_the_run_drawer_and_escape_closes_it(cx: &mut TestAppContext) 
     settle(cx);
     cx.update(|window, _| {
         let drawer = window.find("run-drawer-panel").bounds();
-        let viewport = window.viewport_size();
+        // The line of the sheet is outside the page.
+        let edge = window.find("sheet").bounds().right() - px(1.);
         assert_eq!(drawer.size.width, px(520.));
         assert!(
-            (drawer.right() - viewport.width).abs() < px(1.),
-            "against the right edge"
+            (drawer.right() - edge).abs() < px(1.),
+            "against the right edge of its page"
         );
         assert!(window.try_find("command-panel-scrim").is_none(), "no scrim");
     });
