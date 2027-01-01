@@ -1568,8 +1568,8 @@ impl Render for CommandList {
     }
 }
 
-/// A section of the rail under its heading, which folds it: 32 px, its chevron, its name in small
-/// capitals and its count at the same edge for every section, a control at its end
+/// A section of the rail under its heading, which folds it: 32 px, its name in plain
+/// words and its count, its chevron after them, at the same edge for every section, a control at its end
 /// ([`Group::trailing`]). `<id>` is the heading, `<id>-title` its name (#1690).
 pub fn rail_section(
     id: &'static str,
