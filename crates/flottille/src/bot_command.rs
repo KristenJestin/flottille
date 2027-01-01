@@ -1084,10 +1084,18 @@ fn coming_text(listed: &Value) -> String {
             None => String::new(),
         };
         let (name, schedule) = (one_line(&routine["name"]), text("schedule"));
-        format!(
-            "  {name}: {schedule}, next on {}{on}",
-            at_text(routine, &zone)
-        )
+        let runs = match &routine["event"] {
+            Value::Null => schedule.to_owned(),
+            event => crate::routines::events::said(event),
+        };
+        match (routine["paused"] == true, routine["at"].is_u64()) {
+            (true, _) => format!("  {name}: {runs}, paused{on}"),
+            (false, true) => {
+                let at = at_text(routine, &zone);
+                format!("  {name}: {runs}, next on {at}{on}")
+            }
+            (false, false) => format!("  {name}: {runs}{on}"),
+        }
     }));
     match lines.is_empty() {
         true => "Nothing is coming. Give it a date, in words or with --add.".to_owned(),

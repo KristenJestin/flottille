@@ -218,6 +218,11 @@ pub enum MachineMessage {
     /// the receiver beside its sessions. A message of its own for the reason of `projects`.
     /// Answered `{}`, or refused.
     Coming(crate::ComingList),
+    /// The sender's routines that a bot of another machine owns and that have no next run, paused
+    /// or on an event: sent and kept as what is coming is. A message of its own for the same
+    /// reason: a machine of before refuses it, and its bot's list says the next runs alone.
+    /// Answered `{}`, or refused.
+    Resting(crate::RestingList),
     /// What the sender takes beyond what every build of its protocol does (`docs/remote.md`, "The
     /// version"): sent when a link is made, kept by the receiver beside its sessions, while it is
     /// off too. A machine of before says none, and refuses it alone. Answered `{}`, or refused.

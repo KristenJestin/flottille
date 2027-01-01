@@ -83,6 +83,9 @@ struct Add {
     model: Option<String>,
     effort: Option<String>,
     missed_hours: Option<u64>,
+    /// The bot it is for, by its id or its name, one of another machine as `<its id>@<the machine's
+    /// name>`: it owns it, as what it makes itself.
+    bot: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -306,6 +309,13 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
             "a routine runs on a schedule or on an event: give one of them",
         ));
     }
+    let owner = match &asked.bot {
+        Some(bot) => Some(crate::across::bot_of_the_user(daemon, bot, &asked.project)?),
+        // A bot owns what it makes, on its machine or on another: each run's result wakes it.
+        None => made_by
+            .filter(|agent| crate::bot_sessions::bot_named(daemon, agent).is_some())
+            .map(str::to_owned),
+    };
     let now = now_ms();
     let mut routine = Routine {
         id: new_id().map_err(|e| Failure::new("unavailable", e.to_string()))?,
@@ -330,10 +340,7 @@ pub(crate) fn add(daemon: &Daemon, params: Value, made_by: Option<&str>) -> Resu
         updated_at: now,
         made_by: made_by.map(str::to_owned),
         edited_by: None,
-        // A bot owns what it makes, on its machine or on another: each run's result wakes it.
-        bot: made_by
-            .filter(|agent| crate::bot_sessions::bot_named(daemon, agent).is_some())
-            .map(str::to_owned),
+        bot: owner,
     };
     checked(daemon, &mut routine, made_by.is_some())?;
     routine.next_at = next_of(&routine, now);

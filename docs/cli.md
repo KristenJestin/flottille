@@ -1836,7 +1836,7 @@ $ flottille bot tasks Ada
 
 What is coming for the bot (`docs/bots.md`, "What is coming"): the dates it keeps, each with its number,
 the next one first, then what comes back, its routines, each with its days and its hour, its next run,
-and the machine that runs it when it is another. The bot sets the dates itself: give it one, in words.
+or what it runs on, or that it is paused, and the machine that runs it when it is another. The bot sets the dates itself: give it one, in words.
 
 `--add` sets it one, `--why` saying what it will need then; `--change <n>` changes that one's hour, its
 words or both; `--remove <n>` removes it, once you confirmed it, its words and its date shown, or with
@@ -1947,7 +1947,7 @@ Work the daemon starts by itself: each run of a routine is a new session of its 
 at its time, or when its event comes, as a click would start it, one-shot (`docs/design.md`, "Routines"). Every command takes
 `--json`, which prints the daemon's answer (`docs/protocol.md`, "The routine methods").
 
-### `flottille routine add <name> --project <project> --prompt <text> (--schedule <when> | --on <event> [<its fields>]) [--zone <zone>] [--mode read-only|ask|auto] [--rings something|new|never] [--provider P] [--model M] [--effort E] [--missed-hours N]`
+### `flottille routine add <name> --project <project> --prompt <text> (--schedule <when> | --on <event> [<its fields>]) [--zone <zone>] [--mode read-only|ask|auto] [--rings something|new|never] [--provider P] [--model M] [--effort E] [--missed-hours N] [--bot <bot>]`
 
 Adds a routine. `--schedule` is days and an hour: `every day 07:00`, `weekdays 08:30`,
 `mondays 09:00`, read in `--zone` (an IANA zone, the machine's by default). `--mode` is
@@ -1955,7 +1955,8 @@ Adds a routine. `--schedule` is days and an hour: `every day 07:00`, `weekdays 0
 something` (the default) puts a notification in the centre when a run has something to say;
 `new` only when its list has an item the last run's had not (`docs/design.md`, "Routines");
 `never` keeps it in its history only. A run missed while Flottille was off runs once at its next
-start within `--missed-hours` (12).
+start within `--missed-hours` (12). `--bot` makes it a bot's: it leads each run, whose result wakes it
+(`docs/bots.md`, "Its routines").
 
 Instead of `--schedule`, `--on` names the event it runs on (`docs/protocol.md`, "The routine
 methods"): `workflow-run` (`--repository`, `--workflow`, `--branch`, `--started-by
