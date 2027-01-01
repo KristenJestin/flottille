@@ -1212,6 +1212,42 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_settings_of_the_crew_and_what_rings(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
+    let (shell, cx) = window(&user, cx);
+    let shown = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    until(&shell, cx, "the settings may be opened", |cx| {
+        shown(cx, "settings")
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the subjects are listed", |cx| {
+        shown(cx, "settings-subject-approvals")
+    });
+    settle(&shell, cx);
+    for (subject, drawn) in [
+        ("general", "about-edit"),
+        ("notifications", "notify-report-heard"),
+        ("bots", "bot-starts-model"),
+        ("sessions", "sessions-days"),
+        ("reviews", "review-switch"),
+        ("approvals", "judge-switch"),
+    ] {
+        let line = format!("settings-subject-{subject}");
+        cx.update(|window, cx| window.click(line, cx));
+        until(&shell, cx, subject, |cx| shown(cx, drawn));
+        settle(&shell, cx);
+        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{subject}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_usage_of_a_year(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
