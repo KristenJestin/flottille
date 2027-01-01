@@ -20,7 +20,7 @@ use flottille_link::DeviceKey;
 use serde_json::{Value, json};
 
 /// What `machine`'s daemon answers its user's request to the machine `to`.
-fn asked_of(machine: &Machine, to: &str, method: &str, params: Value) -> Value {
+pub(crate) fn asked_of(machine: &Machine, to: &str, method: &str, params: Value) -> Value {
     machine.user.status();
     let folder = machine.user.path("state/flottille/remote");
     let key = DeviceKey::load(&NoKeyring, &folder).unwrap().unwrap();

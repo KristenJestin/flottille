@@ -553,7 +553,7 @@ them; what the window draws itself takes the same ones by their name:
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
 | where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
-| a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once") |
+| a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once"); a line of a list there, `design::PANEL_LINE` (56) |
 | the card of what waits for the user, above the field | `design::asked`: the seat of its icon, its insets, its rule |
 | what stands on a raised ground (that panel's) | `design::on_raised(palette)`: a card there is the page's colour |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
@@ -594,8 +594,12 @@ the same code, drawn by the main area, `session-panel` and `session-under`. What
 - **What a session asks is above both fields**: its own, and its bot's, which names it, as everything a
   bot's tree asks is there (`waiting.rs`). Answered in one, it leaves both. Its name on the bot's card
   opens the panel, on the agent that asks.
+- **All the sessions of a bot open in that panel too** (#2689): a place of their own
+  (`Selection::BotSessions`), between the bot's page and the session chosen there, whose header leads back
+  to them (`shell/bot_sessions.rs`). `MainArea::in_panel` says what the panel holds; what is added to it
+  goes there, never in another panel.
 
-**[test]** `window_session_over_bot.rs`.
+**[test]** `window_session_over_bot.rs`, `window_bot_sessions_all.rs`.
 
 ## The sentences
 
