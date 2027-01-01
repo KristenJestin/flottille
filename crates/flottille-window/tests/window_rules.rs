@@ -1171,6 +1171,8 @@ fn each_place_that_chooses_a_model_takes_the_one_choice() {
             // Each of Review's checks, in Settings and in a project.
             "extensions/mod.rs",
             "memory/settings.rs",
+            // What the sessions of a project start on.
+            "project_settings/subjects/works.rs",
             "routines/form.rs",
             "settings/compaction.rs",
             "settings/judge.rs",

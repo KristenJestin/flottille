@@ -89,7 +89,7 @@ fn page_order(place: &Place) -> PlaceOrder {
 }
 
 /// What a key is for, where it goes and what it is kept for: the line under its name.
-fn line_of(entry: &VaultEntry) -> SharedString {
+pub(crate) fn line_of(entry: &VaultEntry) -> SharedString {
     let address = entry.url.as_deref().map(|url| {
         let url = url.trim_start_matches("https://");
         match entry.more_urls.len() {

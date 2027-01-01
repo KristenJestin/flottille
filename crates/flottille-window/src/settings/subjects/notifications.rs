@@ -129,6 +129,19 @@ const LINES: &[Line<SettingsPage>] = &[
 /// A kind: its key, its name and what it is.
 type Kind = (&'static str, Say, Say);
 
+/// The name of the kind `key`, and the place of its line; none for one that is not chosen here.
+pub(crate) fn kind(key: &str) -> Option<(Say, &'static str)> {
+    let groups = [
+        (&WAITS, "notifications-kinds"),
+        (&GOES_ON, "notifications-goes-on"),
+        (&WRONG, "notifications-wrong"),
+    ];
+    groups.into_iter().find_map(|(kinds, place)| {
+        let found = kinds.iter().find(|(known, ..)| *known == key);
+        found.map(|(_, name, _)| (*name, place))
+    })
+}
+
 /// What waits for the user.
 const WAITS: [Kind; 4] = [
     (

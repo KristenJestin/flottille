@@ -8,7 +8,7 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
     Transformation, Window, div, px, radians,
 };
@@ -188,6 +188,28 @@ pub(crate) fn setting(
     cx: &App,
 ) -> Div {
     let p = palette(cx);
+    let hint = hint.map(|hint| {
+        div()
+            .id(part(id, "hint"))
+            .reads(hint.clone())
+            .text_detail()
+            .text_color(p.mute)
+            .child(hint)
+            .test_support()
+            .into_any_element()
+    });
+    setting_over(id, name, hint, control, cx)
+}
+
+/// [`setting`], what is under its name drawn by who has more to say there than words.
+pub(crate) fn setting_over(
+    id: &str,
+    name: impl Into<SharedString>,
+    under: impl IntoIterator<Item = AnyElement>,
+    control: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let p = palette(cx);
     let name = name.into();
     line()
         .child(
@@ -205,18 +227,103 @@ pub(crate) fn setting(
                         .child(name)
                         .test_support(),
                 )
-                .children(hint.map(|hint| {
-                    div()
-                        .id(part(id, "hint"))
-                        .reads(hint.clone())
-                        .text_detail()
-                        .text_color(p.mute)
-                        .child(hint)
-                        .test_support()
-                })),
+                .children(under),
         )
         .child(div().flex_none().child(control))
 }
+
+/// A text of a card as it is read, a few lines of it, its button at its right: `<id>-text`. With
+/// none, `none` stands there, fainter. What names it among others of its card, `label`, is before it.
+pub(crate) fn told(
+    id: &str,
+    label: Option<SharedString>,
+    text: &str,
+    none: &'static str,
+    mono: bool,
+    button: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let p = palette(cx);
+    div()
+        .w_full()
+        .py(space::MD)
+        .flex()
+        .items_start()
+        .gap(step::WIDE)
+        .children(label.map(|label| {
+            div()
+                .id(part(id, "label"))
+                .reads(label.clone())
+                .flex_none()
+                .min_w(crate::design::HEADER)
+                .max_w(crate::design::SELECT)
+                .text_detail()
+                .text_color(p.mute)
+                .child(label)
+                .test_support()
+        }))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(few_lines(id, text, none, mono, p.text, cx)),
+        )
+        .child(div().flex_none().child(button))
+}
+
+/// A line of a card whose value is a text: a few lines of it under its name ([`told`]).
+pub(crate) fn setting_text(
+    id: &str,
+    name: &'static str,
+    text: &str,
+    none: &'static str,
+    mono: bool,
+    button: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let ink = palette(cx).mute;
+    let said = few_lines(id, text, none, mono, ink, cx);
+    setting_over(id, name, Some(said), button, cx)
+}
+
+fn few_lines(
+    id: &str,
+    text: &str,
+    none: &'static str,
+    mono: bool,
+    ink: Hsla,
+    cx: &App,
+) -> AnyElement {
+    let p = palette(cx);
+    let text = text.trim();
+    let small = ink != p.text;
+    let (said, ink) = match text.is_empty() {
+        true => (SharedString::from(none), p.faint),
+        false => (SharedString::from(text.to_owned()), ink),
+    };
+    let named = part(id, "text");
+    let mono = mono && !text.is_empty();
+    changing(part(id, "text-change"), said, move |said| {
+        div()
+            .id(named)
+            .reads(said.clone())
+            .map(|d| match (mono, small) {
+                (true, _) => d.mono_code(),
+                (false, true) => d.text_detail(),
+                (false, false) => d.text_interface(),
+            })
+            .text_color(ink)
+            .line_clamp(TOLD)
+            .text_ellipsis()
+            .child(said)
+            .test_support()
+            .into_any_element()
+    })
+    .into_any_element()
+}
+
+/// The lines of a text that are read before "Edit" shows it whole.
+const TOLD: usize = 4;
 
 /// A line whose control is a model: its name and a hint at the left, the model at the right.
 pub(crate) fn model_line(

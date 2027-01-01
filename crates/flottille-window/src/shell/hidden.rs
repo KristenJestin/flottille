@@ -233,7 +233,11 @@ impl Shell {
             return;
         }
         let on = match &self.selected {
-            Some(Selection::Project(name) | Selection::ProjectSettings(name)) => name.clone(),
+            Some(Selection::Project(name)) => name.clone(),
+            // Its settings stay, as a page: what hides it there shows it again.
+            Some(Selection::ProjectSettings(name)) if !crate::settings::frame::as_page(cx) => {
+                name.clone()
+            }
             _ => return,
         };
         if self.is_hidden(&on) {

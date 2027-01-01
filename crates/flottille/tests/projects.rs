@@ -745,6 +745,132 @@ fn saving_the_settings_writes_the_file_its_comments_kept() {
     assert!(text.starts_with("# my project, by hand\n"), "{text}");
 }
 
+/// What only the file could say of a project (#2709): each is saved where it stands, given back by
+/// the settings, and leaves the file once it is what every project has.
+#[test]
+fn the_settings_few_need_are_saved_in_the_file_and_taken_out_again() {
+    let user = User::new();
+    settings_fixture(&user);
+    let before = user
+        .call("project.settings", json!({"name": "app"}))
+        .unwrap();
+    assert_eq!(before["provider"], Value::Null);
+    assert_eq!(before["default_repositories"], "all");
+    assert_eq!(before["max_children"], 12);
+
+    let saved = user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "provider": "codex", "model": "large",
+                "default_repositories": ["api"], "max_children": 3, "run_time_limit": 600,
+                "never": [["git", "push"]], "variables": {"STORE": "{workspace.path}/.store"},
+                "pull_request_title": "type(TICKET): subject", "reviewers": ["alice", "bob"]}),
+        )
+        .unwrap();
+
+    for (key, value) in [
+        ("provider", json!("codex")),
+        ("model", json!("large")),
+        ("default_repositories", json!(["api"])),
+        ("max_children", json!(3)),
+        ("run_time_limit", json!(600)),
+        ("never", json!([["git", "push"]])),
+        ("variables", json!({"STORE": "{workspace.path}/.store"})),
+        ("pull_request_title", json!("type(TICKET): subject")),
+        ("reviewers", json!(["alice", "bob"])),
+    ] {
+        assert_eq!(saved[key], value, "{key}");
+    }
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    assert!(text.starts_with("# my project, by hand\n"), "{text}");
+    assert!(
+        text.contains("[variables]\nSTORE = \"{workspace.path}/.store\""),
+        "{text}"
+    );
+
+    // Another save gives none of them: each stays.
+    let kept = user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "windows": true}),
+        )
+        .unwrap();
+    assert_eq!(kept["reviewers"], json!(["alice", "bob"]));
+    assert_eq!(kept["model"], "large");
+
+    user.call(
+        "project.set_settings",
+        json!({"name": "app", "provider": "", "model": "", "default_repositories": "all",
+            "never": [], "variables": {}, "pull_request_title": "", "reviewers": []}),
+    )
+    .unwrap();
+    let text = std::fs::read_to_string(user.project_file("app")).unwrap();
+    for key in [
+        "provider",
+        "model",
+        "default_repositories",
+        "never",
+        "variables",
+        "pull_requests",
+    ] {
+        assert!(!text.contains(key), "{key}: {text}");
+    }
+}
+
+#[test]
+fn a_setting_the_file_would_not_take_is_refused_with_its_key_and_nothing_is_saved() {
+    let user = User::new();
+    settings_fixture(&user);
+    let before = std::fs::read_to_string(user.project_file("app")).unwrap();
+
+    for (given, key) in [
+        (json!({"max_children": 13}), "max_children"),
+        (json!({"run_time_limit": 0}), "run_time_limit"),
+        (json!({"provider": "parrot"}), "provider"),
+        (
+            json!({"default_repositories": ["nowhere"]}),
+            "default_repositories",
+        ),
+        (json!({"never": [[]]}), "never"),
+        (json!({"variables": {"NOT A NAME": "x"}}), "variables"),
+    ] {
+        let mut params = given;
+        params["name"] = json!("app");
+        let (code, message) = user.call("project.set_settings", params).unwrap_err();
+        assert_eq!(code, "refused", "{key}: {message}");
+        assert!(message.contains(key), "{message}");
+        assert!(message.ends_with("nothing was saved"), "{message}");
+    }
+
+    assert_eq!(
+        std::fs::read_to_string(user.project_file("app")).unwrap(),
+        before
+    );
+}
+
+#[test]
+fn the_remote_of_a_repository_is_saved_and_its_forge_is_checked_on_it() {
+    let user = User::new();
+    settings_fixture(&user);
+    user.git(
+        &user.path("work/app/lib"),
+        &["remote", "add", "fork", "git@github.com:acme/lib.git"],
+    );
+    let forge = json!({"kind": "github", "repository": "acme/lib"});
+
+    let saved = user
+        .call(
+            "project.set_settings",
+            json!({"name": "app", "repositories":
+                [{"path": "lib", "remote": "fork", "forge": forge}]}),
+        )
+        .unwrap();
+
+    assert_eq!(settings_repository(&saved, "lib")["remote"], "fork");
+    assert_eq!(settings_repository(&saved, "lib")["forge"], forge);
+    assert_eq!(settings_repository(&saved, "api")["remote"], "origin");
+}
+
 #[test]
 fn an_empty_branch_prefix_saved_by_the_settings_is_kept_in_the_file() {
     let user = User::new();

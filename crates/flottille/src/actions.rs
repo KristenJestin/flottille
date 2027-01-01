@@ -193,8 +193,9 @@ impl RepositorySetting {
             forge,
             base: self.base.clone(),
             depends_on: self.depends_on.clone(),
-            // An agent does not set it: the project's own setting, for the user (docs/projects.md).
+            // An agent sets neither: the project's own settings, for the user (docs/projects.md).
             delete_branch_on_merge: None,
+            remote: None,
         }
     }
 }

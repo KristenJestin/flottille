@@ -19,8 +19,8 @@ use gpui_design_system::{
     awaiting, changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::{
-    App, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, WeakEntity, div, px,
+    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
+    SharedString, Styled, TestSupportExt as _, WeakEntity, div, px,
 };
 use serde_json::{Value, json};
 
@@ -1012,6 +1012,67 @@ pub fn dnd_section(
         say!("settings.notifications.dnd.title"),
     )
     .child(waiting("dnd", view, card("dnd", cx).child(body), cx))
+}
+
+/// How a kind rings in a project, a line of its settings: as every project, or its own level.
+pub(crate) fn project_line(
+    view: &Entity<NotificationSettings>,
+    kind: &str,
+    shell: &crate::commands::ShellOf,
+    cx: &App,
+) -> AnyElement {
+    let read = view.read(cx);
+    let (Some(shown), Some(project)) = (&read.shown, read.project()) else {
+        return div().into_any_element();
+    };
+    let Some((name, place)) = crate::settings::subjects::notifications::kind(kind) else {
+        return div().into_any_element();
+    };
+    let levels = project_levels(kind);
+    let said = |level: &str| {
+        let found = levels.iter().find(|(key, _)| *key == level);
+        found.map_or("", |(_, words)| *words)
+    };
+    let everywhere = shown.level(kind);
+    let own = shown.own(project, kind);
+    let now = own.unwrap_or(everywhere);
+    let at = levels.iter().position(|(key, _)| *key == now);
+    let keys: Vec<&'static str> = levels.iter().map(|(key, _)| *key).collect();
+    let (chooses, follows) = (view.downgrade(), view.downgrade());
+    let (chosen, followed) = (kind.to_owned(), kind.to_owned());
+    let id = format!("notify-project-{kind}");
+    let control = Segmented::new(
+        ElementId::Name(id.clone().into()),
+        name(),
+        levels.clone(),
+        at.unwrap_or_default(),
+    )
+    .on_choose(move |at, _, cx| {
+        chooses
+            .update(cx, |this, cx| this.set_kind(&chosen, keys[at], cx))
+            .ok();
+    });
+    let at = crate::settings::Reveal::Line("notifications", place);
+    crate::settings::own::Own::new(id, name(), own.is_some(), said(everywhere))
+        .base(shell, at)
+        .on_follow(move |_, cx| {
+            follows
+                .update(cx, |this, cx| this.set_kind(&followed, "default", cx))
+                .ok();
+        })
+        .line(control, cx)
+        .into_any_element()
+}
+
+/// The levels of a kind in a project, in a word each.
+fn project_levels(kind: &str) -> Vec<(&'static str, &'static str)> {
+    let ring = say!("project_settings.overview.ring");
+    let silent = say!("project_settings.overview.silent");
+    let mut levels = vec![("ring", ring), ("centre", silent)];
+    if may_be_off(kind) {
+        levels.push(("off", say!("common.is_off")));
+    }
+    levels
 }
 
 /// A project's own level for each kind: a select a kind, "As Settings" first.

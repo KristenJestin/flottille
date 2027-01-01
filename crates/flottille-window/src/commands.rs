@@ -26,7 +26,10 @@ use crate::actions::{ClaudeKind, Command, CommandWrite};
 use crate::claude::{Found, found_block};
 use crate::design::{self, Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
+use crate::sentences::say;
+use crate::settings::frame::as_page;
 use crate::shell::Shell;
+use crate::vault::page::headed;
 
 /// A command as the daemon shows it (`docs/protocol.md`, "The command methods").
 #[derive(Clone, Debug, PartialEq)]
@@ -971,41 +974,62 @@ impl Render for CommandsSection {
             },
             cx,
         );
-        let section = Section::new("commands", "Commands")
-            .count(count.to_string())
-            .sentence(SENTENCE)
-            .action(
-                Button::secondary("add-command", "New command")
-                    .leading(Icon::Plus)
-                    .on_click(cx.listener(|this, _, _, cx| this.add(cx))),
-            )
-            .child(section_blocks(
-                "commands-blocks",
-                count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
-                space::MD,
-                stack(space::MD)
-                    .child(presence("command-list-block", count > 0, list).space(space::MD))
-                    .child(
-                        presence(
-                            "no-commands-block",
-                            empty,
-                            EmptyLine::new(
-                                "no-commands",
-                                Icon::Terminal,
-                                "No command yet. Start from a template (open the pull requests, \
-                                 merge a stack, close a workspace) or write your own.",
-                            ),
-                        )
-                        .space(space::MD),
+        let on_page = as_page(cx);
+        let add = Button::secondary(
+            "add-command",
+            match on_page {
+                true => say!("project_settings.add"),
+                false => "New command",
+            },
+        )
+        .leading(Icon::Plus)
+        .on_click(cx.listener(|this, _, _, cx| this.add(cx)));
+        let none = match on_page {
+            true => say!("project_settings.told.commands_none"),
+            false => {
+                "No command yet. Start from a template (open the pull requests, merge a stack, \
+                 close a workspace) or write your own."
+            }
+        };
+        let blocks = section_blocks(
+            "commands-blocks",
+            count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
+            space::MD,
+            stack(space::MD)
+                .child(presence("command-list-block", count > 0, list).space(space::MD))
+                .child(
+                    presence(
+                        "no-commands-block",
+                        empty,
+                        EmptyLine::new("no-commands", Icon::Terminal, none),
                     )
-                    .child(found)
-                    .child(problem_line(
-                        "commands-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    )),
-            ));
+                    .space(space::MD),
+                )
+                .child(found)
+                .child(problem_line(
+                    "commands-problem",
+                    self.problem.clone(),
+                    space::MD,
+                    cx,
+                )),
+        );
+        let section = match on_page {
+            true => headed(
+                "commands",
+                Some(say!("project_settings.told.commands")),
+                Some(say!("project_settings.told.commands_line")),
+                Some(add),
+                blocks,
+                cx,
+            )
+            .into_any_element(),
+            false => Section::new("commands", "Commands")
+                .count(count.to_string())
+                .sentence(SENTENCE)
+                .action(add)
+                .child(blocks)
+                .into_any_element(),
+        };
         div()
             .text_color(p.text)
             .child(section)
