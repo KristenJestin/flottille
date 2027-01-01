@@ -198,8 +198,11 @@ fn a_setting_found_lights_its_line(cx: &mut TestAppContext) {
     cx.simulate_input("given");
     settle(&shell, cx);
     // What it found takes the place of the subjects, each with where it is.
-    let hit = "settings-hit-memory-What a session is given";
-    assert_eq!(label(cx, hit).as_deref(), Some("What a session is given"));
+    let hit = "settings-hit-memory-Given to a session at its start";
+    assert_eq!(
+        label(cx, hit).as_deref(),
+        Some("Given to a session at its start")
+    );
     assert_eq!(label(cx, &format!("{hit}-line")).as_deref(), Some("Memory"));
     assert!(!present(cx, "settings-subject-memory"));
 
@@ -254,7 +257,7 @@ fn the_arrows_go_through_what_the_search_found_and_through_the_subjects(cx: &mut
         let id = id.to_owned();
         cx.update(|window, _| window.find(id).selected())
     };
-    let first = "settings-hit-memory-Keep the memory of the work";
+    let first = "settings-hit-memory-Keep what was learned";
     assert_eq!(marked(cx, first), Some(true));
     cx.simulate_keystrokes("down");
     settle(&shell, cx);

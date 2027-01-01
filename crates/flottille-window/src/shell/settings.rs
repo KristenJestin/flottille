@@ -53,6 +53,7 @@ pub(super) fn settings_of(
     let notifications = cx.new(|_| NotificationSettings::new(asks.clone(), None));
     let travelled =
         cx.new(|_| crate::travelled_folder::TravelledFolder::new(asks.clone(), modals.clone()));
+    let services = cx.new(|cx| crate::services::ServicesPage::new(asks.clone(), window, cx));
     let vault = cx.new(|_| VaultSection::new(asks.clone(), modals.clone()));
     let sign_in = cx.new(|_| crate::sign_in::SignInSection::new(asks.clone(), modals.clone()));
     let accounts = cx.new(|_| crate::accounts::AccountsSection::new(asks.clone(), modals.clone()));
@@ -85,6 +86,7 @@ pub(super) fn settings_of(
             workspaces.clone(),
             notifications,
             travelled.clone(),
+            services,
             vault.clone(),
             connections.clone(),
             shared.machines.clone(),

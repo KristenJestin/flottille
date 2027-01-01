@@ -708,11 +708,8 @@ impl Shell {
                 connections.update(cx, |section, cx| section.read(cx));
             });
         }
-        let services = {
-            let this = this.clone();
-            // The services are this machine's (`docs/services.md`), whichever is in front.
-            cx.new(|cx| crate::services::ServicesPage::new(this.into(), cx))
-        };
+        // The services are this machine's (`docs/services.md`), whichever is in front.
+        let services = settings.read(cx).services().clone();
         let whats_new = {
             let this = this.clone();
             cx.new(|_| crate::whats_new::WhatsNew::new(this))

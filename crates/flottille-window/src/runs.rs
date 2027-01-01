@@ -30,10 +30,10 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle, Hsla,
-    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt as _, Transformation, WeakEntity,
-    Window, div, px, radians,
+    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, FocusHandle,
+    HighlightStyle, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, Render,
+    ScrollHandle, SharedString, StatefulInteractiveElement, Styled, StyledText, Task,
+    TestSupportExt as _, Transformation, WeakEntity, Window, div, px, radians,
 };
 use serde_json::Value;
 
@@ -357,7 +357,7 @@ impl CommandRow {
 
 /// How many lines the window of the last lines slid by between two readings: the smallest shift
 /// that leaves what stayed of `before` at the start of `after`.
-fn slid(before: &[String], after: &[String]) -> usize {
+pub(crate) fn slid(before: &[String], after: &[String]) -> usize {
     (0..=before.len())
         .find(|&shift| {
             let stayed = &before[shift..];
@@ -450,6 +450,26 @@ pub fn coloured_line(id: ElementId, text: &str, base: Hsla, p: &Palette) -> impl
         }))
         .test_support()
 }
+
+/// The words of a line of output with their colours, on as many lines as they need, and what they
+/// say without them.
+pub(crate) fn coloured_words(text: &str, p: &Palette) -> (SharedString, StyledText) {
+    let mut plain = String::new();
+    let mut marks = Vec::new();
+    for span in ansi::spans(text) {
+        let from = plain.len();
+        plain.push_str(&span.text);
+        let style = HighlightStyle {
+            color: span.color.map(|color| ink(color, p)),
+            font_weight: span.bold.then_some(gpui_kit::FontWeight::SEMIBOLD),
+            ..HighlightStyle::default()
+        };
+        marks.push((from..plain.len(), style));
+    }
+    let plain = SharedString::from(plain);
+    (plain.clone(), StyledText::new(plain).with_highlights(marks))
+}
+
 /// A command's result in the conversation, as one compact line: an icon, the line, how it ended
 /// (a colour and a shape) and how long it took. The output is not here: a click opens it in the
 /// panel the rail opens. `at` makes the ids.

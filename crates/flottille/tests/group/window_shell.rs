@@ -181,6 +181,8 @@ mod window_settings_machines;
 mod window_settings_page;
 #[path = "../window_settings_programs.rs"]
 mod window_settings_programs;
+#[path = "../window_settings_uses.rs"]
+mod window_settings_uses;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
 #[path = "../window_sidebar.rs"]

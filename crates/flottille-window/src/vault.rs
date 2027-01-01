@@ -31,6 +31,10 @@ use crate::design::Scale as _;
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
+use crate::sentences::say;
+use crate::settings::frame::as_page;
+
+pub(crate) mod page;
 
 /// What the section says the vault is for.
 pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, without seeing them \
@@ -97,6 +101,9 @@ pub struct VaultEntry {
 /// their case, so "Dev SSO" and "dev sso" are one.
 type Place = (Option<String>, Option<String>);
 
+/// What sorts the places: the project, whether the group goes after the others, the group.
+type PlaceOrder = (Option<String>, bool, Option<String>);
+
 /// The place of `entry`.
 fn place_of(entry: &VaultEntry) -> Place {
     (
@@ -114,7 +121,7 @@ type PlaceRows = (Option<String>, usize, Vec<DrawnRow>);
 /// The order of the places, as the daemon orders its list (`vault::listed_order`): every
 /// project's first, then each project by name; within one, its groups alphabetically, the entries
 /// with none last.
-fn place_order(place: &Place) -> (Option<String>, bool, Option<String>) {
+fn place_order(place: &Place) -> PlaceOrder {
     (place.0.clone(), place.1.is_none(), place.1.clone())
 }
 
@@ -1085,7 +1092,10 @@ impl VaultSection {
         // The secret as typed: spaces may be part of it.
         let secret = fields.secret.read(cx).value().to_string();
         if name.is_empty() || (original.is_none() && secret.is_empty()) {
-            self.form_error = Some("An entry needs a name and a secret.".into());
+            self.form_error = Some(match as_page(cx) {
+                true => say!("settings.subjects.vault.form.needs").into(),
+                false => "An entry needs a name and a secret.".into(),
+            });
             cx.notify();
             return;
         }
@@ -1327,13 +1337,21 @@ impl VaultSection {
 
     fn menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
+        let (edit, share_with, remove_it) = match as_page(cx) {
+            true => (
+                say!("common.change"),
+                say!("settings.subjects.vault.copy"),
+                say!("settings.subjects.vault.remove"),
+            ),
+            false => ("Edit", "Share with…", "Remove…"),
+        };
         menu_of(&mut self.menus, "vault", name, cx, move |name, menu| {
             let (replace, share, remove) = (this.clone(), this.clone(), this.clone());
             let (to_replace, to_share, to_remove) =
                 (name.to_owned(), name.to_owned(), name.to_owned());
             menu.entry(
                 format!("replace-vault-{name}"),
-                "Edit",
+                edit,
                 None,
                 move |window, cx| {
                     replace
@@ -1343,7 +1361,7 @@ impl VaultSection {
             )
             .entry(
                 format!("share-vault-{name}"),
-                "Share with…",
+                share_with,
                 None,
                 move |_, cx| {
                     share
@@ -1351,7 +1369,7 @@ impl VaultSection {
                         .ok();
                 },
             )
-            .danger(format!("remove-vault-{name}"), "Remove…", move |_, cx| {
+            .danger(format!("remove-vault-{name}"), remove_it, move |_, cx| {
                 remove
                     .update(cx, |this, cx| this.remove(&to_remove, cx))
                     .ok();
@@ -1388,7 +1406,10 @@ impl VaultSection {
             })
             .unwrap_or_default();
         let stops = Some(stops.join(" and ")).filter(|stops| !stops.is_empty());
+        let paged = as_page(cx);
         let sentence = match stops {
+            Some(stops) if paged => say!("settings.subjects.vault.removes_used", stops = stops),
+            None if paged => say!("settings.subjects.vault.removes").to_owned(),
             Some(stops) => format!(
                 "Its secret is deleted from your keyring, and {stops} while it names this entry."
             ),
@@ -1398,12 +1419,18 @@ impl VaultSection {
         };
         crate::dialogs::confirm(
             "vault-removal",
-            format!("Remove the entry {name}?"),
+            match paged {
+                true => say!("settings.subjects.vault.removal", name = name),
+                false => format!("Remove the entry {name}?"),
+            },
             self.confirming.is_some(),
             cx,
         )
         .sentence(sentence)
-        .action("Remove entry")
+        .action(match paged {
+            true => say!("settings.subjects.vault.removal_action"),
+            false => "Remove entry",
+        })
         .on_confirm(move |_, cx| {
             let name = name.clone();
             this.update(cx, |this, cx| this.remove(&name, cx)).ok();
@@ -1530,6 +1557,7 @@ impl VaultSection {
     /// line a URL added says.
     fn urls_block(
         section: &Entity<Self>,
+        label: SharedString,
         window: &mut Window,
         cx: &mut App,
     ) -> gpui_kit::AnyElement {
@@ -1690,7 +1718,7 @@ impl VaultSection {
         let this = section.downgrade();
         Field::new(
             "vault-url-field",
-            "URL",
+            label,
             div()
                 .flex()
                 .flex_col()
@@ -1756,7 +1784,12 @@ impl VaultSection {
     /// with the entry, and its Remove: a row folds away, one added unfolds), "Not used yet" when
     /// there is none, the menu that adds one under them, and the line a use added says.
     /// Removing the last row unbinds the entry.
-    fn binding(&self, this: WeakEntity<Self>, cx: &App) -> impl IntoElement + use<> {
+    fn binding(
+        &self,
+        this: WeakEntity<Self>,
+        label: SharedString,
+        cx: &App,
+    ) -> impl IntoElement + use<> {
         let p = palette(cx);
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
@@ -1879,7 +1912,7 @@ impl VaultSection {
             space::LG,
             Field::new(
                 "vault-uses-field",
-                "Uses",
+                label,
                 div()
                     .flex()
                     .flex_col()
@@ -1938,7 +1971,13 @@ impl VaultSection {
         let p = palette(cx);
         let s = this.read(cx);
         let open = s.form.is_open();
-        let title = s.form_title().unwrap_or_else(|| "New entry".to_owned());
+        let title = match as_page(cx) {
+            true => s.key_title(),
+            false => s
+                .form_title()
+                .unwrap_or_else(|| "New entry".to_owned())
+                .into(),
+        };
         let closed = this.downgrade();
         let modal =
             crate::dialogs::modal_of(MODAL, title, open, this, cx).on_close(move |window, cx| {
@@ -1947,13 +1986,16 @@ impl VaultSection {
         if !open {
             return modal;
         }
-        let urls = Self::urls_block(this, window, cx);
+        if as_page(cx) {
+            return Self::key_form(this, modal, window, cx);
+        }
+        let urls = Self::urls_block(this, "URL".into(), window, cx);
         let s = this.read(cx);
         let Some(original) = s.form.on().cloned() else {
             return modal;
         };
         let select = s.project_select(this.downgrade(), cx);
-        let binding = s.binding(this.downgrade(), cx);
+        let binding = s.binding(this.downgrade(), "Uses".into(), cx);
         let groups = s.groups_offered(this.downgrade(), cx);
         let error =
             problem_line("vault-error", s.form_error.clone(), space::LG, cx).into_any_element();
@@ -2103,9 +2145,9 @@ impl VaultSection {
 }
 
 impl VaultSection {
-    /// "Feature keys", folded at the vault's bottom: each key set, its feature, its account, its
-    /// state and the link to its setting; nothing here shows, edits or removes it.
-    fn feature_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The rows of the features' keys: each key set, its feature, its account, its state and the
+    /// link to its setting; nothing here shows, edits or removes it.
+    fn key_list(&mut self, cx: &mut Context<Self>) -> ListCard {
         let p = palette(cx);
         let keys = self.keys.clone().unwrap_or_default();
         let now = cx.background_executor().now();
@@ -2127,7 +2169,10 @@ impl VaultSection {
                 let (project, at) = (key.project.clone(), key.at.clone().unwrap_or_default());
                 Button::quiet(
                     SharedString::from(format!("vault-key-open-{feature}")),
-                    "Open its setting",
+                    match as_page(cx) {
+                        true => say!("settings.subjects.vault.see"),
+                        false => "Open its setting",
+                    },
                 )
                 .on_click(move |_, window, cx| {
                     shell
@@ -2151,22 +2196,31 @@ impl VaultSection {
                 Some(account) => format!("{} · {account}", key.state_said()),
                 None => key.state_said().to_owned(),
             };
-            let mut row = ListRow::new(
+            let row = ListRow::new(
                 SharedString::from(format!("vault-key-{feature}")),
                 SharedString::from(key.said.clone()),
             )
-            .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint))
             .line(SharedString::from(line));
-            if let Some(link) = link {
-                row = row.below(div().flex().child(link));
-            }
+            let row = match as_page(cx) {
+                true => row.trailing(div().children(link)),
+                false => row
+                    .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint))
+                    .below(div().flex().children(link)),
+            };
             list = list.item(
                 ElementId::Name(format!("vault-key-item-{feature}").into()),
                 placement,
                 row,
             );
         }
-        let count = keys.len();
+        list
+    }
+
+    /// "Feature keys", folded at the vault's bottom.
+    fn feature_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let list = self.key_list(cx);
+        let count = self.keys.as_ref().map_or(0, Vec::len);
         let this = cx.entity().downgrade();
         div().child(
             presence(
@@ -2203,27 +2257,59 @@ impl VaultSection {
 }
 
 impl VaultSection {
-    /// The entries, one fold per project they are seen by (every project's first), each holding
-    /// its groups' folds in alphabetical order, then its entries with no group.
-    fn folds(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// The rows as they are now, each under the place `place` gives it, in the `order` of the
+    /// places.
+    fn sync_rows(
+        &mut self,
+        place: fn(&VaultEntry) -> Place,
+        order: fn(&Place) -> PlaceOrder,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(listed) = self.listed.clone() {
+            let now = cx.background_executor().now();
+            let reduce = cx.reduce_motion();
+            // The places shown before stay while their last rows fold away.
+            let mut places: Vec<Place> = self
+                .rows
+                .groups()
+                .filter(|g| g.rows().next().is_some())
+                .map(|g| g.group.clone())
+                .collect();
+            for entry in &listed {
+                let its = place(entry);
+                if !places.contains(&its) {
+                    places.push(its);
+                }
+            }
+            places.sort_by_key(order);
+            self.rows.sync(
+                places,
+                listed.into_iter().map(|e| (e.name.clone(), place(&e), e)),
+                now,
+                reduce,
+            );
+        }
+    }
+
+    /// Each place's rows as drawn, read before the rows are built (`row` takes `self`), a place
+    /// being where `place` says an entry is listed.
+    fn drawn(&self, place: fn(&VaultEntry) -> Place) -> Vec<(Place, usize, Vec<DrawnRow>)> {
         // Where each entry is now: its row there is `vault-item-<name>`, as it was in one list; the
         // copy that folds away from the place it left has the id of its place.
         let now: HashMap<&str, Place> = self
             .listed
             .iter()
             .flatten()
-            .map(|e| (e.name.as_str(), place_of(e)))
+            .map(|e| (e.name.as_str(), place(e)))
             .collect();
-        // Each place's rows as drawn, read before the rows are built (`row` takes `self`).
-        let places: Vec<(Place, usize, Vec<DrawnRow>)> = self
-            .rows
+        self.rows
             .groups()
             .map(|g| {
                 let rows = g
                     .rows()
                     .map(|row| {
                         let id = match now.get(row.key) {
-                            Some(place) if place != g.group => row.id(),
+                            Some(now) if now != g.group => row.id(),
                             _ => ElementId::Name(format!("vault-item-{}", row.key).into()),
                         };
                         (id, row.placement, row.value.clone())
@@ -2231,7 +2317,13 @@ impl VaultSection {
                     .collect();
                 (g.group.clone(), g.len(), rows)
             })
-            .collect();
+            .collect()
+    }
+
+    /// The entries, one fold per project they are seen by (every project's first), each holding
+    /// its groups' folds in alphabetical order, then its entries with no group.
+    fn folds(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let places = self.drawn(place_of);
         let mut projects: Vec<(Option<String>, Vec<PlaceRows>)> = Vec::new();
         for ((project, group), count, rows) in places {
             match projects.last_mut() {
@@ -2300,32 +2392,10 @@ impl VaultSection {
 impl Render for VaultSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        if let Some(listed) = self.listed.clone() {
-            let now = cx.background_executor().now();
-            let reduce = cx.reduce_motion();
-            // The places shown before stay while their last rows fold away.
-            let mut places: Vec<Place> = self
-                .rows
-                .groups()
-                .filter(|g| g.rows().next().is_some())
-                .map(|g| g.group.clone())
-                .collect();
-            for entry in &listed {
-                let place = place_of(entry);
-                if !places.contains(&place) {
-                    places.push(place);
-                }
-            }
-            places.sort_by_key(place_order);
-            self.rows.sync(
-                places,
-                listed
-                    .into_iter()
-                    .map(|e| (e.name.clone(), place_of(&e), e)),
-                now,
-                reduce,
-            );
+        if as_page(cx) {
+            return self.page(cx);
         }
+        self.sync_rows(place_of, place_order, cx);
         let list = self.folds(cx);
         let count: usize = self.rows.groups().map(|g| g.len()).sum();
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
@@ -2373,6 +2443,7 @@ impl Render for VaultSection {
             .text_color(p.text)
             .child(section)
             .child(self.confirm(cx))
+            .into_any_element()
     }
 }
 
