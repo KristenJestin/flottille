@@ -1367,7 +1367,7 @@ impl Known {
         unread: &mut Vec<String>,
     ) -> Value {
         match failed {
-            Some(why) if why.starts_with("unknown method") => read,
+            Some(why) if unknown_method(why) => read,
             Some(why) => {
                 unread.push(pages::not_read(method, &why));
                 let known = self.lists.get(method).filter(|known| !known.is_null());
