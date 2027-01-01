@@ -41,7 +41,7 @@ fn state(user: &User, id: &str) -> String {
 }
 
 /// A root of `app` whose first turn ended: its id and its MCP session.
-pub(crate) fn root(user: &User, message: &str) -> (String, Mcp) {
+pub(crate) fn launched(user: &User, message: &str) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
     let answer = user
         .call("agent.run", json!({"project": "app", "message": message}))
@@ -50,6 +50,11 @@ pub(crate) fn root(user: &User, message: &str) -> (String, Mcp) {
     let (url, authorization) = server_of(user, opened);
     eventually("its first turn", || state(user, &id) == "idle");
     (id, Mcp::initialize(&url, &authorization))
+}
+
+/// [`launched`], with nothing said of its end: these tests look at what comes after.
+pub(crate) fn root(user: &User, message: &str) -> (String, Mcp) {
+    user.end_unsaid(|| launched(user, message))
 }
 
 fn held_number(answer: Answer) -> u64 {

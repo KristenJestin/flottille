@@ -367,7 +367,16 @@ fn open_there(shell: &Entity<Shell>, cx: &mut VisualTestContext, there: &str) {
 
 #[gpui_kit::test]
 fn opening_a_session_of_another_machine_reads_only_that_session(cx: &mut TestAppContext) {
-    let (_hub, pc, _server, _here, there) = two_machines();
+    let (_hub, pc, server, _here, there) = two_machines();
+    // That it is done is read already: opening its page would read it, and the list again.
+    server.wait_until("its end is said", |_| {
+        let listed = server.user.call("notifications.list", json!({})).unwrap();
+        listed["notifications"][0]["session"] == there.as_str()
+    });
+    server
+        .user
+        .call("notifications.read", json!({"all": true}))
+        .unwrap();
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
     until(&shell, cx, "the server's session is listed", |cx| {

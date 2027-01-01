@@ -102,7 +102,7 @@ fn following_late(user: &common::User, follows: &Arc<AtomicBool>) -> Connect {
 
 #[gpui_kit::test]
 fn what_rings_before_the_window_follows_the_events_is_the_desktop_s(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let Some(bus) = Bus::start(&user) else {
         return;
     };
@@ -167,7 +167,7 @@ fn the_window_tells_the_daemon_when_it_is_focused_and_what_it_shows(cx: &mut Tes
 
 #[gpui_kit::test]
 fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let Some(bus) = Bus::start(&user) else {
         return;
     };
@@ -358,7 +358,8 @@ fn the_toast_of_a_request_answered_elsewhere_is_withdrawn(cx: &mut TestAppContex
 #[gpui_kit::test]
 fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContext) {
     use crate::remote::{Machine, pc_and_server_on};
-    let (_hub, pc, server) = pc_and_server_on(Machine::of(common::User::new()), user());
+    let (_hub, pc, server) =
+        pc_and_server_on(Machine::of(common::User::new()), user().without_reports());
     project(&server.user);
     let (lead, mcp) = session(&server.user, "hello");
     let (other, other_mcp) = session(&server.user, "hello again");

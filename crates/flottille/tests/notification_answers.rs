@@ -4,7 +4,7 @@
 //! server on it, a fake audio sink, the fake ACP agent and a throwaway user.
 
 use crate::common;
-use crate::desktop_notifications::{project, root};
+use crate::desktop_notifications::{launched, project, root};
 
 use std::time::{Duration, Instant};
 
@@ -90,7 +90,7 @@ impl Desk {
     /// A new session told `message`, and the notification it sends: the session's id and it.
     fn session(&self, message: &str) -> (String, Notified) {
         let before = self.server.notified().len();
-        let (id, _) = root(&self.user, message);
+        let (id, _) = launched(&self.user, message);
         (id, self.server.wait_for(before + 1)[before].clone())
     }
 

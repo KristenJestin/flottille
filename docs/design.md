@@ -2644,10 +2644,14 @@ window is closed.
   the settings, `centre only` on the command line) or **Off** (not even kept), kinds being request, question, vault entry, report, failure,
   pull request, ticket, paused, routine and incident; a project may have its own level for a kind, which wins
   over the general one. A request, a question and a vault entry need the user, so they cannot be
-  Off, only lowered to No ring. Without a choice, the requests, the questions, the failures and
-  the reports of a root session ring and the rest stays in the centre. **Quiet hours** (a range
+  Off, only lowered to No ring. Without a choice, the requests, the questions, the failures, a bot's messages and
+  the ends of the user's own sessions ring and the rest stays in the centre. **The end of a session**
+  the user launched is said once: its report, or, when it ended its turn with none, that it is done
+  (`agent.done`, `docs/events.md`), once nothing of it goes on (no agent, command, question nor
+  message queued) and unless its page is in front of them, on whichever machine. A session a bot
+  leads tells its bot, which writes to the user. **Quiet hours** (a range
   that may cross midnight, and the days it holds on) and **Do not disturb** (until turned off, for
-  an hour, or until tomorrow morning) silence every ring, never the centre: what came meanwhile is
+  an hour, until tomorrow morning, or until the morning of a day) silence every ring, never the centre: what came meanwhile is
   there, and the first ring after says `N new while quiet` (counted in the store, kept across a
   restart of the daemon). The phone's push (`docs/remote.md`,
   "Notifications") reads the same: what does not ring here is not told to the phone. The choices

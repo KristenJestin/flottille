@@ -587,8 +587,9 @@ enum NotificationsAction {
         /// The days the quiet hours start on, `mon,tue,...`
         #[arg(long, value_delimiter = ',')]
         days: Vec<String>,
-        /// Do not disturb: `on` until turned off, `1h`, `tomorrow` (the next 08:00), or `off`
-        #[arg(long, value_name = "on|1h|tomorrow|off")]
+        /// Do not disturb: `on` until turned off, `1h`, `tomorrow` (the next 08:00), the morning
+        /// of a day (`2027-01-08`), or `off`
+        #[arg(long, value_name = "on|1h|tomorrow|DAY|off")]
         dnd: Option<String>,
         #[arg(long)]
         json: bool,

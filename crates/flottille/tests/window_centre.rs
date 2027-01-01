@@ -40,7 +40,7 @@ fn a_notification_survives_the_window_closing(
     first: &mut TestAppContext,
     second: &mut TestAppContext,
 ) {
-    let user = user();
+    let user = user().without_reports();
     let (_, mcp) = lead(&user);
     let number = hold(&mcp);
 
@@ -68,7 +68,7 @@ fn a_notification_survives_the_window_closing(
 
 #[gpui_kit::test]
 fn opening_the_session_marks_its_notifications_read(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (lead, mcp) = lead(&user);
     let number = hold(&mcp);
     let (shell, cx) = window(&user, cx);
@@ -94,7 +94,7 @@ fn opening_the_session_marks_its_notifications_read(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_request_answered_elsewhere_is_resolved_in_the_centre(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (_, mcp) = lead(&user);
     let number = hold(&mcp);
     let (shell, cx) = window(&user, cx);
@@ -117,7 +117,7 @@ fn a_request_answered_elsewhere_is_resolved_in_the_centre(cx: &mut TestAppContex
 
 #[gpui_kit::test]
 fn a_request_arriving_in_the_open_session_stays_unread(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (lead, mcp) = lead(&user);
     let (shell, cx) = window(&user, cx);
     open_session(&shell, &lead, cx);
@@ -138,7 +138,7 @@ fn a_request_arriving_in_the_open_session_stays_unread(cx: &mut TestAppContext) 
 
 #[gpui_kit::test]
 fn two_clients_see_the_same_read_state(first: &mut TestAppContext, second: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (lead, mcp) = lead(&user);
     hold(&mcp);
     let (one, cx_one) = window(&user, first);
@@ -190,7 +190,9 @@ fn an_incident_is_said_in_a_toast_that_stays_and_leaves_once_it_is_over(cx: &mut
         "inc1",
         "Degraded performance in EU region"
     )])));
-    let user = common::status_pages::user(&pages).with_env(KEEP, "300");
+    let user = common::status_pages::user(&pages)
+        .with_env(KEEP, "300")
+        .without_reports();
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     jira_project(&user);
     let opened = user.received_requests("session/new").len();

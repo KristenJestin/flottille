@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::notification_settings::{
-    DAYS, KINDS, Level, LocalTime, Settings, Sounds, local_time, may_be_off, minute_of,
+    DAYS, Level, LocalTime, SOUND_KINDS, Settings, Sounds, local_time, may_be_off, minute_of,
 };
 use flottille_core::paths::Paths;
 use flottille_core::store::now_ms;
@@ -93,18 +93,13 @@ pub fn muted(settings: &Settings) -> bool {
 /// its own list of defaults.
 fn said(daemon: &Daemon, settings: &Settings) -> Value {
     let now = now_ms();
-    let kinds: BTreeMap<&str, &str> = KINDS
+    let kinds: BTreeMap<&str, &str> = SOUND_KINDS
         .iter()
         .map(|kind| (*kind, settings.level(kind, None).word()))
         .collect();
-    let sounds: BTreeMap<&str, bool> = KINDS
+    let sounds: BTreeMap<&str, bool> = SOUND_KINDS
         .iter()
-        .map(|kind| {
-            (
-                *kind,
-                settings.sound.kinds.get(*kind).copied().unwrap_or(true),
-            )
-        })
+        .map(|kind| (*kind, settings.sounds_for(kind)))
         .collect();
     json!({
         "kinds": kinds,
@@ -211,10 +206,10 @@ fn apply(
             .map_err(|_| invalid(format!("there is no project {project}")))?;
     }
     for (kind, word) in kinds.into_iter().flatten() {
-        if !KINDS.contains(&kind.as_str()) {
+        if !SOUND_KINDS.contains(&kind.as_str()) {
             return Err(invalid(format!(
                 "{kind} is not a kind of notification: {}",
-                KINDS.join(", ")
+                SOUND_KINDS.join(", ")
             )));
         }
         let level = match word.as_str() {
@@ -268,12 +263,13 @@ fn apply(
                 .ok_or_else(|| invalid("the volume is from 0 to 100"))?;
         }
         for (kind, on) in sound.kinds.into_iter().flatten() {
-            if !KINDS.contains(&kind.as_str()) {
+            if !SOUND_KINDS.contains(&kind.as_str()) {
                 return Err(invalid(format!("{kind} is not a kind of notification")));
             }
-            match on {
+            // A bot's message says it even when it is on: it would follow the reports else.
+            match on && kind != "told" {
                 true => settings.sound.kinds.remove(&kind),
-                false => settings.sound.kinds.insert(kind, false),
+                false => settings.sound.kinds.insert(kind, on),
             };
         }
         if let Some(choice) = sound.choice {

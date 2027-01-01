@@ -417,7 +417,7 @@ fn a_kind_given_its_own_sound_in_the_tab_rings_with_it(cx: &mut TestAppContext) 
     let user = user();
     let played = desktop::with_fake_audio(&user);
     project(&user);
-    let (_, mcp) = session(&user, "hello");
+    let (_, mcp) = user.end_unsaid(|| session(&user, "hello"));
     let (shell, cx) = window(&user, cx);
     open_tab(&shell, cx);
     // Same as the default until one is chosen, for a bot's message too.
@@ -725,7 +725,7 @@ fn a_project_has_its_own_level_for_each_kind_and_follows_the_default_until_it_se
 fn settings_turns_do_not_disturb_on_for_an_hour_and_off_and_the_ring_follows_at_once(
     cx: &mut TestAppContext,
 ) {
-    let user = user();
+    let user = user().without_reports();
     let played = desktop::with_fake_audio(&user);
     project(&user);
     let (_, mcp) = session(&user, "hello");

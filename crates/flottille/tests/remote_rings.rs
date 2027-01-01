@@ -59,7 +59,7 @@ struct Desk {
 }
 
 fn desk_on(pc: User) -> Option<Desk> {
-    let server = User::with_fake_agent();
+    let server = User::with_fake_agent().without_reports();
     server.fake_script(json!({"turns": [
         {"when": "status", "do": [
             {"mcp": {"tool": "ask", "arguments": {"question": "Which branch?"}}},
@@ -1045,7 +1045,7 @@ fn a_machine_that_hangs_delays_no_ring_of_another() {
         return;
     };
     let hung = Notifications::hung(&bus);
-    let server = User::with_fake_agent();
+    let server = User::with_fake_agent().without_reports();
     let Some(at_server) = Screen::of(&server) else {
         return;
     };
