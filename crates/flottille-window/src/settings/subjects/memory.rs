@@ -1,7 +1,7 @@
-//! Memory: what is kept from one session to the next. Its sections are a view of their own
-//! ([`crate::memory::MemorySettings`]), which says their places.
+//! Memory: what is kept from one session to the next. Its lines are a view of their own
+//! ([`crate::memory::MemorySettings`], drawn by `memory/settings/page.rs`), which says their places.
 
-use gpui_kit::IntoElement;
+use gpui_kit::{Context, IntoElement};
 
 use super::groups;
 use crate::glyphs;
@@ -30,8 +30,32 @@ const LINES: &[Line<SettingsPage>] = &[
         .also(|| say!("settings.subjects.memory.words.switch")),
     Line::new("memory-given", || say!("settings.subjects.memory.given"))
         .also(|| say!("settings.subjects.memory.words.given")),
-    Line::new("memory-keep", || say!("settings.subjects.memory.kept")),
-    Line::new("memory-writer", || say!("settings.subjects.memory.writer")),
+    Line::new("memory-keep", || say!("settings.subjects.memory.kept"))
+        .also(|| say!("settings.subjects.memory.words.kept")),
+    Line::new("memory-writer", || say!("settings.subjects.memory.writer"))
+        .also(|| say!("settings.subjects.memory.words.writer")),
+    Line::new("memory-limits", || {
+        say!("settings.subjects.memory.in_session")
+    })
+    .also(|| say!("settings.subjects.memory.words.limits"))
+    .unfold(unfold_limits),
+    Line::new("memory-limits", || {
+        say!("settings.subjects.memory.in_project")
+    })
+    .also(|| say!("settings.subjects.memory.words.limits"))
+    .unfold(unfold_limits),
+    Line::new("memory-limits", || say!("settings.subjects.memory.yours"))
+        .also(|| say!("settings.subjects.memory.words.limits"))
+        .unfold(unfold_limits),
     Line::new("memory-types", || say!("settings.subjects.memory.types"))
-        .also(|| say!("settings.subjects.memory.words.types")),
+        .also(|| say!("settings.subjects.memory.words.types"))
+        .unfold(|page, cx| {
+            let memory = page.memory().clone();
+            memory.update(cx, |memory, cx| memory.open_kinds(cx));
+        }),
 ];
+
+fn unfold_limits(page: &mut SettingsPage, cx: &mut Context<SettingsPage>) {
+    let memory = page.memory().clone();
+    memory.update(cx, |memory, cx| memory.open_limits(cx));
+}

@@ -520,6 +520,14 @@ added there while the dialog lasts, which `settings/tests.rs` holds).
 **[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
 search must still find.
 
+Three of them are a view that today's dialog, or the page of the services, draws too: the view asks
+`frame::as_page` (the services, whether the settings show them) and draws itself for the subject in
+a file of its own (`vault/page.rs`, `memory/settings/page.rs`, `services/page.rs`), with the same
+form and the same calls. `vault::page::headed` is the
+heading of a card over a list whose rows come and go. The services of a machine are its settings' (`SettingsPage::services`): shown there, their
+output is read each second while something is unfolded or open, and what did not change draws
+nothing. **[test]** `window_settings_uses.rs`.
+
 ## The look
 
 The window's values are in one module, `crates/flottille-window/src/design.rs`: the colours in both

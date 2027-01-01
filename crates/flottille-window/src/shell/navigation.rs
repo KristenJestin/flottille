@@ -487,6 +487,11 @@ impl Shell {
         {
             self.services.update(cx, |page, cx| page.close_output(cx));
         }
+        // The settings left, what they read as they stand there is read no more.
+        if self.selected == Some(Selection::Settings) && selection != Selection::Settings && !modal
+        {
+            self.settings.update(cx, |page, cx| page.leave(cx));
+        }
         // Opened, the services are read again: what runs changes outside the window too.
         if selection == Selection::Services && self.selected != Some(Selection::Services) {
             self.services.update(cx, |page, cx| page.opened(cx));

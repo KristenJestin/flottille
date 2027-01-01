@@ -3,7 +3,7 @@
 use crate::state::{AgentState, Status};
 
 use gpui_design_system::{Toast, toast};
-use gpui_kit::{App, AppContext as _, Context, Window};
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 
 use super::sessions::JustStarted;
 use super::{NOT_STARTED, Selection, Shell, now_ms};
@@ -88,6 +88,11 @@ pub(super) fn own_id<'a>(session: &'a str, machine: Option<&str>) -> &'a str {
 }
 
 impl Shell {
+    /// The local services of the machine whose answer is taken.
+    fn local_services(&self, cx: &App) -> Entity<crate::services::ServicesPage> {
+        self.settings.read(cx).services().clone()
+    }
+
     /// What came of something asked of the daemon.
     pub(super) fn done(&mut self, outcome: Outcome, window: &mut Window, cx: &mut Context<Self>) {
         // Its page gave way to another project's.
@@ -1254,7 +1259,7 @@ impl Shell {
                 then: crate::extensions::Then::Tunnels(then),
                 answer,
             } => self
-                .services
+                .local_services(cx)
                 .update(cx, |page, cx| page.tunnels_answered(then, answer, cx)),
             Outcome::Asked {
                 then: crate::extensions::Then::Bot(then),
@@ -1684,11 +1689,13 @@ impl Shell {
                     let section = page.read(cx).tasks().clone();
                     section.update(cx, |section, cx| section.set_services(names, cx));
                 }
-                self.services
-                    .update(cx, |page, cx| page.listed(read, listed, window, cx));
+                let services = self.local_services(cx);
+                if !services.read(cx).knows(&listed, cx) {
+                    services.update(cx, |page, cx| page.listed(read, listed, window, cx));
+                }
             }
             Outcome::ServiceWritten { asked, refused } => {
-                self.services
+                self.local_services(cx)
                     .update(cx, |page, cx| page.written(asked, refused, cx));
             }
             Outcome::ServiceActed {
@@ -1697,12 +1704,16 @@ impl Shell {
                 answer,
                 needed,
             } => {
-                self.services
+                self.local_services(cx)
                     .update(cx, |page, cx| page.acted(&name, start, answer, needed, cx));
             }
             Outcome::ServiceOutput { output } => {
-                self.services
-                    .update(cx, |page, cx| page.output(output.map(|o| *o), cx));
+                let services = self.local_services(cx);
+                if let Some(output) = output
+                    && services.read(cx).hears(&output, cx)
+                {
+                    services.update(cx, |page, cx| page.output(Some(*output), cx));
+                }
             }
             Outcome::Setup {
                 project,

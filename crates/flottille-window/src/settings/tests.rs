@@ -227,6 +227,11 @@ fn a_link_leads_to_a_line_of_its_subject() {
 fn a_line_of_a_subject_has_its_place_in_the_dialog() {
     let mut reached = Vec::new();
     for subject in SUBJECTS {
+        // The local services have a page of their own beside the dialog, never a tab of it.
+        if subject.key == "services" {
+            assert_eq!(in_dialog("services", "services"), None);
+            continue;
+        }
         for line in subject.lines {
             let (tab, view) = in_dialog(subject.key, line.place)
                 .unwrap_or_else(|| panic!("the dialog has no {}", line.place));

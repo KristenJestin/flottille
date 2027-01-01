@@ -246,6 +246,7 @@ const SAID: &[(&str, usize, &str)] = &[
     ("run_block.rs", 1, "copied"),
     ("runs.rs", 1, "copied"),
     ("services.rs", 2, "nothing was started"),
+    ("services/said.rs", 1, "copied"),
     ("session/markdown.rs", 1, "copied"),
     (
         "session/menu.rs",
@@ -1377,14 +1378,16 @@ fn no_internal_word_reaches_the_window() {
 /// What the window registers rather than creates: the project, a folder that exists already, a
 /// device that exists already and joins the user's list ("Add a device", `docs/remote.md`), an
 /// account the user has with its program ("Add an account", `docs/agents.md`), a model a provider
-/// offers, which joins those a bot may use ("Add a model", `docs/bots.md`).
-const ADDS: [&str; 6] = [
+/// offers, which joins those a bot may use ("Add a model", `docs/bots.md`), a key the user has with
+/// the service it opens ("Add a key", `docs/vault.md`).
+const ADDS: [&str; 7] = [
     "Add a project",
     "Add this project",
     "Add this folder",
     "Add a device",
     "Add an account",
     "Add a model",
+    "Add a key",
 ];
 
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button
@@ -1780,7 +1783,13 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 39] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 40] = [
+    (
+        "services/page.rs",
+        "leave_settings",
+        "self.close_said(cx);",
+        "the settings it slides over are left",
+    ),
     (
         "extensions/connection_request.rs",
         "answered",

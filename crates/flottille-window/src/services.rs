@@ -34,9 +34,13 @@ use crate::commands::{
 };
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
+use crate::sentences::say;
 use crate::tasks::{
     AddressKind, ReadyFields, ReadyKind, TaskInfo, names_of, needs_field, needs_line, ready_and_url,
 };
+
+mod page;
+pub mod said;
 
 /// How often the open output is read again.
 const OUTPUT_EVERY: Duration = Duration::from_secs(1);
@@ -562,11 +566,30 @@ pub struct ServicesPage {
     /// Every tunnel this machine carries to the runs of other machines, once the daemon said.
     tunnels: Option<Vec<crate::tunnels::Tunnel>>,
     tunnel_rows: Listing<crate::tunnels::Tunnel>,
+    /// It is shown in the settings, as their subject (`services/page.rs`), rather than alone.
+    in_settings: bool,
+    /// The services unfolded there.
+    unfolded: HashSet<String>,
+    /// The last lines each run said, as those show them.
+    last_said: HashMap<String, Vec<String>>,
+    /// All that a service says, and what slides in over the settings with it.
+    said: Entity<said::Said>,
+    said_drawer: Entity<Drawer>,
+    _said: Subscription,
+    /// The service it is open on.
+    said_of: Option<String>,
 }
 
 impl ServicesPage {
-    pub fn new(shell: crate::commands::ShellOf, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        shell: crate::commands::ShellOf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let this = cx.entity().downgrade();
+        let said = cx.new(|cx| said::Said::new(this.clone(), window, cx));
+        let said_drawer = cx.new(|cx| Drawer::detail("service-said-drawer", said.clone(), cx));
+        let _said = cx.subscribe(&said_drawer, |this, _, _: &Closed, cx| this.close_said(cx));
         let form = cx.new(|_| ServiceForm::new(this.clone()));
         let panel = cx.new(|_| CommandPanel::new(this));
         let drawer = cx.new(|cx| Drawer::detail("service-drawer", panel.clone(), cx));
@@ -595,6 +618,13 @@ impl ServicesPage {
             scroll: ScrollHandle::new(),
             tunnels: None,
             tunnel_rows: Listing::default(),
+            in_settings: false,
+            unfolded: HashSet::new(),
+            last_said: HashMap::new(),
+            said,
+            said_drawer,
+            _said,
+            said_of: None,
         }
     }
 
@@ -812,19 +842,26 @@ impl ServicesPage {
             return;
         }
         let known = listed.is_ok();
-        match listed {
-            Ok(list) => {
-                self.problem = None;
-                if self.listed.as_ref() != Some(&list) {
-                    self.listed = Some(list);
-                }
-            }
-            Err(why) => self.problem = Some(why.into()),
+        let problem = listed.as_ref().err().map(|why| why.clone().into());
+        // Read each second in the settings of another machine: the same list draws nothing.
+        let mut changed = self.problem != problem;
+        self.problem = problem;
+        if let Ok(list) = listed
+            && self.listed.as_ref() != Some(&list)
+        {
+            self.listed = Some(list);
+            changed = true;
         }
         if known && let Some([name, _]) = self.unread.read(read, cx) {
             self.edit(Some(&name), window, cx);
+            changed = true;
         }
-        cx.notify();
+        if changed {
+            if self.in_settings {
+                self.listed_in_settings(cx);
+            }
+            cx.notify();
+        }
     }
 
     /// Opens the form on a new service, or on one. One whose save is not read again yet opens once
@@ -1023,25 +1060,29 @@ impl ServicesPage {
         self.panel.update(cx, |panel, cx| panel.open(run, cx));
         self.drawer.update(cx, |drawer, cx| drawer.open(cx));
         self.read_output(cx);
-        self.follow(true, cx);
+        self.follow(cx);
     }
 
     pub fn close_output(&mut self, cx: &mut Context<Self>) {
         self.watching = None;
-        self.follow(false, cx);
+        self.follow(cx);
         self.panel.update(cx, |panel, cx| panel.close(cx));
         self.drawer.update(cx, |drawer, cx| drawer.close(cx));
     }
 
     fn read_output(&self, cx: &mut App) {
-        if let Some(run) = self.watching.clone() {
-            perform_later(&self.shell, Command::ServiceOutput { run }, cx);
+        for run in self.followed() {
+            self.read_run(run, cx);
         }
     }
 
-    /// Reads the open output each second while `on`.
-    fn follow(&mut self, on: bool, cx: &mut Context<Self>) {
-        if !on {
+    fn read_run(&self, run: String, cx: &mut App) {
+        perform_later(&self.shell, Command::ServiceOutput { run }, cx);
+    }
+
+    /// Reads each second what is on the screen and goes on, while something does.
+    fn follow(&mut self, cx: &mut Context<Self>) {
+        if self.followed().is_empty() && !self.asks_what_changes() {
             self.ticker = None;
             return;
         }
@@ -1051,7 +1092,20 @@ impl ServicesPage {
         self.ticker = Some(cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor().timer(OUTPUT_EVERY).await;
-                if this.update(cx, |this, cx| this.read_output(cx)).is_err() {
+                // GPUI Fast takes any update of an entity for a change, and draws: neither the page
+                // nor the window is touched to ask.
+                let asked = this.read_with(cx, |this, cx| {
+                    let Some(shell) = this.shell.upgrade() else {
+                        return;
+                    };
+                    let outputs = this.followed().into_iter();
+                    let outputs = outputs.map(|run| Command::ServiceOutput { run });
+                    let list = this.asks_what_changes().then_some(Command::Services);
+                    for command in outputs.chain(list) {
+                        shell.read(cx).perform_on(this.shell.machine(), command);
+                    }
+                });
+                if asked.is_err() {
                     break;
                 }
             }
@@ -1061,6 +1115,10 @@ impl ServicesPage {
     /// The output the daemon gave of the open run.
     pub fn output(&mut self, output: Option<CommandOutput>, cx: &mut Context<Self>) {
         if let Some(output) = output {
+            if self.in_settings {
+                self.heard(output, cx);
+                return;
+            }
             let row = output.row.clone();
             self.panel.update(cx, |panel, cx| {
                 panel.set_rows(&[row], cx);
@@ -1071,12 +1129,19 @@ impl ServicesPage {
 
     fn menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
+        let (change, takes_away) = match self.in_settings {
+            true => (
+                say!("common.change"),
+                say!("settings.subjects.services.remove"),
+            ),
+            false => ("Edit", "Remove…"),
+        };
         menu_of(&mut self.menus, "service", name, cx, move |name, menu| {
             let (edit, remove) = (this.clone(), this.clone());
             let (to_edit, to_remove) = (name.to_owned(), name.to_owned());
             menu.entry(
                 format!("edit-service-{name}"),
-                "Edit",
+                change,
                 None,
                 move |window, cx| {
                     edit.update(cx, |this, cx| this.edit(Some(&to_edit), window, cx))
@@ -1085,7 +1150,7 @@ impl ServicesPage {
             )
             .danger(
                 format!("remove-service-{name}"),
-                "Remove…",
+                takes_away,
                 move |_, cx| {
                     remove
                         .update(cx, |this, cx| this.remove(&to_remove, cx))
@@ -1111,10 +1176,41 @@ impl ServicesPage {
         icon.clone()
     }
 
+    /// The mark of its state: the spinner while it starts, the solid dot of one that is up.
+    fn state_mark(
+        &mut self,
+        info: &ServiceInfo,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let name = &info.name;
+        let icon = self.mark(info, cx);
+        div()
+            .id(ElementId::Name(format!("service-mark-{name}").into()))
+            .reads(SharedString::from(info.state_said().to_owned()))
+            .child(ready_mark(
+                ElementId::Name(format!("service-state-{name}").into()),
+                ElementId::Name(format!("service-dot-{name}").into()),
+                // Up: ready, or running when it says no ready. Nothing turns while it runs.
+                match info.state.as_str() {
+                    "ready" | "running" => Readied::Ready,
+                    _ => Readied::Starting,
+                },
+                Some(icon.into_any_element()),
+                &p,
+                window,
+                cx,
+            ))
+            .test_support()
+    }
+
     /// Start, or Stop once it runs: the one fades into the other.
     fn act_button(
         &self,
         info: &ServiceInfo,
+        start: &'static str,
+        stop: &'static str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1132,7 +1228,7 @@ impl ServicesPage {
             let name = name.clone();
             Button::secondary(
                 ElementId::Name(format!("service-start-{name}").into()),
-                "Start",
+                start,
             )
             .leading(Icon::Play)
             .disabled(waiting)
@@ -1143,16 +1239,13 @@ impl ServicesPage {
         };
         let stop = {
             let name = name.clone();
-            Button::quiet(
-                ElementId::Name(format!("service-stop-{name}").into()),
-                "Stop",
-            )
-            .leading(glyphs::STOP)
-            .disabled(waiting)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.stop(&name, cx);
-            }))
+            Button::quiet(ElementId::Name(format!("service-stop-{name}").into()), stop)
+                .leading(glyphs::STOP)
+                .disabled(waiting)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.stop(&name, cx);
+                }))
         };
         // The one leaving sits over the one coming, which gives the frame its size.
         let layer = |shown: f32, over: bool| {
@@ -1172,24 +1265,7 @@ impl ServicesPage {
         let p = palette(cx);
         let name = info.name.clone();
         let menu = self.menu(&name, cx);
-        let icon = self.mark(info, cx);
-        let mark = div()
-            .id(ElementId::Name(format!("service-mark-{name}").into()))
-            .reads(SharedString::from(info.state_said().to_owned()))
-            .child(ready_mark(
-                ElementId::Name(format!("service-state-{name}").into()),
-                ElementId::Name(format!("service-dot-{name}").into()),
-                // Up: ready, or running when it says no ready. Nothing turns while it runs.
-                match info.state.as_str() {
-                    "ready" | "running" => Readied::Ready,
-                    _ => Readied::Starting,
-                },
-                Some(icon.into_any_element()),
-                &p,
-                window,
-                cx,
-            ))
-            .test_support();
+        let mark = self.state_mark(info, window, cx);
         let id = |part: &str| ElementId::Name(format!("service-{part}-{name}").into());
         let folder = info.folder.clone().unwrap_or_else(|| "the home".into());
         let mut lines: Vec<AnyElement> = vec![
@@ -1319,7 +1395,7 @@ impl ServicesPage {
             .items_center()
             .gap(space::SM)
             .children(output)
-            .child(self.act_button(info, window, cx));
+            .child(self.act_button(info, "Start", "Stop", window, cx));
         let mut row = ListRow::new(
             ElementId::Name(format!("service-{}", info.name).into()),
             SharedString::from(info.name.clone()),
@@ -1402,13 +1478,30 @@ impl ServicesPage {
             .into_any_element()
     }
 
+    /// The rows as they are now, each with where it is in its motion.
+    fn drawn(&mut self, cx: &mut Context<Self>) -> Vec<(String, Placement, ServiceInfo)> {
+        if let Some(listed) = self.listed.clone() {
+            let now = cx.background_executor().now();
+            let reduce = cx.reduce_motion();
+            self.rows
+                .sync(listed.into_iter().map(|s| (s.name.clone(), s)), now, reduce);
+        }
+        let drawn: Vec<_> = self
+            .rows
+            .rows()
+            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
+            .collect();
+        self.marks
+            .retain(|name, _| drawn.iter().any(|(key, ..)| key == name));
+        drawn
+    }
+
     /// The confirmation of a stop that something running needs: its sentence names the service,
     /// and what goes on without it is said once, in the list under it.
     fn confirm_stop(&self, cx: &mut Context<Self>) -> Confirm {
         let p = palette(cx);
         let (name, needed) = self.stop_asked.clone();
         let said = format!("What runs and needs {name} goes on without it:");
-        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
         let lines = needed.into_iter().enumerate().map(|(at, what)| {
             let what = SharedString::from(what);
             div()
@@ -1441,19 +1534,49 @@ impl ServicesPage {
                 .children(lines)
                 .test_support(),
         )
-        .on_confirm(move |_, cx| {
-            let name = name.clone();
+        .on_confirm(self.on_stop(cx))
+        .on_cancel(self.on_kept(cx))
+    }
+
+    /// The asked stop, confirmed.
+    fn on_stop(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
+        let (this, name) = (cx.entity().downgrade(), self.stop_asked.0.clone());
+        move |_, cx| {
             this.update(cx, |this, cx| this.stop_confirmed(&name, cx))
                 .ok();
-        })
-        .on_cancel(move |_, cx| {
-            again
-                .update(cx, |this, cx| {
-                    this.stopping = None;
-                    cx.notify();
-                })
-                .ok();
-        })
+        }
+    }
+
+    /// The asked stop, given up.
+    fn on_kept(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
+        let this = cx.entity().downgrade();
+        move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.stopping = None;
+                cx.notify();
+            })
+            .ok();
+        }
+    }
+
+    /// The asked removal, confirmed.
+    fn on_remove(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
+        let (this, name) = (cx.entity().downgrade(), self.asked.clone());
+        move |_, cx| {
+            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
+        }
+    }
+
+    /// The asked removal, given up.
+    fn on_stays(&self, cx: &Context<Self>) -> impl Fn(&mut Window, &mut App) + use<> {
+        let this = cx.entity().downgrade();
+        move |_, cx| {
+            this.update(cx, |this, cx| {
+                this.confirming = None;
+                cx.notify();
+            })
+            .ok();
+        }
     }
 
     /// The confirmation of a removal: one that tasks or services need cannot be done, and says
@@ -1461,7 +1584,6 @@ impl ServicesPage {
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
         let refused = self.removal_refused().map(SharedString::from);
-        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
         crate::dialogs::confirm(
             "service-removal",
             format!("Remove the service {name}?"),
@@ -1471,18 +1593,8 @@ impl ServicesPage {
         .sentence("No task can need it any more, and it leaves services.toml.")
         .action("Remove service")
         .refused(refused)
-        .on_confirm(move |_, cx| {
-            let name = name.clone();
-            this.update(cx, |this, cx| this.remove(&name, cx)).ok();
-        })
-        .on_cancel(move |_, cx| {
-            again
-                .update(cx, |this, cx| {
-                    this.confirming = None;
-                    cx.notify();
-                })
-                .ok();
-        })
+        .on_confirm(self.on_remove(cx))
+        .on_cancel(self.on_stays(cx))
     }
 }
 
@@ -1497,19 +1609,10 @@ fn capitalized(text: &str) -> String {
 impl Render for ServicesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx);
-        if let Some(listed) = self.listed.clone() {
-            let now = cx.background_executor().now();
-            let reduce = cx.reduce_motion();
-            self.rows
-                .sync(listed.into_iter().map(|s| (s.name.clone(), s)), now, reduce);
+        if self.in_settings {
+            return self.page(window, cx);
         }
-        let drawn: Vec<(String, Placement, ServiceInfo)> = self
-            .rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        self.marks
-            .retain(|name, _| drawn.iter().any(|(key, ..)| key == name));
+        let drawn = self.drawn(cx);
         let mut list = ListCard::new("service-list");
         for (key, placement, info) in drawn {
             let row = self.row(&info, window, cx);
@@ -1599,5 +1702,6 @@ impl Render for ServicesPage {
             .child(self.confirm_stop(cx))
             // A service's output slides in over the page, which keeps its scroll beneath it.
             .child(self.drawer.clone())
+            .into_any_element()
     }
 }

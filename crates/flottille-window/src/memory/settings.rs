@@ -36,7 +36,10 @@ use crate::modals::Modals;
 use crate::opening::{For, OPENING, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
 use crate::sentences::say;
+use crate::settings::frame::as_page;
 use crate::settings::subject::place;
+
+mod page;
 
 /// The ids of its dialogs in the window's host.
 pub const KEEP_MODAL: &str = "memory-keep-form";
@@ -129,6 +132,9 @@ pub struct MemorySettings {
     type_problem: Option<SharedString>,
     /// The type asked to be retired.
     retiring: Option<String>,
+    /// The limits, and the kinds, unfolded on the page of the settings.
+    limits_open: bool,
+    kinds_open: bool,
 }
 
 /// The writers a type of the user's may have, as the dialog offers them.
@@ -175,6 +181,8 @@ impl MemorySettings {
             type_writers: 0,
             type_problem: None,
             retiring: None,
+            limits_open: false,
+            kinds_open: false,
         }
     }
 
@@ -875,9 +883,10 @@ impl MemorySettings {
         let closed = this.downgrade();
         let open = this.read(cx).type_form.is_open();
         let editing = this.read(cx).type_editing.clone();
-        let title = match &editing {
-            Some(kind) => format!("Edit {}", kind.name),
-            None => "New type".to_owned(),
+        let title: SharedString = match &editing {
+            kind if as_page(cx) => Self::kind_title(kind.as_ref()),
+            Some(kind) => format!("Edit {}", kind.name).into(),
+            None => "New type".into(),
         };
         let modal = crate::dialogs::modal_of(TYPE_MODAL, title, open, this, cx)
             .sentence(
@@ -1163,7 +1172,8 @@ impl MemorySettings {
         (count, why)
     }
 
-    fn writer(&self, cx: &mut Context<Self>) -> AnyElement {
+    /// The model that files the notes, called `label`, and the notes that wait for it.
+    fn writer_body(&self, label: &'static str, cx: &mut Context<Self>) -> gpui_kit::Div {
         let p = palette(cx);
         let writer = self.said().map(|said| said["writer"].clone());
         let chosen = match writer.as_ref().and_then(|w| w["provider"].as_str()) {
@@ -1179,7 +1189,7 @@ impl MemorySettings {
             .map(|effort| SharedString::from(effort.to_owned()));
         let smallest = Providers::smallest();
         let this = cx.entity().downgrade();
-        let model = ModelChoice::new("memory-writer-choice", "Model", chosen);
+        let model = ModelChoice::new("memory-writer-choice", label, chosen);
         let model = crate::model_choice::dressed(
             model,
             crate::model_choice::offered(&self.providers, None),
@@ -1255,7 +1265,9 @@ impl MemorySettings {
             crate::not_ready::opens_providers(self.shell.clone()),
             cx,
         );
-        let card = Self::card("memory-writer-card")
+        div()
+            .flex()
+            .flex_col()
             .child(model)
             .child(unready)
             .child(
@@ -1275,6 +1287,11 @@ impl MemorySettings {
                 .space(space::SM),
             )
             .child(presence("memory-notes-line", count > 0, waiting).space(space::MD))
+    }
+
+    fn writer(&self, cx: &mut Context<Self>) -> AnyElement {
+        let card = Self::card("memory-writer-card")
+            .child(self.writer_body("Model", cx))
             .test_support();
         let card = self.framed("memory-writer-card", 96., card);
         Section::new("memory-writer", "The memory writer")
@@ -1357,7 +1374,11 @@ impl MemorySettings {
         said_opening(row, waits)
     }
 
-    fn types(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    /// The types as they are now, each with where it is in its motion.
+    fn kind_rows(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Vec<(String, gpui_design_system::Placement, Kind)> {
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
         if let Some(kinds) = &self.kinds {
             self.type_rows.sync(
@@ -1366,11 +1387,14 @@ impl MemorySettings {
                 reduce,
             );
         }
-        let rows: Vec<(String, gpui_design_system::Placement, Kind)> = self
-            .type_rows
+        self.type_rows
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
+            .collect()
+    }
+
+    fn types(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let rows = self.kind_rows(cx);
         let mut list = ListCard::new("memory-types-list");
         for (key, placement, kind) in rows {
             let row = self.type_row(&kind, cx);
@@ -1467,7 +1491,10 @@ fn can_be_retired(kind: &Kind) -> bool {
 }
 
 impl Render for MemorySettings {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if as_page(cx) {
+            return self.page(window, cx);
+        }
         let on = self.on();
         let sections = [
             ("given", place("memory-given", self.given(cx))),
@@ -1504,5 +1531,6 @@ impl Render for MemorySettings {
             ))
             .child(column)
             .child(self.left_line(cx))
+            .into_any_element()
     }
 }

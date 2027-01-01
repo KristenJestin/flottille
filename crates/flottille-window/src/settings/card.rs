@@ -18,13 +18,13 @@ use crate::design::{Scale as _, radius, step};
 const LINE: Pixels = px(54.);
 const HEAD: Pixels = px(32.);
 
-pub(super) fn part(id: &str, name: &str) -> ElementId {
+pub(crate) fn part(id: &str, name: &str) -> ElementId {
     ElementId::Name(format!("{id}-{name}").into())
 }
 
 /// The card `<id>`, its name `<id>-title`, its sentence `<id>-sentence`: each fades to the next one.
 #[derive(IntoElement)]
-pub(super) struct SettingsCard {
+pub(crate) struct SettingsCard {
     id: SharedString,
     title: Option<SharedString>,
     sentence: Option<SharedString>,
@@ -35,7 +35,7 @@ pub(super) struct SettingsCard {
 }
 
 impl SettingsCard {
-    pub(super) fn new(id: impl Into<SharedString>) -> Self {
+    pub(crate) fn new(id: impl Into<SharedString>) -> Self {
         Self {
             id: id.into(),
             title: None,
@@ -46,36 +46,36 @@ impl SettingsCard {
         }
     }
 
-    pub(super) fn title(mut self, title: impl Into<SharedString>) -> Self {
+    pub(crate) fn title(mut self, title: impl Into<SharedString>) -> Self {
         self.title = Some(title.into());
         self
     }
 
-    pub(super) fn sentence(mut self, sentence: impl Into<SharedString>) -> Self {
+    pub(crate) fn sentence(mut self, sentence: impl Into<SharedString>) -> Self {
         self.sentence = Some(sentence.into());
         self
     }
 
     /// The card's own button, at the right of its name.
-    pub(super) fn trailing(mut self, trailing: impl IntoElement) -> Self {
+    pub(crate) fn trailing(mut self, trailing: impl IntoElement) -> Self {
         self.trailing = Some(trailing.into_any_element());
         self
     }
 
     /// Between the name and the card: a warning that brings its own space.
-    pub(super) fn under(mut self, under: impl IntoElement) -> Self {
+    pub(crate) fn under(mut self, under: impl IntoElement) -> Self {
         self.under = Some(under.into_any_element());
         self
     }
 
-    pub(super) fn line(mut self, line: impl IntoElement) -> Self {
+    pub(crate) fn line(mut self, line: impl IntoElement) -> Self {
         self.lines.push((None, line.into_any_element()));
         self
     }
 
     /// A line that unfolds as it comes and folds away as it goes, its rule with it. One line of a
     /// card at least stays.
-    pub(super) fn line_while(
+    pub(crate) fn line_while(
         mut self,
         id: impl Into<ElementId>,
         there: bool,
@@ -176,7 +176,7 @@ impl RenderOnce for SettingsCard {
 
 /// A line of a card: what the setting is, what it does in a few words, and its control at the
 /// right. Its words are `<id>-name` and `<id>-hint`.
-pub(super) fn setting(
+pub(crate) fn setting(
     id: &str,
     name: impl Into<SharedString>,
     hint: Option<SharedString>,
@@ -215,7 +215,7 @@ pub(super) fn setting(
 }
 
 /// The room of a line of a card.
-pub(super) fn line() -> Div {
+pub(crate) fn line() -> Div {
     div()
         .w_full()
         .min_h(LINE)
@@ -227,7 +227,7 @@ pub(super) fn line() -> Div {
 
 /// A word in a small ground beside a name, with what it means under the mouse. It fades in and out
 /// as it comes and goes.
-pub(super) fn chip(
+pub(crate) fn chip(
     id: ElementId,
     word: Option<SharedString>,
     means: impl Into<SharedString>,
@@ -256,7 +256,7 @@ const CHIP: f32 = 18.;
 
 /// The last line of a card, which unfolds what few need: its name `<id>`, a chevron after it that
 /// turns, and `body` under it.
-pub(super) fn folded(
+pub(crate) fn folded(
     id: &str,
     title: &'static str,
     open: bool,

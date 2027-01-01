@@ -152,7 +152,11 @@ impl MainArea {
             if let Some(frame) = &self.settings_frame {
                 frame.update(cx, |frame, cx| frame.set_page(settings.clone(), cx));
             }
-            self.settings = settings;
+            let left = std::mem::replace(&mut self.settings, settings);
+            left.update(cx, |page, cx| page.leave(cx));
+            if self.page != Page::Settings {
+                self.settings.update(cx, |page, cx| page.leave(cx));
+            }
             cx.notify();
         }
     }
@@ -453,6 +457,9 @@ impl Render for MainArea {
         if !waiting {
             crate::timings::shown_once_drawn("page", window, cx);
         }
+        // What a local service says slides in over the settings, which keep their scroll.
+        let said = self.settings.read(cx).services().read(cx);
+        let said = said.said_drawer().clone();
         let (main, sheet) = (cx.entity().downgrade(), self.sheet.clone());
         let measure = canvas(
             move |bounds, _, cx| {
@@ -520,7 +527,7 @@ impl Render for MainArea {
             Page::Session { .. } => page.children(self.session.clone()),
             // A modal, never the page under it.
             Page::ProjectSettings { .. } => page,
-            Page::Settings => page.children(self.settings_frame.clone()),
+            Page::Settings => page.children(self.settings_frame.clone()).child(said),
             Page::Services => page.child(self.services.clone()),
         };
         let page = page.children(veil);

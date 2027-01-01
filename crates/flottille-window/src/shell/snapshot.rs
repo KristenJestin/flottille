@@ -392,7 +392,9 @@ impl Shell {
                 cx,
             ),
             Update::ServicesChanged => {
-                if self.pages_shown() && self.main.read(cx).services_page().is_some() {
+                let services = self.settings.read(cx).services().read(cx);
+                let shown = self.main.read(cx).services_page().is_some() || services.in_settings();
+                if self.pages_shown() && shown {
                     self.actions.send(Command::Services);
                 }
             }

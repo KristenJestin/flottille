@@ -14,7 +14,7 @@
 //! (`appearance.set`). The vault's entries are added, replaced and removed (`vault.*`,
 //! `crate::vault`). The developer mode is switched (`developer.set`).
 
-mod card;
+pub(crate) mod card;
 mod compaction;
 mod desktop;
 mod developer;
@@ -263,6 +263,8 @@ pub struct SettingsPage {
     /// Where this machine makes the projects of other machines' launches, chosen on this page.
     travelled: Entity<crate::travelled_folder::TravelledFolder>,
     /// The vault's entries, set and removed on this page.
+    /// The local services of its machine.
+    services: Entity<crate::services::ServicesPage>,
     vault: Entity<VaultSection>,
     connections: Entity<ConnectionsSection>,
     /// This build's version and its update.
@@ -409,6 +411,7 @@ impl SettingsPage {
         workspaces: Entity<WorkspacesFolder>,
         notifications: Entity<NotificationSettings>,
         travelled: Entity<crate::travelled_folder::TravelledFolder>,
+        services: Entity<crate::services::ServicesPage>,
         vault: Entity<VaultSection>,
         connections: Entity<ConnectionsSection>,
         machines: Entity<crate::machines_page::MachinesSection>,
@@ -444,6 +447,7 @@ impl SettingsPage {
             workspaces,
             notifications,
             travelled,
+            services,
             vault,
             connections,
             shell,
@@ -616,6 +620,16 @@ impl SettingsPage {
     /// The section of the projects this machine hides.
     pub fn hidden(&self) -> &Entity<crate::hidden::Hidden> {
         &self.hidden
+    }
+
+    /// The settings are no longer shown: what they read as they stand there is read no more.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.services
+            .update(cx, |services, cx| services.leave_settings(cx));
+    }
+
+    pub fn services(&self) -> &Entity<crate::services::ServicesPage> {
+        &self.services
     }
 
     pub fn vault(&self) -> &Entity<VaultSection> {
@@ -828,6 +842,11 @@ impl frame::Framed for SettingsPage {
 
     fn show(&mut self, subject: &'static str, cx: &mut Context<Self>) {
         self.subject = Some(subject);
+        self.services
+            .update(cx, |services, cx| match subject == "services" {
+                true => services.enter_settings(cx),
+                false => services.leave_settings(cx),
+            });
         cx.notify();
     }
 

@@ -302,6 +302,13 @@ impl Unread {
         saves.any(|saved| saved.answered().is_none())
     }
 
+    /// Whether something was saved and is not read again: the next read matters.
+    pub fn is_waiting(&self, cx: &App) -> bool {
+        self.saves(cx)
+            .iter()
+            .any(|saved| saved.answered().is_none_or(|answered| answered > self.read))
+    }
+
     /// Whether `on` was saved and not read again since. A save refused too: a machine that stopped
     /// answering may have done it.
     pub fn holds(&self, on: &str, cx: &App) -> bool {
