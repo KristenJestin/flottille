@@ -2909,6 +2909,83 @@ pub fn naming(daemon: &Daemon, entry: &str) -> std::result::Result<Vec<String>, 
         .collect())
 }
 
+/// The vault entry `before` was written as `after` (`None`: there was none, it is removed), its
+/// secret too when `secret_changed`, the keyring and the store holding them already. Each
+/// connection that names it and is now given something else starts again with it at its next
+/// call; one signed out, or whose server did not start, is tried again, and one that waited for
+/// its first start is given to agents now, as an edit of it would (`pin_at_once`).
+pub fn entry_changed(
+    daemon: &Arc<Daemon>,
+    before: Option<&flottille_core::vault::Entry>,
+    after: Option<&flottille_core::vault::Entry>,
+    secret_changed: bool,
+) {
+    let Some(entry) = after.or(before) else {
+        return;
+    };
+    let declared = match declarations(&daemon.paths) {
+        Ok(declared) => declared,
+        Err(why) => {
+            eprintln!(
+                "flottille daemon: the connections given the vault entry {} keep what they were \
+                 given: {why}",
+                entry.name
+            );
+            return;
+        }
+    };
+    for declaration in declared {
+        if !declaration.entries().any(|named| *named == entry.name) {
+            continue;
+        }
+        let this = flottille_core::vault::connection(&declaration.name);
+        let given = |entry: Option<&flottille_core::vault::Entry>| {
+            entry.is_some_and(|entry| entry_checked(entry, &this).is_ok())
+        };
+        let changed = match (given(before), given(after)) {
+            (false, false) => false,
+            (true, true) => {
+                let username = |entry: Option<&flottille_core::vault::Entry>| {
+                    entry.and_then(|entry| entry.username.clone())
+                };
+                secret_changed
+                    || (username(before) != username(after)
+                        && declaration.secrets.iter().any(|secret| {
+                            secret.entry == entry.name && matches!(secret.place, Carried::Basic)
+                        }))
+            }
+            _ => true,
+        };
+        if changed {
+            given_changed(daemon, &declaration.name, given(after));
+        }
+    }
+}
+
+/// What the connection `name` is given of the vault changed; `given`, it is still given it.
+fn given_changed(daemon: &Arc<Daemon>, name: &str, given: bool) {
+    let mut said = client::outdated(daemon, name, given);
+    if !given {
+        return;
+    }
+    if row(daemon, name).signed_out.is_some() {
+        match write_row(daemon, name, |row| row.signed_out = None, None) {
+            Ok(()) => crate::projects::tools_changed(daemon),
+            Err(error) => eprintln!("flottille daemon: connection {name}: {error}"),
+        }
+        said = true;
+    }
+    if said {
+        changed_event(daemon, name, None);
+    }
+    let (daemon, name) = (daemon.clone(), name.to_owned());
+    tokio::spawn(async move {
+        if pin_at_once(&daemon, &name).await {
+            requests::review_closed(&daemon, &name);
+        }
+    });
+}
+
 /// Makes each connection declared on this machine that names the vault entry `from` name `to`
 /// instead (#1935), through the user's own edit of it; one refused undoes those rewritten
 /// before it. The connections rewritten.

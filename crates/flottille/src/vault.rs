@@ -718,6 +718,7 @@ async fn remove(
             format!("the vault has no entry {name}"),
         ));
     };
+    crate::extensions::entry_changed(daemon, Some(&removed), None, false);
     retool(daemon);
     if let Some(request) = accepting {
         answered(daemon, request, Answer::Accepted(&removed));
@@ -835,6 +836,8 @@ async fn merge(
         undo_store();
         return Err(failure);
     }
+    // Its uses and its project may have changed, never its secret.
+    crate::extensions::entry_changed(daemon, Some(&kept), Some(&merged), false);
     retool(daemon);
     let open = daemon
         .read(asks)
@@ -983,6 +986,15 @@ async fn set(
         shared_from,
         group: given(asked.group),
     };
+    // The same secret saved again changes nothing for what is given it; one that cannot be read is
+    // taken as another.
+    let secret_changed = match &asked.secret {
+        None => false,
+        Some(secret) => !daemon.vault.read(&asked.name).await.is_ok_and(|held| {
+            held.map(zeroize::Zeroizing::new)
+                .is_some_and(|held| *held == *secret)
+        }),
+    };
     if let Some(secret) = &asked.secret {
         // Masked before it is kept anywhere, so that nothing written after can hold it.
         mask_lines(secret, entry.file_use());
@@ -1026,8 +1038,10 @@ async fn set(
     }
     match (&renaming, &before) {
         (Some(_), Some(before)) => renamed(daemon, before, &entry, asked.secret.is_some()).await?,
+        // A rename edits the connections that name it, which starts them again.
         _ => {
             daemon.write(|store| store.put_vault_entry(&entry))?;
+            crate::extensions::entry_changed(daemon, before.as_ref(), Some(&entry), secret_changed);
         }
     }
     retool(daemon);
@@ -1515,6 +1529,8 @@ pub async fn receive(
         }
         return Err(masked_of(&error.to_string(), secret));
     }
+    let secret_changed = before.as_deref().map(String::as_str) != Some(secret);
+    crate::extensions::entry_changed(daemon, existing.as_ref(), Some(&entry), secret_changed);
     retool(daemon);
     eprintln!("flottille daemon: the vault entry {name} was shared from {from}");
     // An agent that asked for it is told, as when the user sets it here.
@@ -1530,7 +1546,7 @@ pub async fn receive(
 
 /// Removes the copy of the entry `name` that `from` shared, if it is still that copy: a share
 /// that kept it and then failed leaves nothing behind (`extensions::receive_connection`).
-pub(crate) async fn forget_copy(daemon: &Daemon, name: &str, from: &str) {
+pub(crate) async fn forget_copy(daemon: &std::sync::Arc<Daemon>, name: &str, from: &str) {
     let _writing = writing(name).await;
     let is_copy = daemon
         .read(|store| store.vault_entries())
@@ -1549,15 +1565,20 @@ pub(crate) async fn forget_copy(daemon: &Daemon, name: &str, from: &str) {
     }
     let removed =
         crate::extensions::between_writes(|| daemon.write(|store| store.remove_vault_entry(name)));
-    if let Err(error) = removed {
-        eprintln!("flottille daemon: the vault entry {name} shared from {from} stays: {error}");
+    match removed {
+        Ok(removed) => {
+            crate::extensions::entry_changed(daemon, removed.as_ref(), None, false);
+        }
+        Err(error) => {
+            eprintln!("flottille daemon: the vault entry {name} shared from {from} stays: {error}");
+        }
     }
     retool(daemon);
 }
 
 /// The user's Share of the entry `name` from an agent's connection request: every project's from
 /// now on, the rest of it as it was.
-pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
+pub async fn shared(daemon: &std::sync::Arc<Daemon>, name: &str) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
         entry.project = None;
         Ok(())
@@ -1568,7 +1589,11 @@ pub async fn shared(daemon: &Daemon, name: &str) -> Result<Value, Failure> {
 /// The user's Bind of the entry `name` from an agent's connection request: `origin`, the address
 /// the request's connection sends it to, read by the daemon, becomes one of its URLs; the rest of
 /// it, its other URLs included, as it was.
-pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value, Failure> {
+pub async fn bound_to(
+    daemon: &std::sync::Arc<Daemon>,
+    name: &str,
+    origin: &str,
+) -> Result<Value, Failure> {
     rewritten(daemon, name, |entry| {
         if !entry.urls.iter().any(|url| url == origin) {
             entry.urls.push(origin.to_owned());
@@ -1582,7 +1607,7 @@ pub async fn bound_to(daemon: &Daemon, name: &str, origin: &str) -> Result<Value
 /// Save of the same entry in progress, never between its read and its write (which would undo
 /// this change).
 async fn rewritten(
-    daemon: &Daemon,
+    daemon: &std::sync::Arc<Daemon>,
     name: &str,
     change: impl FnOnce(&mut Entry) -> Result<(), Failure>,
 ) -> Result<Value, Failure> {
@@ -1592,9 +1617,11 @@ async fn rewritten(
         .into_iter()
         .find(|entry| entry.name == name)
         .ok_or_else(|| Failure::new("not-found", format!("the vault has no entry {name}")))?;
+    let before = entry.clone();
     change(&mut entry)?;
     entry.updated_at = now_ms();
     daemon.write(|store| store.put_vault_entry(&entry))?;
+    crate::extensions::entry_changed(daemon, Some(&before), Some(&entry), false);
     retool(daemon);
     Ok(entry.to_json())
 }

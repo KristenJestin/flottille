@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsString;
 use std::os::unix::process::ExitStatusExt;
 use std::process::{ExitStatus, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -99,6 +99,9 @@ struct Server {
     turn: Arc<tokio::sync::Mutex<Option<Running>>>,
     /// The leader of its processes, while one runs: what the daemon's stop ends.
     leader: Mutex<Option<u32>>,
+    /// What it is given of the vault changed since its last start read it: it is started again
+    /// before the next call.
+    outdated: AtomicBool,
     /// Why it failed to start, until it starts.
     failing: Mutex<Option<String>>,
     /// Its tools listed again after it said they changed: one listing at a time, of the server
@@ -936,6 +939,13 @@ async fn start_holding(
     headed: bool,
     secret: Option<&str>,
 ) -> Result<Running, String> {
+    // Before the vault is read: a change that comes after the read marks this start outdated too.
+    server_of(
+        daemon,
+        &super::adapters::browser_key(&declaration.name, session),
+    )
+    .outdated
+    .store(false, Ordering::Relaxed);
     // Declared before the check of its URL existed, or by hand: it fails alone until it is
     // edited.
     if let Some(why) = declaration.url_fault() {
@@ -1636,6 +1646,12 @@ fn keep(
             if turn.as_ref().is_none_or(|running| running.start != start) {
                 return;
             }
+            if server.outdated.load(Ordering::Relaxed) {
+                outdated_stopped(&daemon, (&name, &session), &server, &mut turn).await;
+                drop(turn);
+                super::changed_event(&daemon, &name, None);
+                return;
+            }
             let state = super::now_of(&daemon, &name).map(|(declaration, row, state)| {
                 let started_for = turn.as_ref().map(|running| running.digest.clone());
                 let same = started_for.as_deref() == Some(&declaration.digest());
@@ -1753,6 +1769,41 @@ fn keep(
             }
         }
     });
+}
+
+/// What the servers of the connection `name` are given of the vault changed, and is in the
+/// keyring: each starts again before its next call, the one under way left to end. With `again`,
+/// why the last start failed is no longer said, the next one being given something else; whether
+/// it was.
+pub fn outdated(daemon: &Daemon, name: &str, again: bool) -> bool {
+    let mut failed = false;
+    for (_, server) in sessions_of(daemon, name) {
+        server.outdated.store(true, Ordering::Relaxed);
+        failed |= again && server.failing.lock().unwrap().take().is_some();
+    }
+    failed
+}
+
+/// The outdated server (`outdated`) of the browser `session` of the connection `name` stopped,
+/// under its `turn`, and its browser, agent-browser's included: it has the former values too.
+async fn outdated_stopped(
+    daemon: &Daemon,
+    (name, session): (&str, &str),
+    server: &Server,
+    turn: &mut Option<Running>,
+) {
+    if let Some(running) = turn.take() {
+        *server.leader.lock().unwrap() = None;
+        stop_running(running).await;
+    }
+    browser_closed(daemon, server).await;
+    unwatched(server);
+    server.used.lock().unwrap().clear();
+    if drives_agent_browser(daemon, name) {
+        super::views::all_closed(daemon, name);
+    } else if let Some(card) = daemon.extensions.connections.views.removed(name, session) {
+        super::views::changed(daemon, name, &card, false);
+    }
 }
 
 /// Stops the connection's server once its running call, if any, ended.
@@ -1980,6 +2031,9 @@ pub async fn call(
         ));
     }
     let pin = row.pin.clone().expect("a ready connection is pinned");
+    if server.outdated.load(Ordering::Relaxed) {
+        outdated_stopped(daemon, (name, session), &server, &mut turn).await;
+    }
     if turn
         .as_ref()
         .is_some_and(|running| running.digest != declaration.digest() || running.expiring())

@@ -1529,7 +1529,7 @@ fn current(
 /// the window's or of an agent's chooses where a secret goes, and agents reach no method of the
 /// user's door.
 pub(super) async fn widened(
-    daemon: &Daemon,
+    daemon: &Arc<Daemon>,
     method: &str,
     params: &Value,
 ) -> Result<Value, Failure> {

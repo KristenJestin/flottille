@@ -713,6 +713,17 @@ pub fn naming(daemon: &Daemon, entry: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Tells the features given the vault entry `before`, now `after`, that it was written, its secret
+/// too when `secret_changed` (`connections::entry_changed`).
+pub fn entry_changed(
+    daemon: &std::sync::Arc<Daemon>,
+    before: Option<&flottille_core::vault::Entry>,
+    after: Option<&flottille_core::vault::Entry>,
+    secret_changed: bool,
+) {
+    connections::entry_changed(daemon, before, after, secret_changed);
+}
+
 /// Makes each feature of this machine that names the vault entry `from` name `to` instead, all
 /// of them or none.
 pub async fn entry_renamed(

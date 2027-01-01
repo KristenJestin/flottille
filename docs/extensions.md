@@ -918,6 +918,17 @@ connection (`vault.md`, "Bound to its uses": `for = "connection:<name>"` makes i
 value; the value is masked in everything the daemon stores and shows, a server's output and its
 error text included.
 
+**A key changed in the vault is taken at the next call**, with nothing to turn off and on. Once an
+entry is written, whoever wrote it and however, each connection that names it and is now given
+something else has its server stopped, its browser with it, after the call under way, and the next
+call starts it with what the vault holds then. What it is given is the secret, the username for
+basic authentication, and whether it may have the entry at all (removed, one project's now, bound
+elsewhere: refused at that next call, as at any start). The same secret saved again, a description,
+a group or an address changed stop nothing. A connection that is signed out is ready again, one
+whose server did not start no longer says so, and both are tried at the next call; one that waits
+because its server never started is started and given to agents at once, as an edit of it would.
+Its own OAuth tokens are not such an entry: the daemon writes them itself ("Signing in with OAuth").
+
 **One tool, however many actions.** A connection is one Flottille tool, `conn_<name> {action,
 arguments?, for?}`, as `tickets` and `forge` take an `action`; the server's tools are its actions.
 Its cost in the agent's context is about one tool line:
@@ -1073,7 +1084,8 @@ logged in the daemon's log and never holds nor fails the end. An agent of anothe
 a browser here only as an agent of this machine (a child or a session it launched here,
 `docs/remote.md`), whose tabs close as it ends here, with its launcher's tree. A server that
 fails to start answers `the call failed: the connection could not start: <what happened to it>`,
-and is tried again at the next call, never in the background. What happened is how its process
+and is tried again at the next call, never in the background (but when a key it is given changes,
+"Secrets come from the vault"). What happened is how its process
 ended (`the server exited with 2`, `the server was killed by signal 9`, `the server closed its
 streams but is still running`, `it did not answer within 30 seconds`, or the program not found as
 the system says it) and the last three lines of its error output, masked, each cut at 100

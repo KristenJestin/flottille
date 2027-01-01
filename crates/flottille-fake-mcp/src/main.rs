@@ -11,7 +11,9 @@
 //! With `--http`, it serves Streamable HTTP on a free port of `127.0.0.1` instead of stdio,
 //! written to that file, each request answered with one JSON body (no stream, so no request of
 //! its own to the client), and logs each request's headers and query (`http`). Over HTTP the script is read
-//! again at each request.
+//! again at each request. `needs` (`{"x-key": "value"}`) answers `401` to a request that does not
+//! carry each of those headers with that value; in an answer of a tool, its call is an error
+//! instead, as a server that lets anyone in and checks the key at each call.
 //!
 //! With `oauth` in the script, the HTTP server is protected (MCP authorization): `/mcp` answers
 //! `401` with a `WWW-Authenticate` challenge until it is given an access token it issued, and it
@@ -765,6 +767,15 @@ fn http(script_path: &str, log: &Option<String>, port_file: &str) {
     }
 }
 
+/// Whether `headers` hold each of `needs` with its value.
+fn carries(headers: &serde_json::Map<String, Value>, needs: &Value) -> bool {
+    needs
+        .as_object()
+        .into_iter()
+        .flatten()
+        .all(|(name, value)| headers.get(name) == Some(value))
+}
+
 fn serve(
     mut stream: std::net::TcpStream,
     script_path: &str,
@@ -883,6 +894,13 @@ fn serve(
             log,
             json!({"event": "http", "method": method, "headers": headers, "query": query}),
         );
+        if !carries(&headers, &script["needs"]) {
+            let _ = stream.write_all(
+                b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Bearer\r\n\
+                  Content-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+            return;
+        }
     }
     let answer = match method.as_str() {
         "POST" => {
@@ -897,7 +915,11 @@ fn serve(
                 "tools/list" => Some(json!({"tools": script["tools"]})),
                 "tools/call" => {
                     let tool = params["name"].as_str().unwrap_or_default();
-                    let answer = &script["answers"][tool];
+                    let refused = json!({"error": "the key is refused"});
+                    let answer = match &script["answers"][tool] {
+                        answer if carries(&headers, &answer["needs"]) => answer,
+                        _ => &refused,
+                    };
                     if answer["big"].is_object() {
                         // `sse`: the message is one event of a stream, not a JSON body.
                         let sse = answer["big"]["sse"] == true;
