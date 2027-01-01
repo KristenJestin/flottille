@@ -249,8 +249,17 @@ about five minutes, not twenty.
   <crate> --lib`, the window's included: #991 broke one of them unseen, #1680); each selected
   binary's crate is then named too, so that `--lib` builds those crates' libraries and no other.
   A change of a fake program's `src/` runs that fake's own tests.
+  It adds by itself **the test files that name what the change touches** (#2849), whatever `Tests:`
+  forgot: each string a changed line of a `src/` holds (an id, a word), and each changed sentence of
+  a `locales/`, by what it says and by its key, is looked for in the files of `crates/*/tests`. A
+  word held by more than 10 files says nothing; the files are taken the most precise first, a word
+  counting for one shared between the files that hold it, and no more than 12 are added (five minutes
+  of the runner at the median, eleven at most over 81 merges, where the job takes 16). The run's summary says which
+  words took each file, **which files were left out** and which words said nothing: read it, and name
+  on `Tests:` a file left out that matters. Words do not tell everything: a test that breaks by what
+  the program does, not by what it says, is found by `Tests:` or by the whole suite after the merge.
   `flottille` has no library: the unit tests of its binary are the guards' (below), and no other
-  binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the files
+  binary of the workspace has unit tests. `.github/scripts/pr-tests.sh` decides, from the changes
   and the description, nothing else. A pull request that touches no test and no such source runs `check` alone.
   Beside them, **the guards** (`guards`) run on every pull request the Rust suite runs for,
   whatever it changes: the tests that hold a rule over the whole repository, which no pull

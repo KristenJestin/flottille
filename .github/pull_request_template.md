@@ -18,7 +18,8 @@
 Note:
 
 <!-- The test files your change can break and CI would not pick up by itself (`Tests: window_quotes
-     bot_tasks`), never a whole group (`group_window_session`: 30 to 45 minutes of one runner). -->
+     bot_tasks`), never a whole group (`group_window_session`: 30 to 45 minutes of one runner).
+     CI adds up to 12 files that name what the change touches: its summary says those it left out. -->
 
 Tests: 
 
