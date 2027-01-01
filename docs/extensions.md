@@ -437,11 +437,6 @@ settings"). There is no "Extensions" page, and the word never shows.
 - **Long tool results** (#308, core): a card of Settings, Sessions, since it is about what
   every agent is given, whatever runs it; it moves to the savings of Usage when Usage comes (#547).
 
-Features, in order: Review, Compaction, Connections, then Web (the
-web tool's page, drawn by the window as Compaction's is: its search's key). The order is a number each
-declaration gives; the core's tabs and sections have their own places, and none is moved by a
-declaration.
-
 As built (S3), before the redesign: the window reads `extension.list` at its start and again on
 `extension.changed` and a project's change. Its module
 `crates/flottille-window/src/extensions/` draws an extension's page of Settings' Features and its

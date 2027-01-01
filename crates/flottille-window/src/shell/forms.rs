@@ -123,11 +123,11 @@ impl Shell {
         self.project_settings = Some(made.clone());
         self.feed_project_settings(cx);
         self.frame_project_settings(&made, window, cx);
-        if let Some((_, at)) = self.reveal_asked.take_if(|(project, _)| project == name) {
-            if let Some(frame) = self.main.read(cx).project_frame().cloned() {
-                let (subject, place) = at.place();
-                frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
-            }
+        if let Some((_, at)) = self.reveal_asked.take_if(|(project, _)| project == name)
+            && let Some(frame) = self.main.read(cx).project_frame().cloned()
+        {
+            let (subject, place) = at.place();
+            frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
         }
         Some(made)
     }

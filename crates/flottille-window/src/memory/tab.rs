@@ -640,10 +640,7 @@ impl MemoryTab {
                             "Copied to this project's rules",
                             "Edit it there: the project's Settings, What they are told.",
                         ),
-                        None => (
-                            "Copied to your rules",
-                            "Edit it there: Settings, Sessions.",
-                        ),
+                        None => ("Copied to your rules", "Edit it there: Settings, Sessions."),
                     };
                     toast(
                         Toast::success(said)
