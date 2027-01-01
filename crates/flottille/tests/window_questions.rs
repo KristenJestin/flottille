@@ -355,15 +355,15 @@ fn mark_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Optio
     })
 }
 
-/// The bell's items of the session that wait still (the open session reads them, but only an
-/// answer resolves them): their labels and excerpts, the first line of the question, never the
-/// whole of it.
+/// The bell's items of the session that wait still for the user (the open session reads them, but
+/// only an answer resolves them), not what tells them that it is done: their labels and excerpts,
+/// the first line of the question, never the whole of it.
 fn bell_of(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) -> Vec<(String, String)> {
     shell.read_with(cx, |s, _| {
         s.snapshot()
             .bell
             .iter()
-            .filter(|item| item.session.as_deref() == Some(id) && !item.resolved)
+            .filter(|item| item.session.as_deref() == Some(id) && item.needs_you && !item.resolved)
             .map(|item| (item.label.clone(), item.detail.clone()))
             .collect()
     })
@@ -3382,6 +3382,15 @@ fn a_message_sent_with_the_card_folded_leaves_the_question_open(cx: &mut TestApp
     }
     assert!(has(format!("ask-{ask}-question-text"), cx), "it waits");
     assert_eq!(bell_of(&shell, &id, cx).len(), 1);
+    let done: Vec<String> = shell.read_with(cx, |s, _| {
+        let said = s.snapshot().bell.iter().filter(|item| !item.needs_you);
+        said.map(|item| item.detail.clone()).collect()
+    });
+    assert_eq!(
+        done,
+        ["ok"],
+        "said done before it asked, never while it waits"
+    );
 }
 
 #[gpui_kit::test]
