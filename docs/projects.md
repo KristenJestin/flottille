@@ -140,9 +140,9 @@ Flottille had just made.
 
 In the window it is one form, **New project**, opened from the sidebar's **+** beside "Projects",
 the empty window's "Add a project", Settings (General, Projects), a bot's scope (New bot and a
-bot's settings) and a new session's place ("New project…", or New session when there is no
-project). A form it is opened from waits under it as it was, and is given the project: a bot's
-scope takes it, a new session's text goes to the page of the project. Elsewhere the new project's
+bot's settings) and a new session's dialog (or New session when there is no project). A form it is
+opened from waits under it as it was, and is given the project: a bot's scope takes it, a new
+session's dialog goes to it with what is written. Elsewhere the new project's
 Settings open. The project is made on the machine chosen, by the same methods, its places and its
 folders being that machine's (`docs/remote.md`, "Machines are one").
 
