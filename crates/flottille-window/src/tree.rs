@@ -1582,7 +1582,7 @@ impl Render for Sidebar {
             .id("sidebar")
             .relative()
             .h_full()
-            .w(at.width() - design::list::BORDER)
+            .w(at.width())
             .bg(p.side)
             .child(list)
             .children(edge)

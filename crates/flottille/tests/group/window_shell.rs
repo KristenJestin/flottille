@@ -191,6 +191,8 @@ mod window_settings_programs;
 mod window_settings_uses;
 #[path = "../window_setup_output.rs"]
 mod window_setup_output;
+#[path = "../window_sheet.rs"]
+mod window_sheet;
 #[path = "../window_sidebar.rs"]
 mod window_sidebar;
 #[path = "../window_sign_in.rs"]

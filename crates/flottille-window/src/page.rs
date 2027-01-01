@@ -630,7 +630,6 @@ impl Render for MainArea {
             .size_full()
             .min_w_0()
             .relative()
-            .bg(p.bg)
             .ui_text()
             .text_color(p.text);
         let page = div()
