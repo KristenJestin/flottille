@@ -28,7 +28,8 @@ use flottille_core::question::{Choice, Question};
 use flottille_core::secrets;
 use flottille_link::{PublicKey, RingAct, RingAction, RingSays};
 use flottille_protocol::Event;
-use flottille_protocol::offers::Offers;
+use flottille_protocol::deeds::Stated;
+use flottille_protocol::offers::{NO, Offers};
 use flottille_window::instance::{self, Taken};
 use futures::FutureExt as _;
 use serde::{Deserialize, Serialize};
@@ -844,6 +845,15 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         }
     }
     let (offers, whole) = offered(daemon, notification, name.as_deref());
+    // A request is said in the words of its card.
+    let stated = notification
+        .request
+        .and_then(|number| asked_in_words(daemon, number));
+    let (mut title, mut excerpt) = (notification.title.clone(), notification.excerpt.clone());
+    if let Some((asks, does)) = stated {
+        said.clone_from(&does);
+        (title, excerpt) = (asks, does);
+    }
     if let Some(whole) = &whole {
         said.clone_from(&whole.text);
     } else if let Some(link) = &notification.link {
@@ -856,8 +866,8 @@ pub(crate) fn says_of(daemon: &Arc<Daemon>, notification: &Notification, source:
         bot: bot.is_some(),
         project: notification.project.clone(),
         workspace: notification.workspace.clone(),
-        title: (told.and(name.clone())).unwrap_or_else(|| masked(&notification.title)),
-        excerpt: notification.excerpt.clone(),
+        title: (told.and(name.clone())).unwrap_or_else(|| masked(&title)),
+        excerpt,
         body: masked(&under(&place, &said)),
         markup,
         needs_you: notification.needs_you,
@@ -894,7 +904,11 @@ pub(crate) fn offered(
 ) -> (Offers, Option<Whole>) {
     if let Some(number) = notification.request {
         let whole = whole_of(daemon, number);
-        return (Offers::request(whole.is_some()), whole);
+        let offers = Offers {
+            button: stated_of(daemon, number).map(|stated| stated.button),
+            ..Offers::request(whole.is_some())
+        };
+        return (offers, whole);
     }
     if let ("told", Some(bot)) = (notification.kind.as_str(), bot) {
         return (Offers::message(bot), None);
@@ -1046,10 +1060,10 @@ fn buttons_of(offers: &Offers) -> Vec<(String, String)> {
     let button = |key: &str, label: &str| (key.to_owned(), label.to_owned());
     let mut buttons = Vec::new();
     if offers.allow {
-        buttons.push(button("allow", "Allow"));
+        buttons.push(button("allow", offers.allow_said()));
     }
     if offers.deny {
-        buttons.push(button("deny", "Deny"));
+        buttons.push(button("deny", NO));
     }
     let choices = offers.choices.iter().enumerate();
     buttons.extend(choices.map(|(at, label)| button(&format!("{CHOICE}{at}"), label)));
@@ -1166,6 +1180,29 @@ pub(crate) struct Whole {
     pub text: String,
     /// What names the words of a request it says (`Request::words`).
     words: Option<String>,
+}
+
+/// What request `number` does, as its card says it: none for one of a version of before.
+pub(crate) fn stated_of(daemon: &Daemon, number: u64) -> Option<Stated> {
+    let request = daemon.read(|store| store.request(number)).ok().flatten()?;
+    Stated::of(request.deed.as_ref()?)
+}
+
+/// How request `number` is said elsewhere than on its card: its title, then what it does over the
+/// start of its call, for one that is not said whole.
+pub(crate) fn asked_in_words(daemon: &Daemon, number: u64) -> Option<(String, String)> {
+    let request = daemon.read(|store| store.request(number)).ok().flatten()?;
+    let stated = Stated::of(request.deed.as_ref()?)?;
+    let call = ["line", "path", "url"]
+        .iter()
+        .find_map(|name| request.shown[*name].as_str())
+        .map(notification::excerpt);
+    let said: Vec<String> = [Some(stated.does), call]
+        .into_iter()
+        .flatten()
+        .filter(|said| !said.is_empty())
+        .collect();
+    Some((masked(&stated.title), masked(&said.join("\n"))))
 }
 
 /// The call of request `number` and its reasons, when they can be said whole

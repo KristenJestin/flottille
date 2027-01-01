@@ -888,6 +888,7 @@ impl Shell {
         self.ring(cx);
 
         self.reshow(window, cx);
+        self.open_run_read(window, cx);
         // A project's file was edited (by hand, or by the command line): its repositories as the
         // page shows them may no longer be.
         if edited && let Some(page) = self.main.read(cx).project_page().cloned() {

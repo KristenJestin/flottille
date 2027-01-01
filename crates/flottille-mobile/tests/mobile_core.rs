@@ -6009,8 +6009,9 @@ async fn a_notice_offers_what_the_runner_says_and_nothing_more() {
             row(5, "told", json!({"offers": {"written": {"label": "Reply",
                 "placeholder": "Message Ada"}}})),
             row(6, "request", json!({"request": 7, "offers": {"deny": true}})),
-            row(7, "request", json!({"request": 8, "whole": "Run make\nit runs a command",
-                "offers": {"allow": true, "deny": true}})),
+            row(7, "request", json!({"request": 8, "whole": "It makes the maps.\nmake maps",
+                "deed": {"title": "Make the maps?", "does": "It makes the maps."},
+                "offers": {"allow": true, "deny": true, "button": "Make them"}})),
         ]}),
     );
     let (phone, _taken) = place.linked().await;
@@ -6041,7 +6042,17 @@ async fn a_notice_offers_what_the_runner_says_and_nothing_more() {
     assert!(!notice(6).allows && notice(6).denies);
     // Said whole: what Allow is to is what the phone shows.
     assert!(notice(7).allows);
-    assert_eq!(notice(7).excerpt, "Run make\nit runs a command");
+    assert_eq!(notice(7).excerpt, "It makes the maps.\nmake maps");
+    // In the words of its card, its button included.
+    assert_eq!(
+        (notice(7).title.as_str(), notice(7).button.as_str()),
+        ("Make the maps?", "Make them")
+    );
+    // One of a runner of before says what it said.
+    assert_eq!(
+        (notice(6).title.as_str(), notice(6).button.as_str()),
+        ("Title", "")
+    );
 
     // What is written back to a bot names its delivery, so that it is taken once.
     place.runner.answer("bot.send", json!({}));

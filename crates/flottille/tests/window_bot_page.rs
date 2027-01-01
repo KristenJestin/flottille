@@ -202,6 +202,17 @@ fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Session
         .unwrap()
 }
 
+/// What the bot has to do is read, its date among it. The page's own link reads it after its
+/// conversation: until then the page stands as that of a bot with nothing, its work closed.
+fn its_work_read(shell: &Entity<Shell>, page: &Entity<SessionPage>, cx: &mut VisualTestContext) {
+    until(shell, cx, "its work read", |cx| {
+        page.read_with(cx, |page, cx| {
+            page.bot_task_list().read(cx).is_read() && !page.coming().read(cx).rows().is_empty()
+        })
+    });
+    settle(shell, cx);
+}
+
 // ── The header ────────────────────────────────────────────────────────────────────────────────
 
 #[gpui_kit::test]
@@ -475,7 +486,8 @@ fn a_wide_sheet_has_its_work_at_the_right(cx: &mut TestAppContext) {
     let user = user();
     ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1440., 900.), cx);
-    its_page(&shell, cx);
+    let page = its_page(&shell, cx);
+    its_work_read(&shell, &page, cx);
     // The least that has it there.
     sheet(&shell, cx, 1080., 900.);
     let (page, work, field) = (
@@ -497,7 +509,8 @@ fn a_tall_sheet_has_it_over_the_talk(cx: &mut TestAppContext) {
     let user = user();
     ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1240., 1300.), cx);
-    its_empty_page(&shell, cx);
+    let page = its_empty_page(&shell, cx);
+    its_work_read(&shell, &page, cx);
     sheet(&shell, cx, 968., 1300.);
     let (work, field) = (bounds(cx, "session-rail"), bounds(cx, "reply"));
     assert!(work.top() >= bounds(cx, "session-header").bottom());
@@ -543,6 +556,7 @@ fn any_other_sheet_has_it_in_a_bubble(cx: &mut TestAppContext) {
     ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1240., 900.), cx);
     let page = its_page(&shell, cx);
+    its_work_read(&shell, &page, cx);
     sheet(&shell, cx, 968., 900.);
     assert!(!present(cx, "session-rail") && !present(cx, TASKS));
     let field = bounds(cx, "reply");
@@ -570,7 +584,8 @@ fn the_sheet_s_own_size_chooses_the_place_of_its_work(cx: &mut TestAppContext) {
     let user = user();
     ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1440., 900.), cx);
-    its_page(&shell, cx);
+    let page = its_page(&shell, cx);
+    its_work_read(&shell, &page, cx);
     let mut place = |wide: f32, high: f32| {
         sheet(&shell, cx, wide, high);
         // In a bubble, it is not there until it is asked.

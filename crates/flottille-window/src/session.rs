@@ -2,9 +2,10 @@
 //! once, by the icons of the tree and the rail), the shown agent's conversation, live, the
 //! composer that writes to the root agent (or, reading a sub-agent, a line saying it belongs to
 //! its parent; once the session ended, a line saying why, with Resume when it can be), and a rail
-//! with, from its top, the session's agents, its workspace, its runs, and what waits for the user
-//! pinned at its bottom; the rail becomes a drawer in a narrower window. A run opens its detail in
-//! a drawer that slides in from the right.
+//! with, from its top, the session's agents, its workspace and its runs; the rail becomes a drawer in
+//! a narrower window. A run opens its detail in
+//! a drawer that slides in from the right. What waits for the user stands above the composer
+//! (`ask_dock.rs`).
 //!
 //! Every row of the conversation is its own view: a message arriving adds a row or draws one row
 //! again, never the others. What an agent, a file or a command said is shown as the daemon gave
@@ -68,6 +69,7 @@ pub use removal::{Removed, WorkspaceAction, WorkspaceActions, workspace_menu};
 pub use reply::{
     NOT_SENT, REPLY_PLACEHOLDER, Reply, SEND, SENDING, STOP, bot_empty, bot_placeholder,
 };
+pub use requests::Asker;
 pub use row::parts::{HIDE_ITS_WORK, SEE_ITS_WORK};
 pub(crate) use row::thumbnails;
 pub use row::{ApprovalCard, RemoteMark, Row, SubAgent, command_chips};
@@ -90,8 +92,8 @@ use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Badge, Button, Drawer, Icon, Popover, Side, changing, enter, icon, palette, presence,
-    presence_of, pressable, space, tipped_when_cut,
+    Button, Drawer, Icon, Popover, Side, changing, enter, icon, palette, presence, presence_of,
+    pressable, space, tipped_when_cut,
 };
 use gpui_kit::base::TextSelection;
 use gpui_kit::prelude::FluentBuilder as _;
@@ -226,7 +228,7 @@ pub struct SessionPage {
     own_commands: Vec<CommandRow>,
     requests: HashMap<u64, Request>,
     /// The requests for a vault entry that wait for the user, those an agent of the session
-    /// asked, the oldest first: their cards are in the rail's "Waiting for you".
+    /// asked, the oldest first: their cards are above the field.
     vault_asks: Vec<VaultAsk>,
     decisions: HashMap<u64, String>,
     /// The held launches this window allowed after sharing their files: how many it shared.
@@ -269,9 +271,9 @@ pub struct SessionPage {
     text_wanted: Option<String>,
     /// The pasted text of a message opened.
     text_viewer: Entity<TextViewer>,
-    needs_you: bool,
-    /// Whether something waits for the user in the rail's "Waiting for you".
-    rail_waits: bool,
+    /// What waits for the user above the field, but for the questions, and whether anything does.
+    waiting: Entity<Waiting>,
+    waits: bool,
     /// The confirmation of ending the session is open.
     ending: bool,
     /// How many times a shell block of a message asked its machine something (#2140), and the
@@ -313,7 +315,6 @@ pub struct SessionPage {
     key: String,
     /// A session being started: what stands in over the conversation until it shows the message.
     starting: Option<Entity<SessionStarting>>,
-    _status: Subscription,
     _run_drawer: Subscription,
     _reply: Subscription,
     /// The composer of the session launched to last that is shown (#1696): the shell's, as on
@@ -399,7 +400,10 @@ impl SessionPage {
         });
         let drawer = cx.new(|_| Drawer::new("rail-drawer", Side::Right, px(RAIL), rail.clone()));
         let shown = opened.id.clone();
-        ask_dock.update(cx, |dock, cx| dock.attach(page.clone(), cx));
+        let waiting = cx.new(|_| Waiting::new(page.clone()));
+        ask_dock.update(cx, |dock, cx| {
+            dock.attach(page.clone(), waiting.clone(), cx)
+        });
         // What changes in the dock is its own to draw; what waits is the page's to say.
         cx.observe(&ask_dock, |_, dock, cx| {
             if dock.read(cx).is_stale() {
@@ -413,20 +417,11 @@ impl SessionPage {
         let conversation = cx.new(|cx| {
             ConversationView::new(page, &shown, THE_CONVERSATION.into(), None, project, cx)
         });
-        let _status = cx.observe(&status, |this, status, cx| {
-            let needs_you = status.read(cx).state() == AgentState::NeedsYou;
-            if this.needs_you != needs_you {
-                this.needs_you = needs_you;
-                cx.notify();
-            }
-        });
-        let needs_you = status.read(cx).state() == AgentState::NeedsYou;
-        // The toggle of a bot's closed rail says that something waits in it.
-        let waiting = rail.read(cx).waiting.clone();
+        // The stack above the field opens with the first and closes with the last.
         cx.observe(&waiting, |this, waiting, cx| {
             let waits = waiting.read(cx).waits();
-            if this.rail_waits != waits {
-                this.rail_waits = waits;
+            if this.waits != waits {
+                this.waits = waits;
                 cx.notify();
             }
         })
@@ -507,8 +502,8 @@ impl SessionPage {
             texts: HashMap::new(),
             text_wanted: None,
             text_viewer: cx.new(|_| TextViewer::new()),
-            needs_you,
-            rail_waits: false,
+            waiting,
+            waits: false,
             ending: false,
             lines_asked: 0,
             blocks_asking: HashMap::new(),
@@ -527,7 +522,6 @@ impl SessionPage {
             reloading: false,
             arrived: false,
             renders: 0,
-            _status,
             _run_drawer,
             _reply,
             launched_reply: None,
@@ -614,14 +608,6 @@ impl SessionPage {
         if self.status == status {
             return;
         }
-        self._status = cx.observe(&status, |this, status, cx| {
-            let needs_you = status.read(cx).state() == AgentState::NeedsYou;
-            if this.needs_you != needs_you {
-                this.needs_you = needs_you;
-                cx.notify();
-            }
-        });
-        self.needs_you = status.read(cx).state() == AgentState::NeedsYou;
         self.status = status;
         cx.notify();
     }
@@ -707,13 +693,13 @@ impl SessionPage {
         self.rail.read(cx).exceptions.clone()
     }
 
-    /// The rail's "Waiting for you" section.
     pub(crate) fn shell(&self) -> WeakEntity<Shell> {
         self.shell.clone()
     }
 
-    pub fn waiting(&self, cx: &gpui_kit::App) -> Entity<Waiting> {
-        self.rail.read(cx).waiting.clone()
+    /// What waits for the user above the field, but for the questions.
+    pub fn waiting(&self) -> &Entity<Waiting> {
+        &self.waiting
     }
 
     /// The panel that follows a command's output.
@@ -976,12 +962,10 @@ impl Render for SessionPage {
         let narrow = self.layout == Layout::Narrow;
         self.sync_bubble(window, cx);
         let column = self.column();
-        // Narrower than the composer by a step on each side: it stands on it, apart.
+        // As wide as the field it stands on.
         let beside = match (column, narrow) {
-            (Column::Bot { .. }, true) => space::SM,
-            (_, true) => space::XL,
-            (Column::Bot { .. }, false) => space::XXL,
-            (_, false) => space::XXXL,
+            (Column::Session | Column::Panel, true) => space::MD,
+            _ => column.inset(window),
         };
         self.ask_dock
             .update(cx, |dock, cx| dock.sync(asks, beside, window, cx));
@@ -1083,14 +1067,11 @@ impl Render for SessionPage {
                     .test_support()
             }))
             .when(!wide, |d| {
-                let mut agents = Button::icon("open-rail", Icon::PanelRight, "Session details")
+                let agents = Button::icon("open-rail", Icon::PanelRight, "Session details")
                     .on_click(move |_, _, cx| {
                         crate::timings::opened("panel", cx);
                         drawer.update(cx, |d, cx| d.open(cx))
                     });
-                if self.needs_you {
-                    agents = agents.badge(Badge::alert());
-                }
                 d.child(agents)
             })
             .children(self.close_panel())
@@ -1199,12 +1180,13 @@ impl Render for SessionPage {
                 },
             ))
             // A bot whose machine is off: said over its composer while it is, folding away once
-            // it is back.
+            // it is back. What waits there says it itself, on its card.
             .child(presence_of(
                 "bot-off-line",
                 self.bot.as_ref().and_then(|head| {
                     let machine = head.bot.machine.as_deref()?;
-                    (head.bot.state == "offline").then(|| {
+                    let said = self.waits || self.ask_dock.read(cx).shown().is_some();
+                    (head.bot.state == "offline" && !said).then(|| {
                         say!("bot_page.off.title", machine = machine, bot = head.bot.name).into()
                     })
                 }),

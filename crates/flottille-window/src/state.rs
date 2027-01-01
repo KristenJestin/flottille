@@ -515,7 +515,7 @@ pub struct Pill {
     shown: Shown,
     /// The pill says nothing while the state is `Running`: the icon beside it already does.
     quiet_running: bool,
-    /// Nor while it is `NeedsYou`, on a page whose "Waiting for you" says it once.
+    /// Nor while it is `NeedsYou`, on a page whose cards above the field say it once.
     quiet_needs_you: bool,
 }
 

@@ -845,6 +845,8 @@ pub struct NoticeView {
     /// none) and which says `placeholder` while it is empty.
     pub allows: bool,
     pub denies: bool,
+    /// The words of Allow, those of the request's card; empty from a machine of before.
+    pub button: String,
     pub choices: Vec<String>,
     pub written: String,
     pub placeholder: String,
@@ -2456,6 +2458,7 @@ impl View {
         let unresolved = held.agent.contains('@') && caller == held.agent;
         let (page_machine, page) = self.page_of(&lives_on, &caller);
         let stated = held.stated.clone().unwrap_or(Stated {
+            code: String::new(),
             title: String::new(),
             does: String::new(),
             button: String::new(),

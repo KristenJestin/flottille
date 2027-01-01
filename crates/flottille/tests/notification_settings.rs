@@ -210,12 +210,12 @@ fn a_kind_set_to_centre_only_rings_no_desktop_notification() {
     set(&desk.user, json!({"kinds": {"report": "centre"}}));
 
     report(&desk.mcp);
-    let number = held(&desk.mcp);
+    held(&desk.mcp);
 
     // The daemon follows the centre in order: the request ringing says the report was seen and
     // left alone, in the desktop and in the sound alike. It is kept in the centre.
     let told = desk.server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{number} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
     eventually("the sound", || !desktop::played(&desk.played).is_empty());
     assert_eq!(desktop::played(&desk.played), ["double-tap"]);
     assert_eq!(desk.server.notified().len(), 1);
@@ -265,7 +265,7 @@ fn a_request_cannot_be_turned_off() {
     let second = held(&desk.mcp);
 
     let told = desk.server.wait_for(2);
-    assert_eq!(told[1].summary, format!("Request #{second} waits for you"));
+    assert_eq!(told[1].summary, "Read “.env”?");
     assert_eq!(desk.server.notified().len(), 2);
     let titles: Vec<String> = rows(&desk.user)
         .iter()
@@ -465,7 +465,8 @@ fn a_sound_this_version_does_not_know_rings_as_the_default() {
     });
     let told = desk.server.wait_for(2);
     assert!(
-        told.iter().all(|one| one.summary.starts_with("Request")),
+        told.iter()
+            .all(|one| one.hint("x-flottille-kind") == Some("request")),
         "the report was chosen for the centre: {told:?}"
     );
 }
@@ -801,9 +802,9 @@ fn a_project_s_own_setting_wins_over_the_default() {
     );
     assert_eq!(said["projects"], json!({}), "{said}");
     report(&desk.mcp);
-    let number = held(&desk.mcp);
+    held(&desk.mcp);
     let told = desk.server.wait_for(2);
-    assert_eq!(told[1].summary, format!("Request #{number} waits for you"));
+    assert_eq!(told[1].summary, "Read “.env”?");
     assert_eq!(desk.server.notified().len(), 2);
 }
 

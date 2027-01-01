@@ -345,8 +345,10 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_co
     assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
 
     send(&user, &id, "read the env");
+    // The mark and the count come from two answers: one snapshot can hold the first alone.
     until(&shell, cx, "the session waits for the user", |cx| {
         mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
+            && shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
     assert_eq!(
         project.read_with(cx, |p, _| p.mark()),
@@ -2501,10 +2503,12 @@ fn writing_in_main_in_ask_makes_a_card_to_judge_with_allow_and_deny_only(cx: &mu
 
     assert!(!card.base);
     assert_eq!(card.judgement, None, "in Ask, no judge is asked");
-    assert_eq!(
-        text_of(&format!("approval-class-{number}"), cx).as_deref(),
-        Some("To judge")
-    );
+    let class = cx.update(|window, _| {
+        window
+            .try_find(format!("approval-class-{number}"))
+            .is_some()
+    });
+    assert!(!class, "its class is not said");
     cx.update(|window, _| {
         assert!(window.find(format!("allow-{number}")).visible());
         assert!(window.find(format!("deny-{number}")).visible());
@@ -12465,7 +12469,7 @@ fn rect_of(id: &str, cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::P
 }
 
 #[gpui_kit::test]
-fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_one_compact_line(
+fn a_request_waits_above_the_field_and_the_conversation_keeps_one_compact_line(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12478,22 +12482,15 @@ fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_on
     settle(cx);
 
     let rail = rect_of("session-rail", cx);
-    let waiting = rect_of("rail-waiting", cx);
-    let allow = rect_of(&format!("allow-{number}"), cx);
-    let deny = rect_of(&format!("deny-{number}"), cx);
-    assert!(
-        allow.origin.x >= rail.origin.x && deny.origin.x >= rail.origin.x,
-        "Allow and Deny are in the rail: {allow:?} {rail:?}"
-    );
-    assert!(
-        rail.bottom() - waiting.bottom() < px(24.),
-        "the section is at the bottom of the rail: {waiting:?} in {rail:?}"
-    );
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("rail-waiting-heading-title").label(),
-            Some("Waiting for you")
+    let field = rect_of("reply", cx);
+    for part in ["allow", "deny"] {
+        let button = rect_of(&format!("{part}-{number}"), cx);
+        assert!(
+            button.right() <= rail.origin.x && button.bottom() <= field.origin.y,
+            "{part} is above the field: {button:?} {field:?}"
         );
+    }
+    cx.update(|window, _| {
         let line = window.find(format!("approval-line-{number}"));
         assert_eq!(
             line.label(),
@@ -12534,7 +12531,7 @@ fn on_the_session_page_needs_you_is_said_at_most_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn three_requests_do_not_pile_up_in_the_conversation_they_wait_in_the_rail(
+fn three_requests_do_not_pile_up_in_the_conversation_they_wait_above_the_field(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12559,20 +12556,13 @@ fn three_requests_do_not_pile_up_in_the_conversation_they_wait_in_the_rail(
         span < px(3. * 44. + 30.),
         "three lines, not three cards: {span:?}"
     );
-    let rail = rect_of("session-rail", cx);
-    for number in &numbers {
-        let allow = rect_of(&format!("allow-{number}"), cx);
-        assert!(
-            allow.origin.x >= rail.origin.x,
-            "request {number} in the rail"
-        );
-    }
+    let field = rect_of("reply", cx);
+    let stack = rect_of("ask-dock", cx);
+    assert!(stack.bottom() <= field.origin.y && lines.last().unwrap().bottom() <= stack.origin.y);
 }
 
 #[gpui_kit::test]
-fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
-    cx: &mut TestAppContext,
-) {
+fn the_conversation_s_line_lights_its_card_and_the_light_goes_out(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let (shell, cx) = open_session(&user, &lead, 1280., cx);
@@ -12586,7 +12576,7 @@ fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
     settle(cx);
 
     cx.update(|window, cx| window.click(format!("approval-line-{}", numbers[2]), cx));
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert_eq!(
         waiting.read_with(cx, |w, _| w.pointed()),
         Some(numbers[2]),
@@ -12603,7 +12593,7 @@ fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
 }
 
 #[gpui_kit::test]
-fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the_outcome(
+fn an_answered_request_leaves_the_stack_and_its_line_in_the_conversation_says_the_outcome(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12619,11 +12609,11 @@ fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the
         cx.update(|window, _| window.try_find(format!("deny-{number}")).is_none())
     });
     settle(cx);
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert!(waiting.read_with(cx, |w, _| w.cards().is_empty()));
     assert!(
-        cx.update(|window, _| window.try_find("rail-waiting".to_owned()).is_none()),
-        "no section is left"
+        cx.update(|window, _| window.try_find("ask-dock".to_owned()).is_none()),
+        "nothing is left above the field"
     );
     unfold_request(&shell, number, cx);
     assert_eq!(
@@ -12639,7 +12629,7 @@ fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the
 }
 
 #[gpui_kit::test]
-fn a_base_request_keeps_its_alarm_and_its_sentence_in_the_rail(cx: &mut TestAppContext) {
+fn a_base_request_keeps_its_alarm_and_its_sentence(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, shell, cx) = lead_in_main(&user, cx);
     let _ = lead;
@@ -12654,7 +12644,7 @@ fn a_base_request_keeps_its_alarm_and_its_sentence_in_the_rail(cx: &mut TestAppC
         text_of(&format!("approval-base-{number}"), cx).as_deref(),
         Some(flottille_window::session::BASE_SAYS)
     );
-    assert!(rect_of(&format!("approval-base-{number}"), cx).origin.x >= rail.origin.x);
+    assert!(rect_of(&format!("approval-base-{number}"), cx).right() <= rail.origin.x);
     // In the chat the line is in the alarm colour too: a base request is never quiet.
     cx.update(|window, _| {
         assert!(window.try_find(format!("approval-line-{number}")).is_some());
@@ -13408,7 +13398,16 @@ fn the_developer_mode_is_switched_in_settings_with_its_log_s_path_beside_the_swi
     until(&shell, cx, "the page knows the developer mode", |cx| {
         page.read_with(cx, |page, _| page.developer().is_some())
     });
+    // The last of the tab, under what Check Flottille finds on this machine: a line more there and
+    // it is under the fold, where a click meets nothing.
+    until(&shell, cx, "what is above it is read", |cx| {
+        let check = page.read_with(cx, |page, _| page.check().clone());
+        check.read_with(cx, |check, _| {
+            !check.is_checking() && !check.providers().is_empty()
+        })
+    });
     settle(cx);
+    scroll_settings_to(&shell, cx, "developer-switch");
     assert!(!page.read_with(cx, |page, _| page.developer_on()));
     cx.update(|window, _| {
         assert!(window.find("developer-switch-label").visible());

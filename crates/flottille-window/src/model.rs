@@ -1896,7 +1896,7 @@ impl Snapshot {
             }
         }
         // An agent's request for a vault entry waits for the user as a held request does: its
-        // session's row says it, the card being in the rail's "Waiting for you".
+        // session's row says it, the card being above the field.
         let mut needs_user = answers.needs_user.clone();
         for ask in list(answers.vault_asks, "asks") {
             let asker = ask["agent"].as_str().unwrap_or_default();

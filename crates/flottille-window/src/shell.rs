@@ -440,6 +440,9 @@ pub struct Shell {
     bot_scopes: HashMap<String, Option<Vec<String>>>,
     /// The bot just made, opened once the list has it.
     bot_to_open: Option<String>,
+    /// The session of a routine's run and the routine's name, its toast clicked before the session
+    /// was read: its result opens with the read that has it.
+    run_to_open: Option<(String, String)>,
     /// The bot whose page is to bring its first card that waits in sight, once it is there.
     seeking: Option<String>,
     /// The user's order and groups of projects.
@@ -1080,6 +1083,7 @@ impl Shell {
             bot_roles: HashMap::new(),
             bot_scopes: HashMap::new(),
             bot_to_open: None,
+            run_to_open: None,
             seeking: None,
             arrangement: Arrangement::default(),
             switcher,

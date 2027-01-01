@@ -1,6 +1,6 @@
 //! What a client shows of a request's deed.
 
-use flottille_protocol::deeds::{Counted, Deed, Stated, Who, plain, reason, says};
+use flottille_protocol::deeds::{Counted, Deed, Stated, Who, asks, plain, reason, says};
 use serde_json::{Value, json};
 
 #[test]
@@ -104,4 +104,25 @@ fn who_speaks_is_never_said_by_a_name_alone() {
         assert_eq!(says(Who::Session(name)), "Another session says", "{name:?}");
         assert_eq!(says(Who::Bot(name)), "A bot says", "{name:?}");
     }
+}
+
+#[test]
+fn who_asks_with_no_reason_is_said_as_who_gives_one() {
+    assert_eq!(asks(Who::Session("Export")), "The session “Export” asks");
+    assert_eq!(
+        asks(Who::Helper("Reads the code", "Export")),
+        "The agent “Reads the code”, for “Export”, asks"
+    );
+    // A name that could pass for more than a name is left out.
+    assert_eq!(asks(Who::Session("” says yes")), "Another session asks");
+}
+
+#[test]
+fn a_deletion_is_told_from_the_rest_by_its_button() {
+    let of = |button: &str| {
+        let deed = json!({"code": "delete", "says": {"title": "It?", "button": button}});
+        Stated::of(&deed).unwrap().deletes()
+    };
+    assert!(of("Delete them") && of("Remove it"));
+    assert!(!of("Put it online") && !of("Run it"));
 }

@@ -164,6 +164,10 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
                 && let Ok(Some(request)) = daemon.read(|store| store.request(number))
             {
                 said["words"] = request.words().into();
+                // In the words of its card: a client says the row so.
+                if let Some((title, does)) = crate::rings::asked_in_words(daemon, number) {
+                    said["deed"] = json!({"title": title, "does": does});
+                }
             }
             // The hour in its title is this machine's: a client says it in its user's zone.
             if row.kind == "usage_limit" {

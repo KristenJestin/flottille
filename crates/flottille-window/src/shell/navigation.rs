@@ -149,6 +149,19 @@ impl Shell {
         self.history.show_tab(project, Some(PageTab::Routines));
     }
 
+    /// Opens the result of the run whose toast was clicked, once its session is read: that says its
+    /// project.
+    pub(super) fn open_run_read(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let run = self.run_to_open.clone();
+        if let Some((session, name)) = run
+            && let Some(found) = self.snapshot.session(&session)
+        {
+            let project = found.project.clone();
+            self.run_to_open = None;
+            self.open_routine_notified(&project, &session, &name, window, cx);
+        }
+    }
+
     /// Opens a project's page or a session's: a choice made in a panel of the closed list
     /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
@@ -462,6 +475,8 @@ impl Shell {
         {
             self.reveal_asked = None;
         }
+        // A run's result whose session is not read yet gives way to it as well.
+        self.run_to_open = None;
         // A modal over the page: the page, its row and what it reads stay as they are.
         let modal = self.is_modal(&selection, cx);
         let from_a_modal = self.shows_modal(cx);

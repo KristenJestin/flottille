@@ -730,12 +730,8 @@ fn the_form_opened_from_a_request_says_it_answers_it_and_cancel_leaves_it_waitin
         !visible(cx, "connection-modal")
     });
 
-    // Back on the session, the request still waits under "Waiting for you", to be opened again.
+    // Back on the session, the request still waits above the field, to be opened again.
     open_card(&shell, cx, &lead, number);
-    assert_eq!(
-        label(cx, "rail-waiting-heading-title").as_deref(),
-        Some("Waiting for you")
-    );
     assert!(visible(cx, &format!("open-request-{number}")));
 }
 
@@ -1042,7 +1038,7 @@ fn new_entry_from_the_ask(
     );
     let add = format!("vault-ask-{at}-add");
     // Under the card of the connection, which may fill the section: its cards scroll.
-    let over = cx.update(|window, _| window.find("rail-waiting").bounds().center());
+    let over = cx.update(|window, _| window.find("ask-dock-stack").bounds().center());
     for _ in 0..4 {
         if visible(cx, &add) {
             break;

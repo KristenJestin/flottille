@@ -1745,7 +1745,7 @@ English. Screens of the milestone "The window":
   and leaves; there is no "N ended" row, the conversation says what it reported. The list scrolls
   within about half the window's height, so that it never pushes the sections under it out of
   sight. A launch arriving unfolds its row; a mark that changes cross-fades. A launch held for the
-  user has no row until it starts: it is asked in "Waiting for you", as any request. **Opening an
+  user has no row until it starts: it is asked above the field, as any request. **Opening an
   agent from the panel** shows its conversation in the page, the panel staying and its launcher in
   view: the header says "launched by <launcher>", a link that opens the launcher, and in place of the
   composer a bar says "Launched by <launcher>, which talks to it. You can answer its questions or
@@ -1756,14 +1756,14 @@ English. Screens of the milestone "The window":
   of a led session's page ("Your messages go straight to this session; its parent is not asked.")
   and its own composer unfold, folding away when the page shows another agent. What it asks the
   user (a call held, a connection, a vault entry, a write access) is a line of its conversation and
-  a card of the page's "Waiting for you", named with it and answered there, as any request; the
+  a card above the page's field, named with it and answered there, as any request; the
   launcher's own conversation does not take that line, and the launcher's row in the sidebar says
   it needs the user. An agent of another machine
   than the page's (a launch there, or a session a pilot of another machine leads here) opens the
   same way, in its launcher's page: its conversation is read on its machine, its ghost first, as
   that machine's page would read it, and Stop goes there (#1537, `docs/remote.md`, "Machines are
-  one"); its requests are read there too, for as long as its launcher's page is open: the page's
-  "Waiting for you" holds them beside its own tree's, each card told by its machine and its number
+  one"); its requests are read there too, for as long as its launcher's page is open:
+  the stack above the page's field holds them beside its own tree's, each card told by its machine and its number
   there (two machines' numbers never mix) and answered on its machine, as a local launch's is
   (#1696); a connection it proposes opens its dialog on its machine. A request of it for a vault
   entry waits there the same way, told by its machine and its number there: Dismiss and Accept
@@ -2199,7 +2199,7 @@ English. Screens of the milestone "The window":
   tool call ran (an icon, the line, how it ended, how long: a click opens the output panel the
   rail opens, and the output itself is only there; the rail's own row for a command of the root
   agent does not name it, the conversation being the page it is on), one line for each request that reached the
-  user, neutral ("Request #1 · Run pnpm test", which lights its card in the rail, then, once
+  user, neutral ("Request #1 · Run pnpm test", which lights its card above the field, then, once
   answered, the outcome), one quiet line, with no button, for each request of the agent for a vault
   entry (`asked for the vault entry hippocampe-key · waiting for you`, then `… · saved` or `… ·
   dismissed`, staying in sight: it is the conversation's record of what the user decided), each picture sent inside the bubble of its message, above its words, an
@@ -2238,8 +2238,7 @@ English. Screens of the milestone "The window":
   says "allowed by the judge" (a ticket or a pull request created included), and the folded line
   of its steps says it too; an ask of the root to the user (`ask`, §4.3), while it waits, is
   **docked above the composer**, always in view, never scrolled away with the conversation: its
-  card stands a step narrower than the composer on each side (it reads as its own thing standing
-  on the composer, not a part of it). The card and the composer never overlap: the conversation
+  card stands on the composer, as wide as it. The card and the composer never overlap: the conversation
   gives up its room to the card first, keeping 160 px when it can, and a card taller than the room
   scrolls its questions inside itself, its header and its footer (Answer, `n of m answered`)
   staying in sight and clickable: a bar and the edge that fades say so, what has the focus (a
@@ -2277,7 +2276,7 @@ English. Screens of the milestone "The window":
   chosen and written under it). While the agent has not taken them, it stands where a message waits, under the conversation, with that message's line ("Queued · after
   this step") and its Send now, Edit and Cancel; Edit and Cancel bring the card back to the dock with its choices and its words, Edit
   giving it the focus. The state is said there alone: the row stops saying that a question waits. Once the agent took them, the line goes and the answers are a
-  message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, `1 of 2 asks` above it, the next
+  message of the conversation, where they were; a session that ended before it read them leaves them there, tagged "not read". Several asks waiting, the dock shows the oldest, the next
   sliding in once it is answered; a page opened while an ask waits (the sidebar's "needs you")
   gives the card, when it is not folded, the focus unless the user has begun to write in the composer meanwhile, one asked
   later never takes it from the composer, and once a card that held the focus is answered the
@@ -2407,36 +2406,45 @@ English. Screens of the milestone "The window":
   repositories with no forge; its actions in a "⋯" menu, the same as its place's on the project page, with
   Open in editor and, for a session in a workspace (one in the project's folder is offered Open in editor only), Link a ticket… (Change the ticket… once one is linked), Leave the ticket (only while one is linked) and Remove workspace…, which
   asks as the project page does, the dialog refusing it, with the sessions named, while sessions not ended work there; while it runs the section says it is
-  being removed, and once removed it folds away, the page staying) and facts, its runs, then, pinned at the very bottom and
-  folding away when nothing waits, "Waiting for you", the one place of the page that says the user
-  is needed (each request that reached the user is a compact card: the whole call, wrapping over
-  as many lines as it takes, its class
-  and the judge's reason, or the first reason it was held, on one line, "Details" unfolding the
-  rest (why it was held, one sentence for each reason, and for a base card the sentence that says
-  why it always comes back), and Deny and Allow; a card its machine cut says how much is missing,
+  being removed, and once removed it folds away, the page staying) and facts, and its runs. **What waits for the user stands above the composer** (#2683), on a
+  bot's page as on a session's, the one place of the page that says the user is needed: each request
+  that reached them, each vault entry an agent asks for, and the oldest ask, in one stack, the oldest
+  first, with their count over it once there are two (`3 wait for you`). The stack is as wide as the
+  field, takes what the conversation leaves it (160 px are the conversation's; on a page too low for
+  that they share it by half), and scrolls past that. Nothing of it takes the focus from the words being typed;
+  Tab reaches each of its controls. **A request's card**: the icon of what the call does, its title and its
+  effect, "Can be undone" with its sign when it is certain (`docs/tools.md`, "What a request says");
+  who asks and the reason they gave; the whole call, wrapping over as many lines as it takes; then
+  "Details", **No** and the action, in the colour of a danger when it deletes or removes. "Details" unfolds the
+  rest (what the judge said, why it was held, one sentence for each reason, who asked and the request's number, and for a base card the
+  sentence that says why it always comes back). **Who asks is named when it is not the agent whose page it is**
+  (`The session “Export” says`, `The agent “Reads the code”, for “Export”, says`, `… asks` when it gave
+  no reason), never by an id, and the name shows its conversation as its row in the rail does. **Its machine is
+  off**: the card stays, its buttons off, with one line, `server is off. You can answer when it is
+  back.`, and **See Machines**, in the place of the bot's own card that says so; once it is back the line folds away, the buttons
+  wake, and a toast says who still waits. A card its machine cut says how much is missing,
   in the one control that opens it whole (`Show 3 more`); the removal of a workspace that would lose something lists
   the first lines of it by cause, short (**Lost for good**: not committed, in no repository,
   repositories and commits on no branch; **Kept on this machine**: the commits that stay on their
-  branch), only the first heading in red, and has **Remove…** in place of Allow: its confirmation lists them all, and its **Remove and discard**
+  branch), only the first heading in red, and has **Remove…** in place of its action: its confirmation lists them all, and its **Remove and discard**
   answers the words it shows, waiting for the new ones when the card is reworded meanwhile, and for
-  Show all when its machine cut the list; a bot's rail has the section at the same place (#2327),
-  and the click on a bot whose dot says it waits brings its first card in sight, opening the rail
-  for it; an agent's request for a vault entry is a card
-  of the same section (its entry, where the secret goes, its project and its reason on lines,
+  Show all when its machine cut the list; the click on a bot whose dot says it waits, and the click on a
+  notification that asks something, open the page on its first card, lit;
+  an agent's request for a vault entry is a card
+  of the same stack (its entry, where the secret goes, its project and its reason on lines,
   "Details" for what it is for, what it is bound to and who asked, and Dismiss and New entry in
-  the place of Deny and Allow), counted in the section's number, marking its session's row and
+  the place of No and the action), marking its session's row and
   ringing as its settings say; a card arriving unfolds and one leaving folds away;
-  a base card stands apart by its "Always asks" tag and its still dot, in the attention tone like the others: a request that waits is never drawn as an error, and a denied one is recorded in the error ink;
+  a base card stands apart by its "Always asks", in the quiet ink: a request that waits is never drawn as an error, and a denied one is recorded in the error ink;
   a held launch that needs files the receiving machine lacks lists them on its card, `From pc →
   to server · app · 2 files` (the caller's project), a sentence saying what Allow does with them, one step each (the file, its
   vault entry, its mark and one word: `Waiting`, `Making…`, `Sharing…`, `Shared`, `Not made`,
-  `Not shared`) and a last one, `Allow on server`: Allow makes and shares each file in turn, then
-  allows, the steps' marks and words fading as they change, Allow and Deny off meanwhile; a step
-  that fails says which file and why on the card, the launch still held, and Allow becomes Try
+  `Not shared`) and a last one, `Allow on server`: its action makes and shares each file in turn, then
+  allows, the steps' marks and words fading as they change, the buttons off meanwhile; a step
+  that fails says which file and why on the card, the launch still held, and its button becomes Try
   again, which resumes at that step (`docs/remote.md`, "What travels"); allowed, the card shows
   its marks a moment and folds away, the request's line, where the page still shows it, recording
-  `Allowed · 2 files shared`;
-  an answered card leaves). The
+  `Allowed · 2 files shared`; an answered card leaves, answered here or on another device. The
   root's row menu (a right click on it) holds End session, the only way the window ends an agent: it ends the root
   and its tree, after a confirmation that counts the agents that end. When the session is a pilot,
   the same confirmation lists the led sessions that end with it, in its project and in others,
@@ -2670,7 +2678,7 @@ window is closed.
 - **On which machine.** What rings, rings on the machine the user is at, whichever machine it comes
   from (#2332, "Machines are one"), by the code that rings there for its own: its window's toast or
   its desktop's notification, its sound, its picture and its actions, answered on the machine it
-  comes from; its title names that machine (`Request #3 waits for you · server`), but a bot's
+  comes from; its title names that machine (`Put this work online? · server`), but a bot's
   message, titled by the bot. The user is at the machine whose window had the last input, however
   long ago and across a restart (when a window took the focus where none was ever known; `remote.md`,
   "Notifications"; a viewer is not counted). When no machine is known, or nothing there can show it
@@ -2697,7 +2705,7 @@ window is closed.
   what rings while it opens is the desktop's, never a toast nobody draws. **Window focused**: no system notification; the window
   draws a toast of the kit at the top, with the same title and text, the bot's face when it speaks for
   one, and the same buttons
-  (below): **Deny** (quiet) and **Allow** (primary) of a request, each choice of a question; what
+  (below): **No** (quiet) and the action (primary) of a request, in the words of its card, each choice of a question; what
   is written, is in the page: a click opens the session; it folds away after a few seconds unless the pointer or the keyboard is on
   it (a request's and a question's stay until they are answered), and at once when the notification is
   answered or read. A window that lost the focus before the toast came tells the daemon

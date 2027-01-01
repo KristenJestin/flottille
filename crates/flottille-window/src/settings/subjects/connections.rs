@@ -13,7 +13,7 @@ use gpui_kit::{
 use super::groups;
 use crate::commands::{boxed, problem_line};
 use crate::design::step;
-use crate::extensions::connections::titled;
+use crate::extensions::connections::{rule, titled};
 use crate::glyphs;
 use crate::sentences::{say, say_count};
 use crate::settings::SettingsPage;
@@ -162,14 +162,13 @@ fn web(page: &mut SettingsPage, window: &mut Window, cx: &mut Context<SettingsPa
             space::SM,
             cx,
         ));
-    let card = Card::new()
-        .id("web")
-        .block(Block::new().child(searches))
-        .block(
-            Block::new()
-                .child(key)
-                .child(presence("web-key-field-block", typing, field)),
-        );
+    let card = Card::new().id("web").block(
+        Block::new()
+            .child(searches)
+            .child(rule(cx))
+            .child(key)
+            .child(presence("web-key-field-block", typing, field)),
+    );
     titled(
         "web",
         say!("settings.subjects.connections.web.title"),

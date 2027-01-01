@@ -389,7 +389,7 @@ internal fun ViewState.toPhoneView(): PhoneView {
         notices = notices.map {
             Notice(
                 it.machine, it.notification.toLong(), it.kind, it.session, it.title, it.excerpt, it.request.toLong(), it.words,
-                it.allows, it.denies, it.choices, it.written, it.placeholder, it.question.toLong(),
+                it.allows, it.denies, it.choices, it.written, it.placeholder, it.question.toLong(), it.button,
             )
         },
         dismissed = dismissed.map { Dismissed(it.machine, it.notification.toLong()) },
