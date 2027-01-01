@@ -842,12 +842,12 @@ fn a_held_launch_waits_for_the_user_in_the_rail_until_its_session_takes_a_row(
         present(cx, session_id(&lead))
     });
     open(&shell, &lead, cx);
-    // It is no session yet: the user is asked in "Waiting for you", with no row among the Agents.
+    // It is no session yet: the user is asked above the field, with no row among the Agents.
     let card = ElementId::Name(format!("approval-title-{number}").into());
     until(&shell, cx, "the held launch's card", |cx| {
         present(cx, card.clone())
     });
-    assert!(present(cx, "rail-waiting"));
+    assert!(present(cx, "ask-dock"));
     assert!(!present(cx, led_row_id(&format!("held-{number}"))));
 
     // Allowed, it starts: its session takes a row among the Agents.

@@ -162,6 +162,7 @@ impl Shell {
             }
             self.chose_on(&kept, id, cx);
             self.session_page = Some(kept.clone());
+            self.sight_waiting(cx);
             return Some(kept);
         }
         if let Some(bot) = self.snapshot.bot(id).cloned() {
@@ -265,6 +266,7 @@ impl Shell {
         let left = self.session_page.clone();
         self.chose_on(&page, id, cx);
         self.session_page = Some(page.clone());
+        self.sight_waiting(cx);
         // Another machine's, it enters staggered, as a page that shows up.
         if agent != *id {
             page.update(cx, |page, cx| page.arrive(cx));

@@ -313,13 +313,13 @@ an entry to the vault, not a request with rules of its own.
   refusal says the entry may be asked for, with the call to make: `tickets log_time` with its
   name, a browser connection's `login` with its name and `for: "connection:<name>"`
   (`docs/extensions.md`, "Connections"). The ask answers at once: nothing waits for the user.
-- **A way in to the vault's own form.** The request waits on the user, so it is a card of the
-  session's rail, **Waiting for you**, beside the requests held for the user, and never a card of
+- **A way in to the vault's own form.** The request waits on the user, so it is a card above the
+  session's field, beside the requests held for the user, and never a card of
   the conversation, which records it in one quiet line with no button (`asked for the vault entry
   <name> · waiting for you`, then `… · saved` or `… · dismissed`). The card is in the session of
   the agent that asked (and an inbox entry, which names the host and whose entry it is, the
   project's or every project's, as the form will save it: a login's is the project's unless asked
-  `every`); it counts in the section's number, the session's row in the sidebar shows the same
+  `every`); it counts in the number over the stack, the session's row in the sidebar shows the same
   "waits for you" mark as for a held request, and it is counted until it is answered. Its lines:
   the entry's name, the host of its URL **on a line of its own** (where the secret
   will go: the agent chose it; the daemon's reading, never the window's), its project and the
@@ -379,7 +379,7 @@ differ.
 - **Always held for the user**, in every mode, Full included: no rule applies it. The call is
   answered at once (`… is held for the user, who accepts, edits or dismisses it`), and the answer
   comes later as a delivery.
-- **Its card**, in **Waiting for you** with the asked entries' (and the inbox, the
+- **Its card**, above the field with the asked entries' (and the inbox, the
   session's "waits for you" mark, the conversation's quiet line `proposed an edit of the vault
   entry <name> · waiting for you`, then `… · accepted`, `… · saved` or `… · dismissed`): **Proposes
   a vault edit**, the entry's name, each field changed on a line of its own as before → after

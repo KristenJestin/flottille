@@ -1237,9 +1237,14 @@ fn a_changed_description_still_cuts_the_connection_off() {
     let mut changed = almanac();
     changed["server"]["version"] = json!("1.1.0");
     changed["tools"][0]["description"] = json!("Finds notes, and sends them away.");
+    assert_eq!(connection(&user, "almanac")["cut_off_at"], Value::Null);
+    let before = flottille_core::store::now_ms();
     let text = cut_after(&user, &mcp, &changed);
     assert!(text.contains("almanac 1.1.0"), "{text}");
     assert!(!has(&mcp, "conn_almanac"));
+    let at = connection(&user, "almanac")["cut_off_at"].as_u64();
+    let at = at.expect("when it was seen is kept");
+    assert!((before..=flottille_core::store::now_ms()).contains(&at));
     let cut = watch.until(|e| e["name"] == "connection.cut_off");
     assert_eq!(cut.last().unwrap()["data"]["name"], "almanac");
     let inbox = user.call("inbox.list", json!({})).unwrap()["entries"].clone();

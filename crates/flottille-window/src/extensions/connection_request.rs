@@ -1,5 +1,5 @@
 //! An agent's request to write a connection (#854, `docs/extensions.md`, "Connections"): its card
-//! waits in the rail as every held request does, and opens this dialog instead of being allowed
+//! waits above the field as every held request does, and opens this dialog instead of being allowed
 //! from there. The dialog shows what the daemon says the request would write
 //! (`connection.proposed`): the fields of "New server", filled and read-only, an edit's changed
 //! fields with their old value, a `set`'s settings, where each vault entry it names goes, then

@@ -477,18 +477,24 @@ impl Shell {
         self.open(Selection::Bot(id.to_owned()), window, cx);
     }
 
-    /// Brings the first card that waits on the page of the bot `id` in sight: once that page is
-    /// there, when it is only being opened.
+    /// Brings the first card that waits on the page of the bot or the session `id` (its row's) in
+    /// sight: once that page is there, when it is only being opened.
     pub fn seek_waiting(&mut self, id: &str, cx: &mut Context<Self>) {
         self.seeking = Some(id.to_owned());
         self.sight_waiting(cx);
     }
 
     pub(super) fn sight_waiting(&mut self, cx: &mut Context<Self>) {
-        let page = self
-            .open_pages()
-            .find(|page| Some(page.read(cx).id()) == self.seeking.as_deref())
-            .cloned();
+        let Some(sought) = &self.seeking else {
+            return;
+        };
+        let of = |page: &&Entity<SessionPage>| {
+            let page = page.read(cx);
+            let row =
+                (page.machine()).map(|machine| crate::model::elsewhere_id(machine, page.id()));
+            page.id() == sought || row.as_ref() == Some(sought)
+        };
+        let page = self.open_pages().find(of).cloned();
         if let Some(page) = page {
             self.seeking = None;
             page.update(cx, |page, cx| page.seek_waiting(cx));

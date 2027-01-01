@@ -433,7 +433,7 @@ impl SessionPage {
     }
 
     /// Keeps a link to each launch of another machine of the tree while the page is open, and
-    /// lets go of those that left: their requests wait in the rail as those of a launch of the
+    /// lets go of those that left: their requests wait above the field as those of a launch of the
     /// page's own machine do (#1696, "Machines are one").
     pub(super) fn sync_watches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = self.remote(cx);

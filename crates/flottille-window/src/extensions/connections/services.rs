@@ -6,19 +6,19 @@
 //! the next ones, and the one thing to do and the details unfold under it or come in beside it.
 
 use gpui_design_system::{
-    Block, Button, Card, Disclosure, EmptyLine, Icon, Item, SettingRow, Switch, enter, icon,
+    Block, Button, Card, Disclosure, EmptyLine, Icon, Item, SettingRow, Switch, enter, icon, look,
     palette, presence, space,
 };
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement,
-    Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, div,
+    AnyElement, App, Context, Div, ElementId, Entity, InteractiveElement, IntoElement,
+    ParentElement, Role, SharedString, StatefulInteractiveElement as _, Styled,
+    TestSupportExt as _, div,
 };
 
 use super::{ConnectionsSection, NAME, Server};
 use crate::a11y::Told as _;
 use crate::commands::problem_line;
-use crate::design::{Scale as _, radius, step};
+use crate::design::{self, Scale as _, radius, step};
 use crate::extensions::Registry;
 use crate::glyphs;
 use crate::sentences::{say, say_count};
@@ -71,6 +71,30 @@ pub(crate) fn titled(
         )
         .child(card)
         .into_any_element()
+}
+
+/// The rule between two lines of a card: it starts and ends with what they say.
+pub(crate) fn rule(cx: &App) -> Div {
+    div()
+        .flex_none()
+        .mx(step::WIDE)
+        .h(look().border)
+        .bg(palette(cx).line)
+}
+
+/// The logo of the service `name`, when its name says whose it is and Flottille has it; else the
+/// plug. Its address is not read: any host may have a known name in its own.
+fn picture(name: &str) -> Icon {
+    let name = name.to_lowercase();
+    let mut words = name.split(|c: char| !c.is_ascii_alphanumeric());
+    let logo = words.find_map(|word| match word {
+        "github" => Some(glyphs::GITHUB),
+        "gitlab" => Some(glyphs::GITLAB),
+        "jira" => Some(glyphs::JIRA),
+        "bitbucket" => Some(glyphs::BITBUCKET),
+        word => crate::brands::mark(word),
+    });
+    logo.unwrap_or(glyphs::PLUG)
 }
 
 /// The one thing a service waits for, when something stops it.
@@ -143,9 +167,10 @@ fn standing(server: &Server) -> (String, Option<Waits>) {
     );
     let actions = match asks {
         0 => say_count!("settings.subjects.connections.service.actions", on),
-        _ => say_count!(
+        1 => say_count!("settings.subjects.connections.service.actions_one_asks", on),
+        _ => say!(
             "settings.subjects.connections.service.actions_asking",
-            on,
+            count = on,
             asks = asks
         ),
     };
@@ -202,22 +227,19 @@ impl ConnectionsSection {
             .rows()
             .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
             .collect();
-        let line = palette(cx).line;
         // One orange button at a time: the others wait for their turn.
         let first = drawn
             .iter()
             .find(|(_, _, server)| standing(server).1 == Some(Waits::Look))
             .map(|(name, ..)| name.clone());
         let mut list = div().flex().flex_col();
-        for (at, (name, placement, server)) in drawn.into_iter().enumerate() {
+        for (name, placement, server) in drawn {
             let row = self.service(&server, first.as_ref() == Some(&name), cx);
-            let row = div()
-                .when(at > 0, |d| d.border_t_1().border_color(line))
-                .child(row);
+            let row = div().flex().flex_col().child(rule(cx)).child(row);
             list = list.child(Item::new(id("item", &name), placement, row));
         }
         let add = || {
-            Button::secondary("new-connection", say!("settings.subjects.connections.add"))
+            Button::secondary("new-connection", say!("settings.subjects.connections.new"))
                 .leading(Icon::Plus)
                 .on_click(cx.listener(|this, _, window, cx| this.add(window, cx)))
         };
@@ -225,14 +247,17 @@ impl ConnectionsSection {
         let known = self.listed.is_some();
         // The button of the empty line is the same one, elsewhere: one of the two is there.
         let end = match empty {
-            true => EmptyLine::new(
-                "no-connection",
-                glyphs::PLUG,
-                say!("settings.subjects.connections.none"),
-            )
-            .in_card()
-            .action(add())
-            .into_any_element(),
+            true => {
+                let none = EmptyLine::new(
+                    "no-connection",
+                    glyphs::PLUG,
+                    say!("settings.subjects.connections.none"),
+                )
+                .in_card()
+                .action(add());
+                let end = div().flex().flex_col().child(rule(cx)).child(none);
+                end.into_any_element()
+            }
             false => div()
                 .px(step::WIDE)
                 .py(space::SM)
@@ -241,19 +266,18 @@ impl ConnectionsSection {
                 .into_any_element(),
         };
         let problem = problem_line("connection-problem", self.problem.clone(), space::SM, cx);
-        let card = Card::new()
-            .id("connections")
-            .block(Block::new().child(used_row).child(problem))
-            .block(
-                Block::new()
-                    .present("connection-list-block", used && !self.rows.is_empty())
-                    .child(list),
-            )
-            .block(
-                Block::new()
-                    .present("connection-add-block", used && known)
-                    .child(end),
-            );
+        // One block: the lines part themselves, from where their words start.
+        let card = Card::new().id("connections").block(
+            Block::new()
+                .child(used_row)
+                .child(problem)
+                .child(presence(
+                    "connection-list-block",
+                    used && !self.rows.is_empty(),
+                    list,
+                ))
+                .child(presence("connection-add-block", used && known, end)),
+        );
         div()
             .child(titled(
                 "connection-services",
@@ -312,10 +336,17 @@ impl ConnectionsSection {
         let mut row = SettingRow::new(id("row", &name), name.clone())
             .leading(
                 div()
-                    .p(step::TIGHT)
+                    .size(design::SERVICE)
                     .rounded(radius::CONTROL)
-                    .bg(p.card2)
-                    .child(icon(glyphs::PLUG).size(space::LG).text_color(p.mute)),
+                    .bg(p.text.opacity(0.18))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        icon(picture(&name))
+                            .size(design::SERVICE_PICTURE)
+                            .text_color(p.text),
+                    ),
             )
             .line(said);
         if let Some(button) = button {
@@ -352,7 +383,8 @@ impl ConnectionsSection {
             .child(row)
             .child(
                 div()
-                    .pl(space::XXL)
+                    // Under the words of its line, past its picture.
+                    .pl(design::SERVICE + step::WIDE + space::MD)
                     .pr(step::WIDE)
                     .flex()
                     .flex_col()
@@ -360,7 +392,8 @@ impl ConnectionsSection {
                     .child(presence(
                         id("details-block", &name),
                         why.is_some(),
-                        div().pb(space::SM).child(details),
+                        // Its chevron is before its name, which stands under the service's.
+                        div().ml(-space::LG).pb(space::SM).child(details),
                     )),
             )
             .into_any_element()
@@ -388,7 +421,7 @@ mod tests {
         for (server, said, waits) in [
             (
                 server("ready", json!({})),
-                "2 actions, asking you first for 1",
+                "2 actions, 1 asks you first",
                 None,
             ),
             (server("off", json!({"failing": "gone"})), "Off", None),
@@ -423,5 +456,25 @@ mod tests {
         ] {
             assert_eq!(standing(&server), (said.to_owned(), waits), "{server:?}");
         }
+        let asks = |settings: &[&str]| {
+            let actions: Vec<Value> = settings
+                .iter()
+                .map(|setting| json!({"name": "one", "setting": setting}))
+                .collect();
+            standing(&server("ready", json!({"actions": actions}))).0
+        };
+        assert_eq!(asks(&["asked"]), "1 action, which asks you first");
+        assert_eq!(
+            asks(&["asked", "asked", "passes"]),
+            "3 actions, 2 ask you first"
+        );
+    }
+
+    #[test]
+    fn a_service_has_its_logo_when_its_name_says_it() {
+        assert_eq!(picture("github"), glyphs::GITHUB);
+        assert_eq!(picture("work_Jira"), glyphs::JIRA);
+        assert_eq!(picture("notes"), glyphs::PLUG);
+        assert_eq!(picture("nogithubhere"), glyphs::PLUG);
     }
 }

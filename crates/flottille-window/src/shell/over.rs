@@ -64,6 +64,22 @@ impl Shell {
             .cloned()
     }
 
+    /// Opens the session `session` of `machine` a bot leads, over the bot's page, on its agent
+    /// `agent`: the name on a card of what waits was clicked.
+    pub(crate) fn open_led(
+        &mut self,
+        session: &str,
+        machine: Option<&str>,
+        agent: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.show_session_on(session, machine, window, cx);
+        if let Some(page) = self.open_page(session, cx) {
+            page.update(cx, |page, cx| page.select(agent, cx));
+        }
+    }
+
     /// The bot whose page is under the session shown.
     pub(super) fn under_id(&self, cx: &App) -> Option<String> {
         self.under_page

@@ -10,6 +10,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
+use flottille_core::approval;
 use flottille_core::bot::{BotTask, TaskState};
 use flottille_core::declared::ProjectTracker;
 use flottille_core::item::{Filter, Item};
@@ -368,8 +369,8 @@ fn bots_of(daemon: &Daemon, project: &Project, pieces: &[Value]) -> Result<Vec<V
     Ok(bots)
 }
 
-/// What the session or the bot drawn asks the user: who asks, whose card answers it, and the first
-/// question in words, `null` for a request held for them.
+/// What the session or the bot drawn asks the user: who asks, whose card answers it, and in words its
+/// first question, else what the first request held for them does.
 fn asked(daemon: &Daemon, drawing: &Drawing) -> Option<Value> {
     if !drawing.does.needs_you {
         return None;
@@ -377,11 +378,17 @@ fn asked(daemon: &Daemon, drawing: &Drawing) -> Option<Value> {
     let id = &drawing.does.id;
     let agent = daemon.read(|store| store.agent(id)).ok().flatten();
     let questions = agent.and_then(|agent| crate::tree::open_questions(daemon, &agent).ok());
-    let first = questions.as_deref().and_then(<[Value]>::first);
-    let text = first
-        .and_then(|asked| asked["question"].as_str()?.lines().next())
-        .filter(|line| !line.trim().is_empty());
-    Some(json!({"agent": id, "machine": drawing.shown["machine"], "text": text}))
+    let question =
+        questions.and_then(|asked| asked.first()?["question"].as_str().map(str::to_owned));
+    let text = question.or_else(|| {
+        let held = daemon.read(|store| store.pending_requests(approval::USER));
+        let mut held = held.ok()?.into_iter();
+        let first = held.find(|request| crate::tree::root_of(daemon, &request.agent) == *id)?;
+        first.deed?["says"]["title"].as_str().map(str::to_owned)
+    });
+    let line = text.as_deref().and_then(|text| text.lines().next());
+    let line = line.filter(|line| !line.trim().is_empty());
+    Some(json!({"agent": id, "machine": drawing.shown["machine"], "text": line}))
 }
 
 fn pieces_of(daemon: &Daemon, project: &Project) -> Result<Vec<Value>, Failure> {
