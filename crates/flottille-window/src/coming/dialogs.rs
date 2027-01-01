@@ -17,7 +17,7 @@ use jiff::{Timestamp, ToSpan as _};
 use super::{ComingList, ComingRow, Then};
 use crate::a11y::Told as _;
 use crate::commands::{ShellOf, boxed, boxed_short, line_field};
-use crate::design::Scale as _;
+use crate::design::{MONTH, Scale as _};
 use crate::message_times;
 use crate::month::{day_of, month};
 use crate::routines::{ForBot, Routine, RoutineForm};
@@ -417,7 +417,11 @@ impl ComingDialogs {
                 say!("coming.change.what"),
                 boxed(id("why"), form.why.clone(), cx),
             ))
-            .child(Field::new(id("day-field"), say!("coming.change.day"), days))
+            .child(Field::new(
+                id("day-field"),
+                say!("coming.change.day"),
+                div().max_w_full().w(MONTH).child(days),
+            ))
             .child(Field::new(
                 id("hour-field"),
                 say!("coming.change.hour"),

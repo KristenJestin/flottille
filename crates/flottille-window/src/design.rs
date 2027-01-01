@@ -80,7 +80,7 @@ pub const SETTING: Pixels = px(46.);
 /// The width of a select at the end of a setting: of one word, of a few.
 pub const SELECT: Pixels = px(152.);
 pub const WIDE_SELECT: Pixels = px(224.);
-/// The width of a small month beside what it is for.
+/// The width of a small month, beside what it is for or in a form.
 pub const MONTH: Pixels = px(308.);
 /// The width of the choice of who decides, the same on each line so that they make a column.
 pub const ANSWER: Pixels = px(166.);
@@ -118,7 +118,7 @@ pub mod coming {
     /// What is at the side of a card: a day and its number, or a rhythm.
     pub const WHEN: Pixels = px(70.);
     /// The least a fact of a routine takes, beside the others, before it goes under them.
-    pub const TILE: Pixels = px(150.);
+    pub const TILE: Pixels = px(200.);
 }
 
 /// A project's page: its work in one column, what goes with it at its side.

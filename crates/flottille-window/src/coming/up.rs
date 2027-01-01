@@ -714,6 +714,16 @@ impl ComingUp {
             .into_any_element()
     }
 
+    /// The groups of a part, one under the other: the gap is theirs as they come and go.
+    fn groups(items: Vec<AnyElement>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap(step::WIDE)
+            .children(items)
+            .into_any_element()
+    }
+
     /// What is at a side of the list and the card beside it: on the same columns for both parts.
     fn beside(side: AnyElement, rows: Vec<AnyElement>, p: Palette) -> AnyElement {
         div()
@@ -858,7 +868,7 @@ impl ComingUp {
                     .into_any_element(),
             );
         }
-        div().flex().flex_col().children(items).into_any_element()
+        Self::groups(items)
     }
 
     /// What comes back, those of one rhythm together.
@@ -936,7 +946,7 @@ impl ComingUp {
                 .into_any_element(),
             );
         }
-        div().flex().flex_col().children(items).into_any_element()
+        Self::groups(items)
     }
 
     /// The confirmation of a routine's removal.
@@ -1038,7 +1048,7 @@ impl Render for ComingUp {
                     div()
                         .flex()
                         .pl(design::coming::WHEN)
-                        .pb(step::WIDE)
+                        .pt(step::WIDE)
                         .child(Button::quiet(ALL_DATES, said).on_click(move |_, _, cx| {
                             this.update(cx, |this, cx| {
                                 this.every = true;
