@@ -329,7 +329,7 @@ fn a_long_command_is_whole_in_its_waiting_card(cx: &mut TestAppContext) {
     open_session(&shell, &lead, cx);
 
     let number = held_number(mcp.call("run", json!({"line": LONG, "timeout": 5})));
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);

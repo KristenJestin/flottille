@@ -60,6 +60,8 @@ pub const PROGRAM: Icon = Icon::Terminal;
 pub const FAILED: Icon = Icon::Warning;
 /// The update in the top bar.
 pub const UPDATE: Icon = Icon::Send;
+/// What can be undone.
+pub const UNDO: Icon = Icon::Lucide("undo-2");
 /// The stop action.
 pub const STOP: Icon = Icon::Lucide("stop");
 
@@ -72,6 +74,30 @@ pub fn device(word: &str) -> Icon {
         "phone" => Icon::Lucide("smartphone"),
         "tablet" => Icon::Lucide("tablet"),
         _ => Icon::Lucide("monitor"),
+    }
+}
+
+/// What a request does, by the kind Flottille gives it (`deeds`): one it does not know is a warning.
+pub fn deed(code: &str) -> Icon {
+    match code {
+        "put_online" | "publish" | "read_page" => GLOBE,
+        "install" => Icon::Lucide("box"),
+        "delete" => Icon::Trash,
+        "write_server" => MACHINES,
+        "connection" | "connections" => PLUG,
+        "change_file" | "read" => FILE,
+        "commit" | "workspace" => Icon::Branch,
+        "pull_request" => PULL_REQUEST,
+        "ticket" => TICKET,
+        "checks" => Icon::Play,
+        "routine" => ROUTINES,
+        "service" => SERVICE,
+        "project" => SLIDERS,
+        "bot" => BOT,
+        "session" | "read_session" => SESSION,
+        "send" => MESSAGE,
+        "about" => BOOK,
+        _ => Icon::Warning,
     }
 }
 

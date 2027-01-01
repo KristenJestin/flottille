@@ -26,13 +26,14 @@ use gpui_design_system::{
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, HighlightStyle,
-    Hsla, InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, HighlightStyle, Hsla,
+    InteractiveElement, IntoElement, ParentElement, Pixels, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, StyledText, TestSupportExt as _, Transformation,
     WeakEntity, Window, canvas, div, px, radians,
 };
 
 use crate::a11y::Told as _;
+use crate::a11y::stop;
 use crate::clock;
 use crate::conversation::Ending;
 use crate::design::{Scale as _, radius};
@@ -717,14 +718,6 @@ fn broken(text: &str) -> String {
         }
     }
     lines.join("\n")
-}
-
-/// A stop of the Tab key, kept by the element `id`.
-fn stop(id: ElementId, window: &mut Window, cx: &mut App) -> FocusHandle {
-    window
-        .use_keyed_state(id, cx, |_, cx| cx.focus_handle().tab_stop(true))
-        .read(cx)
-        .clone()
 }
 
 /// The corner of a shell block: Copy, then Run, which is Stop while it runs.

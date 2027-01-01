@@ -1,4 +1,4 @@
-//! The panel of a session, at its right: its agents, its workspace, its runs, what waits.
+//! The panel of a session, at its right: its agents, its workspace, its runs.
 
 pub(super) mod agents;
 mod drawn;
@@ -23,7 +23,6 @@ use super::SessionPage;
 use super::column::WorkPlace;
 use super::follow::Opened;
 use super::removal::{Removed, removal_toast};
-use super::waiting::RequestKey;
 use crate::actions::Command;
 use crate::bot_lately::LatelyList;
 use crate::bots::BotSessions;
@@ -35,7 +34,6 @@ use crate::listens::ListenList;
 use crate::runs::{CommandList, EndedFold};
 use crate::session_link::{ForgeFacts, PlaceFacts, TicketFacts};
 use crate::subscriptions::SubscriptionList;
-use crate::waiting::Waiting;
 use agents::agent_menu;
 use flottille_protocol::usage_limits::{Room, Wait};
 use workspace::workspace_menu_of;
@@ -392,9 +390,7 @@ pub struct SessionRail {
     pub(super) leaves: Entity<LeaveList>,
     /// The rules of the gate the user lifted for the session.
     pub(super) exceptions: Entity<ExceptionList>,
-    /// The requests that wait for the user, pinned at the rail's bottom.
-    pub(super) waiting: Entity<Waiting>,
-    /// The scroll of the sections above what waits.
+    /// The scroll of its sections.
     scroll: ScrollHandle,
     /// Where a ticket is typed to link it, made when the section first shows a workspace.
     ticket_field: Option<Entity<InputState>>,
@@ -450,7 +446,6 @@ impl SessionRail {
         let browsers = cx.new(|_| BrowserList::new(page.clone()));
         let leaves = cx.new(|_| LeaveList::new(page.clone(), root.clone()));
         let exceptions = cx.new(|_| ExceptionList::new(page.clone(), root.clone()));
-        let waiting = cx.new(|cx| Waiting::new(page.clone(), cx));
         Self {
             page,
             commands,
@@ -458,7 +453,6 @@ impl SessionRail {
             browsers,
             leaves,
             exceptions,
-            waiting,
             scroll: ScrollHandle::new(),
             agents: Vec::new(),
             marks: HashMap::new(),
@@ -857,12 +851,6 @@ impl SessionRail {
         -self.scroll.offset().y
     }
 
-    /// Lights the card of request `number`, in sight at the rail's bottom.
-    pub fn reveal(&mut self, key: RequestKey, cx: &mut Context<Self>) {
-        self.waiting
-            .update(cx, |waiting, cx| waiting.point_at(key, cx));
-    }
-
     pub fn renders(&self) -> usize {
         self.renders
     }
@@ -906,7 +894,7 @@ impl SessionRail {
     }
 
     /// Whether a bot's holds nothing at all: no task open nor done lately, no helper, no session,
-    /// nothing coming, nothing listened to, nothing that waits for the user.
+    /// nothing coming, nothing listened to. What waits for the user is above the field.
     pub(super) fn is_idle(&self, cx: &App) -> bool {
         let tasks = self.bot.as_ref().map(|tasks| tasks.read(cx));
         tasks.is_none_or(|tasks| tasks.tasks().open.is_empty() && tasks.lately().is_empty())
@@ -914,7 +902,6 @@ impl SessionRail {
             && self.bot_agents(cx).is_empty()
             && (self.listens.as_ref()).is_none_or(|list| list.read(cx).count() == 0)
             && (self.bot_sessions.as_ref()).is_none_or(|(list, _)| list.read(cx).is_empty(cx))
-            && !self.waiting.read(cx).waits()
     }
 
     /// Whether it is a bot's rail.

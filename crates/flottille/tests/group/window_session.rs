@@ -21,6 +21,8 @@ mod remote;
 mod window;
 #[path = "../window_about_all_machines.rs"]
 mod window_about_all_machines;
+#[path = "../window_above_field.rs"]
+mod window_above_field;
 #[path = "../window_accessibility.rs"]
 mod window_accessibility;
 #[path = "../window_attachments.rs"]

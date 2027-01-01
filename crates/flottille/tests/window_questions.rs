@@ -2118,7 +2118,7 @@ fn a_waiting_ask_is_docked_above_the_composer_and_stays_in_view_while_the_conver
 }
 
 #[gpui_kit::test]
-fn the_dock_is_narrower_than_the_composer(cx: &mut TestAppContext) {
+fn the_dock_is_as_wide_as_the_composer(cx: &mut TestAppContext) {
     let user = user();
     let (_, _, page, at, cx) = four_asked(&user, cx);
     let ask = seq_of(&page, at, cx);
@@ -2126,15 +2126,11 @@ fn the_dock_is_narrower_than_the_composer(cx: &mut TestAppContext) {
         bounds(format!("ask-{ask}-question-text"), cx),
         bounds("reply".into(), cx),
     );
-    let (left, right) = (
-        card.left() - composer.left(),
-        composer.right() - card.right(),
-    );
     assert!(
-        left >= px(12.) && right >= px(12.),
-        "inset: {card:?} {composer:?}"
+        (card.left() - composer.left()).abs() <= px(0.5)
+            && (card.right() - composer.right()).abs() <= px(0.5),
+        "{card:?} {composer:?}"
     );
-    assert_eq!(left, right, "on both sides alike");
 }
 
 #[gpui_kit::test]
@@ -2433,7 +2429,7 @@ fn two_asks_waiting_show_the_oldest_first(cx: &mut TestAppContext) {
     let id = session(&user, "full", "ask twice");
     let (shell, page, cx) = open_session(&user, &id, cx);
     // The conversation and the daemon's tree are read apart: the second ask is in the dock
-    // once the tree says it waits, which `1 of 2 asks` needs.
+    // once the tree says it waits, which their count needs.
     until(&shell, cx, "two asks, the oldest docked", |cx| {
         let open = questions(&page, cx);
         open.len() == 2
@@ -2443,7 +2439,10 @@ fn two_asks_waiting_show_the_oldest_first(cx: &mut TestAppContext) {
     settle(cx);
     let (first, second) = (questions(&page, cx)[0].0, questions(&page, cx)[1].0);
     assert!(!card_shows(&page, second, cx), "one at a time");
-    assert_eq!(label("ask-dock-count", cx).as_deref(), Some("1 of 2 asks"));
+    assert_eq!(
+        label("ask-dock-count", cx).as_deref(),
+        Some("2 wait for you")
+    );
     assert!(has(format!("row-{second}-question-line"), cx));
 
     answer(&shell, &page, first, "Drop it.", cx);
@@ -3072,7 +3071,10 @@ fn a_new_question_comes_unfolded_beside_a_folded_one(cx: &mut TestAppContext) {
     });
     assert_eq!(folds, [true, false], "the first folded, the new one not");
     assert_eq!(fold_label(ask, cx).as_deref(), Some("Unfold the question"));
-    assert_eq!(label("ask-dock-count", cx).as_deref(), Some("1 of 2 asks"));
+    assert_eq!(
+        label("ask-dock-count", cx).as_deref(),
+        Some("2 wait for you")
+    );
     release(&user);
 }
 

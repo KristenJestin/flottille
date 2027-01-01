@@ -10,9 +10,9 @@ use std::rc::Rc;
 use gpui_design_system::keys_held;
 use gpui_kit::accesskit::Node;
 use gpui_kit::{
-    AccessibleAction, AnyElement, App, ClickEvent, ElementId, InteractiveElement as _, IntoElement,
-    KeyboardClickEvent, ParentElement, Role, SharedString, StatefulInteractiveElement, Styled as _,
-    Window, canvas, div,
+    AccessibleAction, AnyElement, App, ClickEvent, ElementId, FocusHandle, InteractiveElement as _,
+    IntoElement, KeyboardClickEvent, ParentElement, Role, SharedString, StatefulInteractiveElement,
+    Styled as _, Window, canvas, div,
 };
 
 /// The id every dialog of the window is drawn under (`modals.rs`).
@@ -115,4 +115,12 @@ pub(crate) fn article(
             builder.push_child(builder.synthetic_node_id("text"), words);
         })
         .into_any_element()
+}
+
+/// A stop of the Tab key, kept by the element `id`: a button of a page is none by itself.
+pub(crate) fn stop(id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> FocusHandle {
+    window
+        .use_keyed_state(id.into(), cx, |_, cx| cx.focus_handle().tab_stop(true))
+        .read(cx)
+        .clone()
 }
