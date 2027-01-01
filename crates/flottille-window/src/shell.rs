@@ -6,6 +6,7 @@ mod answers;
 mod asked;
 mod bell;
 mod bots;
+mod composing;
 mod elsewhere;
 mod folds;
 mod forms;
@@ -394,6 +395,8 @@ pub struct Shell {
     reveal_asked: Option<(String, crate::project_settings::Reveal)>,
     /// The form that adds a project, one for the window's life.
     add_project: Entity<AddProject>,
+    /// The dialog that starts a session.
+    new_session: Entity<crate::new_session::NewSession>,
     /// The dialog that renames a session.
     rename: Entity<RenameSession>,
     /// The dialog that asks the values of a task's parameters before it runs.
@@ -524,9 +527,8 @@ pub struct Shell {
     /// The daemon's last read as it gave it, before the sessions on other machines are added
     /// under their pilots.
     read: Option<Snapshot>,
-    /// A project made for a new session, its machine, and what was written for that session: its
-    /// page takes it once there is one, which waits for the project to be read.
-    awaited: Option<(Option<String>, String, crate::kept::Draft)>,
+    /// A project made for a new session and its machine: the dialog goes to it once it is read.
+    awaited: Option<crate::new_session::On>,
     /// The machine chosen while its key is read.
     choosing: Option<Task<()>>,
     /// The machine whose answer is being taken (`None`: this one's): what it answered goes to its
@@ -854,6 +856,7 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| crate::bots::BotSettings::new(this, window, cx))
         };
+        let new_session = cx.new(|_| crate::new_session::NewSession::default());
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| {
             modals.fallback(focus.clone(), window.window_handle())
@@ -866,6 +869,12 @@ impl Shell {
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
         let bot_done = cx.new(|_| crate::done::BotDone::default());
         modals.update(cx, |modals, cx| {
+            modals.add_view(
+                crate::new_session::NEW_SESSION,
+                &new_session,
+                crate::new_session::NewSession::is_open,
+                cx,
+            );
             modals.add_view("add-project-modal", &add_project, AddProject::is_open, cx);
             modals.add_view(crate::rename::RENAME, &rename, RenameSession::is_open, cx);
             modals.add_view(
@@ -1045,6 +1054,7 @@ impl Shell {
             project_settings: None,
             reveal_asked: None,
             add_project,
+            new_session,
             rename,
             run_params,
             group_form,

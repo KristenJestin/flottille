@@ -1,11 +1,11 @@
 //! A project's page: it shows and runs, it configures nothing (that is its Settings). Its header
 //! (the name and folder, a read-only chip per repository with the branch it is on, which opens its
-//! row in the settings, Settings and New workspace), the composer that starts a session, then its
+//! row in the settings, Settings and New workspace), the button that starts a session, then its
 //! tabs: **Work**, one column of the project's places (`main` first, then the workspaces from the
 //! newest), each with its sessions and the task runs going on there, the ended runs folded at the
 //! bottom; **Pull requests**, **Tickets**, and **Progress** for a project that declares a tracker:
 //! its milestones and their tickets (`progress.rs`). Each place is its own view: a session changing
-//! redraws its block, a letter typed in the composer redraws neither.
+//! redraws its block alone.
 
 mod ended;
 mod machine;
@@ -51,7 +51,6 @@ use gpui_kit::{
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, Details, RepositoryStatus};
-use crate::composer::Composer;
 use crate::design::{self, Scale as _, radius};
 use crate::items::{Kind, ProjectItems};
 use crate::model::{Place, Preparation};
@@ -61,6 +60,7 @@ use crate::project_settings::Reveal;
 use crate::repositories::ProjectRepositories;
 use crate::routines::RoutinesTab;
 use crate::runs::{CommandRow, arrange};
+use crate::sentences::say;
 use crate::shell::Selection;
 use crate::tasks::{ProjectTasks, TaskInfo};
 
@@ -189,8 +189,9 @@ pub struct ProjectPage {
     machine_blocks: HashMap<String, Entity<MachineBlock>>,
     machines: Vec<String>,
     machine_rows: gpui_design_system::Listing<String>,
-    composer: Entity<Composer>,
     new_workspace: Entity<NewWorkspace>,
+    /// The dialog that starts a session draws the form, over itself.
+    workspace_elsewhere: bool,
     /// Its tasks and runs, and the run drawer.
     tasks: Entity<ProjectTasks>,
     ended: Entity<EndedRuns>,
@@ -227,7 +228,6 @@ impl ProjectPage {
     pub fn new(
         shell: crate::commands::ShellOf,
         name: String,
-        composer: Entity<Composer>,
         new_workspace: Entity<NewWorkspace>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -273,6 +273,14 @@ impl ProjectPage {
         };
         let subscriptions = vec![
             cx.observe(&tasks, |page, _, cx| page.runs_moved(cx)),
+            // Drawn again only as the form goes to the dialog of a new session or comes back.
+            cx.observe(&new_workspace, |page, form, cx| {
+                let elsewhere = form.read(cx).is_in_a_dialog();
+                if page.workspace_elsewhere != elsewhere {
+                    page.workspace_elsewhere = elsewhere;
+                    cx.notify();
+                }
+            }),
             cx.observe(&items, |page, _, cx| page.lists_moved(cx)),
             cx.observe(&routines, |page, _, cx| page.lists_moved(cx)),
             cx.observe(&memory, |page, _, cx| page.lists_moved(cx)),
@@ -290,7 +298,7 @@ impl ProjectPage {
             machine_blocks: HashMap::new(),
             machines: Vec::new(),
             machine_rows: gpui_design_system::Listing::default(),
-            composer,
+            workspace_elsewhere: new_workspace.read(cx).is_in_a_dialog(),
             new_workspace,
             tasks,
             ended,
@@ -426,10 +434,6 @@ impl ProjectPage {
 
     pub fn renders(&self) -> usize {
         self.renders
-    }
-
-    pub fn composer(&self) -> &Entity<Composer> {
-        &self.composer
     }
 
     pub fn tab(&self) -> PageTab {
@@ -803,6 +807,17 @@ impl Render for ProjectPage {
             header
         };
 
+        let new_session = {
+            let (shell, name) = (self.shell.clone(), self.name.clone());
+            Button::secondary("project-new-session", say!("new_session.title"))
+                .leading(Icon::Plus)
+                .on_click(move |_, window, cx| {
+                    shell
+                        .update(cx, |shell, cx| shell.new_session_in(&name, window, cx))
+                        .ok();
+                })
+        };
+
         // The tabs: Work, the two lists, and Progress while the project declares a tracker.
         let progress_at = 3;
         let routines_at = progress_at + usize::from(self.tracked);
@@ -945,14 +960,16 @@ impl Render for ProjectPage {
             .flex_col()
             .gap(space::XXL)
             .child(enter(key("header"), 0, header))
-            // What writes is held while the machine in front takes no change; the tabs still read.
+            // What starts something is held while the machine in front takes no change; the tabs
+            // still read.
             .child(enter(
-                key("composer"),
+                key("new-session"),
                 1,
                 crate::machines::hold_unless_off(
                     div()
-                        .id("project-composer-held")
-                        .child(self.composer.clone()),
+                        .id("project-new-session-held")
+                        .flex()
+                        .child(new_session),
                     window,
                     cx,
                 ),
@@ -975,7 +992,9 @@ impl Render for ProjectPage {
                     )),
             )
             // The form's dialog stays in the tree whatever the tab.
-            .child(self.new_workspace.clone());
+            .when(!self.workspace_elsewhere, |d| {
+                d.child(self.new_workspace.clone())
+            });
         div()
             .id("project-page-frame")
             .relative()
@@ -1111,6 +1130,8 @@ pub struct NewWorkspace {
     creating: Option<String>,
     /// Opened from the composer's picker: the workspace made becomes the composer's place.
     for_composer: bool,
+    /// The dialog that starts a session is open on its project, and draws it.
+    in_a_dialog: bool,
     error: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
@@ -1182,6 +1203,7 @@ impl NewWorkspace {
             branch,
             creating: None,
             for_composer: false,
+            in_a_dialog: false,
             error: None,
             _subscriptions: subscriptions,
         }
@@ -1371,6 +1393,18 @@ impl NewWorkspace {
 
     pub fn error(&self) -> Option<&str> {
         self.error.as_deref()
+    }
+
+    /// Whether the dialog that starts a session draws it, rather than its project's page.
+    pub(crate) fn is_in_a_dialog(&self) -> bool {
+        self.in_a_dialog
+    }
+
+    pub(crate) fn set_in_a_dialog(&mut self, in_a_dialog: bool, cx: &mut Context<Self>) {
+        if self.in_a_dialog != in_a_dialog {
+            self.in_a_dialog = in_a_dialog;
+            cx.notify();
+        }
     }
 
     /// Opens its modal, the caret in the name.

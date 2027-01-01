@@ -516,6 +516,8 @@ fn a_long_paste_in_the_project_composer_goes_with_the_first_message(cx: &mut Tes
         .read_with(cx, |s, _| s.composer_of("atlas").cloned())
         .expect("atlas's page has a composer");
 
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_input("work briefly on ");
     paste(&long_log(), "ctrl-v", cx);

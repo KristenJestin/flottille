@@ -27,6 +27,8 @@ impl Shell {
             .forms
             .values()
             .map(|(composer, _)| composer.clone())
+            // The dialog's may be another machine's.
+            .chain(self.new_session.read(cx).composer().cloned())
             .collect();
         let mut writes: Vec<Command> = Vec::new();
         for reply in replies {

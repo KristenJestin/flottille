@@ -1071,7 +1071,7 @@ fn the_window_draws_no_frame_at_rest_on_add_a_project_with_its_folder_detected(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached(
+fn the_window_draws_no_frame_at_rest_on_a_new_session_with_a_picture_attached(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -1091,6 +1091,10 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     let composer = shell
         .read_with(cx, |s, _| s.composer_of("app").cloned())
         .expect("the page has a composer");
+    // The dialog gives the caret to its field: only a window in front is told when it leaves it.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
     let mut picture = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(8, 8, image::Rgb([200, 80, 40]))
         .write_to(&mut picture, image::ImageFormat::Png)
@@ -1104,6 +1108,9 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     until(&shell, cx, "the thumbnail is there", |cx| {
         cx.update(|window, _| window.try_find("attachment-0").is_some())
     });
+    settle(&shell, cx);
+    // The caret blinks in a field that has the focus: the dialog at rest has none.
+    cx.update(|window, cx| window.blur(cx));
     settle(&shell, cx);
 
     assert_eq!(

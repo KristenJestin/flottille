@@ -1,35 +1,54 @@
-//! The composer that starts a session, in two layers: an outer shell, the field with its own
-//! border and focus ring, and the pickers below it (the place, the agent and model, send). The field is its own view: typing redraws it, never the page.
+//! What a new session is asked with, drawn in its dialog (`new_session.rs`): what to do, where (the
+//! project and the place in it), the machine it runs on, its model and its mode. There is one for
+//! each project of each machine, which keeps what was written for it. The field is its own view:
+//! typing redraws it, never the page behind.
 
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Chosen, Dropdown, Icon, MenuItem, ModelEntry, ModelPicker, Toast, TokenEvent,
-    TokenField, Type, enter, fade, hoverable, palette, presence_of, space, toast,
+    Button, ChoiceRow, Chosen, Dropdown, Field, Icon, Item, Listing, MenuItem, ModelEntry,
+    ModelPicker, Toast, TokenEvent, TokenField, Type, fade, hoverable, palette, presence,
+    presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, RopeExt as _, TextareaState};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Subscription,
-    TestSupportExt as _, Window, div,
+    App, AppContext as _, Context, ElementId, Entity, Focusable as _, Hsla, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled,
+    Subscription, TestSupportExt as _, Window, div,
 };
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, Pick, Target};
 use crate::attachments::{Attachments, STILL_SCALING};
-use crate::design::{Scale as _, radius};
+use crate::commands::spaced;
+use crate::design::{self, Scale as _, radius, step};
 use crate::kept::{Draft, DraftKey, Keeping, Written};
 use crate::mode::ModeSwitch;
 use crate::not_ready::{not_ready, opens_providers};
 use crate::providers::{Provider, Providers};
-use crate::sentences::say;
+use crate::sentences::{say, say_count};
 use crate::settings::Reveal;
 
-/// What a toast says when the daemon starts no session, or the composer waits for a picture.
-const NOT_STARTED: &str = "The session was not started";
+/// The ids of the lines under the fields: what each is drawn as, and what it unfolds in.
+type Line = (&'static str, &'static str);
+
+/// A project the session may be started in, as a line of "Where".
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProjectChoice {
+    /// Its row in the list at the left.
+    pub row: String,
+    pub title: String,
+    /// Where it is and what it holds.
+    pub said: String,
+    pub chosen: bool,
+}
+
+/// The line of the project `row` in "Where".
+pub fn project_choice_id(row: &str) -> ElementId {
+    ElementId::Name(format!("new-session-project-{row}").into())
+}
 
 /// A place the composer can start a session in.
 #[derive(Clone, Debug, PartialEq)]
@@ -205,8 +224,12 @@ pub struct Composer {
     keeping: Keeping,
     places: Vec<PlaceChoice>,
     choice: Choice,
-    /// The machine the composer starts on is off: nothing is started on it.
-    machine_off: bool,
+    /// The machine the composer starts on takes no session now: it is off, or this device may only
+    /// look at it.
+    held: Option<crate::machines::Holding>,
+    /// The projects it may start in, and their lines as drawn.
+    projects: Vec<ProjectChoice>,
+    project_lines: Listing<ProjectChoice>,
     /// Which machine it starts on is the user's to choose first, said in this line.
     asking: Option<SharedString>,
     /// A workspace made from the picker, which becomes the place once the daemon lists it.
@@ -256,36 +279,16 @@ impl Composer {
     ) -> Self {
         let machine = shell.machine().map(str::to_owned);
         // The text holds the pictures' chips where they were put (#773).
-        let tokens = cx.new(|cx| TokenField::new("composer-text", window, cx).label("Message"));
+        let tokens = cx
+            .new(|cx| TokenField::new("composer-text", window, cx).label(say!("new_session.what")));
         let field = tokens.read(cx).input().clone();
         field.update(cx, |field, cx| {
             field.set_auto_grow(MIN_ROWS, MAX_ROWS, cx);
             field.set_submit_on_enter(true, cx);
-            field.set_placeholder("Describe a task, a bug to fix, an idea to try…", window, cx);
+            field.set_placeholder(say!("new_session.example"), window, cx);
         });
         let mode = cx.new(|_| ModeSwitch::local((*shell).clone()));
-        let subscriptions = vec![
-            cx.subscribe(&tokens, |this: &mut Self, _, event: &TokenEvent, cx| {
-                this.attached.chip_changed(event, cx);
-                this.draft_changed(cx);
-            }),
-            cx.subscribe_in(
-                &field,
-                window,
-                |this, field, event, window, cx| match event {
-                    InputEvent::Change => {
-                        this.draft_changed(cx);
-                        let has_text = !field.read(cx).value().trim().is_empty();
-                        this.set_flag(|this| &mut this.has_text, has_text, cx);
-                        this.attached.follow(cx);
-                    }
-                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
-                    InputEvent::Focus => this.set_flag(|this| &mut this.focused, true, cx),
-                    InputEvent::Blur => this.set_flag(|this| &mut this.focused, false, cx),
-                    _ => {}
-                },
-            ),
-        ];
+        let subscriptions = Self::listen(&tokens, &field, window, cx);
         Self {
             shell,
             keeping: Keeping::new(DraftKey::Project {
@@ -300,7 +303,9 @@ impl Composer {
             focused: false,
             places: Vec::new(),
             choice: Choice::Main,
-            machine_off: false,
+            held: None,
+            projects: Vec::new(),
+            project_lines: Listing::default(),
             asking: None,
             wanted: None,
             menu: None,
@@ -318,6 +323,96 @@ impl Composer {
             renders: 0,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Hears what is typed in the field and what the user does to its chips.
+    fn listen(
+        tokens: &Entity<TokenField>,
+        field: &Entity<TextareaState>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        vec![
+            cx.subscribe(tokens, |this: &mut Self, _, event: &TokenEvent, cx| {
+                this.attached.chip_changed(event, cx);
+                this.draft_changed(cx);
+            }),
+            cx.subscribe_in(
+                field,
+                window,
+                |this, field, event, window, cx| match event {
+                    InputEvent::Change => {
+                        this.draft_changed(cx);
+                        let has_text = !field.read(cx).value().trim().is_empty();
+                        this.set_flag(|this| &mut this.has_text, has_text, cx);
+                        this.attached.follow(cx);
+                    }
+                    InputEvent::PressEnter { shift: false, .. } => this.send(window, cx),
+                    InputEvent::Focus => this.set_flag(|this| &mut this.focused, true, cx),
+                    InputEvent::Blur => this.set_flag(|this| &mut this.focused, false, cx),
+                    _ => {}
+                },
+            ),
+        ]
+    }
+
+    /// Takes `field` and what is attached to it, and gives its own back.
+    fn trade(
+        &mut self,
+        (tokens, attached): (Entity<TokenField>, Attachments),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (Entity<TokenField>, Attachments) {
+        self.field = tokens.read(cx).input().clone();
+        self._subscriptions = Self::listen(&tokens, &self.field, window, cx);
+        self.has_text = !self.field.read(cx).value().trim().is_empty();
+        self.focused = self.field.read(cx).focus_handle(cx).is_focused(window);
+        self.draft_changed(cx);
+        cx.notify();
+        (
+            std::mem::replace(&mut self.tokens, tokens),
+            std::mem::replace(&mut self.attached, attached),
+        )
+    }
+
+    /// The session written in `from` is to start in the project of `to`: the field itself goes
+    /// there, with its caret, its pictures and its files, and so do the model, the account and the
+    /// mode the user chose. What `to` held takes its place in `from`: neither is lost.
+    pub(crate) fn hand_over(
+        from: &Entity<Self>,
+        to: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let (held, picked, mode) = from.update(cx, |from, cx| {
+            let held = (from.tokens.clone(), std::mem::take(&mut from.attached));
+            let picked = from
+                .picked
+                .then(|| (from.pick.clone(), from.account.clone()));
+            (held, picked, from.mode.read(cx).chosen().map(str::to_owned))
+        });
+        let theirs = to.update(cx, |to, cx| {
+            if let Some((pick, account)) = picked {
+                (to.pick, to.account, to.picked) = (pick, account, true);
+            }
+            if let Some(mode) = mode {
+                to.mode.update(cx, |to, cx| to.choose(&mode, cx));
+            }
+            to.trade(held, window, cx)
+        });
+        from.update(cx, |from, cx| {
+            from.trade(theirs, window, cx);
+        });
+    }
+
+    /// Something is written in it, or attached, and was not asked yet.
+    pub(crate) fn holds_a_draft(&self) -> bool {
+        self.sending.is_none() && (self.has_text || !self.attached.is_empty())
+    }
+
+    /// A picture is still being made smaller: it comes to this composer once it is.
+    pub(crate) fn is_scaling(&self) -> bool {
+        self.attached.is_scaling()
     }
 
     /// How many times the draft was written to the daemon.
@@ -394,15 +489,6 @@ impl Composer {
             .update(cx, |field, cx| field.set_selected_range(end..end, cx));
         self.has_text = !self.field.read(cx).value().trim().is_empty();
         cx.notify();
-    }
-
-    /// What was written for a session before its project was made, taken by a composer still
-    /// empty.
-    pub fn take_draft(&mut self, draft: Draft, window: &mut Window, cx: &mut Context<Self>) {
-        if !draft.is_empty() && self.draft_now(cx).is_empty() {
-            self.show_draft(draft, window, cx);
-            self.draft_changed(cx);
-        }
     }
 
     /// The daemon did not answer the read of the draft: nothing is written, and it is asked
@@ -576,10 +662,11 @@ impl Composer {
         (self.pickers().projects_model() == Some(model) && provider.model(model).is_none()).then(
             || {
                 let offered: Vec<&str> = models.iter().map(|m| m.id.as_str()).collect();
-                format!(
-                    "provider {} offers no model {model}, the project's: it offers {}",
-                    provider.name,
-                    offered.join(", ")
+                say!(
+                    "new_session.no_such_model",
+                    provider = provider.name,
+                    model = model,
+                    offered = offered.join(", ")
                 )
             },
         )
@@ -771,17 +858,16 @@ impl Composer {
                     .iter()
                     .any(|p| p.workspace.as_deref() == Some(name.as_str()) && !p.ready) =>
             {
-                Some(format!(
-                    "{name} is not ready: a session starts there once it is prepared"
-                ))
+                Some(say!("new_session.place.blocked", place = name))
             }
             _ => None,
         };
     }
 
-    fn can_send(&self) -> bool {
+    /// Whether "Start" starts something.
+    pub(crate) fn can_send(&self) -> bool {
         self.blocked.is_none()
-            && !self.machine_off
+            && self.held.is_none()
             && self.asking.is_none()
             // Before the daemon listed the providers, it picks one itself, or says why not.
             && (self.provider().is_some_and(Provider::offered) || !self.providers.known)
@@ -795,7 +881,10 @@ impl Composer {
     pub fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A picture that is not there yet would be left behind: the sender waits for it.
         if self.attached.is_scaling() {
-            return toast(Toast::failure(NOT_STARTED).detail(STILL_SCALING), cx);
+            return toast(
+                Toast::failure(say!("new_session.not_started")).detail(STILL_SCALING),
+                cx,
+            );
         }
         if !self.can_send() {
             return;
@@ -910,40 +999,6 @@ impl Composer {
         }
     }
 
-    fn render_pickers(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (glyph, label) = match &self.choice {
-            Choice::Main => (Icon::Folder, "main".to_owned()),
-            Choice::Workspace(name) => (Icon::Branch, name.clone()),
-        };
-        let can_send = self.can_send();
-        div()
-            .relative()
-            .flex()
-            .items_center()
-            .gap(space::XS)
-            .pt(space::SM)
-            .px(space::XS)
-            .child(
-                Dropdown::new("place-picker", label)
-                    .leading(glyph)
-                    .open(self.menu == Some(Menu::Place))
-                    .on_toggle(Self::handler(cx, |this, _, cx| {
-                        this.toggle_menu(Menu::Place, cx)
-                    }))
-                    .items(self.place_items(cx)),
-            )
-            .child(Attachments::button(cx, Self::attached_of))
-            .child(div().flex_1())
-            .children(self.machine_picker(window, cx))
-            .children(self.render_agent_picker(cx))
-            .child(self.mode.clone())
-            .child(
-                Button::round("send", Icon::Send, "Start")
-                    .disabled(!can_send)
-                    .on_click(cx.listener(|this, _, window, cx| this.send(window, cx))),
-            )
-    }
-
     /// The machines that have the project, when there are several: this one first, each with its
     /// state.
     pub fn set_machines(&mut self, machines: Vec<crate::machines::Choice>, cx: &mut Context<Self>) {
@@ -953,25 +1008,140 @@ impl Composer {
         }
     }
 
-    /// The picker of the machine the session starts on, beside the agent's: only a project that
-    /// is on several machines has one. Choosing another brings it in front, on this project's
-    /// page, the place back on `main`.
+    /// What keeps the machine it starts on from taking a session, if anything does.
+    pub fn set_held(&mut self, held: Option<crate::machines::Holding>, cx: &mut Context<Self>) {
+        if self.held != held {
+            self.held = held;
+            cx.notify();
+        }
+    }
+
+    /// The projects the session may be started in, this one chosen.
+    pub fn set_projects(&mut self, projects: Vec<ProjectChoice>, cx: &mut Context<Self>) {
+        if self.projects != projects {
+            self.projects = projects;
+            cx.notify();
+        }
+    }
+
+    /// The projects it offers, as their lines say them.
+    pub fn projects(&self) -> &[ProjectChoice] {
+        &self.projects
+    }
+
+    /// "Where": a line for each project, past five of them in a list that scrolls, then one to
+    /// make, and the place in the project chosen.
+    fn where_it_starts(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let now = cx.background_executor().now();
+        let lines = self.projects.iter().cloned();
+        self.project_lines.sync(
+            lines.map(|project| (project.row.clone(), project)),
+            now,
+            cx.reduce_motion(),
+        );
+        let lines: Vec<_> = self
+            .project_lines
+            .rows()
+            .map(|line| {
+                let project = line.value;
+                let (shell, row) = (self.shell.clone(), project.row.clone());
+                let choice = ChoiceRow::new(project_choice_id(&project.row), project.title.clone())
+                    .description(project.said.clone())
+                    .chosen(project.chosen)
+                    .on_click(move |window, cx| {
+                        shell
+                            .update(cx, |shell, cx| shell.compose_project(&row, window, cx))
+                            .ok();
+                    });
+                let picture =
+                    crate::project_picture::drawn(&project.title, design::CHOICE_PICTURE, cx);
+                Item::new(
+                    ElementId::Name(format!("new-session-project-item-{}", line.key).into()),
+                    line.placement,
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(space::SM)
+                        .child(picture)
+                        .child(div().flex_1().min_w_0().child(choice)),
+                )
+                .gap(design::list::BETWEEN)
+            })
+            .collect();
+        let list = crate::dialogs::following(
+            "new-session-projects",
+            div()
+                .id("new-session-projects")
+                .max_h(design::FIVE_CHOICES)
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap(design::list::BETWEEN)
+                .children(lines),
+            window,
+            cx,
+        );
+        let shell = self.shell.clone();
+        let new = Button::quiet("new-session-new-project", say!("new_project.from_form"))
+            .leading(Icon::Plus)
+            .on_click(move |_, window, cx| {
+                shell
+                    .update(cx, |shell, cx| shell.add_project_for_session(window, cx))
+                    .ok();
+            });
+        let under = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(space::SM)
+            .child(new)
+            .child(div().flex_1())
+            .child(
+                div()
+                    .text_detail()
+                    .text_color(palette(cx).mute)
+                    .child(say!("new_session.place.label")),
+            )
+            .child(self.place_picker(cx));
+        let all = div()
+            .flex()
+            .flex_col()
+            .child(list)
+            .child(spaced(space::SM, under));
+        Field::new("new-session-where", say!("new_session.where"), all)
+    }
+
+    /// The place in the project it starts in: its folder, or one of its workspaces.
+    fn place_picker(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let (glyph, label) = match &self.choice {
+            Choice::Main => (Icon::Folder, "main".to_owned()),
+            Choice::Workspace(name) => (Icon::Branch, name.clone()),
+        };
+        Dropdown::new("place-picker", label)
+            .leading(glyph)
+            .open(self.open_of(Menu::Place))
+            .on_toggle(Self::handler(cx, |this, _, cx| {
+                this.toggle_menu(Menu::Place, cx)
+            }))
+            .items(self.place_items(cx))
+    }
+
+    /// The picker of the machine the session runs on, as its own block: only a project that is on
+    /// several machines has one, which unfolds and folds away as that changes.
     fn machine_picker(
         &self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<gpui_kit::AnyElement> {
-        // Once the project is on one machine only, the picker narrows and fades away with the
-        // choices it had.
+    ) -> Option<impl IntoElement> {
+        // Once the project is on one machine only, it folds away with the choices it had.
         let (choices, present) =
             crate::machines::kept("machine-picker-kept", self.machines.clone(), window, cx);
         if choices.is_empty() {
             return None;
         }
-        let shown = crate::machines::shown_machine(cx);
         let chosen = choices
             .iter()
-            .position(|choice| choice.name == shown)
+            .position(|choice| choice.name.as_deref() == self.shell.machine())
             .unwrap_or(0);
         let (this, shell, project) = (
             cx.entity().downgrade(),
@@ -999,15 +1169,12 @@ impl Composer {
                     .ok();
             },
         );
-        // It enters when the project turns out to be on several machines, and leaves when it is
-        // not any more.
-        crate::machines::narrowing(
-            "machine-picker-fold",
-            present,
-            enter("machine-picker-enter", 0, picker).into_any_element(),
-            window,
-            cx,
-        )
+        let field = Field::new(
+            "new-session-machine",
+            say!("new_session.machine"),
+            div().flex().child(picker),
+        );
+        Some(presence("machine-picker-fold", present, field).space(design::GROUPS))
     }
 
     /// Whether the list of `menu` is open.
@@ -1099,23 +1266,21 @@ impl Composer {
             div()
                 .id("composer-not-ready")
                 .reads(SharedString::from(why.join(" ")))
-                .px(space::MD)
-                .pt(space::SM)
-                .pb(space::XS)
+                .pt(space::MD)
                 .flex()
                 .items_center()
                 .gap(space::XS)
                 .text_detail()
                 .text_color(p.mute)
-                .child("No provider is ready.")
+                .child(say!("new_session.no_provider"))
                 .child(hoverable(
                     div()
                         .id("open-settings")
-                        .aria_label("Open Settings")
+                        .aria_label(say!("new_session.open_settings"))
                         .cursor_pointer()
                         .medium()
                         .text_color(p.text)
-                        .child("Open Settings")
+                        .child(say!("new_session.open_settings"))
                         .presses(move |_, window, cx| {
                             shell
                                 .update(cx, |shell, cx| {
@@ -1148,56 +1313,40 @@ impl Composer {
                 None => entry,
             }
         };
-        let mut items = vec![item(
+        let main = item(
             "place-choice-main".into(),
             Icon::Folder,
             "main".into(),
-            Some("project folder"),
+            Some(say!("new_session.place.folder")),
             Some(Choice::Main),
-        )];
+        );
+        let mut items = vec![main];
         for place in self.places.iter().filter(|p| p.workspace.is_some()) {
             let name = place.workspace.clone().unwrap_or_default();
             items.push(item(
                 format!("place-choice-{name}"),
                 Icon::Branch,
                 name.clone(),
-                (!place.ready).then_some("not ready"),
+                (!place.ready).then_some(say!("new_session.place.not_ready")),
                 place.ready.then(|| Choice::Workspace(name.clone())),
             ));
         }
-        // Not a place: it opens the page's new-workspace modal, the one its own button opens.
+        // Not a place: it opens the dialog of the project's page, over this one.
         items.push(
-            MenuItem::new("place-choice-new", "New workspace…")
+            MenuItem::new("place-choice-new", say!("new_session.place.new"))
                 .leading(Icon::Plus)
                 .on_click(Self::handler(cx, |this, window, cx| {
                     this.menu = None;
                     let form = this
                         .shell
                         .update(cx, |shell, _| {
-                            shell.new_workspace_of(&this.project).cloned()
+                            shell.workspace_form_on(this.shell.machine(), &this.project)
                         })
                         .ok()
                         .flatten();
                     if let Some(form) = form {
                         form.update(cx, |form, cx| form.open_for_composer(window, cx));
                     }
-                    cx.notify();
-                })),
-        );
-        // Another project to start it in: what is written here goes there.
-        items.push(
-            MenuItem::new("place-choice-new-project", say!("new_project.menu"))
-                .leading(Icon::Plus)
-                .on_click(Self::handler(cx, |this, window, cx| {
-                    this.menu = None;
-                    let (draft, shell) = (this.draft_now(cx), this.shell.clone());
-                    window.defer(cx, move |window, cx| {
-                        shell
-                            .update(cx, |shell, cx| {
-                                shell.add_project_for_session(draft, window, cx)
-                            })
-                            .ok();
-                    });
                     cx.notify();
                 })),
         );
@@ -1234,7 +1383,7 @@ impl Pickers<'_> {
         };
         match &self.pick.model {
             Some(model) if self.projects_model() == Some(model.as_str()) => {
-                format!("{} · the project's", label(model))
+                say!("new_session.projects_model", model = label(model))
             }
             Some(model) => label(model),
             None => provider
@@ -1269,8 +1418,10 @@ impl Pickers<'_> {
 
     /// The provider picked's title, "the provider" before the daemon listed it.
     pub fn title(&self) -> String {
-        self.provider()
-            .map_or_else(|| "the provider".to_owned(), |p| p.title.clone())
+        self.provider().map_or_else(
+            || say!("new_session.the_provider").to_owned(),
+            |p| p.title.clone(),
+        )
     }
 
     pub fn provider(&self) -> Option<&Provider> {
@@ -1349,10 +1500,23 @@ pub fn levels(efforts: &[String]) -> impl Iterator<Item = &String> {
 }
 
 pub fn agents_label(n: usize) -> String {
-    match n {
-        1 => "1 agent".into(),
-        n => format!("{n} agents"),
-    }
+    say_count!("new_session.agents", n as u64)
+}
+
+/// A line under the fields, which unfolds and folds away: what keeps the session from starting,
+/// or why it did not.
+fn under((id, fold): Line, said: Option<SharedString>, ink: Hsla) -> impl IntoElement {
+    presence_of(fold, said, move |said| {
+        div()
+            .id(id)
+            .reads(said.clone())
+            .text_detail()
+            .text_color(ink)
+            .child(said)
+            .test_support()
+            .into_any_element()
+    })
+    .space(space::MD)
 }
 
 impl Render for Composer {
@@ -1360,22 +1524,21 @@ impl Render for Composer {
         self.renders += 1;
         crate::timings::built::<Self>(cx);
         let p = palette(cx);
-        // The machine in front is off: what it says, and the way out, which is the picker.
-        let machine_off = crate::machines::held(cx)
-            .filter(|holding| holding.offline)
-            .map(|holding| {
+        let held = self.held.as_ref().map(|holding| match holding.offline {
+            true => {
                 let (name, state) = holding.line.split_once(' ').unwrap_or((&holding.line, ""));
-                format!("{name} is {state}: pick another machine, or wait for it.")
-            });
-        self.machine_off = machine_off.is_some();
+                say!("new_session.machine_off", machine = name, state = state)
+            }
+            false => holding.line.clone(),
+        });
         let focus = fade("composer-focus", self.focused, HOVER, window, cx);
         self.attached.place(window, cx);
         let strip = self.attached.strip(window, cx, |this, tile, window, cx| {
             this.attached.detach_tile(tile, window, cx);
         });
-        let body = div()
+        let field = div()
             .id("composer-field")
-            .px(space::LG)
+            .px(step::WIDE)
             .py(space::MD)
             .text_reading()
             .cursor_text()
@@ -1385,134 +1548,111 @@ impl Render for Composer {
                 window.focus(&focus, cx);
             }))
             .test_support();
+        let area = div()
+            .id("composer-area")
+            .rounded(radius::CARD)
+            .bg(p.shell)
+            .border_1()
+            .border_color(mix(p.shell, p.focus_line, focus))
+            .child(strip)
+            .child(div().overflow_hidden().child(field))
+            .child(
+                div()
+                    .flex()
+                    .px(step::TIGHT)
+                    .pb(step::TIGHT)
+                    .child(Attachments::button(cx, Self::attached_of)),
+            )
+            .test_support();
+        let place = self.where_it_starts(window, cx).into_any_element();
+        let machine = self
+            .machine_picker(window, cx)
+            .map(IntoElement::into_any_element);
+        let model = self.render_agent_picker(cx).map(|picker| {
+            Field::new(
+                "new-session-model",
+                say!("new_session.model"),
+                div().flex().child(picker),
+            )
+        });
+        let mode = Field::new(
+            "new-session-mode",
+            say!("new_session.mode"),
+            // Its words start where the label does.
+            div().flex().ml(-space::SM).child(self.mode.clone()),
+        );
+        let one_ready = self.providers.why_none().is_empty();
+        let lines = one_ready.then(|| {
+            let open = opens_providers(self.shell.clone());
+            not_ready("composer", &self.providers, open, cx)
+        });
+        let blocked = self.blocked.clone().map(SharedString::from);
+        let starting = self.sending.is_some();
         Attachments::taken_by(
-            div().id("composer").relative().w_full(),
+            div().id("composer").w_full().flex().flex_col(),
             cx,
             Self::attached_of,
         )
-        .p(space::SM)
-        .rounded(radius::DIALOG)
-        .bg(p.shell)
-        .border_1()
-        .border_color(mix(p.line, p.focus_line, focus))
         .ui_text()
         .text_color(p.text)
-        .test_support()
-        .child(strip)
-        .child(div().overflow_hidden().child(body))
-        .child(self.render_pickers(window, cx).into_any_element())
+        .child(Field::new(
+            "new-session-what",
+            say!("new_session.what"),
+            area,
+        ))
+        .child(spaced(design::GROUPS, place))
+        .children(machine)
+        .child(spaced(
+            design::GROUPS,
+            div()
+                .flex()
+                .flex_wrap()
+                .gap_x(space::XL)
+                .gap_y(design::GROUPS)
+                .children(model)
+                .child(mode),
+        ))
         .children(self.render_not_ready(cx))
         // While none is ready, the line above says it.
-        .when(self.providers.why_none().is_empty(), |d| {
-            let open = opens_providers(self.shell.clone());
-            let lines = not_ready("composer", &self.providers, open, cx);
-            d.child(lines.px(space::MD))
-        })
-        .child(presence_of(
-            "composer-provider-warning-line",
+        .children(lines)
+        .child(under(
+            (
+                "composer-provider-warning",
+                "composer-provider-warning-line",
+            ),
             self.provider_warning().map(SharedString::from),
-            move |warning| {
-                div()
-                    .id("composer-provider-warning")
-                    .reads(warning.clone())
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(warning)
-                    .test_support()
-                    .into_any_element()
-            },
+            p.faint,
         ))
-        .child(presence_of(
-            "composer-machine-off-line",
-            machine_off.map(SharedString::from),
-            move |why| {
-                div()
-                    .id("composer-machine-off")
-                    .reads(why.clone())
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(why)
-                    .test_support()
-                    .into_any_element()
-            },
+        .child(under(
+            ("composer-machine-off", "composer-machine-off-line"),
+            held.map(SharedString::from),
+            p.faint,
         ))
-        .child(presence_of(
-            "composer-ask-line",
+        .child(under(
+            ("composer-ask", "composer-ask-line"),
             self.asking.clone(),
-            move |asked| {
-                div()
-                    .id("composer-ask")
-                    .reads(asked.clone())
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(asked)
-                    .test_support()
-                    .into_any_element()
-            },
+            p.faint,
         ))
-        .child(presence_of(
-            "composer-model-refused-line",
+        .child(under(
+            ("composer-model-refused", "composer-model-refused-line"),
             self.model_refused().map(SharedString::from),
-            move |why| {
-                div()
-                    .id("composer-model-refused")
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(why)
-                    .into_any_element()
-            },
+            p.faint,
         ))
-        .when_some(self.blocked.clone(), |d, why| {
-            d.child(
-                div()
-                    .id("composer-blocked")
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(SharedString::from(why)),
-            )
-        })
-        .child(presence_of(
-            "composer-error-line",
+        .child(under(
+            ("composer-blocked", "composer-blocked-line"),
+            blocked,
+            p.faint,
+        ))
+        .child(under(
+            ("composer-error", "composer-error-line"),
             self.error.clone(),
-            move |error| {
-                div()
-                    .id("composer-error")
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .text_detail()
-                    .text_color(p.fail)
-                    .child(error)
-                    .into_any_element()
-            },
+            p.fail,
         ))
-        .when(self.sending.is_some(), |d| {
-            d.child(enter(
-                "composer-starting",
-                0,
-                div()
-                    .px(space::MD)
-                    .pt(space::SM)
-                    .pb(space::XS)
-                    .mono_small()
-                    .text_color(p.faint)
-                    .child("Starting…"),
-            ))
-        })
+        .child(under(
+            ("composer-starting", "composer-starting-line"),
+            starting.then(|| say!("new_session.starting").into()),
+            p.faint,
+        ))
+        .test_support()
     }
 }

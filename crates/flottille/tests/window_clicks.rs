@@ -213,10 +213,12 @@ enum Kind {
 const PROJECTS: [&str; 2] = ["app", "web"];
 
 /// Elements that navigate, by exact id: the top bar, the headers.
-const NAVIGATES: [&str; 4] = ["settings", "services", "new-session", "project-settings"];
+const NAVIGATES: [&str; 3] = ["settings", "services", "project-settings"];
 
 /// Elements whose click is not a navigation, by exact id.
-const LEFT: [&str; 15] = [
+const LEFT: [&str; 17] = [
+    "new-session",
+    "project-new-session",
     "progress-open",
     "top-search",
     "add-project",

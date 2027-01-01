@@ -853,6 +853,8 @@ fn a_new_session_in_a_place_of_the_project_page_starts_there_with_the_field_focu
     );
 
     // In `main`.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.update(|window, cx| window.click("place-new-session-main", cx));
     settle(cx);
     assert_eq!(
@@ -898,7 +900,8 @@ fn new_session_focuses_the_composer(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click("new-session", cx));
     assert_eq!(
         shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("app".into()))
+        Some(Selection::Session(id.clone())),
+        "nothing moves behind the dialog"
     );
     assert!(composer_focused(&shell, "app", cx), "right away");
 
@@ -906,7 +909,7 @@ fn new_session_focuses_the_composer(cx: &mut TestAppContext) {
     settle(cx);
     assert!(
         composer_focused(&shell, "app", cx),
-        "once the page is drawn"
+        "once the dialog is drawn"
     );
 }
 
@@ -926,14 +929,14 @@ fn a_project_s_new_session_focuses_the_composer(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| window.click("place-new-session-login", cx));
     assert!(composer_focused(&shell, "app", cx), "in a workspace");
-    let focus = shell.read_with(cx, |s, _| s.focus_handle());
-    cx.update(|window, cx| window.focus(&focus, cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.update(|window, cx| window.click("place-new-session-main", cx));
     assert!(composer_focused(&shell, "app", cx), "in main");
     settle(cx);
     assert!(
         composer_focused(&shell, "app", cx),
-        "once the page is drawn"
+        "once the dialog is drawn"
     );
 }
 
@@ -949,10 +952,10 @@ fn typing_right_after_new_session_writes_in_the_composer(cx: &mut TestAppContext
     cx.simulate_input("fix the login");
     assert_eq!(draft_of(&shell, "app", cx).0, "fix the login");
 
-    // Also from a page that is not a project's, and with the page still drawing.
-    cx.update(|window, cx| window.click("new-session", cx));
+    // Closed, and asked again.
     settle(cx);
-    cx.update(|window, cx| window.click(session_id(&id), cx));
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.update(|window, cx| window.click("new-session", cx));
     cx.simulate_input(" now");
     assert_eq!(draft_of(&shell, "app", cx).0, "fix the login now");
@@ -979,7 +982,9 @@ fn coming_back_to_a_kept_draft_puts_the_caret_at_its_end(cx: &mut TestAppContext
     });
     assert_eq!(draft_of(&shell, "app", cx).1, 0);
 
-    open_row(&id, cx);
+    settle(cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     cx.update(|window, cx| window.click("new-session", cx));
     let (text, caret) = draft_of(&shell, "app", cx);
     assert_eq!(text, "fix the login");
