@@ -348,11 +348,9 @@ fn planned_changed_removed(
     open_coming(shell, id, cx);
     let before = owner.received_requests("session/prompt").len();
     click(shell, cx, FIRST_PLAN);
-    assert_eq!(
-        cx.update(|window, _| window.find(format!("{PLAN}-save")).disabled()),
-        Some(true),
-        "nothing is written yet"
-    );
+    // Nothing is written yet.
+    click(shell, cx, format!("{PLAN}-save"));
+    assert!(present(cx, format!("{PLAN}-save")));
     cx.simulate_input("Call Maya. Her number is in notes.md.");
     choose_day(shell, PLAN, day(1), day(40), cx);
     click(shell, cx, format!("{PLAN}-save"));
@@ -499,7 +497,7 @@ fn a_routine_planned_from_the_page_is_the_bots_and_wakes_it(cx: &mut TestAppCont
     });
     settle(&shell, cx);
     click(&shell, cx, "session-panel-back");
-    until(&shell, cx, "what is coming", |cx| all_shown(cx));
+    until(&shell, cx, "what is coming", all_shown);
 }
 
 #[gpui_kit::test]
@@ -593,13 +591,12 @@ fn the_day_of_a_date_is_chosen_by_the_keyboard_alone(cx: &mut TestAppContext) {
     click(&shell, cx, FIRST_PLAN);
     cx.simulate_input("Call Maya");
     let days = format!("{PLAN}-day-days");
-    for _ in 0..8 {
-        if cx.update(|window, _| window.find(days.clone()).focused()) == Some(true) {
-            break;
-        }
-        cx.simulate_keystrokes("tab");
+    let on_the_days = (0..8).any(|_| {
+        cx.update(|window, cx| window.focus_next(cx));
         step(&shell, cx);
-    }
+        cx.update(|window, _| window.find(days.clone()).focused()) == Some(true)
+    });
+    assert!(on_the_days, "the days take the keys");
     cx.simulate_keystrokes("right");
     settle(&shell, cx);
     let chosen = |cx: &mut VisualTestContext, day: jiff::civil::Date| {

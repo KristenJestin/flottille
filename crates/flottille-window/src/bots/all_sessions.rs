@@ -19,7 +19,7 @@ use gpui_kit::{
 use serde_json::Value;
 
 use crate::a11y::Told as _;
-use crate::design::{self, Scale as _, radius, step};
+use crate::design::{self, Scale as _, radius};
 use crate::model::{Session, Snapshot};
 use crate::sentences::say;
 use crate::shell::Shell;
@@ -186,8 +186,6 @@ pub struct AllSessions {
     shell: WeakEntity<Shell>,
     bot: String,
     name: SharedString,
-    /// The bot's machine: `None` for this one.
-    machine: Option<String>,
     /// `None` until they were read.
     lines: Option<Vec<Line>>,
     /// Why they could not be, while none was.
@@ -229,7 +227,6 @@ impl AllSessions {
             shell,
             bot: bot.id.clone(),
             name: bot.name.clone().into(),
-            machine: bot.machine.clone(),
             lines: None,
             refused: None,
             asked: false,
@@ -247,10 +244,6 @@ impl AllSessions {
     /// The bot whose sessions these are.
     pub fn bot(&self) -> &str {
         &self.bot
-    }
-
-    pub(crate) fn machine(&self) -> Option<&str> {
-        self.machine.as_deref()
     }
 
     pub fn search(&self) -> &Entity<InputState> {

@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use common::User;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
-use flottille_window::bots::behind::Part;
+use flottille_window::bots::behind::Part as Behind;
 use flottille_window::shell::Selection;
 use flottille_window::state::PULSE_SPAN;
 use flottille_window::tree::{Part, session_id};
@@ -4801,7 +4801,7 @@ fn a_session_over_its_bot_s_page_at_rest_asks_for_no_frame(cx: &mut TestAppConte
     }
     // All its sessions, in the same place (#2689).
     shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_behind(bot.as_str().unwrap(), Part::Sessions, window, cx)
+        shell.open_bot_behind(bot.as_str().unwrap(), Behind::Sessions, window, cx)
     });
     let line = flottille_window::bots::all_sessions::line_id(&session);
     until(&shell, cx, "all its sessions", |cx| {
@@ -4824,7 +4824,7 @@ fn a_session_over_its_bot_s_page_at_rest_asks_for_no_frame(cx: &mut TestAppConte
     let coming = user.call("bot.coming", json!({"bot": bot})).unwrap();
     let row = flottille_window::coming::all_id(coming["wakes"][0]["wake"].as_str().unwrap(), "row");
     shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_behind(bot.as_str().unwrap(), Part::Coming, window, cx)
+        shell.open_bot_behind(bot.as_str().unwrap(), Behind::Coming, window, cx)
     });
     until(&shell, cx, "what is coming", |cx| {
         cx.update(|window, _| window.try_find(row.clone()).is_some())

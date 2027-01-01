@@ -30,7 +30,7 @@ impl Shell {
 
     /// Opens what is coming for the bot `id`, the line `key` open when one is named: the lines beside
     /// its talk ask it.
-    pub(crate) fn open_coming(
+    pub fn open_coming(
         &mut self,
         id: &str,
         key: Option<String>,
@@ -50,10 +50,10 @@ impl Shell {
     ) {
         let panel = Selection::BotSessions(id.to_owned());
         if self.selected.as_ref() != Some(&panel) {
-            self.behind = None;
+            self.bot_behind = None;
         }
         self.open(panel, window, cx);
-        if let Some(behind) = self.behind.clone() {
+        if let Some(behind) = self.bot_behind.clone() {
             behind.update(cx, |behind, cx| behind.show(part, key, cx));
         }
     }
@@ -65,19 +65,19 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let held = self.behind.as_ref();
+        let held = self.bot_behind.as_ref();
         if held.is_none_or(|behind| behind.read(cx).bot() != id) {
             let Some(bot) = self.snapshot.bot(id).cloned() else {
                 return;
             };
             let shell = cx.entity().downgrade();
-            self.behind = Some(cx.new(|cx| Behind::new(shell, &bot, window, cx)));
+            self.bot_behind = Some(cx.new(|cx| Behind::new(shell, &bot, window, cx)));
         }
     }
 
     /// The page of what is behind the bot `id`, once it is held.
     pub(super) fn bot_sessions_page(&self, id: &str, cx: &App) -> Page {
-        let behind = self.behind.as_ref();
+        let behind = self.bot_behind.as_ref();
         match behind.filter(|held| held.read(cx).bot() == id && self.snapshot.bot(id).is_some()) {
             Some(behind) => Page::BotSessions {
                 bot: id.to_owned(),
@@ -93,7 +93,7 @@ impl Shell {
             return;
         };
         if let Some(page) = self.open_page(id, cx)
-            && let Some(behind) = self.behind.clone()
+            && let Some(behind) = self.bot_behind.clone()
         {
             behind.update(cx, |behind, cx| behind.set_page(&page, cx));
         }
@@ -104,7 +104,7 @@ impl Shell {
         let Some(Selection::BotSessions(id)) = self.selected.clone() else {
             return;
         };
-        let Some(behind) = self.behind.clone() else {
+        let Some(behind) = self.bot_behind.clone() else {
             return;
         };
         let machine = behind.read(cx).machine().map(str::to_owned);
@@ -121,7 +121,7 @@ impl Shell {
         answer: Result<Value, String>,
         cx: &mut Context<Self>,
     ) {
-        let behind = self.behind.as_ref().map(|behind| behind.read(cx));
+        let behind = self.bot_behind.as_ref().map(|behind| behind.read(cx));
         let Some(behind) = behind.filter(|behind| behind.bot() == id) else {
             return;
         };
@@ -147,7 +147,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let Some(bot) = self
-            .behind
+            .bot_behind
             .as_ref()
             .map(|held| held.read(cx).bot().to_owned())
         else {
@@ -241,7 +241,7 @@ impl Shell {
     }
 
     /// "Plan something" for the bot `id`.
-    pub(crate) fn plan_for_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn plan_for_bot(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let dialogs = self
             .open_page(id, cx)
             .and_then(|page| page.read(cx).coming_dialogs().cloned());
@@ -266,7 +266,7 @@ impl Shell {
         let dialogs = self
             .open_page(id, cx)
             .and_then(|page| page.read(cx).coming_dialogs().cloned());
-        let behind = self.behind.as_ref().map(|behind| behind.read(cx));
+        let behind = self.bot_behind.as_ref().map(|behind| behind.read(cx));
         let coming = behind
             .filter(|behind| behind.bot() == id)
             .and_then(|behind| behind.coming().cloned());

@@ -17,7 +17,7 @@ use gpui_design_system::{
     icon, palette, presence, space,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
+    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
     ParentElement, Render, ScrollAnchor, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div,
 };
@@ -346,7 +346,7 @@ impl ComingUp {
         );
         let line = div()
             .min_w_0()
-            .min_h(design::LINE)
+            .min_h(design::SETTING)
             .flex()
             .items_center()
             .gap(space::MD)
@@ -387,17 +387,21 @@ impl ComingUp {
     /// The hour at the right of a line.
     fn hour(key: &str, said: String, p: Palette) -> AnyElement {
         let id = all_id(key, "hour");
-        changing(all_id(key, "hour-fade"), said.into(), move |said| {
-            div()
-                .id(id)
-                .flex_none()
-                .text_interface()
-                .text_color(p.mute)
-                .reads(said.clone())
-                .child(said)
-                .test_support()
-                .into_any_element()
-        })
+        changing(
+            all_id(key, "hour-fade"),
+            SharedString::from(said),
+            move |said| {
+                div()
+                    .id(id)
+                    .flex_none()
+                    .text_interface()
+                    .text_color(p.mute)
+                    .reads(said.clone())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        )
         .into_any_element()
     }
 
@@ -720,7 +724,7 @@ impl ComingUp {
                 div()
                     .flex_none()
                     .w(design::coming::WHEN)
-                    .min_h(design::LINE + space::XS + space::XS)
+                    .min_h(design::PANEL_LINE + space::XS + space::XS)
                     .flex()
                     .flex_col()
                     .items_center()
@@ -814,7 +818,7 @@ impl ComingUp {
         let drawn: Vec<(Date, Placement)> = self
             .days
             .rows()
-            .map(|row| (row.value, row.placement))
+            .map(|row| (*row.value, row.placement))
             .collect();
         self.dates
             .retain(|day, _| drawn.iter().any(|(drawn, _)| drawn == day));

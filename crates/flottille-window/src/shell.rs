@@ -423,7 +423,7 @@ pub struct Shell {
     /// The sessions each bot launched, as its page lists them.
     bot_sessions: HashMap<String, Entity<crate::bots::BotSessions>>,
     /// What is behind the bot whose panel was opened last: led back to, it is as it was left.
-    behind: Option<Entity<crate::bots::behind::Behind>>,
+    bot_behind: Option<Entity<crate::bots::behind::Behind>>,
     /// The sessions of other machines one opened that no list of theirs says any more, by machine.
     wanted_there: HashMap<String, std::collections::BTreeSet<String>>,
     /// Each bot's status as its row and its page's header mark it, and their two icons.
@@ -1076,7 +1076,7 @@ impl Shell {
             bot_menus: HashMap::new(),
             bot_row_menus: HashMap::new(),
             bot_sessions: HashMap::new(),
-            behind: None,
+            bot_behind: None,
             wanted_there: HashMap::new(),
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
