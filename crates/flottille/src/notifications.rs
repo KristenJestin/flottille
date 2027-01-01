@@ -51,6 +51,7 @@ const EVENTS: &[&str] = &[
     DONE,
     crate::bot_tell::TOLD,
     "vault.asked",
+    "vault.ask_joined",
     "vault.ask_answered",
     crate::follows::LOST,
     crate::follows::BACK,
@@ -383,6 +384,7 @@ fn seed(
                 "approval.requested",
                 "approval.forwarded",
                 "vault.asked",
+                "vault.ask_joined",
                 "vault.ask_answered",
                 "agent.asked",
             ],
@@ -391,7 +393,10 @@ fn seed(
     })?;
     let given: Vec<u64> = events
         .iter()
-        .filter(|event| event.name == "vault.ask_answered")
+        .filter(|event| {
+            event.name == "vault.ask_answered"
+                || (event.name == "vault.ask_joined" && event.data["request"].is_u64())
+        })
         .filter_map(|event| event.data["ask"].as_u64())
         .collect();
     let mut waiting: std::collections::HashMap<String, Vec<u64>> = Default::default();
@@ -400,7 +405,7 @@ fn seed(
         let still = match event.name.as_str() {
             // `note` keeps one only while it is held for the user.
             "approval.requested" | "approval.forwarded" => true,
-            "vault.asked" => !given.contains(&event.seq),
+            "vault.asked" => !event.data["request"].is_u64() && !given.contains(&event.seq),
             // An ended session sends no event that would resolve its question later.
             "agent.asked" => match root(daemon, event.data["agent"].as_str())
                 .filter(|id| !is_final(daemon, id))
@@ -806,6 +811,9 @@ fn note(
                 |_| Ok(true),
             )?
         }
+        // One with its agent's request, which has its own row.
+        "vault.asked" if data["request"].is_u64() => Vec::new(),
+        "vault.ask_joined" if !data["request"].is_u64() => Vec::new(),
         "vault.asked" => add(
             daemon,
             event,
@@ -822,7 +830,7 @@ fn note(
             },
             notification::excerpt(data["name"].as_str().unwrap_or_default()),
         )?,
-        "vault.ask_answered" => match data["ask"].as_u64() {
+        "vault.ask_answered" | "vault.ask_joined" => match data["ask"].as_u64() {
             Some(ask) => resolve(daemon, &format!("vault:{ask}"), event.at)?,
             None => Vec::new(),
         },

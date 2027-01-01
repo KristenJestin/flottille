@@ -1514,7 +1514,7 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `refused` before a review.
 - `connection.proposed {number}` answers what an agent's held `connections` write (`docs/tools.md`,
   "Connections") would leave, for its card: `{"number", "action", "name", "before", "after",
-  "changed", "settings", "secrets", "current", "why"}`, `before` and `after` being declarations as
+  "changed", "settings", "secrets", "said", "keys", "allows", "current", "why"}`, `before` and `after` being declarations as
   `connection.list` gives them (`null` for an add's `before` and a removal's `after`), `changed` the
   keys an edit changes, `settings` those a `set` gives, `secrets` where each vault entry of the
   declaration shown goes (`{"key": "env" | "headers", "name", "entry", "entry_host", "host",
@@ -1525,6 +1525,17 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   `to_bind` when Accept waits for the entry, usable for the connection, to be bound to the
   connection's host; `entry_url` the entry's `url`; `origin` the connection's scheme, host and
   port),
+  `keys` each vault entry an `add` or `edit` names that the vault lacks, once, which its Accept is given
+  with (`approval.approve`): `{"entry", "why", "host", "origin", "username", "needs_username"}`, `why`
+  the agent's reason, `null` when it gave none, `host` and `origin` where it goes (`null` for a
+  program, which has it in its environment; `secrets` says each place), `username` the one the agent
+  said, and `needs_username` when it signs in with one nobody said (basic authentication),
+  `allows` what the same Accept allows of the entries that exist, each a fact given back as it was read
+  (`approval.approve`, `allow`): `{"kind": "every_project", "entry", "project"}`, the entry of that one
+  project becomes every project's, and `{"kind": "address", "entry", "host", "origin", "was", "instead"}`,
+  the entry, whose address is `was` (`null` for none), is sent to `host` too (`origin` is added to its
+  addresses), or `instead`, when the connection leaves that address and no other one names the entry,
+  `said` why the agent asks for it, in its words (`null` when it did not say),
   `review` whether the connection waits for the user's review (a server that does not start waits for
   no one): its card offers the review first, and a `set`'s Accept waits for it (`waits` says so),
   `current` whether it is still what the request says: one that is not is not done once allowed
@@ -1543,7 +1554,9 @@ setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
   of that very connection an agent asked: the user's own values are written instead of the
   agent's (the card's **Edit**), and the request is answered, the agent told what was written. It
   is decided under the file's lock before the write: one decided meanwhile (accepted) is
-  `refused`, and nothing is written.
+  `refused`, and nothing is written. Both take `keys` and `unlock`, as `approval.approve` does: the keys
+  typed beside the connection, each an entry it names that the vault lacks, kept with it or not at
+  all.
 
 Each emits `connection.changed`; accepting, turning one on or off and a cut-off give every running
 session the tools it has now before the answer (`docs/tools.md`, "When the tools change").
@@ -4196,7 +4209,7 @@ not offered is absent, and `{}` is only opened:
 |---|---|---|---|
 | `request` | `Request #3 waits for you` | what is asked (`Read .env`, `Run npm test`) | the request is decided or cancelled (`approval.decided`, `approval.cancelled`), by the window, the command line or an agent that holds it |
 | `question` | `Asks you a question` | the first line of the first question, as plain text, ending with "…" when there is more | the user answered it from its card, taken by the root or not (it waits again once the answer is taken back, `delivery.withdrawn`); the root took its answer: the card's, a message written with the card in front, or what a bot passed on (`agent.answered`), or its session was replaced (but for a bot's compaction), resumed or ended |
-| `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`) |
+| `vault` | `Asks you for a vault entry` | the entry's name | the ask is answered (`vault.ask_answered`), or is one with its agent's request (`vault.ask_joined` with `request`), which has a row of its own |
 | `report` | `Reported` | the start of its report, as plain text | never: it tells |
 | `told` | `Tells you` | the start of the bot's message, as plain text: Markdown reduced to its words (no emphasis marks, backticks, list markers nor code fences), the whitespace folded, cut at a word; read as it is kept when the bot's page is in front in a focused window that had an input in the last two minutes | never: it tells |
 | `failure` | `Failed` | its reason | never |
@@ -5336,7 +5349,7 @@ missing from it, with Show all, which reads this.
 
 #### `approval.approve`
 
-`{"number", "discard"?, "steps"?, "words"?}`. Allows the request, once: nothing it answers allows a later call.
+`{"number", "discard"?, "steps"?, "words"?, "keys"?, "allow"?, "unlock"?}`. Allows the request, once: nothing it answers allows a later call.
 `discard`, `true` for a workspace's removal only (`refused` for any other request), removes it
 even with what would be lost (`docs/workspaces.md`, "Removal"). Without it, the removal of a
 workspace whose card says something would be lost is `refused`, saying so, and the request still
@@ -5346,15 +5359,26 @@ still waits. A client that gives none (one of before) may allow, never discard, 
 asked again: its answer may be to what it said before. `steps`, for a workspace's removal,
 the labels of the teardown steps to run in place of those its card checked, and for a workspace's
 creation (`workspace` `create`, `agent_launch` with `new_workspace`), of its setup steps; a label
-with no step is `refused` and the request still waits; `refused` for any other request. Answered `{"request"}` once it
+with no step is `refused` and the request still waits; `refused` for any other request. `keys`, for a
+connection's `add` or `edit`, are the keys it names that the vault lacks (`connection.proposed`, `keys`):
+`{"<entry>": {"secret", "username"?}}`, all of them, kept and the connection written, or neither
+(`docs/vault.md`, "A key given with its connection"). `allow` is what the user read that it needs of the
+entries that exist (`connection.proposed`, `allows`), each fact as it was given: done with the write or
+not at all, `refused` when the request needs something else since. Left out, the request waits for
+`connection.share_entry` and `.bind_entry`, as for a client of before. A refusal repeats no secret, names in its `data`
+the entry it is about (`{"key": "<entry>"}`) when it is about one, and leaves the request waiting.
+A keyring that refuses a key is `unavailable`, saying why: nothing is written. `unlock`, `true` when the user is in front of it, lets a locked keyring ask them to open it. Answered `{"request"}` once it
 is decided; the call is then checked again, performed in the background, and its answer stored for
 the agent (`approval.settled`), except a `connections` write, which the call waits for (the user's
 own Save does the same, up to 30 seconds for a server's tools) and whose answer then also says what
-became of the connection: `{"request", "outcome", "failure"?, "connection": {"name", "state", "review"}}`,
+became of the connection: `{"request", "outcome", "failure"?, "connection": {"name", "state", "review", "trial"}}`,
 `outcome` being how the write ended (`done`, or what it was not: `failed`, `refused`, `not_executed`,
 or `asked_again` when the request waits for the user again,
 with `failure`, the sentence that says why), `review` being `true` when the connection now waits for a
-review the user can make, which the window opens at once, once the write is `done`. A call is done only while what it does is still what was allowed (a command edited meanwhile is not
+review the user can make, which the window opens at once, once the write is `done`, and `trial` how the
+connection answered as the daemon tried it: `answers`, `key_refused` (its server refuses the key),
+`no_answer`, or `null` when it was not tried (off, or awaiting review); `connection.add` and `.edit`
+answer it too. A call is done only while what it does is still what was allowed (a command edited meanwhile is not
 written; a session renamed changes nothing): otherwise the request is `pending` again under the
 same number, with its new words and a second `approval.requested` (`docs/tools.md`, "The gate"). `not-found` when there is no such request; `refused` when it is held by an agent, or already
 decided.

@@ -2992,10 +2992,11 @@ async fn renamed_in(
     }
     let json = declaration.json();
     // Boxed: an edit may start the server, whose sign-in may write the vault, which renames.
-    Box::pin(edit(
+    Box::pin(edit_if(
         daemon,
         json!({"name": declaration.name, "env": json.get("env"),
             "headers": json.get("headers"), "secrets": json.get("secrets")}),
+        &|| Ok(()),
     ))
     .await
 }
@@ -3039,8 +3040,41 @@ fn servers(
 /// agent's request the user accepted is still what they read (`requests::write`).
 pub(super) type Still<'a> = &'a (dyn Fn() -> std::result::Result<(), Failure> + Sync);
 
-async fn add(daemon: &Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
-    add_if(daemon, params, &|| Ok(())).await
+async fn add(daemon: &Arc<Daemon>, mut params: Value) -> std::result::Result<Value, Failure> {
+    let Some(keys) = requests::keys_taken(&mut params)? else {
+        return add_if(daemon, params, &|| Ok(())).await;
+    };
+    let table = requests::taken(params.clone())?.0;
+    let table = table
+        .as_object()
+        .ok_or_else(|| Failure::refused("connection.add takes an object"))?;
+    let after = Declaration::of(table, "connection").map_err(Failure::refused)?;
+    Box::pin(with_keys(daemon, params, after, keys, true)).await
+}
+
+/// The user's Save of `after` with the keys it lacks, typed beside it: both, or neither. The
+/// daemon's own work, which a client that goes away does not cut.
+async fn with_keys(
+    daemon: &Arc<Daemon>,
+    params: Value,
+    after: Declaration,
+    keys: (Value, bool),
+    adding: bool,
+) -> std::result::Result<Value, Failure> {
+    let daemon = daemon.clone();
+    crate::daemon::uncut(async move {
+        let agent = requests::asker(&daemon, &params);
+        let write = async {
+            match adding {
+                true => Box::pin(add_if(&daemon, params, &|| Ok(()))).await,
+                false => Box::pin(edit_if(&daemon, params, &|| Ok(()))).await,
+            }
+        };
+        let (keys, unlock) = keys;
+        let given = (keys, Vec::new(), unlock);
+        requests::given(&daemon, agent.as_deref(), &after, given, |_| true, write).await
+    })
+    .await
 }
 
 async fn add_if(
@@ -3164,13 +3198,32 @@ fn shown(daemon: &Daemon, name: &str) -> std::result::Result<Value, Failure> {
 fn shown_given(daemon: &Daemon, name: &str, given: bool) -> std::result::Result<Value, Failure> {
     let mut entry = shown(daemon, name)?;
     entry["given"] = json!(given);
+    entry["trial"] = json!(trial(daemon, name));
     Ok(entry)
+}
+
+/// How the connection `name`, just written, answered as the daemon tried it, as a code a client
+/// reads: `answers`, `key_refused` (its server refuses the key it was given) or `no_answer`; none
+/// when it was not tried (it is off, or waits for its review).
+fn trial(daemon: &Daemon, name: &str) -> Option<&'static str> {
+    let (declaration, _, state) = now_of(daemon, name)?;
+    match failing(daemon, &declaration) {
+        _ if !declaration.enabled || state == State::Off => None,
+        Some(why) if flottille_core::vault::refused_entry(&why) => Some("key_refused"),
+        Some(_) => Some("no_answer"),
+        None => (state == State::Ready).then_some("answers"),
+    }
 }
 
 /// `connection.edit {name, …}`: the keys given replace the declaration's; `null` removes one.
 /// A command given drops the URL, and the other way round.
-async fn edit(daemon: &Arc<Daemon>, params: Value) -> std::result::Result<Value, Failure> {
-    edit_if(daemon, params, &|| Ok(())).await
+async fn edit(daemon: &Arc<Daemon>, mut params: Value) -> std::result::Result<Value, Failure> {
+    let Some(keys) = requests::keys_taken(&mut params)? else {
+        return edit_if(daemon, params, &|| Ok(())).await;
+    };
+    let old = declaration(&daemon.paths, &named(&params)?)?;
+    let after = edited(&old, &requests::taken(params.clone())?.0)?;
+    Box::pin(with_keys(daemon, params, after, keys, false)).await
 }
 
 async fn edit_if(

@@ -628,3 +628,62 @@ fn state_of(machine: &Machine, id: &str) -> String {
         })
         .unwrap()
 }
+
+#[test]
+fn a_stand_in_s_change_of_a_connection_and_its_key_are_one_request() {
+    let linked = linked(server_user(None));
+    linked
+        .server
+        .user
+        .call(
+            "extension.set",
+            json!({"name": "connections", "enabled": true}),
+        )
+        .unwrap();
+    linked.call(
+        "vault",
+        json!({"action": "ask", "name": "notes-key", "why": "to read the notes"}),
+    );
+    let sent = sent_with(
+        &linked.key,
+        &linked.server,
+        vec![forged_tool_call(
+            &linked.root,
+            &linked.night,
+            &linked.root,
+            "full",
+            "connections",
+            json!({"action": "add", "name": "notes", "about": "Notes.",
+                "url": "https://notes.example.com/mcp",
+                "secrets": [{"in": "query", "name": "key", "entry": "notes-key"}]}),
+            &linked.caller,
+        )],
+    );
+    let held = sent[0].clone().unwrap();
+    assert_eq!(held["outcome"], "held", "{held:#}");
+    let number = held["request"].as_u64().unwrap();
+    let server = &linked.server.user;
+
+    let asks = server.call("vault.asks", json!({})).unwrap();
+    assert_eq!(asks["asks"], json!([]), "{asks}");
+    let shown = server
+        .call("connection.proposed", json!({"number": number}))
+        .unwrap();
+    assert_eq!(shown["keys"][0]["entry"], "notes-key", "{shown}");
+    assert_eq!(shown["keys"][0]["why"], "to read the notes", "{shown}");
+
+    // No: pc's agent is told once, of both.
+    server
+        .call("approval.deny", json!({"number": number}))
+        .unwrap();
+    back_on(&linked.pc);
+    prompted_with(
+        &linked.pc,
+        &[
+            &format!("Request #{number}"),
+            "notes-key you asked for with it is not set",
+        ],
+    );
+    a_while();
+    assert_eq!(prompts_with(&linked.pc, "[flottille:vault]"), 0);
+}

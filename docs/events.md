@@ -528,7 +528,10 @@ goes, the daemon's reading of `url` as a connection's login reads it, in ASCII; 
 `takes_username`. `vault.ask_joined` is another
 agent's ask while it is open: `agent`, `ask` (the request's number), `project`, `name`, `why`.
 `vault.ask_answered`, an event of the agent that opened it, closes it: `ask`, `project`, `name`,
-`outcome` (`set` or `dismissed`). Never a secret. A request to follow an address (`docs/follows.md`, "Who
+`outcome` (`set` or `dismissed`). Never a secret. `request`, on `vault.asked` or on a
+`vault.ask_joined` of the agent that asked, is the number of its held request to write the connection
+that names the entry: the two are one from then on (`docs/vault.md`), and it is closed with that
+request. A request to follow an address (`docs/follows.md`, "Who
 follows") is the same event, its `proposal` `follow` and its `follow` `{"id", "kind", "machine", "on"}`: the
 address, `null` for one whose link the user gives, and the machine that reads it, its key and its name, `null` for
 this one; `name` is the address's. Its `outcome` is `accepted` or `dismissed`.

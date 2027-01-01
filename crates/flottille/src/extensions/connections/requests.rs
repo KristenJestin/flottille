@@ -26,6 +26,12 @@ const AGENT_KEYS: [&str; 8] = [
     "name", "about", "command", "url", "env", "headers", "secrets", "only",
 ];
 
+/// What an agent says to the user with an `add` or an `edit`, which no declaration holds: `why` it
+/// asks for it, and of each entry the vault lacks (`keys`), where its secret is found.
+pub const SAID: [&str; 2] = ["why", "keys"];
+/// The most characters of each of them.
+const SAID_CHARS: usize = 500;
+
 /// Whether a call writes a connection: held for the user every time, in every mode.
 pub fn writes(tool: &str, args: &Value) -> bool {
     tool == "connections" && args["action"].as_str().is_some_and(|a| WRITES.contains(&a))
@@ -187,7 +193,7 @@ struct Proposal {
 
 /// The method params of the user's door an agent's declaration is, checked as the form checks
 /// its fields: a command is one line split without a shell, shell syntax refused; a variable or a
-/// header names a vault entry every project sees.
+/// header names a vault entry every project sees, or one the user is to give with the request.
 fn params_of(daemon: &Daemon, args: &Value, editing: bool) -> Result<Map<String, Value>, String> {
     let given = args.as_object().ok_or("connections takes an object")?;
     let entries = daemon
@@ -196,6 +202,25 @@ fn params_of(daemon: &Daemon, args: &Value, editing: bool) -> Result<Map<String,
     let mut params = Map::new();
     for (key, value) in given {
         if matches!(key.as_str(), "action" | "settings") {
+            continue;
+        }
+        if SAID.contains(&key.as_str()) {
+            let said = |text: &Value| {
+                text.as_str()
+                    .is_some_and(|text| text.chars().count() <= SAID_CHARS)
+            };
+            let fits = match key.as_str() {
+                "why" => said(value),
+                _ => value
+                    .as_object()
+                    .is_some_and(|keys| keys.values().all(said)),
+            };
+            if !fits {
+                return Err(format!(
+                    "{key}: why is a text, and keys an object, each vault entry you name to a \
+                     text, {SAID_CHARS} characters at most: what the user reads, never a secret"
+                ));
+            }
             continue;
         }
         if !AGENT_KEYS.contains(&key.as_str()) {
@@ -210,12 +235,12 @@ fn params_of(daemon: &Daemon, args: &Value, editing: bool) -> Result<Map<String,
             ("secrets", Value::Array(lines)) => {
                 for (n, line) in lines.iter().enumerate() {
                     let entry = line["entry"].as_str().unwrap_or_default();
-                    if !nameable(&entries, entry, true) {
+                    if !nameable(&entries, entry) {
                         // The value is not said back: it may be a secret written where a name goes.
                         return Err(format!(
                             "secrets[{n}].entry: names no vault entry: a secret is never written \
-                             here, only the name of an entry the vault list gives (or, on a URL's \
-                             secret line, of one the user is to make)"
+                             here, only the name of an entry the vault list gives, or of one the \
+                             user is to give"
                         ));
                     }
                 }
@@ -234,12 +259,12 @@ fn params_of(daemon: &Daemon, args: &Value, editing: bool) -> Result<Map<String,
                     let entry = entry.as_str().ok_or_else(|| {
                         format!("{key}.{variable}: must name a vault entry, a text")
                     })?;
-                    if !nameable(&entries, entry, key == "headers") {
+                    if !nameable(&entries, entry) {
                         // The value is not said back: it may be a secret written where a name goes.
                         return Err(format!(
                             "{key}.{variable}: names no vault entry: a secret is never written \
-                             here, only the name of an entry the vault list gives (or, on a URL's \
-                             secret line, of one the user is to make)"
+                             here, only the name of an entry the vault list gives, or of one the \
+                             user is to give"
                         ));
                     }
                     named.insert(variable.clone(), json!({"vault": entry}));
@@ -258,13 +283,11 @@ fn params_of(daemon: &Daemon, args: &Value, editing: bool) -> Result<Map<String,
     Ok(params)
 }
 
-/// Whether an agent may name `entry`: one of the vault, or, on a secret line of a URL's requests
-/// (`to_make`), one the user is to make before they accept (`waits`), whose name is an entry's and
-/// nothing that looks like a secret. A command's variables name entries that exist.
-fn nameable(entries: &[flottille_core::vault::Entry], entry: &str, to_make: bool) -> bool {
+/// Whether an agent may name `entry`: one of the vault, or one the user is to give as they accept
+/// (`waits`), whose name is an entry's and nothing that looks like a secret.
+fn nameable(entries: &[flottille_core::vault::Entry], entry: &str) -> bool {
     entries.iter().any(|known| known.name == entry)
-        || (to_make
-            && flottille_core::project::valid_name(entry)
+        || (flottille_core::project::valid_name(entry)
             && !random_like(entry)
             && flottille_core::secrets::mask(entry, &std::env::vars_os().collect()) == entry)
 }
@@ -442,8 +465,9 @@ fn address_problem(
 }
 
 /// What an agent is told with its held `add` or `edit` when the declaration names vault entries:
-/// what they must be for the user's Accept to go through, and how to ask for one the vault lacks.
-pub fn held_note(args: &Value) -> Option<String> {
+/// what they must be for the user's Accept to go through, and that those the vault lacks are given
+/// with it.
+pub fn held_note(daemon: &Daemon, args: &Value) -> Option<String> {
     let names = ["env", "headers", "secrets"]
         .iter()
         .any(|key| match &args[*key] {
@@ -451,17 +475,277 @@ pub fn held_note(args: &Value) -> Option<String> {
             Value::Array(lines) => !lines.is_empty(),
             _ => false,
         });
-    let name = args["name"].as_str()?;
     (matches!(args["action"].as_str(), Some("add" | "edit")) && names).then(|| {
-        format!(
-            "The vault entries a connection names are every project's, since a connection is \
-             given to every project, and a URL's secret goes only to its entry's own address \
-             (its url): the user's Accept waits until they are, and the user sets them from \
-             the request. One the vault lacks, ask the user for it: vault {{\"action\": \
-             \"ask\", \"name\": \"<entry>\", \"why\": \"<what it is for>\", \
-             \"connection\": \"{name}\"}}."
-        )
+        let mut note = "The vault entries a connection names are every project's, since a \
+                        connection is given to every project, and a URL's secret goes only to its \
+                        entry's own address (its url): the user's Accept waits until they are, \
+                        and the user sets them from the request."
+            .to_owned();
+        let missing = keys_missing(daemon, args);
+        if !missing.is_empty() {
+            note.push_str(&format!(
+                " The vault lacks {}: the user gives {} with this request, so do not ask for {} \
+                 apart; one answer comes, this request's.",
+                missing.join(", "),
+                if missing.len() == 1 { "it" } else { "them" },
+                if missing.len() == 1 { "it" } else { "them" },
+            ));
+        }
+        note
     })
+}
+
+/// The vault entries a held `add` or `edit` names that the vault lacks.
+pub fn keys_missing(daemon: &Daemon, args: &Value) -> Vec<String> {
+    if !matches!(args["action"].as_str(), Some("add" | "edit")) {
+        return Vec::new();
+    }
+    proposal(daemon, args)
+        .ok()
+        .and_then(|proposal| proposal.after)
+        .map(|after| missing(daemon, &after))
+        .unwrap_or_default()
+}
+
+// ── The keys given with the connection that names them (#2861) ───────────────────────────────
+
+/// The keys `after` names that the vault lacks, for the card of `request`: each once, with the
+/// agent's reason when it gave one, with the request or as it asked for the entry, and the address it goes to (none for a
+/// program, which is given it in its environment).
+fn keys_said(daemon: &Daemon, request: &approval::Request, after: &Declaration) -> Value {
+    let asked = crate::vault::asked_by(daemon, &request.agent);
+    let keys = missing(daemon, after).into_iter().map(|name| {
+        let asked = asked.get(&name);
+        let username = asked.and_then(|asked| asked.username.clone());
+        let why = request.shown["keys"][&name]
+            .as_str()
+            .or(asked.map(|asked| asked.why.as_str()));
+        json!({"entry": name, "why": why,
+            "host": host_of_reach(after), "origin": origin_of(after),
+            "needs_username": username.is_none() && signs_in_with(after, &name),
+            "username": username})
+    });
+    keys.collect()
+}
+
+/// Whether `after` sends the entry `name` as basic authentication, which needs its username.
+fn signs_in_with(after: &Declaration, name: &str) -> bool {
+    after
+        .secrets
+        .iter()
+        .any(|secret| secret.place == super::Carried::Basic && secret.entry == name)
+}
+
+/// The keys a client gives for the connection `after`, `{"<entry>": {"secret", "username"?}}`:
+/// each an entry it names. `agent` asked for the connection, when one did: what it said of an
+/// entry is the entry's. No refusal repeats what was given.
+fn keys_given(
+    daemon: &Daemon,
+    agent: Option<&str>,
+    after: &Declaration,
+    keys: &Value,
+) -> Result<Vec<crate::vault::NewKey>, Failure> {
+    if keys.is_null() {
+        return Ok(Vec::new());
+    }
+    let asked = agent
+        .map(|agent| crate::vault::asked_by(daemon, agent))
+        .unwrap_or_default();
+    let keys = keys.as_object().ok_or_else(|| {
+        Failure::refused("keys: an object, each vault entry's name to its {secret, username}")
+    })?;
+    let mut given = Vec::new();
+    for (name, key) in keys {
+        if !after.entries().any(|named| named == name) {
+            return Err(Failure::refused(format!(
+                "keys: the connection {} names no vault entry of each of those names: nothing is \
+                 written",
+                after.name
+            )));
+        }
+        let refused = |why: &str| crate::vault::key_refused(name, why);
+        let known = |(field, value): (&String, &Value)| {
+            matches!(field.as_str(), "secret" | "username")
+                && (value.is_string() || value.is_null())
+        };
+        let Some(secret) = key
+            .as_object()
+            .filter(|fields| fields.iter().all(known))
+            .and_then(|fields| fields.get("secret")?.as_str())
+        else {
+            return Err(refused(
+                "a key is its secret, a text, and its username when it has one",
+            ));
+        };
+        let asked = asked.get(name);
+        let username = key["username"]
+            .as_str()
+            .map(|username| username.trim().to_owned())
+            .filter(|username| !username.is_empty())
+            .or_else(|| asked.and_then(|asked| asked.username.clone()));
+        if username.is_none() && signs_in_with(after, name) {
+            return Err(refused(
+                "it signs in with a username and this secret: give the username too",
+            ));
+        }
+        given.push(crate::vault::NewKey {
+            name: name.clone(),
+            secret: secret.to_owned().into(),
+            username,
+            group: asked.and_then(|asked| asked.group.clone()),
+        });
+    }
+    Ok(given)
+}
+
+/// What the user's yes allows besides the declaration itself, as facts a client draws and gives
+/// back (`allow`), of `secrets`, where each entry goes: one of the asking agent's own project that
+/// becomes every project's, one sent to an address it does not have: in place of the one the
+/// connection leaves (`moved`, its host before), when no other connection names the entry.
+fn allows(daemon: &Daemon, secrets: &Value, moved: Option<(&str, String)>) -> Vec<Value> {
+    let mut allows = Vec::new();
+    for line in secrets.as_array().into_iter().flatten() {
+        let entry = &line["entry"];
+        let every = (line["share"] == true)
+            .then(|| json!({"kind": "every_project", "entry": entry, "project": line["project"]}));
+        let address = (line["to_bind"] == true).then(|| {
+            let was = line["entry_url"].as_str();
+            let instead = moved.as_ref().is_some_and(|(connection, host)| {
+                was.and_then(host_of).as_ref() == Some(host)
+                    && super::naming(daemon, entry.as_str().unwrap_or_default())
+                        .is_ok_and(|naming| naming.iter().all(|name| name == connection))
+            });
+            json!({"kind": "address", "entry": entry, "host": line["host"],
+                "origin": line["origin"], "was": was, "instead": instead})
+        });
+        for fact in every.into_iter().chain(address) {
+            if !allows.contains(&fact) {
+                allows.push(fact);
+            }
+        }
+    }
+    allows
+}
+
+/// Keeps `keys` for the connection `after`, widens the entries it is `allowed`, then does `write`, which writes it: both, or neither.
+/// The write says whether it was done (`done`); one that failed once the file named a key keeps
+/// it all the same, since the connection is there.
+pub(super) async fn given(
+    daemon: &Arc<Daemon>,
+    agent: Option<&str>,
+    after: &Declaration,
+    (keys, allowed, unlock): (Value, Vec<crate::vault::Allowed>, bool),
+    done: fn(&Value) -> bool,
+    write: impl Future<Output = Result<Value, Failure>>,
+) -> Result<Value, Failure> {
+    let keys = keys_given(daemon, agent, after, &keys)?;
+    let secrets: Vec<_> = keys.iter().map(|key| key.secret.clone()).collect();
+    let named = |name: &String| super::names(daemon, &after.name, name) == Ok(true);
+    let new: Vec<String> = keys
+        .iter()
+        .map(|key| &key.name)
+        .chain(allowed.iter().map(|allowed| &allowed.name))
+        .filter(|name| !named(name))
+        .cloned()
+        .collect();
+    let origin = origin_of(after);
+    let origin = origin.as_deref();
+    let kept = crate::vault::keep(daemon, &after.name, origin, keys, &allowed, unlock)
+        .await
+        .map_err(|failure| crate::vault::said_without(failure, &secrets))?;
+    let answer = write.await;
+    match answer.as_ref().is_ok_and(done) || new.iter().any(named) {
+        true => kept.stay(daemon),
+        false => kept.undo(daemon).await,
+    }
+    answer.map_err(|failure| crate::vault::said_without(failure, &secrets))
+}
+
+/// The user's Accept of `request` with the keys it lacks, and with each of `allow` they read: one
+/// the request does not need as it is now is refused, and allows nothing.
+pub async fn accepted_with(
+    daemon: &Arc<Daemon>,
+    request: &approval::Request,
+    (keys, allow, unlock): (Value, Vec<Value>, bool),
+    accept: impl Future<Output = Result<Value, Failure>>,
+) -> Result<Value, Failure> {
+    let args = &request.arguments;
+    if request.tool != "connections" || !matches!(args["action"].as_str(), Some("add" | "edit")) {
+        return Err(Failure::refused(format!(
+            "keys and allow answer only a request to add or edit a connection, and request #{} \
+             ({}) is none: approve it without them",
+            request.number, request.tool
+        )));
+    }
+    let proposal = proposal(daemon, args).map_err(Failure::refused)?;
+    let after = proposal
+        .after
+        .ok_or_else(|| Failure::refused("it writes no connection"))?;
+    let place = place_of(daemon, request);
+    let asker = place.as_ref().map(|place| place.project.as_str());
+    let before = proposal.before.as_ref();
+    let moved = before.and_then(|before| Some((before.name.as_str(), host_of_reach(before)?)));
+    let needs = allows(daemon, &secrets(daemon, &after, before, asker), moved);
+    if allow.iter().any(|fact| !needs.contains(fact)) {
+        return Err(Failure::refused(format!(
+            "request #{} needs something else of the vault since you read it, and still waits: \
+             read it again",
+            request.number
+        )));
+    }
+    let mut allowed: Vec<crate::vault::Allowed> = Vec::new();
+    for fact in &allow {
+        let name = fact["entry"].as_str().unwrap_or_default();
+        let at = match allowed.iter().position(|allowed| allowed.name == name) {
+            Some(at) => at,
+            None => {
+                allowed.push(crate::vault::Allowed {
+                    name: name.to_owned(),
+                    every: false,
+                    origin: None,
+                    instead_of: None,
+                });
+                allowed.len() - 1
+            }
+        };
+        match fact["origin"].as_str() {
+            Some(origin) => {
+                allowed[at].origin = Some(origin.to_owned());
+                allowed[at].instead_of = fact["was"]
+                    .as_str()
+                    .filter(|_| fact["instead"] == true)
+                    .map(str::to_owned);
+            }
+            None => allowed[at].every = true,
+        }
+    }
+    let (agent, done) = (Some(request.agent.as_str()), |answer: &Value| {
+        answer["outcome"] == "done"
+    });
+    given(daemon, agent, &after, (keys, allowed, unlock), done, accept).await
+}
+
+/// The `keys` and `unlock` of `connection.add` and `.edit`, out of their params: what the user
+/// typed beside the connection, or nothing.
+pub(super) fn keys_taken(params: &mut Value) -> Result<Option<(Value, bool)>, Failure> {
+    let Some(map) = params.as_object_mut() else {
+        return Ok(None);
+    };
+    let keys = map.remove("keys").unwrap_or_default();
+    let unlock = match map.remove("unlock").unwrap_or_default() {
+        Value::Null => false,
+        Value::Bool(unlock) => unlock,
+        _ => return Err(Failure::refused("unlock: true or false")),
+    };
+    let none = keys.is_null() || keys.as_object().is_some_and(Map::is_empty);
+    Ok((!none).then_some((keys, unlock)))
+}
+
+/// The agent whose request the params of `connection.add` or `.edit` answer, if they answer one.
+pub(super) fn asker(daemon: &Daemon, params: &Value) -> Option<String> {
+    let number = params["request"].as_u64()?;
+    let request = daemon.read(|store| store.request(number)).ok()??;
+    Some(request.agent)
 }
 
 /// The address an entry made for a connection is given: its URL's origin (scheme, host and port),
@@ -1174,7 +1458,10 @@ pub fn settled(daemon: &Arc<Daemon>, request: &approval::Request, done: bool) ->
     if review && done && matches!(args["action"].as_str(), Some("add" | "edit" | "on")) {
         review_waits(daemon, request, name);
     }
-    Some(json!({"name": name, "state": state.word(), "review": review}))
+    Some(
+        json!({"name": name, "state": state.word(), "review": review,
+        "trial": super::trial(daemon, name)}),
+    )
 }
 
 /// The user is to review `name`, after the request of `request.agent`: the card of its session,
@@ -1449,7 +1736,9 @@ pub(super) async fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, F
                 json!({"number": number, "action": args["action"], "name": args["name"],
                 "before": declaration(&daemon.paths, args["name"].as_str().unwrap_or_default())
                     .ok().map(|d| d.served_marked()),
-                "after": null, "changed": [], "settings": {}, "secrets": [], "current": false,
+                "after": null, "changed": [], "settings": {}, "secrets": [], "keys": [],
+                "allows": [],
+                "current": false,
                 "why": why}),
             );
         }
@@ -1472,6 +1761,17 @@ pub(super) async fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, F
         (Some(before), Some(after)) => changed(before, after),
         _ => Vec::new(),
     };
+    let goes = proposal
+        .after
+        .as_ref()
+        .or(proposal.before.as_ref())
+        .map_or(json!([]), |shown| {
+            secrets(daemon, shown, proposal.before.as_ref(), asker)
+        });
+    let written = proposal
+        .after
+        .as_ref()
+        .filter(|_| matches!(proposal.action.as_str(), "add" | "edit"));
     Ok(json!({
         "number": number,
         "action": proposal.action,
@@ -1480,8 +1780,21 @@ pub(super) async fn proposed(daemon: &Daemon, params: &Value) -> Result<Value, F
         "after": proposal.after.as_ref().map(Declaration::served_marked),
         "changed": changed,
         "settings": proposal.settings,
-        "secrets": proposal.after.as_ref().or(proposal.before.as_ref())
-            .map_or(json!([]), |shown| secrets(daemon, shown, proposal.before.as_ref(), asker)),
+        // Why its agent asks for it, in its words.
+        "said": request.shown["why"],
+        // What Accept allows of the entries that exist.
+        "allows": match written {
+            Some(_) => {
+                let before = proposal.before.as_ref();
+                let moved =
+                    before.and_then(|before| Some((before.name.as_str(), host_of_reach(before)?)));
+                allows(daemon, &goes, moved)
+            }
+            None => Vec::new(),
+        },
+        "secrets": goes,
+        // What Accept is given with: the keys the vault lacks.
+        "keys": written.map_or(json!([]), |after| keys_said(daemon, &request, after)),
         "current": current,
         // What its Accept is to.
         "words": request.words(),
@@ -1637,6 +1950,7 @@ pub fn asked_for(
         .chain(
             waiting(daemon, agent)
                 .into_iter()
+                .map(|(_, after)| after)
                 .filter(|after| after.name == name),
         )
         .collect();
@@ -1661,6 +1975,7 @@ pub fn asked_for(
 pub fn naming(daemon: &Daemon, agent: &str, entry: &str) -> Option<(String, Option<String>)> {
     waiting(daemon, agent)
         .into_iter()
+        .map(|(_, after)| after)
         .find(|after| after.entries().any(|named| named == entry))
         .map(|after| {
             let origin = origin_of(&after);
@@ -1668,9 +1983,19 @@ pub fn naming(daemon: &Daemon, agent: &str, entry: &str) -> Option<(String, Opti
         })
 }
 
-/// What the `add` and `edit` requests of the agent `agent` waiting for the user would leave:
-/// another agent's, maybe of another project, never chooses what this one's ask is for.
-fn waiting(daemon: &Daemon, agent: &str) -> Vec<Declaration> {
+/// The request of the agent `agent` waiting for the user that names the vault entry `entry` in the
+/// connection it writes.
+pub fn request_naming(daemon: &Daemon, agent: &str, entry: &str) -> Option<u64> {
+    waiting(daemon, agent)
+        .into_iter()
+        .find(|(_, after)| after.entries().any(|named| named == entry))
+        .map(|(number, _)| number)
+}
+
+/// What the `add` and `edit` requests of the agent `agent` waiting for the user would leave, by
+/// their number: another agent's, maybe of another project, never chooses what this one's ask is
+/// for.
+fn waiting(daemon: &Daemon, agent: &str) -> Vec<(u64, Declaration)> {
     daemon
         .read(|store| store.pending_requests(approval::USER))
         .unwrap_or_default()
@@ -1680,7 +2005,10 @@ fn waiting(daemon: &Daemon, agent: &str) -> Vec<Declaration> {
                 && request.tool == "connections"
                 && matches!(request.arguments["action"].as_str(), Some("add" | "edit"))
         })
-        .filter_map(|request| proposal(daemon, &request.arguments).ok()?.after)
+        .filter_map(|request| {
+            let after = proposal(daemon, &request.arguments).ok()?.after?;
+            Some((request.number, after))
+        })
         .collect()
 }
 

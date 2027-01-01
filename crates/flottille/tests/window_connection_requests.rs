@@ -1014,6 +1014,24 @@ fn url_of(vault: &Entity<VaultSection>, cx: &mut VisualTestContext) -> String {
     field.read_with(cx, |f, _| f.value().to_string())
 }
 
+/// The ask of `lead` for `hippocampe-key`, its own request naming it, as 0.7 wrote it: in two,
+/// each with its card.
+fn asked_in_two(user: &User, lead: &str) {
+    flottille_core::store::Store::open(&user.path("state/flottille/flottille.db"))
+        .unwrap()
+        .append_agent_event(
+            lead,
+            "vault.asked",
+            json!({"agent": lead, "project": "app", "name": "hippocampe-key",
+                "why": "the memory server's key", "description": null,
+                "url": "http://127.0.0.1:7468", "urls": ["http://127.0.0.1:7468"],
+                "host": "127.0.0.1", "username": null, "for": null, "every": true,
+                "connection": "hippocampe", "takes_username": false, "group": null}),
+            false,
+        )
+        .unwrap();
+}
+
 /// The agent asked for `hippocampe-key` after its request: the session's card of that ask, its
 /// New entry clicked, the vault's form open.
 fn new_entry_from_the_ask(
@@ -1120,11 +1138,7 @@ fn the_entry_dialog_from_a_connection_s_ask_chooses_every_project(cx: &mut TestA
     let user = user();
     let (lead, mcp) = a_root(&user);
     let number = hippocampe(&mcp);
-    let asked = mcp.call(
-        "vault",
-        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory server's key"}),
-    );
-    assert!(!asked.error, "{}", asked.text);
+    asked_in_two(&user, &lead);
 
     let (shell, cx) = window(&user, cx);
     let (_, vault) = new_entry_from_the_ask(&shell, cx, &lead);
@@ -1158,12 +1172,7 @@ fn an_entry_made_for_a_connection_gets_its_address(cx: &mut TestAppContext) {
     let user = user();
     let (lead, mcp) = a_root(&user);
     hippocampe(&mcp);
-    let asked = mcp.call(
-        "vault",
-        json!({"action": "ask", "name": "hippocampe-key", "why": "the memory server's key",
-            "connection": "hippocampe"}),
-    );
-    assert!(!asked.error, "{}", asked.text);
+    asked_in_two(&user, &lead);
 
     let (shell, cx) = window(&user, cx);
     let (_, vault) = new_entry_from_the_ask(&shell, cx, &lead);

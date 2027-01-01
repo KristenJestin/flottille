@@ -1138,19 +1138,29 @@ fn the_user_s_own_form_binds_an_entry_to_any_host() {
 }
 
 #[test]
-fn an_agent_s_env_cannot_name_a_missing_entry() {
+fn an_agent_s_env_names_a_key_the_user_is_to_give() {
     let user = user();
     project(&user, "app");
     turn_on(&user);
     let (_, mcp) = root(&user);
     let line = line_of(&user, "almanac");
-    let sent = refused(mcp.call(
-        "connections",
-        json!({"action": "add", "name": "almanac", "about": "Notes.", "command": line,
-            "env": {"ALMANAC_TOKEN": "almanac-token"}}),
-    ));
+    let proposing = |entry: &str| {
+        mcp.call(
+            "connections",
+            json!({"action": "add", "name": "almanac", "about": "Notes.", "command": line,
+                "env": {"ALMANAC_TOKEN": entry}}),
+        )
+    };
+    // A secret written where a name goes is still refused, unsaid.
+    let written = "0123456789abcdef0123456789abcdef01234567";
+    let sent = refused(proposing(written));
     assert!(sent.contains("names no vault entry"), "{sent}");
+    assert!(!sent.contains(written), "{sent}");
     assert_eq!(pending(&user), 0);
+
+    let number = held(&proposing("almanac-token"));
+    let why = waits(&user, number);
+    assert!(why.contains("almanac-token"), "{why}");
 }
 
 #[test]
@@ -1318,7 +1328,7 @@ fn the_connections_tool_says_its_entries_are_every_project_s() {
         .to_owned();
     assert!(description.contains("every project's"), "{description}");
     assert!(
-        description.contains("vault {action: \"ask\"") && description.contains("connection"),
+        description.contains("the user gives it with the request"),
         "{description}"
     );
     // The tool to ask with is there, though the project sees no entry yet.
@@ -1341,8 +1351,10 @@ fn the_connections_tool_says_its_entries_are_every_project_s() {
     );
     held(&answer);
     assert!(answer.text.contains("every project's"), "{}", answer.text);
+    // The key it lacks goes with it: the agent does not ask a second time.
     assert!(
-        answer.text.contains("\"connection\": \"hippocampe\""),
+        answer.text.contains("The vault lacks hippocampe-key")
+            && answer.text.contains("do not ask for it apart"),
         "{}",
         answer.text
     );
@@ -2043,4 +2055,712 @@ fn a_second_accepted_edit_keeps_one_review_card_and_one_delivery() {
         .optional()
         .unwrap();
     assert_eq!(earlier, None, "one delivery, not two");
+}
+
+// ── A connection and its key are one request (#2861) ────────────────────────────────────────
+
+/// The key the user types with a connection, which nothing may give back.
+const KEY: &str = "hippocampe-k3y-typed-once";
+
+fn ask_for(mcp: &Mcp, entry: &str, why: &str) -> String {
+    done(mcp.call("vault", json!({"action": "ask", "name": entry, "why": why})))
+}
+
+fn asks(user: &User) -> Vec<Value> {
+    user.call("vault.asks", json!({})).unwrap()["asks"]
+        .as_array()
+        .unwrap()
+        .clone()
+}
+
+/// The kinds of the notifications that wait for the user.
+fn notified(user: &User) -> Vec<String> {
+    user.call("notifications.list", json!({})).unwrap()["notifications"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["resolved"] == false)
+        .map(|row| row["kind"].as_str().unwrap().to_owned())
+        .filter(|kind| kind == "vault" || kind == "request")
+        .collect()
+}
+
+fn in_the_vault(user: &User, name: &str) -> bool {
+    user.call("vault.list", json!({})).unwrap()["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|entry| entry["name"] == name)
+}
+
+/// The deliveries of `agent`, as `(id, body)`.
+fn deliveries(user: &User, agent: &str) -> Vec<(String, String)> {
+    let store = store(user);
+    let mut statement = store
+        .prepare("SELECT id, body FROM deliveries WHERE agent = ?1")
+        .unwrap();
+    statement
+        .query_map([agent], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect()
+}
+
+/// No file of the daemon's holds `secret`: its store, its logs, its settings.
+fn nothing_holds(user: &User, secret: &str) {
+    let mut folders: Vec<PathBuf> = ["state", "runtime", "config", "data", "home"]
+        .into_iter()
+        .map(|folder| user.path(folder))
+        .collect();
+    while let Some(folder) = folders.pop() {
+        for item in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            let path = item.path();
+            if item.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(path);
+            } else if item.file_type().is_ok_and(|kind| kind.is_file())
+                && let Ok(bytes) = std::fs::read(&path)
+            {
+                let found = bytes.windows(secret.len()).any(|w| w == secret.as_bytes());
+                assert!(!found, "{} holds the secret", path.display());
+            }
+        }
+    }
+}
+
+/// The request `number` holds the one key `hippocampe-key`, asked for `why`, and nothing else of
+/// it waits for the user.
+fn one_request(user: &User, number: u64, why: &str) {
+    assert!(asks(user).is_empty(), "no card of its own");
+    assert_eq!(pending(user), 1);
+    eventually("one notification", || notified(user) == ["request"]);
+    let shown = proposed(user, number);
+    assert_eq!(
+        shown["keys"],
+        json!([{"entry": "hippocampe-key", "why": why, "host": "127.0.0.1",
+            "origin": "http://127.0.0.1:7468", "needs_username": false, "username": null}]),
+        "{shown}"
+    );
+    let inbox = user.call("inbox.list", json!({})).unwrap();
+    assert!(
+        inbox["entries"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["kind"] != "vault" || entry["resolved"] == true),
+        "{inbox}"
+    );
+}
+
+#[test]
+fn a_change_then_the_ask_for_its_key_are_one_request() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+
+    let number = propose_hippocampe(&mcp);
+    let said = ask_for(&mcp, "hippocampe-key", "the memory's key");
+
+    assert!(said.contains(&format!("request #{number}")), "{said}");
+    one_request(&user, number, "the memory's key");
+    // Asked twice, it is still the one.
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+    one_request(&user, number, "the memory's key");
+}
+
+#[test]
+fn the_ask_for_a_key_then_the_change_are_one_request() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+    assert_eq!(asks(&user).len(), 1, "alone, it has a card of its own");
+    eventually("its notification", || notified(&user) == ["vault"]);
+    let number = propose_hippocampe(&mcp);
+
+    one_request(&user, number, "the memory's key");
+}
+
+#[test]
+fn accept_with_the_key_keeps_it_for_the_connection_alone() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+
+    let answer = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "keys": {"hippocampe-key": {"secret": KEY}}}),
+        )
+        .unwrap();
+
+    assert_eq!(answer["outcome"], "done", "{answer}");
+    // Written, and nothing listens there: a client reads it as a code.
+    assert_eq!(answer["connection"]["trial"], "no_answer", "{answer}");
+    assert!(connection(&user, "hippocampe").is_some());
+    let entry = vault_entry(&user, "hippocampe-key");
+    assert_eq!(entry["uses"], json!(["connection:hippocampe"]), "{entry}");
+    assert_eq!(entry["url"], "http://127.0.0.1:7468", "{entry}");
+    assert_eq!(entry["project"], Value::Null, "{entry}");
+    assert!(asks(&user).is_empty());
+    assert_eq!(pending(&user), 0);
+    // Told once, of both, and never the key.
+    let body = delivered(&user, number);
+    assert!(
+        body.contains("The vault entry hippocampe-key you asked for with it is set"),
+        "{body}"
+    );
+    let told = deliveries(&user, &agent);
+    assert!(
+        !told.iter().any(|(id, _)| id.starts_with("vault-ask-")),
+        "{told:?}"
+    );
+    for said in [
+        answer.to_string(),
+        entry.to_string(),
+        proposed(&user, number).to_string(),
+    ] {
+        assert!(!said.contains(KEY), "{said}");
+    }
+    nothing_holds(&user, KEY);
+}
+
+#[test]
+fn a_program_is_given_its_key_with_the_change() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let line = line_of(&user, "almanac");
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "almanac", "about": "Notes.", "command": line,
+            "env": {"ALMANAC_TOKEN": "almanac-token"}}),
+    ));
+    let shown = proposed(&user, number);
+    assert_eq!(shown["keys"][0]["host"], Value::Null, "{shown}");
+    assert_eq!(shown["keys"][0]["why"], Value::Null, "{shown}");
+
+    user.call(
+        "approval.approve",
+        json!({"number": number, "keys": {"almanac-token": {"secret": KEY}}}),
+    )
+    .unwrap();
+
+    assert_eq!(connection(&user, "almanac").unwrap()["state"], "ready");
+    let entry = vault_entry(&user, "almanac-token");
+    assert_eq!(entry["uses"], json!(["connection:almanac"]), "{entry}");
+    assert_eq!(entry["url"], Value::Null, "{entry}");
+}
+
+#[test]
+fn a_connection_that_cannot_be_written_keeps_no_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+    let (settings, folder) = (
+        user.path("config/flottille/extensions.toml"),
+        user.path("config/flottille"),
+    );
+    let may_write = |may: bool| {
+        let mode = |open, shut| std::fs::Permissions::from_mode(if may { open } else { shut });
+        std::fs::set_permissions(&settings, mode(0o600, 0o400)).unwrap();
+        std::fs::set_permissions(&folder, mode(0o700, 0o500)).unwrap();
+    };
+
+    may_write(false);
+    let answer = user.call(
+        "approval.approve",
+        json!({"number": number, "keys": {"hippocampe-key": {"secret": KEY}}}),
+    );
+    may_write(true);
+
+    let answer = answer.unwrap();
+    assert_eq!(answer["outcome"], "failed", "{answer}");
+    assert!(connection(&user, "hippocampe").is_none());
+    assert!(!in_the_vault(&user, "hippocampe-key"));
+    let body = delivered(&user, number);
+    assert!(
+        body.contains("The vault entry hippocampe-key you asked for with it is not set"),
+        "{body}"
+    );
+    nothing_holds(&user, KEY);
+}
+
+#[test]
+fn a_change_answered_on_other_words_keeps_no_key_and_still_waits() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+
+    user.call(
+        "approval.approve",
+        json!({"number": number, "words": "others",
+            "keys": {"hippocampe-key": {"secret": KEY}}}),
+    )
+    .unwrap_err();
+
+    assert!(!in_the_vault(&user, "hippocampe-key"));
+    assert_eq!(pending(&user), 1);
+}
+
+#[test]
+fn a_keyring_that_refuses_the_key_leaves_the_change_unwritten() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+    let file = user.path("config/flottille/keyring.toml");
+    let kept = std::fs::read_to_string(&file).unwrap();
+    std::fs::write(&file, format!("fail_stores = 1\n{kept}")).unwrap();
+    let give = || {
+        user.call(
+            "approval.approve",
+            json!({"number": number, "keys": {"hippocampe-key": {"secret": KEY}}}),
+        )
+    };
+
+    let (_, why) = give().unwrap_err();
+
+    assert!(why.contains("the keyring refused to store it"), "{why}");
+    assert!(!why.contains(KEY), "{why}");
+    assert!(connection(&user, "hippocampe").is_none());
+    assert!(!in_the_vault(&user, "hippocampe-key"));
+    assert_eq!(pending(&user), 1, "it still waits");
+    // The same answer goes through once the keyring takes it.
+    assert_eq!(give().unwrap()["outcome"], "done");
+    assert!(in_the_vault(&user, "hippocampe-key"));
+}
+
+#[test]
+fn no_refuses_the_change_and_its_key_and_the_agent_is_told_once() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+    let number = propose_hippocampe(&mcp);
+    let before = deliveries(&user, &agent).len();
+
+    user.call("approval.deny", json!({"number": number}))
+        .unwrap();
+
+    let body = delivered(&user, number);
+    assert!(
+        body.contains("refused by the user")
+            && body.contains("The vault entry hippocampe-key you asked for with it is not set"),
+        "{body}"
+    );
+    assert_eq!(deliveries(&user, &agent).len(), before + 1, "told once");
+    assert!(asks(&user).is_empty());
+    assert!(connection(&user, "hippocampe").is_none());
+    eventually("nothing waits", || notified(&user).is_empty());
+    // The name may be asked for again, alone this time.
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+    assert_eq!(asks(&user).len(), 1);
+}
+
+#[test]
+fn two_missing_keys_are_given_together_or_not_at_all() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "header", "name": "X-App", "entry": "notes-app"},
+                {"in": "query", "name": "key", "entry": "notes-key"},
+                {"in": "cookie", "name": "session", "entry": "notes-key"}]}),
+    ));
+    let entries: Vec<Value> = proposed(&user, number)["keys"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|key| key["entry"].clone())
+        .collect();
+    assert_eq!(
+        entries,
+        [json!("notes-app"), json!("notes-key")],
+        "each once"
+    );
+
+    let (_, why) = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "keys": {"notes-app": {"secret": KEY}}}),
+        )
+        .unwrap_err();
+    assert!(why.contains("notes-key"), "{why}");
+    assert!(!in_the_vault(&user, "notes-app"), "none is kept");
+    assert_eq!(pending(&user), 1);
+
+    let answer = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "keys": {"notes-app": {"secret": KEY},
+                "notes-key": {"secret": "another-k3y-typed"}}}),
+        )
+        .unwrap();
+    assert_eq!(answer["outcome"], "done", "{answer}");
+    assert!(in_the_vault(&user, "notes-app") && in_the_vault(&user, "notes-key"));
+}
+
+/// An agent's request naming an entry of its project's alone, for another host than the
+/// connection's, and a key the vault lacks.
+fn propose_needing_all(user: &User, mcp: &Mcp) -> u64 {
+    user.call(
+        "vault.set",
+        json!({"name": "notes-app", "secret": SECRET, "project": "app",
+            "url": "https://old.example.com"}),
+    )
+    .unwrap();
+    held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "header", "name": "X-App", "entry": "notes-app"},
+                {"in": "query", "name": "key", "entry": "notes-key"}]}),
+    ))
+}
+
+#[test]
+fn one_yes_gives_the_key_and_allows_what_the_change_needs() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_needing_all(&user, &mcp);
+    let allows = proposed(&user, number)["allows"].clone();
+    assert_eq!(
+        allows,
+        json!([{"kind": "every_project", "entry": "notes-app", "project": "app"},
+            {"kind": "address", "entry": "notes-app", "host": "127.0.0.1",
+                "origin": "http://127.0.0.1:7468", "was": "https://old.example.com",
+                "instead": false}])
+    );
+    let keys = json!({"notes-key": {"secret": KEY}});
+
+    // A client that does not say what it allows still waits, as one of before.
+    user.call(
+        "approval.approve",
+        json!({"number": number, "keys": keys.clone()}),
+    )
+    .unwrap_err();
+    // Nor is another address than the one the user read allowed.
+    let mut other = allows.clone();
+    other[1]["origin"] = json!("https://elsewhere.example.com");
+    user.call(
+        "approval.approve",
+        json!({"number": number, "keys": keys.clone(), "allow": other}),
+    )
+    .unwrap_err();
+    assert_eq!(vault_entry(&user, "notes-app")["project"], "app");
+    assert!(!in_the_vault(&user, "notes-key"));
+    assert_eq!(pending(&user), 1);
+
+    let answer = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "keys": keys, "allow": allows}),
+        )
+        .unwrap();
+
+    assert_eq!(answer["outcome"], "done", "{answer}");
+    let widened = vault_entry(&user, "notes-app");
+    assert_eq!(widened["project"], Value::Null, "{widened}");
+    assert_eq!(
+        widened["urls"],
+        json!(["https://old.example.com", "http://127.0.0.1:7468"]),
+        "{widened}"
+    );
+    assert!(in_the_vault(&user, "notes-key"));
+}
+
+#[test]
+fn the_key_of_a_connection_that_moves_goes_to_its_new_address_instead() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    entry(&user, "sentry-key", Some("https://old.example.com"));
+    let secrets = json!([{"in": "query", "name": "key", "entry": "sentry-key"}]);
+    user.call(
+        "connection.add",
+        json!({"name": "sentry", "about": "Errors.", "url": "https://old.example.com/mcp",
+            "secrets": secrets}),
+    )
+    .unwrap();
+    let (_, mcp) = root(&user);
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "edit", "name": "sentry", "url": "http://127.0.0.1:7468/mcp"}),
+    ));
+    let allows = proposed(&user, number)["allows"].clone();
+    assert_eq!(allows[0]["instead"], true, "{allows}");
+
+    user.call(
+        "approval.approve",
+        json!({"number": number, "allow": allows}),
+    )
+    .unwrap();
+
+    let entry = vault_entry(&user, "sentry-key");
+    assert_eq!(entry["urls"], json!(["http://127.0.0.1:7468"]), "{entry}");
+}
+
+#[test]
+fn the_agent_says_why_and_where_each_key_is_found_in_the_one_call() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    let asking = |more: Value| {
+        let mut args = json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "query", "name": "key", "entry": "notes-key"}]});
+        for (key, value) in more.as_object().unwrap() {
+            args[key] = value.clone();
+        }
+        mcp.call("connections", args)
+    };
+    refused(asking(json!({"keys": {"notes-key": {"secret": "x"}}})));
+    refused(asking(json!({"why": "w".repeat(501)})));
+
+    let number = held(&asking(json!({"why": "The notes moved.",
+        "keys": {"notes-key": "In Notes: Your account, Tokens."}})));
+
+    let shown = proposed(&user, number);
+    assert_eq!(shown["said"], "The notes moved.", "{shown}");
+    assert_eq!(
+        shown["keys"][0]["why"], "In Notes: Your account, Tokens.",
+        "{shown}"
+    );
+    assert_eq!(shown["current"], true, "{shown}");
+    // What is performed is the declaration alone, which a version before this reads.
+    let arguments: String = store(&user)
+        .query_row(
+            "SELECT arguments FROM approval_requests WHERE agent = ?1",
+            [&agent],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!arguments.contains("moved"), "{arguments}");
+    let answer = user
+        .call(
+            "approval.approve",
+            json!({"number": number, "keys": {"notes-key": {"secret": KEY}}}),
+        )
+        .unwrap();
+    assert_eq!(answer["outcome"], "done", "{answer}");
+}
+
+#[test]
+fn what_a_yes_allowed_is_taken_back_when_nothing_is_written() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_needing_all(&user, &mcp);
+    let allows = proposed(&user, number)["allows"].clone();
+    let before = vault_entry(&user, "notes-app");
+
+    user.call(
+        "approval.approve",
+        json!({"number": number, "words": "others", "allow": allows,
+            "keys": {"notes-key": {"secret": KEY}}}),
+    )
+    .unwrap_err();
+
+    assert_eq!(vault_entry(&user, "notes-app"), before);
+    assert!(!in_the_vault(&user, "notes-key"));
+}
+
+#[test]
+fn a_key_that_does_not_fit_is_refused_unsaid() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    entry(&user, "taken", None);
+    let (_, mcp) = root(&user);
+    let number = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": "http://127.0.0.1:7468/mcp",
+            "secrets": [{"in": "basic", "entry": "notes-login"},
+                {"in": "query", "name": "key", "entry": "taken"}]}),
+    ));
+    let shown = proposed(&user, number);
+    assert_eq!(shown["keys"][0]["needs_username"], true, "{shown}");
+
+    for (keys, says) in [
+        (json!({"notes-login": {"secret": KEY}}), "username"),
+        (
+            json!({"notes-login": {"secret": "zq7", "username": "ada"}}),
+            "characters at least",
+        ),
+        (json!({"notes-login": KEY}), "its secret"),
+        (
+            json!({"notes-login": {"secret": KEY, "url": KEY}}),
+            "its secret",
+        ),
+        (
+            json!({"elsewhere": {"secret": KEY}}),
+            "names no vault entry",
+        ),
+        (json!({"taken": {"secret": KEY}}), "already"),
+        (json!([KEY]), "keys"),
+    ] {
+        let (_, why) = user
+            .call(
+                "approval.approve",
+                json!({"number": number, "keys": keys.clone()}),
+            )
+            .unwrap_err();
+        assert!(why.contains(says), "{keys}: {why}");
+        assert!(!why.contains(KEY) && !why.contains("zq7"), "{why}");
+        assert!(!in_the_vault(&user, "notes-login"), "{keys}");
+    }
+    // Keys answer a connection's change alone.
+    let off = held(&mcp.call(
+        "connections",
+        json!({"action": "add", "name": "other", "about": "Other.",
+            "url": "http://127.0.0.1:7468/mcp"}),
+    ));
+    user.call(
+        "approval.approve",
+        json!({"number": off, "keys": {"notes-login": {"secret": KEY}}}),
+    )
+    .unwrap_err();
+    assert_eq!(pending(&user), 2);
+}
+
+#[test]
+fn by_hand_a_key_is_typed_where_it_is_needed() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let command = flottille_core::command::split_line(&line_of(&user, "almanac")).unwrap();
+    let adding = |request: Value| {
+        user.call(
+            "connection.add",
+            json!({"name": "almanac", "about": "Notes.", "command": command,
+                "env": {"TOKEN": {"vault": "almanac-key"}},
+                "keys": {"almanac-key": {"secret": KEY}}, "unlock": true, "request": request}),
+        )
+    };
+
+    // One that cannot be written keeps no key.
+    adding(json!(4096)).unwrap_err();
+    assert!(!in_the_vault(&user, "almanac-key"));
+
+    let shown = adding(Value::Null).unwrap();
+    assert_eq!(shown["state"], "ready", "{shown}");
+    assert!(!shown.to_string().contains(KEY), "{shown}");
+    assert!(!file(&user).contains(KEY));
+    let entry = vault_entry(&user, "almanac-key");
+    assert_eq!(entry["uses"], json!(["connection:almanac"]), "{entry}");
+
+    // A second one, later, beside the first.
+    user.call(
+        "connection.edit",
+        json!({"name": "almanac", "env": {"TOKEN": {"vault": "almanac-key"},
+                "OTHER": {"vault": "almanac-key-2"}},
+            "keys": {"almanac-key-2": {"secret": "another-k3y-typed"}}}),
+    )
+    .unwrap();
+    assert!(in_the_vault(&user, "almanac-key-2"));
+    // An entry that exists is never given another secret from there.
+    let (_, why) = user
+        .call(
+            "connection.edit",
+            json!({"name": "almanac", "about": "Mine.",
+                "keys": {"almanac-key": {"secret": "a-third-k3y-typed"}}}),
+        )
+        .unwrap_err();
+    assert!(why.contains("already"), "{why}");
+    assert_eq!(connection(&user, "almanac").unwrap()["about"], "Notes.");
+    nothing_holds(&user, KEY);
+}
+
+#[test]
+fn the_user_s_own_values_answer_a_request_with_its_key() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (_, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+    ask_for(&mcp, "hippocampe-key", "the memory's key");
+
+    user.call(
+        "connection.add",
+        json!({"name": "hippocampe", "about": "What I remember.",
+            "url": "http://127.0.0.1:7468/mcp", "request": number,
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "hippocampe-key"}],
+            "keys": {"hippocampe-key": {"secret": KEY}}}),
+    )
+    .unwrap();
+
+    assert_eq!(pending(&user), 0);
+    assert!(in_the_vault(&user, "hippocampe-key"));
+    let body = delivered(&user, number);
+    assert!(body.contains("What I remember."), "{body}");
+    assert!(
+        body.contains("hippocampe-key you asked for with it is set"),
+        "{body}"
+    );
+}
+
+#[test]
+fn a_request_in_two_of_a_version_before_is_answered_as_it_was() {
+    let user = user();
+    project(&user, "app");
+    turn_on(&user);
+    let (agent, mcp) = root(&user);
+    let number = propose_hippocampe(&mcp);
+    // As 0.7 wrote the ask of a key its own request names: nothing says they are one.
+    let ask = {
+        let mut store =
+            flottille_core::store::Store::open(&user.path("state/flottille/flottille.db")).unwrap();
+        store
+            .append_agent_event(
+                &agent,
+                "vault.asked",
+                json!({"agent": agent, "project": "app", "name": "hippocampe-key",
+                    "why": "the memory's key", "description": null,
+                    "url": "http://127.0.0.1:7468", "urls": ["http://127.0.0.1:7468"],
+                    "host": "127.0.0.1", "username": null, "for": null, "every": true,
+                    "connection": "hippocampe", "takes_username": false, "group": null}),
+                false,
+            )
+            .unwrap()
+            .seq
+    };
+
+    assert_eq!(asks(&user).len(), 1, "a card of its own");
+    let why = waits(&user, number);
+    assert!(why.contains("hippocampe-key"), "{why}");
+    user.call(
+        "vault.set",
+        json!({"name": "hippocampe-key", "secret": KEY, "url": "http://127.0.0.1:7468"}),
+    )
+    .unwrap();
+    assert!(asks(&user).is_empty());
+    let body = delivery(&user, &format!("vault-ask-{ask}-{agent}"));
+    assert!(body.contains("the user set the vault entry"), "{body}");
+    let body = approve(&user, number);
+    assert!(body.contains("and Flottille has now done it"), "{body}");
 }

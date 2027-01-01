@@ -83,6 +83,12 @@ fn asks(user: &User) -> Vec<Value> {
         .clone()
 }
 
+/// What each ask was written as, one with a request or not.
+fn asked_events(user: &User) -> Vec<Value> {
+    let events = store(user).events_named(&["vault.asked"], 0).unwrap();
+    events.into_iter().map(|event| event.data).collect()
+}
+
 fn ask(mcp: &Mcp, name: &str, why: &str) -> common::mcp::Answer {
     mcp.call("vault", json!({"action": "ask", "name": name, "why": why}))
 }
@@ -764,17 +770,18 @@ fn a_vault_ask_for_a_connection_is_every_project_s() {
     // the entry's address is the connection's.
     let asked = ask(&mcp, "hippocampe-key", "the key of the memory server");
     assert!(!asked.error, "{}", asked.text);
-    assert!(asked.text.contains("every project"), "{}", asked.text);
-    let open = asks(&user);
+    // It is one with that request (#2861), and is asked of the user there.
+    assert!(
+        asked.text.contains("goes with your request"),
+        "{}",
+        asked.text
+    );
+    assert!(asks(&user).is_empty(), "{:?}", asks(&user));
+    let open = asked_events(&user);
     assert_eq!(open[0]["connection"], "hippocampe", "{open:?}");
     assert_eq!(open[0]["every"], true, "{open:?}");
     assert_eq!(open[0]["url"], "http://127.0.0.1:7468", "{open:?}");
     assert_eq!(open[0]["host"], "127.0.0.1", "{open:?}");
-    assert!(
-        inbox_text(&user, "hippocampe-key").contains("every project"),
-        "{}",
-        inbox_text(&user, "hippocampe-key")
-    );
 
     // Named by the argument too, for an entry the connection gives its server: never this
     // project's alone, never a connection nobody asked.
@@ -824,7 +831,7 @@ fn a_vault_ask_for_a_connection_is_every_project_s() {
             "connection": "recall"}),
     );
     assert!(!named.error, "{}", named.text);
-    let second = asks(&user)
+    let second = asked_events(&user)
         .into_iter()
         .find(|ask| ask["name"] == "recall-key")
         .unwrap();
@@ -832,7 +839,9 @@ fn a_vault_ask_for_a_connection_is_every_project_s() {
     assert_eq!(second["connection"], "recall", "{second}");
     assert_eq!(second["url"], "https://recall.example.com", "{second}");
     assert!(
-        !asks(&user).iter().any(|ask| ask["name"] == "recall-login"),
+        !asked_events(&user)
+            .iter()
+            .any(|ask| ask["name"] == "recall-login"),
         "nothing asked for the login"
     );
 }

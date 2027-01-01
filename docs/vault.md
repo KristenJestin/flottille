@@ -334,6 +334,14 @@ an entry to the vault, not a request with rules of its own.
   daemon refuses keeps every field as typed, **the secret included**, back in its masked field
   (held in the window's memory alone while the save runs, never stored, logged or shown), and the
   refusal folds away once a field changes. There is no second form.
+- **One with the change that names it** (#2861). An ask for an entry that a request of the same agent
+  waiting for the user names in the connection it writes (`docs/extensions.md`, "Connections") is one
+  request with it, whichever came first: the daemon joins them (`vault.asked` or `vault.ask_joined`
+  with `request`, the number of that request), and the ask has no card, no notification, no reminder
+  and no place in `vault.asks` of its own. The request shows the key with the agent's reason
+  (`connection.proposed`, `keys`), its secret is typed there, and its one answer says what became
+  of the key. An ask another agent joined stays one of its own, and so is one a version before this
+  wrote: it is answered as below.
 - **One request a name.** While a request for a name is open, another ask for it joins it when it
   is the same project's or the request is every project's; another project's agent is refused
   (`ask under another name`). Entry names are shared across projects, so an agent of another
@@ -419,6 +427,24 @@ differ.
     secrets itself when the window lists the request (`vault.asks` says `same_secret`, `null` when
     the keyring cannot tell now), and says it to the user alone: never to the agent, in no answer,
     delivery, event or log. Accept is `vault.merge`.
+
+## A key given with its connection
+
+A key made for a connection is given with it (#2861): `approval.approve` of an agent's request, and
+`connection.add` and `.edit` of the user's own form, take `keys`, each entry the connection names that
+the vault lacks with its secret (`docs/protocol.md`). The entry is bound to that connection alone, at
+its address alone (none for a program), every project's, as any entry a server is given.
+
+- **Both or neither.** Under the entries' lock, each secret goes to the keyring, then the connection is
+  written. A keyring that refuses one takes back those before it, and nothing is written: an agent's
+  request still waits. A connection that is not written takes its keys back. An entry that exists is
+  never given another secret from there.
+- **One yes.** The same Accept allows what the connection needs of the entries that exist
+  (`connection.proposed`, `allows`): one of the asking agent's project becomes every project's, one is
+  sent to an address it did not have. The client gives back what the user read (`allow`), the daemon
+  compares it with what the request needs then, and takes it back when the connection is not written.
+- **Write-only, as any.** The secret is masked before it is kept, is in no answer, event, log nor
+  refusal, and crosses to another machine as `vault.set` does.
 
 ## Renaming an entry
 

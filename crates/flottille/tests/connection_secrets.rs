@@ -881,6 +881,42 @@ fn a_cookie_header_beside_cookie_lines_is_refused() {
 const SLACK_LIKE: &str = "xoxb-1-2-abc";
 const HEX_TOKEN: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
 
+#[test]
+fn the_server_answers_with_the_key_given_as_the_user_accepted_it() {
+    let user = user();
+    let served = serve(&user);
+    let mcp = session(&user);
+    let asked = mcp.call(
+        "connections",
+        json!({"action": "add", "name": "notes", "about": "Notes.",
+            "url": format!("http://127.0.0.1:{}/mcp", served.port),
+            "secrets": [{"in": "header", "name": "Authorization", "prefix": "Bearer ",
+                "entry": "notes-token"}]}),
+    );
+    let number = held_number(&asked.text);
+
+    let answer = user
+        .call_within(
+            "approval.approve",
+            json!({"number": number, "keys": {"notes-token": {"secret": SECRET}}}),
+            Duration::from_secs(40),
+        )
+        .unwrap();
+
+    assert_eq!(answer["outcome"], "done", "{answer}");
+    assert_eq!(answer["connection"]["trial"], "answers", "{answer}");
+    assert_eq!(connection(&user)["state"], "ready");
+    let requests = requests(&user);
+    assert!(!requests.is_empty());
+    assert!(
+        requests
+            .iter()
+            .all(|r| r["headers"]["authorization"] == format!("Bearer {SECRET}")),
+        "{requests:?}"
+    );
+    never_said(&[answer.to_string()]);
+}
+
 /// What an agent's request was held as: its number.
 fn held_number(text: &str) -> u64 {
     text.strip_prefix("Waiting for the user's approval, request #")

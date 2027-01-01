@@ -103,8 +103,45 @@ pub fn entries_proposed(daemon: &Daemon) -> bool {
 }
 
 /// What an agent is told with its held `connections` write that names vault entries.
-pub fn family_held_note(args: &Value) -> Option<String> {
-    connections::requests::held_note(args)
+pub fn family_held_note(daemon: &Daemon, args: &Value) -> Option<String> {
+    connections::requests::held_note(daemon, args)
+}
+
+/// What a held `connections` write is performed with: its `arguments` without what its agent says
+/// to the user of it, which the request keeps as it is shown (`connections::requests::reasons`).
+pub fn family_arguments(tool: &str, mut arguments: Value) -> Value {
+    if tool == "connections"
+        && let Some(arguments) = arguments.as_object_mut()
+    {
+        for said in connections::requests::SAID {
+            arguments.remove(said);
+        }
+    }
+    arguments
+}
+
+/// The vault entries a held `connections` write names that the vault lacks: each is given with
+/// the user's answer to it.
+pub fn family_keys(daemon: &Daemon, args: &Value) -> Vec<String> {
+    connections::requests::keys_missing(daemon, args)
+}
+
+/// The user's Accept of a held `connections` write with the keys it lacks (`keys`) and what it
+/// needs of the entries that exist (`allow`), as `approval.approve` takes them, `accept` being the
+/// Accept itself: all of it is done and the connection is written, or nothing is.
+pub async fn family_given(
+    daemon: &Arc<Daemon>,
+    request: &flottille_core::approval::Request,
+    (keys, allow, unlock): (Value, Vec<Value>, bool),
+    accept: impl Future<Output = Result<Value, Failure>>,
+) -> Result<Value, Failure> {
+    connections::requests::accepted_with(daemon, request, (keys, allow, unlock), accept).await
+}
+
+/// The request of the agent `agent` waiting for the user to write a connection that names the
+/// vault entry `entry`.
+pub fn request_naming(daemon: &Daemon, agent: &str, entry: &str) -> Option<u64> {
+    connections::requests::request_naming(daemon, agent, entry)
 }
 
 /// The connection `name` the vault entry `entry` may be asked for by the agent `agent`, declared

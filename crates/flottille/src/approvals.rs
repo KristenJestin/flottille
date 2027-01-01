@@ -160,7 +160,9 @@ pub fn ask(
             }
             shown
         },
-        arguments,
+        // What the agent says of a connection's change is the user's to read, in `shown` alone: a
+        // daemon of before performs the rest as it is.
+        arguments: crate::extensions::family_arguments(tool, arguments),
         reasons: ask
             .reasons
             .iter()
@@ -222,12 +224,15 @@ pub fn ask(
     match written {
         Ok(request) if request.held_by == approval::USER => {
             let mut said = waiting(request.number);
-            // A connection's request is told up front what its vault entries must be.
-            if tool == "connections"
-                && let Some(note) = crate::extensions::family_held_note(args)
-            {
-                said.push(' ');
-                said.push_str(&note);
+            if tool == "connections" {
+                // The keys it lacks that its agent asked for already are given with it.
+                let keys = crate::extensions::family_keys(daemon, args);
+                crate::vault::join_request(daemon, &grant.agent, request.number, &keys);
+                // It is told up front what its vault entries must be.
+                if let Some(note) = crate::extensions::family_held_note(daemon, args) {
+                    said.push(' ');
+                    said.push_str(&note);
+                }
             }
             if let Some(lost) = would_lose(&request) {
                 said.push_str("\n\n");
@@ -368,6 +373,17 @@ struct Approve {
     /// something else. A client of before names none.
     #[serde(default)]
     words: Option<String>,
+    /// For a connection's `add` or `edit`: the keys it names that the vault lacks, which the user
+    /// typed. Read by hand (`connections::requests`): no refusal repeats one.
+    #[serde(default)]
+    keys: Value,
+    /// For a connection's `add` or `edit`: what it needs of the entries that exist, as
+    /// `connection.proposed` said it (`allows`) and the user read it.
+    #[serde(default)]
+    allow: Vec<Value>,
+    /// The user is in front of it: a locked keyring may ask them to open it, for `keys`.
+    #[serde(default)]
+    unlock: bool,
 }
 
 #[derive(Deserialize)]
@@ -458,13 +474,31 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
         }
         "approval.approve" => {
             let asked: Approve = serde_json::from_value(params)?;
-            decide_steps(
-                &daemon,
-                asked.number,
-                asked.discard,
-                asked.steps,
-                asked.words,
-            )
+            // Each boxed: every method is served by one future, whose size a thread's stack holds.
+            let (keys, allow) = (asked.keys.clone(), asked.allow.clone());
+            let no_key = keys.is_null() || keys.as_object().is_some_and(|keys| keys.is_empty());
+            if no_key && allow.is_empty() {
+                return Box::pin(decide_steps(&daemon, asked)).await;
+            }
+            let request = daemon
+                .read(|store| store.request(asked.number))?
+                .filter(|request| {
+                    request.held_by == approval::USER && request.state == RequestState::Pending
+                });
+            let Some(request) = request else {
+                // Refused by the decision, which says why: no key is kept for it.
+                return Box::pin(decide_steps(&daemon, asked)).await;
+            };
+            // The daemon's own work: a client that goes away never leaves a key without its
+            // connection.
+            crate::daemon::uncut(async move {
+                let given = (keys, allow, asked.unlock);
+                let accept = Box::pin(decide_steps(&daemon, asked));
+                Box::pin(crate::extensions::family_given(
+                    &daemon, &request, given, accept,
+                ))
+                .await
+            })
             .await
         }
         "approval.deny" => {
@@ -481,13 +515,14 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, params: Value) -> Answer {
 /// The user's approval, `steps` choosing the teardown steps of a workspace's removal, or the
 /// setup steps of a workspace's creation: refused for any other request, and for a label with no
 /// step, before anything is decided.
-async fn decide_steps(
-    daemon: &Arc<Daemon>,
-    number: u64,
-    discard: bool,
-    steps: Option<Vec<String>>,
-    words: Option<String>,
-) -> Answer {
+async fn decide_steps(daemon: &Arc<Daemon>, asked: Approve) -> Answer {
+    let Approve {
+        number,
+        discard,
+        steps,
+        words,
+        ..
+    } = asked;
     let Some(steps) = steps else {
         return decide(daemon, number, Decision::Once, discard, None, words).await;
     };
@@ -1503,6 +1538,14 @@ fn store_answer_with(
     body: &str,
     pictures: &[String],
 ) {
+    // One answer for the connection and for the keys asked with it.
+    let body = &match request.tool == "connections" {
+        true => format!(
+            "{body}{}",
+            crate::vault::answered_with(daemon, request.number)
+        ),
+        false => body.to_owned(),
+    };
     if let Err(error) =
         daemon.write(|store| Ok(((), store.settle(request, outcome, body, pictures)?)))
     {

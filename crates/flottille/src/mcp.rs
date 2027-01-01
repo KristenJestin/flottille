@@ -720,8 +720,8 @@ const SERVED: [Definition; 46] = [
         title: "The user's connections",
         description: "The MCP servers the user gives every agent, each as one tool conn_<name>. \
             list and show read them; the others are always held for the user. env and headers hold \
-            the name of a vault entry, never a secret, and that entry is every project's; one the \
-            vault lacks: vault {action: \"ask\", name, why, connection: \"<name>\"}. {\"action\": \
+            the name of a vault entry, never a secret, and that entry is every project's; name one \
+            the vault lacks all the same: the user gives it with the request (keys). {\"action\": \
             \"add\", \"name\": \"notes\", \"about\": \"The user's notes.\", \"command\": \
             \"notes-server mcp\", \"env\": {\"NOTES_TOKEN\": \"notes-token\"}}.",
         read_only: false,
@@ -738,6 +738,8 @@ const SERVED: [Definition; 46] = [
                 "headers": {"type": ["object", "null"], "additionalProperties": {"type": "string"}, "description": "add, edit, for a URL: each header to the name of a vault entry; null removes them."},
                 "secrets": {"type": ["array", "null"], "items": {"type": "object", "properties": {"in": {"type": "string", "enum": ["header", "query", "cookie", "basic"]}, "name": {"type": "string"}, "prefix": {"type": "string"}, "entry": {"type": "string"}}, "required": ["in", "entry"]}, "description": "add, edit, for a URL: where each vault entry goes: a header (prefix as \"Bearer \"), a query parameter, a cookie, basic (no name); null removes them."},
                 "only": {"type": ["object", "null"], "additionalProperties": {"type": "array", "items": {"type": "string"}}, "description": "add, edit: an argument's name to the only values it may take; null removes them."},
+                "why": {"type": "string", "description": "add, edit: why, for the user."},
+                "keys": {"type": "object", "additionalProperties": {"type": "string"}, "description": "add, edit: each entry you name that the vault lacks to what it is for and where the user finds it, never its secret."},
                 "settings": {"type": "object", "additionalProperties": {"type": "string", "enum": ["judged", "passes", "asked", "off"]}, "description": "set: an action's name to its setting."}
             }, "required": ["action"], "additionalProperties": false})
         },
@@ -1363,8 +1365,10 @@ const CONNECTIONS_WHOLE: &str = "The MCP servers the user gives every agent, eac
     result comes later; the user reads the declaration whole before it is written. \
     A connection is given to every project, so the vault entries it names are every \
     project's, and a URL's secret goes only to its entry's own address (its url): the \
-    user's Accept waits until they are, and the user sets them from the request. One \
-    the vault lacks: vault {action: \"ask\", name, why, connection: \"<name>\"}. \
+    user's Accept waits until they are, and the user sets them from the request. Name \
+    one the vault lacks all the same: the user gives it with the request, never asked \
+    for apart (vault ask); keys says what each is for and where the user finds it, why \
+    the reason of the change. \
     {\"action\": \"add\", \"name\": \"notes\", \"about\": \"The user's notes.\", \
     \"command\": \"notes-server mcp\", \"env\": {\"NOTES_TOKEN\": \"notes-token\"}}.";
 /// The whole description of `vault`, its guide (`docs/tools.md`, "Guides read on demand").

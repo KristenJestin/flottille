@@ -846,10 +846,13 @@ what is written is what the card showed: the request's words are made again from
 as it is then and compared with those the user read, and one that differs is not done. Once
 accepted it goes through the path of the user's own Save (added = given at once, every action
 judged). An agent's declaration is checked as the form's fields are (a command is one line split
-without a shell, shell syntax refused; a variable names a vault entry that exists, a secret line
-of a URL's requests one that exists or one the user is to make).
-**A secret line may name an entry still missing**: an agent proposing a connection to a server
-whose token the user has not saved yet names the entry it is to be saved as. The name must be an
+without a shell, shell syntax refused; a variable and a secret line
+of a URL's requests name a vault entry that exists or one the user is to give).
+**A declaration may name an entry still missing**, in a secret line or a program's variable: an agent
+proposing a connection to a server whose token the user has not saved yet names the entry it is to be
+saved as, and the user gives it with the request (#2861, `vault.md`, "A key given with its
+connection"): `connection.proposed` lists it in `keys`, with the agent's reason when it asked for it
+too, and the two are one request. The name must be an
 entry's name (`valid_name`) and nothing that looks like a secret: no word of it between `-`, `_`
 and `.` is longer than 19 characters, it is not mostly hexadecimal digits once those are taken out
 (more than 15 of them making four fifths of it or more: a token split by dashes, a UUID), no word
@@ -897,8 +900,8 @@ current. The line folds away, and Accept goes through on the same request. An en
 connection gets the connection's address (`docs/vault.md`, "Asking the user for an entry"), so a
 key the user types for it is bound by that alone. **The agent is told up front**: the `connections`
 tool's description, and its answer to an `add` or `edit` naming entries, say that a connection's
-entries are every project's and go to their own address, and that one the vault lacks is asked
-for with `vault {action: "ask", …, connection: "<name>"}`. The words are compared once more where they are written, under the file's lock (a `set`
+entries are every project's and go to their own address, and that one the vault lacks is given by
+the user with the request, never asked for apart. The words are compared once more where they are written, under the file's lock (a `set`
 under the server's turn), so that no write of the user's lands between the comparison and the
 write. Its
 excepted projects, its OAuth client id and its switch (but through `on` and `off`) are the user's.

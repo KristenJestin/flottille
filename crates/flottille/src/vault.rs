@@ -4,11 +4,11 @@
 //! never back out: no method, tool, event, log nor error says one. Every value is masked in what
 //! the daemon stores and shows (`secrets::add_vault_value`).
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use flottille_core::approval::BETWEEN_TURNS;
+use flottille_core::approval::{BETWEEN_TURNS, RequestState};
 use flottille_core::paths::Paths;
 use flottille_core::project::{Project, valid_name};
 use flottille_core::secrets::{self, VAULT_SHORTEST};
@@ -1780,6 +1780,9 @@ struct Ask {
     /// `merging` into it.
     proposal: Option<String>,
     merging: Option<String>,
+    /// The held request of the same agent to write the connection that names the entry, which it is
+    /// one with: the key is given with that request's answer, and it has no card of its own.
+    request: Option<u64>,
     /// The host each new address sends the secret to, as the daemon reads it.
     hosts: Vec<String>,
     /// A followed address the agent asks to follow (`docs/follows.md`), named `name`, instead of an
@@ -1798,6 +1801,17 @@ impl Ask {
             "proposal": self.proposal, "remove": self.merging, "hosts": self.hosts,
             "follow": self.follow,
             "joined": self.joined.iter().map(|(agent, _)| agent).collect::<Vec<_>>()})
+    }
+
+    /// Whether it is a request for the new entry `name`, by `agent` and no other: another agent
+    /// that joined it waits for its own answer.
+    fn alone_of(&self, agent: &str, name: &str) -> bool {
+        self.agent == agent
+            && self.name == name
+            && self.edit.is_none()
+            && self.proposal.is_none()
+            && self.follow.is_none()
+            && self.joined.iter().all(|(joined, _)| joined == agent)
     }
 
     /// Whether it holds the entry `name`: its own, or the one a merge folds into it. One request
@@ -1853,6 +1867,9 @@ async fn ask_said(daemon: &Daemon, ask: &Ask) -> Value {
 /// The requests still open, as their events say.
 struct Asks {
     open: Vec<Ask>,
+    /// Those that are one with an agent's request to write a connection: answered with it, and
+    /// never listed, counted nor reminded apart.
+    with: Vec<Ask>,
 }
 
 /// The agents whose ask for a vault entry waits for the user (`vault.asks`): each session of
@@ -1900,8 +1917,10 @@ pub(crate) fn open_asks(store: &Store) -> flottille_core::Result<Vec<OpenAsk>> {
             "vault.asked" => event.seq,
             _ => data["ask"].as_u64().unwrap_or_default(),
         };
-        // Only the asks still open: an ask answered, and a join to it, wait for no one.
-        if open.iter().any(|ask| ask.number == number) {
+        // Only the asks still open: an ask answered, and a join to it, wait for no one. Nor is one
+        // that became one with a request asked twice.
+        let twice = event.name == "vault.ask_joined" && data["request"].is_u64();
+        if !twice && open.iter().any(|ask| ask.number == number) {
             let text = |key: &str| data[key].as_str().unwrap_or_default().to_owned();
             asked.push(OpenAsk {
                 agent: text("agent"),
@@ -1922,7 +1941,10 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
         &["vault.asked", "vault.ask_joined", "vault.ask_answered"],
         0,
     )?;
-    let mut state = Asks { open: Vec::new() };
+    let mut state = Asks {
+        open: Vec::new(),
+        with: Vec::new(),
+    };
     let text = |data: &Value, key: &str| data[key].as_str().unwrap_or_default().to_owned();
     let given = |data: &Value, key: &str| data[key].as_str().map(str::to_owned);
     for event in events {
@@ -1954,6 +1976,7 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
                 group: given(data, "group"),
                 proposal: given(data, "proposal"),
                 merging: given(data, "remove"),
+                request: data["request"].as_u64(),
                 hosts: data["hosts"]
                     .as_array()
                     .into_iter()
@@ -1964,14 +1987,363 @@ fn asks(store: &Store) -> flottille_core::Result<Asks> {
             }),
             "vault.ask_joined" => {
                 if let Some(ask) = state.open.iter_mut().find(|a| data["ask"] == a.number) {
-                    ask.joined
-                        .push((text(data, "agent"), text(data, "project")));
+                    match data["request"].as_u64() {
+                        Some(request) => ask.request = Some(request),
+                        None => ask
+                            .joined
+                            .push((text(data, "agent"), text(data, "project"))),
+                    }
                 }
             }
             _ => state.open.retain(|ask| data["ask"] != ask.number),
         }
     }
-    Ok(state)
+    let (mut with, mut open) = (Vec::new(), Vec::new());
+    for ask in state.open {
+        // A request cancelled, its agent gone, answers nothing: the ask is its own again.
+        let one = match ask.request {
+            Some(number) => store
+                .request(number)?
+                .is_some_and(|request| request.state != RequestState::Cancelled),
+            None => false,
+        };
+        match one {
+            true => with.push(ask),
+            false => open.push(ask),
+        }
+    }
+    Ok(Asks { open, with })
+}
+
+// ── A key given with the connection that names it (#2861) ───────────────────────────────────
+
+/// What an agent said of an entry its request to write a connection names, when it asked for it.
+#[derive(Clone)]
+pub(crate) struct AskedKey {
+    pub why: String,
+    pub username: Option<String>,
+    pub group: Option<String>,
+}
+
+/// What `agent` said of each entry it asked for and waits for, by name.
+pub(crate) fn asked_by(daemon: &Daemon, agent: &str) -> BTreeMap<String, AskedKey> {
+    let Ok(Asks { open, with }) = daemon.read(asks) else {
+        return BTreeMap::new();
+    };
+    let mut asked = BTreeMap::new();
+    for ask in open.into_iter().chain(with) {
+        let its = ask.agent == agent || ask.joined.iter().any(|(joined, _)| joined == agent);
+        if its && ask.edit.is_none() && ask.proposal.is_none() && ask.follow.is_none() {
+            let (why, username, group) = (ask.why, ask.username, ask.group);
+            asked.insert(
+                ask.name,
+                AskedKey {
+                    why,
+                    username,
+                    group,
+                },
+            );
+        }
+    }
+    asked
+}
+
+/// The asks of `agent` for `names`, made before its request `number` to write the connection that
+/// names them, are one with it from now on: their cards and their notifications leave.
+pub(crate) fn join_request(daemon: &Daemon, agent: &str, number: u64, names: &[String]) {
+    let written = daemon.write_all(|store| {
+        let open = asks(store)?.open;
+        let mut events = Vec::new();
+        for ask in open
+            .iter()
+            .filter(|ask| names.iter().any(|name| ask.alone_of(agent, name)))
+        {
+            // The event of an ask that joins another: a client of before reads the asks again.
+            let data = json!({"agent": agent, "ask": ask.number, "project": ask.project,
+                "name": ask.name, "why": ask.why, "request": number});
+            events.push(store.append_agent_event(agent, "vault.ask_joined", data, false)?);
+        }
+        Ok(((), events))
+    });
+    if let Err(error) = written {
+        eprintln!("flottille daemon: request #{number}: its vault asks: {error}");
+    }
+}
+
+/// The request `number` to write a connection is answered, and the asks that are one with it are
+/// too. What its agent is told of them in that one answer: nothing when there was none.
+pub(crate) fn answered_with(daemon: &Daemon, number: u64) -> String {
+    let with: Vec<Ask> = daemon
+        .read(asks)
+        .map(|state| state.with)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|ask| ask.request == Some(number))
+        .collect();
+    if with.is_empty() {
+        return String::new();
+    }
+    let entries = daemon
+        .read(|store| store.vault_entries())
+        .unwrap_or_default();
+    let mut said = String::new();
+    let mut answers = Vec::new();
+    for ask in &with {
+        // One given with an answer whose write failed is being taken back: no connection names it.
+        let set = entries.iter().any(|entry| entry.name == ask.name)
+            && (!being_written(&ask.name)
+                || crate::extensions::naming(daemon, &ask.name)
+                    .is_ok_and(|naming| !naming.is_empty()));
+        said.push_str(&match set {
+            true => format!(
+                " The vault entry {} you asked for with it is set.",
+                ask.name
+            ),
+            false => format!(
+                " The vault entry {} you asked for with it is not set: do not ask for it apart.",
+                ask.name
+            ),
+        });
+        answers.push(
+            json!({"agent": ask.agent, "ask": ask.number, "project": ask.project,
+            "name": ask.name, "outcome": if set { "set" } else { "dismissed" },
+            "follow": null, "joined": []}),
+        );
+    }
+    let written = daemon.write_all(|store| {
+        let mut events = Vec::new();
+        for (ask, data) in with.iter().zip(answers) {
+            events.push(store.append_agent_event(&ask.agent, "vault.ask_answered", data, false)?);
+        }
+        Ok(((), events))
+    });
+    if let Err(error) = written {
+        eprintln!("flottille daemon: request #{number}: its vault asks: {error}");
+    }
+    said
+}
+
+/// Whether a write of the entry `name` is in progress.
+fn being_written(name: &str) -> bool {
+    let writes = WRITES.lock().unwrap();
+    writes
+        .get(name)
+        .is_some_and(|lock| lock.try_lock().is_err())
+}
+
+/// A key the user typed where a connection that names it is written: a new entry, for that
+/// connection alone.
+pub(crate) struct NewKey {
+    pub name: String,
+    pub secret: zeroize::Zeroizing<String>,
+    pub username: Option<String>,
+    pub group: Option<String>,
+}
+
+/// What the user's yes to a connection allows of an entry that exists: every project's from now
+/// on, or sent to one address more (its origin).
+pub(crate) struct Allowed {
+    pub name: String,
+    pub every: bool,
+    pub origin: Option<String>,
+    /// The address `origin` takes the place of.
+    pub instead_of: Option<String>,
+}
+
+/// Keys kept for a connection being written, and entries widened for it: of the vault once it is
+/// ([`Kept::stay`]), or as they were without it ([`Kept::undo`]). No other write of these entries
+/// is made meanwhile.
+pub(crate) struct Kept {
+    entries: Vec<Entry>,
+    /// The entries widened, as they were.
+    before: Vec<Entry>,
+    _writing: Vec<tokio::sync::OwnedMutexGuard<()>>,
+}
+
+/// What is wrong with the key of the entry `name`: the client says it under its field (`data`).
+pub(crate) fn key_refused(name: &str, why: impl Into<String>) -> Failure {
+    Failure::refused(why).with_data(json!({"key": name}))
+}
+
+/// Keeps `keys` for the connection `connection` at `origin` (none for a program): each goes to
+/// that address alone and serves that connection alone; and widens the entries it is `allowed`.
+/// All of them, or none. `unlock`: the user is there, and a locked keyring may ask them to open it.
+pub(crate) async fn keep(
+    daemon: &Daemon,
+    connection: &str,
+    origin: Option<&str>,
+    keys: Vec<NewKey>,
+    allowed: &[Allowed],
+    unlock: bool,
+) -> Result<Kept, Failure> {
+    let names: Vec<&str> = keys
+        .iter()
+        .map(|key| key.name.as_str())
+        .chain(allowed.iter().map(|allowed| allowed.name.as_str()))
+        .collect();
+    let writing = writing_all(&names).await;
+    let there = daemon.read(|store| store.vault_entries())?;
+    let (bound, urls) = (
+        vec![uses::connection(connection)],
+        origin.map(str::to_owned).into_iter().collect::<Vec<_>>(),
+    );
+    let mut entries = Vec::new();
+    for key in &keys {
+        let name = &key.name;
+        if !valid_name(name) {
+            return Err(key_refused(
+                name,
+                "an entry's name is letters, digits, . _ and -, starting with a letter or a \
+                 digit, 64 at most",
+            ));
+        }
+        if there.iter().any(|entry| &entry.name == name) {
+            return Err(key_refused(
+                name,
+                format!("the vault has an entry {name} already: its secret is not replaced here"),
+            ));
+        }
+        if key.secret.chars().count() < VAULT_SHORTEST {
+            return Err(key_refused(
+                name,
+                format!(
+                    "a secret is {VAULT_SHORTEST} characters at least: a shorter one could not \
+                     be masked without masking ordinary words"
+                ),
+            ));
+        }
+        let project = checked(daemon, name, None, &bound, &urls)
+            .map_err(|failure| failure.with_data(json!({"key": name})))?;
+        entries.push(Entry {
+            name: name.clone(),
+            description: None,
+            urls: urls.clone(),
+            username: key.username.clone(),
+            project,
+            updated_at: now_ms(),
+            bound: bound.clone(),
+            shared_from: None,
+            group: key.group.clone(),
+        });
+    }
+    let (mut before, mut widened): (Vec<Entry>, Vec<Entry>) = (Vec::new(), Vec::new());
+    for Allowed {
+        name,
+        every,
+        origin,
+        instead_of,
+    } in allowed
+    {
+        let was = there
+            .iter()
+            .find(|entry| &entry.name == name)
+            .ok_or_else(|| key_refused(name, format!("the vault has no entry {name}")))?;
+        let mut entry = was.clone();
+        entry.updated_at = now_ms();
+        if *every {
+            entry.project = None;
+        }
+        if let Some(origin) = origin.as_ref().filter(|origin| !was.urls.contains(origin)) {
+            entry.urls.push(origin.clone());
+        }
+        entry.urls.retain(|url| Some(url) != instead_of.as_ref());
+        before.push(was.clone());
+        widened.push(entry);
+    }
+    let kept = Kept {
+        entries,
+        before,
+        _writing: writing,
+    };
+    for (at, key) in keys.iter().enumerate() {
+        mask_lines(&key.secret, None);
+        secrets::add_vault_login(key.username.as_deref(), &key.secret);
+        let stored = match daemon.vault.store(&key.name, &key.secret).await {
+            Err(why) if why == LOCKED && unlock => match daemon.vault.unlock().await {
+                Ok(()) => daemon.vault.store(&key.name, &key.secret).await,
+                Err(why) => Err(why),
+            },
+            stored => stored,
+        };
+        if let Err(why) = stored {
+            kept.take_back(daemon, at).await;
+            let why = match unlock && why == LOCKED {
+                true => STILL_LOCKED.to_owned(),
+                false => why,
+            };
+            return Err(unavailable(why).with_data(json!({"key": key.name})));
+        }
+    }
+    let written = daemon.write_all(|store| {
+        let mut events = Vec::new();
+        for entry in kept.entries.iter().chain(&widened) {
+            events.push(store.put_vault_entry(entry)?.1);
+        }
+        Ok(((), events))
+    });
+    if let Err(error) = written {
+        kept.undo(daemon).await;
+        return Err(error.into());
+    }
+    Ok(kept)
+}
+
+impl Kept {
+    /// The connection is written: the keys stay, and whoever else asked for one of them is told.
+    pub(crate) fn stay(self, daemon: &std::sync::Arc<Daemon>) {
+        retool(daemon);
+        let open = daemon
+            .read(asks)
+            .map(|state| state.open)
+            .unwrap_or_default();
+        for entry in &self.entries {
+            for request in open
+                .iter()
+                .filter(|ask| ask.follow.is_none() && ask.name == entry.name)
+            {
+                answered(daemon, request, Answer::Set(entry));
+            }
+        }
+    }
+
+    /// The connection is not written: no key is kept, and the entries widened are as they were.
+    pub(crate) async fn undo(self, daemon: &Daemon) {
+        self.take_back(daemon, self.entries.len()).await;
+        let written = daemon.write_all(|store| {
+            let mut events = Vec::new();
+            for entry in &self.before {
+                events.push(store.put_vault_entry(entry)?.1);
+            }
+            Ok(((), events))
+        });
+        if let Err(error) = written {
+            eprintln!("flottille daemon: the vault's entries: {error}");
+        }
+    }
+
+    /// Takes the secrets of the first `stored` entries out of the keyring, and their entries.
+    async fn take_back(&self, daemon: &Daemon, stored: usize) {
+        for entry in &self.entries[..stored] {
+            let name = &entry.name;
+            if let Err(why) = daemon.vault.delete(name).await {
+                eprintln!("flottille daemon: vault entry {name}: {why}");
+            }
+            let removed = crate::extensions::between_writes(|| {
+                daemon.write(|store| store.remove_vault_entry(name))
+            });
+            if let Err(error) = removed {
+                eprintln!("flottille daemon: vault entry {name}: {error}");
+            }
+        }
+    }
+}
+
+/// `failure` without any of `secrets` in what it says.
+pub(crate) fn said_without(failure: Failure, secrets: &[zeroize::Zeroizing<String>]) -> Failure {
+    secrets.iter().fold(failure, |failure, secret| Failure {
+        message: masked_of(&failure.message, secret),
+        ..failure
+    })
 }
 
 fn open_ask(daemon: &Daemon, number: u64) -> Result<Ask, Failure> {
@@ -2534,8 +2906,43 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
         Some(connection) => format!(", every project's, for the connection {connection}"),
         None => String::new(),
     };
+    // The agent's own request to write a connection that names the entry: the two are one.
+    let request = crate::extensions::request_naming(daemon, &grant.agent, &name);
     let written = daemon.write(|store| {
         let state = asks(store)?;
+        let held = match request {
+            Some(number) => store
+                .request(number)?
+                .filter(|request| request.state == RequestState::Pending)
+                .map(|request| request.number),
+            None => None,
+        };
+        if let Some(number) = held
+            && !state
+                .open
+                .iter()
+                .any(|ask| ask.alone_of(&grant.agent, &name))
+        {
+            let said = state
+                .with
+                .iter()
+                .any(|ask| ask.request == Some(number) && ask.name == name);
+            let event = match said {
+                true => None,
+                false => Some(store.append_agent_event(
+                    &grant.agent,
+                    "vault.asked",
+                    json!({"agent": grant.agent, "project": project.name, "name": name,
+                        "why": why, "description": null, "url": urls.first(),
+                        "urls": urls, "host": host,
+                        "username": username, "for": bound, "every": every,
+                        "connection": connection, "takes_username": false, "group": group,
+                        "request": number}),
+                    false,
+                )?),
+            };
+            return Ok((Some(Asking::With(number)), event));
+        }
         let open = state.open.iter().find(|ask| ask.holds(&name));
         // Another project's request is not joined, nor described: its entry would not be this
         // project's.
@@ -2570,25 +2977,39 @@ fn ask(daemon: &Daemon, grant: &Grant, asked: Asked) -> Outcome {
                 false,
             ),
         };
-        Ok((Some(joined), Some(event)))
+        let asking = if joined { Asking::Joined } else { Asking::New };
+        Ok((Some(asking), Some(event)))
     });
     match written {
         Err(error) => Outcome::Failed(error.to_string()),
         Ok(None) => Outcome::Refused(format!(
             "refused: the name {name} is taken: ask under another name"
         )),
-        Ok(Some(true)) => Outcome::Done(format!(
+        Ok(Some(Asking::With(number))) => Outcome::Done(format!(
+            "The vault entry {name} goes with your request #{number}, for the connection that \
+             names it: the user gives its secret as they accept it. One answer comes, the \
+             request's. Nothing waits: continue with what does not need it."
+        )),
+        Ok(Some(Asking::Joined)) => Outcome::Done(format!(
             "The user is already asked for the vault entry {name}: yours joins that request. \
              Nothing waits: continue with what does not need it; a delivery says when the user \
              sets it or dismisses it."
         )),
-        Ok(Some(false)) => Outcome::Done(format!(
+        Ok(Some(Asking::New)) => Outcome::Done(format!(
             "The user is offered the vault's form of a new entry {name}{for_connection}, \
              prefilled with what you gave. Nothing waits: continue with what does not need it; a delivery says when \
              the user sets it or dismisses it. You never see the secret: once set, give its name \
              to the tool that needs it."
         )),
     }
+}
+
+/// What an ask for an entry became.
+enum Asking {
+    New,
+    Joined,
+    /// One with the agent's request of this number.
+    With(u64),
 }
 
 /// The agent of `grant` asks the user to let it follow the address named `name`, `follow` saying

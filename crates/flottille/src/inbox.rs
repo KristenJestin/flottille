@@ -154,7 +154,16 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
     })?;
     // A request for a vault entry the user answered says so too.
     let answered = daemon
-        .read(|store| store.events_named(&["vault.ask_answered"], asked.after.unwrap_or(0)))?;
+        .read(|store| {
+            store.events_named(
+                &["vault.ask_answered", "vault.ask_joined"],
+                asked.after.unwrap_or(0),
+            )
+        })?
+        .into_iter()
+        // One joined to its agent's request is said by that request.
+        .filter(|event| event.name == "vault.ask_answered" || event.data["request"].is_u64())
+        .collect::<Vec<_>>();
     // An agent on another machine that kept its mode, and takes its tree's now, says so too.
     let settled = daemon.read(|store| {
         store.events_named(&[crate::across::MODE_SETTLED], asked.after.unwrap_or(0))
@@ -204,6 +213,8 @@ fn list(daemon: &Daemon, asked: List) -> Result<Value, Failure> {
             ("agent.asked", to) if to == "user" => "question",
             ("agent.failed", _) => "failure",
             ("session.following_paused", _) => "paused",
+            // One with its agent's request, which says it.
+            ("vault.asked", _) if event.data["request"].is_u64() => continue,
             ("vault.asked", _) => "vault",
             ("run.agent_folders_unchecked", _) => "unchecked",
             ("run.agent_folders_put_back", _) => "put_back",

@@ -143,6 +143,20 @@ async fn as_asked_by<F: std::future::Future>(asked_by: Option<Arc<Asked>>, futur
     }
 }
 
+/// `future` done whole, whoever asked it going away meanwhile, as the member asked who did.
+pub(crate) async fn uncut<T: Send + 'static>(
+    future: impl std::future::Future<Output = T> + Send + 'static,
+) -> T {
+    match tokio::spawn(as_asked_by(asked(), future)).await {
+        Ok(done) => done,
+        Err(error) => match error.try_into_panic() {
+            Ok(panic) => std::panic::resume_unwind(panic),
+            // The runtime stops: nobody is answered any more.
+            Err(_) => std::future::pending().await,
+        },
+    }
+}
+
 /// `data` naming `device` (`device`), unless it names one already.
 fn naming(data: Value, device: &str) -> Value {
     match data {
