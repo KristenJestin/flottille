@@ -140,11 +140,16 @@ fn request_of(changes: &Changes, now: u64) -> std::result::Result<Option<Value>,
                 "on": true,
                 "until": flottille_core::notification_settings::next_morning(now)
             }),
-            other => {
-                return Err(format!(
-                    "--dnd is `on`, `1h`, `tomorrow` or `off`, not `{other}`"
-                ));
-            }
+            day => match flottille_core::notification_settings::morning_of(day) {
+                Some(until) if until > now => json!({"on": true, "until": until}),
+                Some(_) => return Err(format!("--dnd: the morning of {day} is over")),
+                None => {
+                    return Err(format!(
+                        "--dnd is `on`, `1h`, `tomorrow`, a day (`2027-01-08`) or `off`, not \
+                         `{day}`"
+                    ));
+                }
+            },
         };
         params.insert("do_not_disturb".into(), patch);
     }
@@ -178,7 +183,9 @@ fn level_words(level: &str) -> &str {
 /// The settings in words: each kind and what it does (a project's own, when one is asked), the
 /// sound, the quiet hours and Do not disturb.
 fn settings_text(said: &Value, project: Option<&str>) -> String {
-    use flottille_core::notification_settings::{KINDS, label, local_time, sound_label};
+    use flottille_core::notification_settings::{
+        SOUND_KINDS, label, local_day, local_time, sound_label,
+    };
     let named = |sound: &Value| {
         let sound = sound.as_str().unwrap_or_default();
         sound_label(sound).unwrap_or(sound).to_owned()
@@ -188,7 +195,7 @@ fn settings_text(said: &Value, project: Option<&str>) -> String {
         Some(project) => format!("Notifications of {project}\n"),
         None => "Notifications\n".to_owned(),
     };
-    for kind in KINDS {
+    for kind in SOUND_KINDS {
         let mine = own.and_then(|own| own[*kind].as_str());
         let level = mine.or(said["kinds"][*kind].as_str()).unwrap_or("centre");
         let follows = match (project.is_some(), mine) {
@@ -240,7 +247,16 @@ fn settings_text(said: &Value, project: Option<&str>) -> String {
     out.push_str(&match (dnd["on"] == true, dnd["until"].as_u64()) {
         (true, Some(until)) => {
             let at = local_time(until).minute;
-            format!("Do not disturb: on until {:02}:{:02}\n", at / 60, at % 60)
+            // An hour and the next morning are near; a day further on is named.
+            let day = match until > flottille_core::store::now_ms() + 86_400_000 {
+                true => format!("{}, ", local_day(until)),
+                false => String::new(),
+            };
+            format!(
+                "Do not disturb: on until {day}{:02}:{:02}\n",
+                at / 60,
+                at % 60
+            )
         }
         (true, None) => "Do not disturb: on until turned off\n".to_owned(),
         (false, _) => "Do not disturb: off\n".to_owned(),
@@ -348,6 +364,20 @@ mod tests {
                 "quiet": {"on": true, "from": "22:00", "to": "08:00", "days": ["mon", "tue"]},
                 "do_not_disturb": {"on": true, "until": 3_601_000}})
         );
+    }
+
+    #[test]
+    fn do_not_disturb_is_asked_until_the_morning_of_a_day() {
+        let mut changes = nothing();
+        changes.dnd = Some("2027-01-08".into());
+        let params = request_of(&changes, 1_000).unwrap().unwrap();
+        let until = flottille_core::notification_settings::morning_of("2027-01-08").unwrap();
+        assert_eq!(
+            params,
+            json!({"do_not_disturb": {"on": true, "until": until}})
+        );
+        // A day that is over would hold nothing.
+        assert!(request_of(&changes, until).is_err());
     }
 
     #[test]

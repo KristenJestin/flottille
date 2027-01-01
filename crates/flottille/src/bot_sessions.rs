@@ -107,7 +107,7 @@ pub fn bot_named(daemon: &Daemon, pilot: &str) -> Option<String> {
 
 /// Whether the turn that just ended asked (`ask`) or reported (`report`), at its end or in the
 /// middle of it, or carried on one that reported before it was cut or cancelled to take a message.
-fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
+pub(crate) fn asked_or_reported(daemon: &Daemon, session: &str) -> bool {
     let seq_of = |name: &str| {
         daemon
             .read(|store| store.last_agent_events(session, name, 1))

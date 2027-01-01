@@ -83,15 +83,21 @@ fn left(daemon: &Daemon, agent: &Agent, asks: &Asks, met: &mut HashSet<String>) 
             .filter(|watch| crate::across::runs_still(daemon, &watch.machine))
             .map(|watch| lasting(watch.named)),
     );
+    waits.extend(works(daemon, agent, asks, met));
+    waits
+}
+
+/// What of `agent` is at work: its commands that end, and its agents that go on, here or on another
+/// machine.
+fn works(daemon: &Daemon, agent: &Agent, asks: &Asks, met: &mut HashSet<String>) -> Vec<Wait> {
     let now = now_ms();
-    waits.extend(
-        crate::runs::going_of(daemon, &agent.id)
-            .into_iter()
-            .filter_map(|(what, until)| {
-                let until = until.filter(|until| *until > now)?;
-                Some(Wait { what, until })
-            }),
-    );
+    let mut waits: Vec<Wait> = crate::runs::going_of(daemon, &agent.id)
+        .into_iter()
+        .filter_map(|(what, until)| {
+            let until = until.filter(|until| *until > now)?;
+            Some(Wait { what, until })
+        })
+        .collect();
     let mut agents: Vec<(String, u64)> = daemon
         .read(|store| store.children(&agent.id))
         .unwrap_or_default()
@@ -111,6 +117,22 @@ fn left(daemon: &Daemon, agent: &Agent, asks: &Asks, met: &mut HashSet<String>) 
         });
     }
     waits
+}
+
+/// Whether `agent`, between turns, has done all it was given: nothing of its own is at work, it asked
+/// nothing that waits, no message is queued for it, it set no wake, and no usage limit holds it. What
+/// it follows outside (a pull request, a ticket) is no work of its own: that may take days, and it is
+/// done meanwhile.
+pub fn is_done(daemon: &Daemon, agent: &Agent) -> bool {
+    let asks = Asks::new();
+    agent.state == AgentState::Idle
+        && !crate::deliveries::wakes_soon(daemon, &agent.id)
+        && !crate::quota::waits(daemon, &agent.id)
+        && !crate::subscriptions::of(daemon, &agent.id)
+            .iter()
+            .any(|one| one.source == crate::subscriptions::TIMER)
+        && asked(daemon, agent, true, &asks).is_empty()
+        && works(daemon, agent, &asks, &mut HashSet::from([agent.id.clone()])).is_empty()
 }
 
 /// Until when `agent` goes on, seen from the agent that launched it: `None` when it does not.

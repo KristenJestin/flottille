@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 
 /// The server's user: its bot tells `Exported.` to `status`, `Merged.` to `finish the export`.
 fn server_user() -> User {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().without_reports();
     let tells = |text: &str| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
     user.fake_script(json!({"turns": [
         {"when": "status", "do": [tells("Exported."), {"say": "Told the user."}]},
