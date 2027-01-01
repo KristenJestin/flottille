@@ -117,6 +117,11 @@ impl ModelList {
         }
     }
 
+    /// The words typed for each row, which change with no word to the view that holds the list.
+    pub(super) fn words(&self) -> Vec<Entity<InputState>> {
+        self.rows.iter().map(|row| row.words.clone()).collect()
+    }
+
     /// Nothing is chosen: any model.
     fn left_alone(&self) -> bool {
         self.rows.iter().all(|row| row.pick.model.is_none())

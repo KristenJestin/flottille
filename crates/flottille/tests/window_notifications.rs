@@ -329,7 +329,7 @@ fn a_long_command_is_whole_in_its_waiting_card(cx: &mut TestAppContext) {
     open_session(&shell, &lead, cx);
 
     let number = held_number(mcp.call("run", json!({"line": LONG, "timeout": 5})));
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);
@@ -465,7 +465,7 @@ fn no_started_by_in_the_sidebar(cx: &mut TestAppContext) {
 
 #[gpui_kit::test]
 fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (lead, mcp) = lead(&user);
     let (other, _) = session(&user, "look at the other thing");
     user.gh_script(json!({"created": 12}));
@@ -543,7 +543,7 @@ fn a_pull_request_opened_by_a_session_marks_its_row_and_notifies(cx: &mut TestAp
 
 #[gpui_kit::test]
 fn a_notification_says_why(cx: &mut TestAppContext) {
-    let user = user();
+    let user = user().without_reports();
     let (_, mcp) = lead(&user);
     let (shell, cx) = window(&user, cx);
     let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));

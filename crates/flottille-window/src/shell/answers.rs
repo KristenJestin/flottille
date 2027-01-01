@@ -1192,6 +1192,21 @@ impl Shell {
                 check.update(cx, |check, cx| check.answered(then, answer, cx));
             }
             Outcome::Asked {
+                then: crate::extensions::Then::BotRules { written },
+                answer,
+            } => {
+                let editor = self.settings.read(cx).bot_rules().clone();
+                let shown = answer.map(|shown| crate::rules::Shown::of(&shown));
+                editor.update(cx, |editor, cx| editor.answered(shown, written, window, cx));
+            }
+            Outcome::Asked {
+                then: crate::extensions::Then::Starts(then),
+                answer,
+            } => {
+                let starts = self.settings.read(cx).starts().clone();
+                starts.update(cx, |starts, cx| starts.answered(then, answer, window, cx));
+            }
+            Outcome::Asked {
                 then: crate::extensions::Then::Usage(then),
                 answer,
             } => {

@@ -30,6 +30,7 @@ use gpui_kit::{
 use super::SessionPage;
 use super::markdown::{MarkdownPiece, markdown_pieces};
 use super::reply::{Reply, SENDING};
+use super::requests::Asker;
 use super::sending::{NOT_SENT_LINE, RETRY};
 use super::timer::{ThinkingTimer, timed};
 use super::waiting::{Pending, RequestKey, pending_part};
@@ -102,6 +103,10 @@ pub struct ApprovalCard {
     pub asked: Option<String>,
     /// What it does, as Flottille states it: none from a machine of before.
     pub stated: Option<flottille_protocol::deeds::Stated>,
+    /// When it was asked.
+    pub at: u64,
+    /// Who asks, when it is not the agent whose page it is on.
+    pub who: Option<Asker>,
     /// The agent's own reason, under its name (`Otto says`): never a part of what is stated.
     pub said: Option<(String, String)>,
     /// The call itself, on one line: a command's line, else the tool and its arguments.

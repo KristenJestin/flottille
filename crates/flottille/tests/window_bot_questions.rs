@@ -417,6 +417,8 @@ fn another_machines_bot_asks_and_its_card_answered_here_reaches_it(cx: &mut Test
     until(&shell, cx, "the row says it needs you", |cx| {
         cx.update(|window, _| window.try_find(dot.clone()).is_some())
     });
+    // It unfolds as it comes: its middle is there to click once it has.
+    settle(&shell, cx);
 
     // A click on its row opens the bot's page, its card there.
     click(&shell, cx, flottille_window::bots::bot_row_id(&id));

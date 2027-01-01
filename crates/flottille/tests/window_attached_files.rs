@@ -880,6 +880,8 @@ fn a_file_copied_is_attached_in_the_new_session_composer_too(cx: &mut TestAppCon
         shell.read_with(cx, |s, cx| s.main().read(cx).project_page().is_some())
     });
     settle(cx);
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("composer-field", cx));
     let path = file(&user, "shares.csv", NOTES);
 

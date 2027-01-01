@@ -450,7 +450,7 @@ fn its_messages_to_sessions_and_the_reports_it_reads_are_hidden_by_default_and_s
 
 /// A server where the bot Ada, the default one, answers `status` with `tell`, and the pc paired
 /// with it, each with the project `app`: the bot's id.
-fn a_bot_on_the_server() -> (
+pub(crate) fn a_bot_on_the_server() -> (
     crate::remote::TestHub,
     crate::remote::Machine,
     crate::remote::Machine,
@@ -514,7 +514,7 @@ fn told_on(machine: &crate::remote::Machine, id: &str) -> bool {
 }
 
 /// The window of the pc, signing as its device, with the server's bot `id` open.
-fn its_page_on_the_pc<'a>(
+pub(crate) fn its_page_on_the_pc<'a>(
     pc: &crate::remote::Machine,
     id: &str,
     cx: &'a mut TestAppContext,
@@ -999,15 +999,14 @@ fn a_click_on_a_bot_that_waits_brings_its_card_in_sight(cx: &mut TestAppContext)
     until(&shell, cx, "its card, lit", |cx| {
         let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
         page.is_some_and(|page| {
-            let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+            let waiting = page.read_with(cx, |page, _| page.waiting().clone());
             waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
         })
     });
 }
 
 #[gpui_kit::test]
-fn the_requests_of_a_bot_of_another_machine_wait_in_its_rail(cx: &mut TestAppContext) {
-    use flottille_window::bots::{rail_toggle_id, rail_toggle_waiting_id};
+fn the_requests_of_a_bot_of_another_machine_wait_above_its_field(cx: &mut TestAppContext) {
     let (_hub, pc, server, id) = a_bot_on_the_server();
     a_long_conversation(&server, &id);
     holds(
@@ -1023,15 +1022,9 @@ fn the_requests_of_a_bot_of_another_machine_wait_in_its_rail(cx: &mut TestAppCon
     let bounds = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| window.find(id).bounds())
     };
-    let (rail, section) = (bounds(cx, "session-rail"), bounds(cx, "rail-waiting"));
-    assert!(section.left() >= rail.left() && section.bottom() <= rail.bottom());
-    assert!(!present(cx, "bot-waiting"), "none above the composer");
-    assert!(!present(cx, rail_toggle_waiting_id()));
+    assert!(bounds(cx, "ask-dock").bottom() <= bounds(cx, "reply").top());
 
-    // Closed, its toggle says it; open again, the request is answered on its machine.
-    click(&shell, cx, rail_toggle_id());
-    assert!(present(cx, rail_toggle_waiting_id()) && !present(cx, "allow-1"));
-    click(&shell, cx, rail_toggle_id());
+    // Answered on its machine.
     click(&shell, cx, "deny-1");
     eventually("the answer there", || {
         server.user.call("approval.list", json!({})).unwrap()["requests"]

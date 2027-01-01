@@ -431,6 +431,8 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.listen_remove` | drive |
 | `bot.set` | drive |
 | `bot.suggest_models` | read |
+| `bot.starts` | read |
+| `bot.set_starts` | drive |
 | `bot.send` | drive |
 | `bot.remove` | drive |
 | `bot.hide` | local |
@@ -969,6 +971,9 @@ own (the `rules` key of its file, where it stands, what is around it kept).
 - `rules.set {project?, text}` writes the text and answers as `rules.show`. `refused` above
   8,000 characters. An empty text is no rules.
 - `rules.reset {project?}` removes the file or the key, and answers as `rules.show`.
+- `bots: true`, in place of `project`, on each of the three is the text of the bots, `bot-rules.md`
+  (`docs/bots.md`, "Its instructions"): `source` is `bots` once the user wrote one, else that of
+  the text of every project, which the bots follow until then.
 - `rules.append {project?, text}` adds `text` to what was **added** to the rules (the memory's
   **Copy to my rules**): with `project`, to the project's `rules_added` key; without, to
   `rules-added.md` beside `rules.md`. It is written at once, while held, after what was added
@@ -1350,6 +1355,7 @@ Connections' own (`docs/extensions.md`, "Connections"), the user's door alone: n
 reaches them. A connection is answered as its declaration (`name`, `about`, `enabled`, `command`
 or `url`, `env`, `headers`, `only`, `except`, `client_id`, `idle_minutes`) with `tool`, `state` (`off`, `awaiting
 review`, `cut off`, `signed out` or `ready`), `review_due`, `cut_off` (what changed, or `null`),
+`cut_off_at` (when it was seen, in milliseconds, or `null`),
 `signed_out` (why it must sign in again, or `null`), `running`, `failing` (why its
 server did not start, or `null`), `server` (`{name, version}` as accepted) and `actions` (`[{name,
 setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).
@@ -4130,8 +4136,9 @@ A notification is:
   "needs_you": true,
   "request": 3,
   "words": "a1b2c3",
-  "whole": "Read .env\nit reads a file that holds secrets",
-  "offers": {"allow": true, "deny": true}
+  "deed": {"title": "Read “.env”?", "does": "The agent sees what is there. Nothing is changed.\n.env"},
+  "whole": "The agent sees what is there. Nothing is changed.\n.env\nit reads a file that holds secrets",
+  "offers": {"allow": true, "deny": true, "button": "Let it read"}
 }
 ```
 
@@ -4145,8 +4152,10 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row, and `words` those of that request while
 it waits, which an Allow given from the row gives back: what a client answers from the row (the
-phone's Allow), never another request of the same session; `whole` is its call and why it was held,
-when both can be said uncut; on a `question` row, the question and what its choices are described
+phone's Allow), never another request of the same session; `deed` is the title of its
+card ("A request's deed"), and its effect over the start of its call, in whose words it rings on every machine, absent from a request of before;
+`whole` is that effect, its call and why it was held,
+when they can be said uncut; on a `question` row, the question and what its choices are described
 by, so. `question` is the number of the question a `question` row is about
 (`questions[].seq` of `agent.tree`), absent on every other row: an answer from the row is
 `agent.answer` with it and the row's `session`. `link` is an `incident` row's incident page, absent
@@ -4160,6 +4169,8 @@ not offered is absent, and `{}` is only opened:
 
 - `allow` and `deny`: a request's (`approval.approve` with `words`, `approval.deny`). `allow` only
   with `whole`, which the client then shows: what is allowed is what is read.
+  `button` is the word of Allow, the action its card names (`Put it online`), absent from a request
+  of before; Deny is said `No`.
 - `choices`: a question's, each a button by its label, which answers it (`agent.answer`,
   `{"choices": [label]}`): one question alone with one choice to make, at most four of at most 24
   characters, none named as a button of Flottille's, and only with `whole`, which the client shows.
@@ -4233,7 +4244,7 @@ No params. What rings, and when (#1003; `docs/design.md`, §10 and §11), as `no
 the configuration folder says it, the defaults for what it does not:
 
 ```json
-{"kinds": {"request": "ring", "question": "ring", "report": "ring", "failure": "ring",
+{"kinds": {"request": "ring", "question": "ring", "told": "ring", "report": "ring", "failure": "ring",
            "pull_request": "centre", "ticket": "centre", "paused": "centre", "vault": "centre",
            "daemon": "centre", "routine": "centre", "incident": "centre"},
  "sound": {"on": true, "volume": 100, "choice": "default", "own": {"request": "bell"},
@@ -4248,7 +4259,8 @@ the configuration folder says it, the defaults for what it does not:
 Each kind is **`ring`** (kept in the centre, and rings: the desktop's notification or the window's
 toast, and a sound), **`centre`** (kept in the centre, nothing more) or **`off`** (not kept at
 all). The kinds are the notification centre's, `daemon` being what the daemon says of a run's
-agent folders and of a dropped message. A kind that waits for the user (`request`, `question`,
+agent folders and of a dropped message, and `told`, a bot's message, which does as `report` does
+until something is chosen for it alone. A kind that waits for the user (`request`, `question`,
 `vault`) is never `off`: only its ringing can be lowered to `centre`. `sound.kinds` says for every
 kind whether it rings with its sound; `sound.volume` is from 0 to 100. `sound.choice` is the sound
 of every kind: `default`, with which each kind has its own sound (`message` for a bot's message,
@@ -4258,8 +4270,7 @@ for a failure; `docs/design.md`, §11), one sound for all of them, `desktop` (th
 `double-tap`, `dutdut`, `bell`, `marimba`, `pop`, `vibraphone`, `triad`, `complete`, `plugged-in`,
 `going-up`, `bright`, `chime`, `error`, `warning`, `battery-low`, `going-down` and `celesta`.
 `sound.own` holds only the kinds that have another (one sound or
-`desktop`, never `default`, nor `none`: `sound.kinds` says it), `told`, a bot's message, being one
-there. `sound.desktop` says whether the desktop has a sound of
+`desktop`, never `default`, nor `none`: `sound.kinds` says it). `sound.desktop` says whether the desktop has a sound of
 its own to play (its server says `sound`). These two are kept in `notification-sounds.toml`, where a
 sound this version does not know (a family of before, a sound that is no more) is the default. `quiet` is a daily range on
 the user's clock, `days` the days it starts on (Friday's `22:00`–`08:00` ends on Saturday
@@ -4644,6 +4655,19 @@ takes what the user keeps.
   program gives none.
 - `without`: the programs turned on, and the bot's own, that give none, with `why`: `not_ready` (`why` of `provider.list`
   says more), `signed_out`, or `not_said`, one that never said what it offers on that account.
+
+#### `bot.starts`, `bot.set_starts`
+
+The models a new bot starts with (`docs/bots.md`, "What a new bot starts with"). `bot.starts` takes no
+params and answers `{"models": {…}}`, in the form of a bot's own `models`, or `{"models": null}` while the
+user chose none. `bot.set_starts` takes that whole (`null`, or one that says nothing, chooses none again)
+and answers the same; a model its program does not offer is refused, as for a bot. They are kept in
+`new-bot.toml` of the configuration folder, and said changed by `bot.starts_changed`.
+
+`bot.create` takes of them what its `models` leaves out, each part on its own: the bot's own model when none
+of `bot`, `bot_provider` and `bot_effort` is there, its sessions' when neither `sessions_models` nor
+`sessions` is, its helpers' when none of `helpers_models`, `helpers` and `helpers_as_sessions` is. A
+key that is there, even `null` or empty, is a choice. A model that cannot run any more is left out.
 
 #### `bot.remove`
 

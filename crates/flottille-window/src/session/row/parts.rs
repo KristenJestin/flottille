@@ -2,6 +2,7 @@
 
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius};
+use crate::sentences::say;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::HOVER;
@@ -266,8 +267,8 @@ impl Row {
     }
 
     /// A request in the conversation is one neutral line where it happened, "Request #1 · Read
-    /// .env", which lights its card in the rail; once answered, the record of the outcome. The
-    /// card, with Allow and Deny, is in the rail: the page says that the user is needed there,
+    /// .env", which lights its card above the field; once answered, the record of the outcome. The
+    /// card, with its buttons, is above the field: the page says that the user is needed there,
     /// once.
     pub(super) fn render_card(
         &mut self,
@@ -321,7 +322,7 @@ impl Row {
                     .flex_none()
                     .mono_small()
                     .text_color(p.faint)
-                    .child("in the rail"),
+                    .child(say!("waiting.below")),
             )
             .presses(move |_, _, cx| {
                 page.update(cx, |page, cx| page.reveal_waiting(number, cx))
@@ -412,7 +413,7 @@ impl Row {
     }
 
     /// The agent's request for a vault entry, as the conversation records it: one quiet line, the
-    /// card with its buttons being in the rail's "Waiting for you".
+    /// card with its buttons being above the field.
     pub(super) fn render_vault_ask(&mut self, ask: VaultAsk, cx: &mut Context<Self>) -> AnyElement {
         crate::vault_ask::line(self.at, &ask, palette(cx))
     }

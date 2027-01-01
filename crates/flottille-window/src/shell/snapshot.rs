@@ -239,7 +239,11 @@ impl Shell {
         match update {
             // What a page of a machine no longer in front asked: its page is gone. A project's
             // settings are made again with that machine, since they missed this answer.
-            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {
+            Update::Done(outcome)
+                if !self.pages_shown()
+                    && of_a_page(&outcome)
+                    && !self.for_the_dialog(&outcome, cx) =>
+            {
                 self.project_settings = None;
                 if let Some((_, said, why)) = refused_save(&outcome) {
                     toast(Toast::failure(said).detail(why), cx);
@@ -503,6 +507,12 @@ impl Shell {
                     self.actions.send(Command::RulesRead {
                         project: Some(open),
                     });
+                }
+                // The bots' text follows the sessions' until they have one.
+                if project.is_none() && self.selected == Some(Selection::Settings) {
+                    self.settings
+                        .clone()
+                        .update(cx, |page, cx| page.read_bots(cx));
                 }
                 self.actions.send(Command::RulesRead { project })
             }
@@ -880,6 +890,7 @@ impl Shell {
         self.ring(cx);
 
         self.reshow(window, cx);
+        self.open_run_read(window, cx);
         // A project's file was edited (by hand, or by the command line): its repositories as the
         // page shows them may no longer be.
         if edited && let Some(page) = self.main.read(cx).project_page().cloned() {
@@ -895,6 +906,8 @@ impl Shell {
     /// What was open is shown as it is now; the first project opens when nothing is.
     pub(super) fn reshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.say_no_bot(cx);
+        self.leave_a_project_gone(window, cx);
+        self.show_awaited(window, cx);
         match self.selected.clone() {
             None => {
                 if let Some(first) = self.first_shown() {
@@ -916,7 +929,6 @@ impl Shell {
                 self.refresh_project(cx);
             }
         }
-        self.show_awaited(window, cx);
     }
 
     /// While a project's page of another machine waits for that machine's first read, its pane

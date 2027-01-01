@@ -21,7 +21,7 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
 /// Each section of the rail: its heading, its name, and the section the heading folds.
-const SECTIONS: [(&str, &str, &str); 8] = [
+const SECTIONS: [(&str, &str, &str); 7] = [
     ("rail-agents-heading", "Agents", "rail-agents"),
     ("rail-workspace-heading", "Workspace", "rail-workspace"),
     ("rail-runs-heading", "Runs", "rail-runs"),
@@ -33,7 +33,6 @@ const SECTIONS: [(&str, &str, &str); 8] = [
     ),
     ("rail-leaves-heading", "Write access", "rail-leaves"),
     ("rail-exceptions-heading", "Exceptions", "rail-exceptions"),
-    ("rail-waiting-heading", "Waiting for you", "rail-waiting"),
 ];
 
 fn eventually(what: &str, check: impl Fn() -> bool) {

@@ -46,6 +46,8 @@ pub(super) fn settings_of(
     let asks = crate::commands::ShellOf::on(this.clone(), machine.map(str::to_owned));
     let rules = cx.new(|_| RulesEditor::new(asks.clone(), None));
     let about = cx.new(|_| crate::about::AboutEditor::new(asks.clone(), modals.clone()));
+    let bot_rules = cx.new(|_| RulesEditor::bots(asks.clone()));
+    let starts = cx.new(|_| crate::bots::NewBotStarts::new(asks.clone()));
     let judge_guidance = cx.new(|_| RulesEditor::judge(asks.clone()));
     let compaction_guidance = cx.new(|_| RulesEditor::compaction(asks.clone()));
     let workspaces =
@@ -81,6 +83,8 @@ pub(super) fn settings_of(
             asks.clone(),
             rules.clone(),
             about.clone(),
+            bot_rules,
+            starts,
             judge_guidance.clone(),
             compaction_guidance.clone(),
             workspaces.clone(),
@@ -271,17 +275,6 @@ impl Shell {
                 mode.set_environments_open(open, cx);
             });
         }
-        for (name, (composer, _)) in &self.forms {
-            let project = self.pages().projects.iter().find(|p| &p.name == name);
-            let default = (
-                project.and_then(|p| p.provider.as_deref()),
-                project.and_then(|p| p.model.as_deref()),
-            );
-            let last = self.last_pick.as_ref();
-            composer.update(cx, |composer, cx| {
-                composer.set_providers(&providers, default, last, cx)
-            });
-        }
         // The session pages of the machine they were read from only: another machine's session
         // offers what its own machine does (#1784).
         let machine = self.pages_machine();
@@ -297,6 +290,9 @@ impl Shell {
         // The notice of a judge Flottille picked comes and goes with them.
         let notice = self.judge_notice();
         self.providers = providers;
+        for name in self.forms.keys() {
+            self.feed_composer(machine.as_deref(), name, cx);
+        }
         if self.judge_notice() != notice {
             cx.notify();
         }

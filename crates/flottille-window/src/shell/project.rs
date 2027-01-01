@@ -4,10 +4,8 @@ use gpui_design_system::{Toast, toast};
 use gpui_kit::{App, Context, Entity, Window};
 
 use super::pages::Work;
-use super::sessions::Start;
 use super::{Selection, Shell};
 use crate::actions::Command;
-use crate::composer::PlaceChoice;
 use crate::model::Preparation;
 use crate::project::{PageTab, PlaceData, ProjectData, SessionLine};
 use crate::project_removal::ProjectRemoval;
@@ -221,6 +219,7 @@ impl Shell {
     /// Brings the open project's page up to what the daemon last gave, and asks for its details
     /// again.
     pub(super) fn refresh_project(&mut self, cx: &mut Context<Self>) {
+        self.feed_new_session(cx);
         self.feed_progress(cx);
         let Some(page) = self.main.read(cx).project_page().cloned() else {
             // A page opened later is a new one: it asks for its details.
@@ -315,10 +314,6 @@ impl Shell {
                 .filter_map(|s| line(s, cx))
                 .collect(),
         }];
-        let mut choices = vec![PlaceChoice {
-            workspace: None,
-            ready: true,
-        }];
         // Work lists the workspaces from the newest to the oldest, in an order nothing changes.
         let mut workspaces: Vec<&crate::model::Workspace> = read
             .workspaces
@@ -348,13 +343,7 @@ impl Shell {
                     .collect(),
                 place,
             });
-            choices.push(PlaceChoice {
-                workspace: Some(workspace.name.clone()),
-                ready: workspace.preparation == Preparation::Ready,
-            });
         }
-        // The composer's place menu keeps its order by name.
-        choices[1..].sort_by(|a, b| a.workspace.cmp(&b.workspace));
         let data = ProjectData {
             name: name.clone(),
             folder: project.folder.clone(),
@@ -364,28 +353,7 @@ impl Shell {
             machines: self.machine_sessions(&row, cx),
         };
         page.update(cx, |page, cx| page.set(data, cx));
-        let default = (project.provider.clone(), project.model.clone());
-        let asking = match self.start_on(&row, cx) {
-            Start::Ask { machines, .. } => Some(format!(
-                "Choose where it runs: {}.",
-                crate::machines::said_or(&machines)
-            )),
-            Start::On(_) | Start::Nowhere { .. } => None,
-        };
-        if let Some(composer) = self.composer_of(&name).cloned() {
-            let (providers, last) = (&self.providers, self.last_pick.as_ref());
-            composer.update(cx, |composer, cx| {
-                composer.set_asking(asking, cx);
-                composer.set_places(choices, cx);
-                composer.set_providers(
-                    providers,
-                    (default.0.as_deref(), default.1.as_deref()),
-                    last,
-                    cx,
-                );
-            });
-        }
-        self.share_composer_machines(cx);
+        self.feed_composer(self.front.as_deref(), &name, cx);
         if self
             .details_of
             .as_ref()

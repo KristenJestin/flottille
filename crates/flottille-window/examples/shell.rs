@@ -3,13 +3,13 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--new-session <what to do>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
 //! repositories detected in a folder, `--new-project` the same for one made from nothing, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
 //! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
-//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--menu` one of the project page composer's
+//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
 //! `--edit-command`, `--add-skill` and `--edit-skill` the modals of the Commands and Skills
 //! sections, `--edit-task` and `--edit-setup` those of the Tasks and Setup sections, `--run-task`
@@ -18,7 +18,7 @@
 //! workspace's setup (its position as `workspace.show` gives it) in the same drawer, `--card-menu` opens a workspace card's "⋯" menu and `--remove` its removal confirmation, `--slash` types a text in the open session's composer (its `/` list), `--attach` attaches a picture file to it, `--end` opens the open
 //! session's "End the session?" confirmation, `--ended` unfolds the "Ended" group at the bottom of the
 //! left tree, `--open-run` opens the detail of the open session's first run whose line holds the text, in its drawer,
-//! `--details` unfolds the details of the first request waiting in the rail, `--remove-request` opens
+//! `--details` unfolds the details of the first request waiting above the field, `--remove-request` opens
 //! the confirmation of the removal it asks and `--show-request` reads it whole, `--bot-rail` unfolds the
 //! first task with a session in a bot's rail, `--bot-listen` what it listens to under that title and
 //! `--remove-listen` asks to remove it, `--new-bot` opens New bot on a face, its role written, and
@@ -45,6 +45,7 @@ use gpui_kit::{
 
 fn main() {
     let (mut session, mut agent) = (None, None);
+    let mut new_session: Option<String> = None;
     let (mut closed, mut rail, mut new_workspace, mut settings) = (false, false, false, false);
     let mut panel = None::<Part>;
     let (mut menu, mut project_settings) = (None, None);
@@ -86,6 +87,7 @@ fn main() {
             }
             "--rail" => rail = true,
             "--new-workspace" => new_workspace = true,
+            "--new-session" => new_session = Some(args.next().expect("what to do, or nothing")),
             "--settings" => settings = true,
             "--settings-page" => {
                 settings = true;
@@ -239,11 +241,20 @@ fn main() {
                             let list = shell.sidebar().clone();
                             list.update(cx, |list, cx| list.open_panel(part, window, cx));
                         }
-                        if let Some(menu) = menu {
-                            let open = shell.main().read(cx).project_page().cloned();
-                            if let Some(page) = open {
-                                let composer = page.read(cx).composer().clone();
-                                composer.update(cx, |c, cx| c.open_menu(menu, cx));
+                        if new_session.is_some() || menu.is_some() {
+                            shell.new_session(window, cx);
+                            let form = shell.new_session_form().read(cx);
+                            if let Some(composer) = form.composer().cloned() {
+                                composer.update(cx, |c, cx| {
+                                    let draft = flottille_window::kept::Draft {
+                                        text: new_session.clone().unwrap_or_default(),
+                                        ..Default::default()
+                                    };
+                                    c.draft_read(Some(draft), window, cx);
+                                    if let Some(menu) = menu {
+                                        c.open_menu(menu, cx);
+                                    }
+                                });
                             }
                         }
                         if new_workspace {
@@ -556,7 +567,7 @@ fn main() {
                     .update(cx, |_, window, cx| {
                         let page = shell.read(cx).main().read(cx).session_page().cloned();
                         if let Some(page) = &page {
-                            let waiting = page.read(cx).waiting(cx);
+                            let waiting = page.read(cx).waiting().clone();
                             let first = waiting.read(cx).cards().first().map(|c| c.key.clone());
                             if let (true, Some(key)) = (remove_request, first.clone()) {
                                 page.update(cx, |page, cx| page.ask_removal(key, cx));

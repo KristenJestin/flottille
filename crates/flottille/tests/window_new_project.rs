@@ -256,8 +256,7 @@ fn a_new_session_starts_in_the_project_made_for_it_with_what_was_written(cx: &mu
     cx.simulate_input("Plan the beds");
     settle(&shell, cx);
 
-    click(&shell, "place-picker", cx);
-    click(&shell, "place-choice-new-project", cx);
+    click(&shell, "new-session-new-project", cx);
     until(&shell, cx, "the form is open", |cx| {
         shell.read_with(cx, |s, cx| s.add_project_form().read(cx).is_open())
     });
@@ -270,9 +269,10 @@ fn a_new_session_starts_in_the_project_made_for_it_with_what_was_written(cx: &mu
     settle(&shell, cx);
     added(&shell, cx);
 
-    until(&shell, cx, "the page of the project", |cx| {
-        shell.read_with(cx, |s, _| {
-            s.selected() == Some(&Selection::Project("garden".into()))
+    until(&shell, cx, "the dialog is on the project", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let form = s.new_session_form().read(cx);
+            form.is_open() && form.on() == Some(&(None, "garden".to_owned()))
         })
     });
     settle(&shell, cx);

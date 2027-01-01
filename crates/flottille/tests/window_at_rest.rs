@@ -1135,7 +1135,7 @@ fn the_window_draws_no_frame_at_rest_on_add_a_project_with_its_folder_detected(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached(
+fn the_window_draws_no_frame_at_rest_on_a_new_session_with_a_picture_attached(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -1155,6 +1155,10 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     let composer = shell
         .read_with(cx, |s, _| s.composer_of("app").cloned())
         .expect("the page has a composer");
+    // The dialog gives the caret to its field: only a window in front is told when it leaves it.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
     let mut picture = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(8, 8, image::Rgb([200, 80, 40]))
         .write_to(&mut picture, image::ImageFormat::Png)
@@ -1168,6 +1172,9 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     until(&shell, cx, "the thumbnail is there", |cx| {
         cx.update(|window, _| window.try_find("attachment-0").is_some())
     });
+    settle(&shell, cx);
+    // The caret blinks in a field that has the focus: the dialog at rest has none.
+    cx.update(|window, cx| window.blur(cx));
     settle(&shell, cx);
 
     assert_eq!(
@@ -1273,6 +1280,42 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
         (0, 0),
         "(frames drawn, frames asked)"
     );
+}
+
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_settings_of_the_crew_and_what_rings(
+    cx: &mut TestAppContext,
+) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
+    let (shell, cx) = window(&user, cx);
+    let shown = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    until(&shell, cx, "the settings may be opened", |cx| {
+        shown(cx, "settings")
+    });
+    cx.update(|window, cx| window.click("settings", cx));
+    until(&shell, cx, "the subjects are listed", |cx| {
+        shown(cx, "settings-subject-approvals")
+    });
+    settle(&shell, cx);
+    for (subject, drawn) in [
+        ("general", "about-edit"),
+        ("notifications", "notify-report-heard"),
+        ("bots", "bot-starts-model"),
+        ("sessions", "sessions-days"),
+        ("reviews", "review-switch"),
+        ("approvals", "judge-switch"),
+    ] {
+        let line = format!("settings-subject-{subject}");
+        cx.update(|window, cx| window.click(line, cx));
+        until(&shell, cx, subject, |cx| shown(cx, drawn));
+        settle(&shell, cx);
+        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{subject}");
+    }
 }
 
 #[gpui_kit::test]
@@ -3803,7 +3846,7 @@ fn the_window_draws_no_frame_at_rest_on_a_session_whose_rail_holds_a_vault_ask(
     });
     cx.update(|window, cx| window.click(session_id(&id), cx));
     // The card of "Waiting for you", and the line that records it in the conversation.
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         cx.update(|window, _| window.try_find(format!("vault-ask-{number}-add")).is_some())
     });
     past_the_pulse(&shell, cx);

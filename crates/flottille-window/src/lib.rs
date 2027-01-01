@@ -73,6 +73,7 @@ pub mod modals;
 pub mod mode;
 pub mod model;
 mod model_choice;
+pub mod new_session;
 pub mod no_bot;
 mod not_ready;
 pub mod notification_settings;
@@ -328,8 +329,15 @@ pub fn serve_asks(
                     let Some(shell) = shell else { return };
                     shell.update(cx, |shell, cx| match what {
                         instance::Ask::Raise => {}
-                        instance::Ask::Open(session) => shell.show_session(&session, window, cx),
-                        instance::Ask::Bot(bot) => shell.show_bot_page(&bot, window, cx),
+                        // By its notification: on what it asks, when it asks something.
+                        instance::Ask::Open(session) => {
+                            shell.show_session(&session, window, cx);
+                            shell.seek_waiting(&session, cx);
+                        }
+                        instance::Ask::Bot(bot) => {
+                            shell.show_bot_page(&bot, window, cx);
+                            shell.seek_waiting(&bot, cx);
+                        }
                     });
                 });
                 if done.is_err() {

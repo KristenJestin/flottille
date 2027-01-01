@@ -8,6 +8,9 @@ use serde::{Deserialize, Serialize};
 pub const CHOICES: usize = 4;
 pub const CHOICE_CHARS: usize = 24;
 
+/// The words of Deny, wherever a request is answered.
+pub const NO: &str = "No";
+
 /// The labels of the buttons that are Flottille's own: a choice of the same name would be read as one.
 const OURS: [&str; 5] = ["open", "allow", "deny", "answer", "reply"];
 
@@ -20,6 +23,10 @@ pub struct Offers {
     /// Deny: a request.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deny: bool,
+    /// What Allow does, as the button of the request's card says it (`deeds`): none from a machine
+    /// of before, nor for a request whose call Flottille never read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub button: Option<String>,
     /// The choices of a question, each a button: one of them answers it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub choices: Vec<String>,
@@ -46,6 +53,11 @@ impl Offers {
             deny: true,
             ..Offers::default()
         }
+    }
+
+    /// The words of Allow, those of the request's card.
+    pub fn allow_said(&self) -> &str {
+        self.button.as_deref().unwrap_or("Allow")
     }
 
     /// What a question of `choices` offers, `None` when it has too many, one too long for a
@@ -101,5 +113,13 @@ mod tests {
             serde_json::from_value::<Offers>(later).unwrap(),
             Offers::request(false)
         );
+    }
+
+    #[test]
+    fn allow_is_said_by_what_it_does() {
+        let of = |said: serde_json::Value| serde_json::from_value::<Offers>(said).unwrap();
+        let online = of(json!({"allow": true, "deny": true, "button": "Put it online"}));
+        assert_eq!(online.allow_said(), "Put it online");
+        assert_eq!(of(json!({"allow": true})).allow_said(), "Allow");
     }
 }

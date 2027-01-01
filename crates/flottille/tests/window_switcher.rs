@@ -281,7 +281,7 @@ fn the_results_are_bots_sessions_projects_settings_then_the_actions(cx: &mut Tes
     // The project and its workspace (found by its project's name) are in one group.
     assert_eq!(titles(&said, "Projects"), ["app", "login-fix"]);
     // A subject, a line of another one, and the project's own.
-    for wanted in ["Approvals", "Appearance", "Settings of app"] {
+    for wanted in ["Approvals", "Look", "Settings of app"] {
         assert!(
             titles(&said, "Settings")
                 .iter()
@@ -308,7 +308,7 @@ fn the_results_are_bots_sessions_projects_settings_then_the_actions(cx: &mut Tes
         "workspace of app"
     );
     assert_eq!(
-        line(cx, setting_key("general", "Appearance")),
+        line(cx, setting_key("general", "Look")),
         "General",
         "the subject it is in"
     );
@@ -408,7 +408,7 @@ fn the_switcher_opens_approvals_with_the_guidance_in_view(cx: &mut TestAppContex
     settle(cx);
     assert_eq!(
         marked(&shell, cx),
-        Some(setting_key("approvals", "What the judge is told"))
+        Some(setting_key("approvals", "What it is told"))
     );
     cx.simulate_keystrokes("enter");
     settle(cx);
@@ -487,6 +487,7 @@ fn with_nothing_typed_each_group_lists_what_is_there(cx: &mut TestAppContext) {
             "General",
             "Projects",
             "Notifications",
+            "Bots",
             "Sessions",
             "Reviews",
             "Approvals",
@@ -643,13 +644,13 @@ fn escape_gives_the_focus_back_to_the_composer_that_had_it(cx: &mut TestAppConte
     let (shell, cx) = ready(&world, cx);
     cx.update(|window, cx| {
         shell.update(cx, |shell, cx| {
-            shell.open(Selection::Project("app".into()), window, cx)
+            shell.open(Selection::Session(world.login.clone()), window, cx)
         })
     });
     settle(cx);
     let composer = shell
-        .read_with(cx, |shell, _| shell.composer_of("app").cloned())
-        .expect("the project's page has its composer");
+        .read_with(cx, |shell, _| shell.reply_of(&world.login).cloned())
+        .expect("the session's page has its composer");
     let field = composer.read_with(cx, |composer, _| composer.field().clone());
     let focus = cx.update(|_, cx| field.read(cx).focus_handle(cx));
     cx.update(|window, cx| window.focus(&focus, cx));

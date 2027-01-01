@@ -707,7 +707,7 @@ follow. A page of another machine says its machine once, where the page names wh
 While the machine of the page shown is off, or this
 device is a `viewer` there, one line above the page says why (`server offline since 22:14`, `This
 device may only view server`), and the controls that write (Settings' sections, a project's
-settings, a project page's composer and its tab, Add project's button) fade their ink and take no
+settings, a project page's New session and its tab, Add project's button) fade their ink and take no
 click, while the page still scrolls and its tabs still read; nothing is sent, nothing is kept. While
 its machine is off, a session's model picker fades its ink the same way and a click on it says why
 in a toast; on, it offers what its own machine offers, read from that machine (#1784). A
@@ -1049,14 +1049,14 @@ size, up to the limits a local message has (#1187), as a file an agent showed co
   are ordered by last exchange, as on one machine. A session of another machine carries that
   machine's name as a tag (`server`); a session of this machine carries none. The machine is
   chosen where a page is a machine's: Settings' header and Add project's `On` (#1182, #1244), and
-  in a project's composer (the machine picker) and its settings' header (#1266); the
+  in a new session's dialog (its machine picker) and a project's settings' header (#1266); the
   machines' states (online, offline since, needs an update) are in those choosers and in Settings,
   Machines.
 - **A shared project's page** (#1266) lists, after its places, the sessions of each other machine
   that has it, a block a machine with its icon, its name and its state, each session with the
   machine's icon (`docs/design.md` §10). A session starts on this machine when it has the project
   and can run an agent, else on the one machine online that has it; when several do and this one
-  cannot, the composer asks which before it starts anything, and the answer is kept for the
+  cannot, the dialog asks which before it starts anything, and the answer is kept for the
   project by the window. Its settings switch between the machines that
   have it, this one first. The page, the start choice and the settings switch follow the
   sidebar's grouping (#1410): the machines they offer are exactly those the project's row marks,
@@ -2259,12 +2259,12 @@ recreated.
   the window shows: a command's line, else the tool and its arguments, computed in the core, never
   summarised by the app), what the judge said, **every** reason it was held and every agent that
   forwarded it, which agent of the tree asked (`asked by the conversation · #4`), how much of it is
-  missing when its machine cut it, with **Show all**, **Allow** (**Remove…** for a removal that would lose
+  missing when its machine cut it, with **Show all**, the action (**Remove…** for a removal that would lose
   what it lists, confirmed on the words it shows) and
-  **Deny**, and, for a base request, the tag `Always asks` and the window's own warning (the first
+  **No**, and, for a base request, the tag `Always asks` and the window's own warning (the first
   message of a session to another says what it leaves, not the generic one). Those sentences are
   the window's, shared in `flottille-protocol` (`words`), never written twice. **A proposal to
-  write a connection** (the tool `connections`, kind `action`) has **Deny** only and says to open
+  write a connection** (the tool `connections`, kind `action`) has **No** only and says to open
   it on a computer, as the window never offers Allow on it: what it would write is read in its
   dialog. An answer the machine refuses because the request is decided already or gone (or the ask
   is answered) is said on the card, which then folds; any other refusal (a link that ended, a time
@@ -2578,10 +2578,10 @@ core reads what each notice is about and the app draws it.
 - **The notifications**: on a channel of their own (high importance; "Notification sound" below),
   one per notice, tagged with its machine and numbered with the runner's number, drawn once for the
   life of the process (a notice swiped away or tapped is not drawn again), removed once dismissed.
-  Its title is the row's, its text the machine and the excerpt; it is private on the lock screen,
-  which shows the title and the machine, never the excerpt. A tap opens its session through the
+  Its title is the row's, a request's what it does, as its card says it (the row's `deed`), its text the machine and the excerpt; it is private on the lock screen,
+  which shows the title and the machine, never the excerpt, nor what a request does (`A request waits for you`). A tap opens its session through the
   app's own `OpenSession` (#826). **Its buttons are what the runner says it offers** (`offers` of the
-  row, #2323): **Allow**, on the call said whole, which the notification then shows, and **Deny**; a
+  row, #2323): what the request does, in the words of its card, on the call said whole, which the notification then shows, and **No**; a
   question's choices, a button each; a written answer to a question or a reply to a bot's message,
   written in the notification (`RemoteInput`). Android shows three buttons at most: a question of
   four choices is only opened, and the written answer comes after the choices when there is room.
@@ -3398,13 +3398,13 @@ child that stays under its pilot, rows of the tree that nothing offers to end, #
   the same tint). Nothing is drawn beside the kit's chooser. A chooser that stops having a choice
   (the project is on one machine only, the last runner is gone) folds away with its words. The
   choosers offer the runners only: a controller holds no project.
-- **The composer's machine picker lists the machines that have the project** (#1182): the runners
+- **The machine picker of a new session lists the machines that have the project** (#1182): the runners
   that offered it over their link, or whose light list of sessions names it (kept while a machine is
   off, which offers nothing). One that is off is greyed and says `offline since 22:14`; it is not
-  picked. A project on one machine has no picker. Choosing a machine shows that machine's page of
-  the project, like every page of another machine, and the place is `main` again. The machine of the
-  page that goes off says under the composer to pick another or wait; the composer stays free for
-  the picker, and nothing is started.
+  picked. A project on one machine has no picker. Choosing a machine takes what is written there, the
+  place `main` again; the page behind, when it is the one of that project, becomes that machine's
+  (#2698). The machine chosen that goes off is said under the fields, to pick another or wait; the
+  picker stays free, and nothing is started.
 - **A session started on another machine is a row of its pilot's rail** (#1182): its machine's icon
   and its title in the rail's Agents, and, for a child, a line of the sub-agents list; both open
   its page, that machine's. The header of a session names the machine it runs on when the user

@@ -423,10 +423,7 @@ fn the_sessions_open_beside_their_button_and_one_opens_its_page(cx: &mut TestApp
     click(&shell, cx, Part::Sessions.button_id());
     click(&shell, cx, "new-session");
     assert!(!open(cx));
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("app".into()))
-    );
+    assert!(present(cx, "new-session-dialog"), "its dialog opens");
 }
 
 #[gpui_kit::test]

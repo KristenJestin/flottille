@@ -7202,6 +7202,171 @@ fn a_changed_workflow_or_tool_runs_the_tests_that_name_it() {
     assert_eq!(selected_tests(&base, &["docs/a.md"], &[], ""), "");
 }
 
+/// [`grouped_crate`] with a source, the window's sentences, and a test file `<name>.rs` for each of
+/// `tests`, `(name, text)`, declared by the group `named`.
+fn crate_with_words(tests: &[(String, String)]) -> Vec<String> {
+    let mut base: Vec<String> = grouped_crate().into_iter().map(String::from).collect();
+    base[0].push_str("\n[[test]]\nname = \"group_named\"\npath = \"tests/group/named.rs\"\n");
+    let mut main = String::new();
+    for (name, text) in tests {
+        main.push_str(&format!("#[path = \"../{name}.rs\"]\nmod {name};\n"));
+        base.push(format!("crates/flottille/tests/{name}.rs::{text}"));
+    }
+    base.push(format!("crates/flottille/tests/group/named.rs::{main}"));
+    base.push(SOURCE.into());
+    base.push(SENTENCES.into());
+    base
+}
+
+const SOURCE: &str = "crates/flottille/src/list.rs::fn a() {\n    b.id(\"list-edge\");\n    \
+     b.id(format!(\"list-row-{n}\"));\n    b.id(\"list-foot\");\n    b.id(\"list-head\");\n}\n";
+const SENTENCES: &str = "crates/flottille-window/locales/en.yml::list:\n  close: \"Close the whole \
+     list\"\n  rows:\n    left: \"%{count} more rows under it\"\n  open: \"Open\"\n";
+
+/// The files of the group `named` that run for `changed`, and what the run says.
+fn named_files(tests: &[(&str, &str)], changed: &str, body: &str) -> (Vec<String>, String) {
+    let tests: Vec<(String, String)> = tests
+        .iter()
+        .map(|(name, text)| (name.to_string(), text.to_string()))
+        .collect();
+    let base = crate_with_words(&tests);
+    let base: Vec<&str> = base.iter().map(String::as_str).collect();
+    let output = selection(&base, &[changed], &[], body);
+    let selected = String::from_utf8(output.stdout).unwrap();
+    let files = tests
+        .into_iter()
+        .map(|(name, _)| name)
+        .filter(|name| selected.contains(&format!("test(/^{name}::/)")))
+        .collect();
+    (files, String::from_utf8(output.stderr).unwrap())
+}
+
+#[test]
+fn a_changed_id_a_renamed_sentence_and_a_removed_word_each_select_the_files_that_hold_them() {
+    let tests = [
+        ("edge", "click(\"list-edge\")"),
+        ("edge_tip", "click(\"list-edge-tip\")"),
+        ("row", "click(\"list-row-7\")"),
+        ("foot", "click(\"list-foot\")"),
+        ("head", "click(\"list-head\")"),
+        ("close", "says(\"Close the whole list (Ctrl B)\")"),
+        ("left", "says(\"3 more rows under it\")"),
+        ("key", "say(\"list.rows.left\")"),
+        ("open", "says(\"Open\")"),
+    ];
+    let files = |changed: &str| named_files(&tests, changed, "").0;
+
+    // An id renamed: the tests that hold the old one, whole, and the new one.
+    assert_eq!(
+        files(&SOURCE.replace("list-edge", "list-side")),
+        ["edge"],
+        "not the file of another id that starts as it does"
+    );
+    assert_eq!(
+        files(&SOURCE.replace("list-edge", "list-edge-tip")),
+        ["edge", "edge_tip"]
+    );
+    // An id with a value in it, known by how it starts.
+    assert_eq!(files(&SOURCE.replace("list-row-", "list-line-")), ["row"]);
+    // A line that goes, with the word it held.
+    assert_eq!(
+        files(&SOURCE.replace("    b.id(\"list-foot\");\n", "")),
+        ["foot"]
+    );
+    // A sentence, by what it said and by its key, alone or with what a test puts around it.
+    assert_eq!(
+        files(&SENTENCES.replace("Close the whole", "Fold the")),
+        ["close"]
+    );
+    assert_eq!(
+        files(&SENTENCES.replace("more rows", "other rows")),
+        ["left", "key"]
+    );
+    // A comment names nothing.
+    assert_eq!(
+        files(&SOURCE.replace("fn a", "// As \"list-edge\".\nfn a")),
+        [""; 0]
+    );
+}
+
+#[test]
+fn a_file_named_by_a_change_says_by_which_word_and_is_added_to_the_tests_line() {
+    let tests = [("edge", "click(\"list-edge\")"), ("other", "nothing of it")];
+    let changed = SOURCE.replace("list-edge", "list-side");
+    let (files, said) = named_files(&tests, &changed, "Tests: other");
+    assert_eq!(files, ["edge", "other"]);
+    assert!(said.contains("- `edge`: `\"list-edge\"`"), "{said}");
+    assert!(
+        said.contains("This check runs a part of the tests"),
+        "{said}"
+    );
+    // What the line names already is not said to be added.
+    let (files, said) = named_files(&tests, &changed, "Tests: edge");
+    assert_eq!(files, ["edge"]);
+    assert!(!said.contains("what the change touches"), "{said}");
+}
+
+/// `count` test files that hold `text`, `<stem>_00`, `<stem>_01`…
+fn files_holding(stem: &str, count: usize, text: &str) -> Vec<(String, String)> {
+    (0..count)
+        .map(|n| (format!("{stem}_{n:02}"), text.to_owned()))
+        .collect()
+}
+
+#[test]
+fn a_word_found_everywhere_selects_nothing_and_is_said() {
+    let tests = files_holding("many", 11, "click(\"list-edge\")");
+    let tests: Vec<(&str, &str)> = tests.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let changed = SOURCE.replace("list-edge", "list-side");
+    let (files, said) = named_files(&tests, &changed, "");
+    assert_eq!(files, [""; 0]);
+    assert!(
+        said.contains("held by more than 10 files:\n\n- `\"list-edge\"`: 11 files"),
+        "{said}"
+    );
+    // One file less, and it says something.
+    let (files, said) = named_files(&tests[1..], &changed, "");
+    assert_eq!(files.len(), 6, "{said}");
+    assert!(!said.contains("held by more than"), "{said}");
+}
+
+#[test]
+fn past_the_bound_the_files_left_out_are_in_the_summary() {
+    // Eight files hold one word, four another: the rarer word is the more precise.
+    let mut tests = files_holding("common", 8, "click(\"list-edge\")");
+    tests.extend(files_holding("rare", 4, "click(\"list-head\")"));
+    let tests: Vec<(&str, &str)> = tests.iter().map(|(n, t)| (&**n, &**t)).collect();
+    let changed = SOURCE
+        .replace("list-edge", "list-side")
+        .replace("list-head", "list-top");
+    let (files, said) = named_files(&tests, &changed, "");
+    assert_eq!(files.len(), 6, "{said}");
+    assert_eq!(files.iter().filter(|f| f.starts_with("rare")).count(), 4);
+    let left = said
+        .split_once("**Left out**, past 6 files")
+        .expect("what was left out is said")
+        .1;
+    for file in ["common_02", "common_07"] {
+        assert!(!files.contains(&file.to_owned()), "{files:?}");
+        assert!(
+            left.contains(&format!("- `{file}`: `\"list-edge\"`")),
+            "{left}"
+        );
+    }
+    assert!(
+        said.contains("added by what the change touches: 6; left out: 6."),
+        "{said}"
+    );
+}
+
+#[test]
+fn a_pull_request_that_changes_only_a_document_still_runs_no_test() {
+    let tests = [("edge", "click(\"list-edge\")")];
+    let (files, said) = named_files(&tests, "docs/a.md::The id \"list-edge\".", "");
+    assert_eq!(files, [""; 0]);
+    assert!(!said.contains("what the change touches"), "{said}");
+}
+
 #[test]
 fn a_pull_request_that_changes_no_test_and_no_source_runs_no_test() {
     assert_eq!(

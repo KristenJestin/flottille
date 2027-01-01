@@ -19,6 +19,8 @@ mod about_all_machines;
 mod bot_models;
 #[path = "../bot_models_suggested.rs"]
 mod bot_models_suggested;
+#[path = "../bot_starts.rs"]
+mod bot_starts;
 #[path = "../brief_masked.rs"]
 mod brief_masked;
 #[path = "../connection_requests.rs"]

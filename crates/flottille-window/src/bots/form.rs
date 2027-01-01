@@ -131,6 +131,19 @@ pub(super) fn model_field<V: 'static>(
     account: Option<AccountOffer<V>>,
     cx: &mut Context<V>,
 ) -> AnyElement {
+    model_choice(id, label, pick, offer, set, account, cx).into_any_element()
+}
+
+/// The choice [`model_field`] draws, for who gives it a line of its own.
+pub(super) fn model_choice<V: 'static>(
+    id: String,
+    label: &'static str,
+    pick: &ModelPick,
+    offer: ModelOffer,
+    set: fn(&mut V, ModelPick, &mut Context<V>),
+    account: Option<AccountOffer<V>>,
+    cx: &mut Context<V>,
+) -> ModelChoice {
     let own = offer.own.unwrap_or_default();
     let provider = pick.provider.as_deref().unwrap_or(&own);
     let chosen = match provider {
@@ -170,7 +183,6 @@ pub(super) fn model_field<V: 'static>(
             };
             this.update(cx, |this, cx| set(this, pick, cx)).ok();
         })
-        .into_any_element()
 }
 
 /// A model and its effort, of a provider: no model for the provider's recommended one, no effort for

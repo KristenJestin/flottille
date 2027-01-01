@@ -28,6 +28,15 @@ pub enum Who<'a> {
 /// Over the agent's own reason: whose words they are. A name that could pass for something else than
 /// a name (a quote that closes it, a character that hides or turns the text around it) is left out.
 pub fn says(who: Who) -> String {
+    voiced(who, "says")
+}
+
+/// The same of one that gave no reason: who asks, and nothing of theirs under it.
+pub fn asks(who: Who) -> String {
+    voiced(who, "asks")
+}
+
+fn voiced(who: Who, does: &str) -> String {
     let named = |name: &str| {
         let fits = |c: char| {
             // Past U+0590 are the letters written from right to left, and others after them.
@@ -37,19 +46,19 @@ pub fn says(who: Who) -> String {
             .then(|| name.trim().to_owned())
     };
     match who {
-        Who::Agent => "The agent says".to_owned(),
+        Who::Agent => format!("The agent {does}"),
         Who::Bot(name) => match named(name) {
-            Some(name) => format!("The bot “{name}” says"),
-            None => "A bot says".to_owned(),
+            Some(name) => format!("The bot “{name}” {does}"),
+            None => format!("A bot {does}"),
         },
         Who::Session(title) => match named(title) {
-            Some(title) => format!("The session “{title}” says"),
-            None => "Another session says".to_owned(),
+            Some(title) => format!("The session “{title}” {does}"),
+            None => format!("Another session {does}"),
         },
         Who::Helper(title, of) => match (named(title), named(of)) {
-            (Some(title), Some(of)) => format!("The agent “{title}”, for “{of}”, says"),
-            (Some(title), None) => format!("The agent “{title}” says"),
-            _ => "An agent of a session says".to_owned(),
+            (Some(title), Some(of)) => format!("The agent “{title}”, for “{of}”, {does}"),
+            (Some(title), None) => format!("The agent “{title}” {does}"),
+            _ => format!("An agent of a session {does}"),
         },
     }
 }
@@ -447,6 +456,8 @@ impl Deed {
 /// it was.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Stated {
+    /// Its kind, of the closed list.
+    pub code: String,
     pub title: String,
     pub does: String,
     pub button: String,
@@ -462,11 +473,20 @@ impl Stated {
                 .map(str::to_owned)
         };
         Some(Stated {
+            code: deed["code"].as_str().unwrap_or_default().to_owned(),
             title: said("title")?,
             does: said("does").unwrap_or_default(),
             button: said("button")?,
             undone: deed["undone"] == true,
         })
+    }
+
+    /// Whether what it does is to delete or to remove something: its button, of Flottille's own
+    /// closed list, says so.
+    pub fn deletes(&self) -> bool {
+        ["Delete", "Remove"]
+            .iter()
+            .any(|verb| self.button.starts_with(verb))
     }
 }
 

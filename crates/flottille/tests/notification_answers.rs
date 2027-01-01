@@ -4,7 +4,7 @@
 //! server on it, a fake audio sink, the fake ACP agent and a throwaway user.
 
 use crate::common;
-use crate::desktop_notifications::{project, root};
+use crate::desktop_notifications::{launched, project, root};
 
 use std::time::{Duration, Instant};
 
@@ -90,7 +90,7 @@ impl Desk {
     /// A new session told `message`, and the notification it sends: the session's id and it.
     fn session(&self, message: &str) -> (String, Notified) {
         let before = self.server.notified().len();
-        let (id, _) = root(&self.user, message);
+        let (id, _) = launched(&self.user, message);
         (id, self.server.wait_for(before + 1)[before].clone())
     }
 
@@ -578,7 +578,10 @@ fn what_a_notification_offers_is_said_once_for_every_client() {
     let events = watch
         .until(|event| event["name"] == "notification.rang" && event["data"]["kind"] == "request");
     let rang = &events.last().unwrap()["data"];
-    assert_eq!(rang["offers"], json!({"allow": true, "deny": true}));
+    assert_eq!(
+        rang["offers"],
+        json!({"allow": true, "deny": true, "button": "Let it read"})
+    );
     let row = desk.rows().pop().unwrap();
     assert_eq!(row["offers"], rang["offers"], "{row}");
     assert_eq!(row["whole"], rang["whole"], "{row}");

@@ -4,16 +4,19 @@
 //! shown, and an empty list is one line that says what it is for.
 
 use gpui_design_system::{
-    Button, EmptyLine, Icon, ListCard, ListRow, Listing, Section, icon, palette, presence,
+    Button, EmptyLine, Icon, ListCard, ListRow, Listing, Section, icon, palette, presence, space,
 };
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     Styled, TestSupportExt as _, Window, div, px,
 };
 
+use crate::a11y::Told as _;
 use crate::commands::ShellOf;
+use crate::design::{Scale as _, radius};
 use crate::glyphs;
 use crate::sentences::say;
+use crate::vault::page::headed;
 
 /// A row of the list: a project by its name, or a bot by its id with its name.
 #[derive(Clone, Debug, PartialEq)]
@@ -124,6 +127,29 @@ impl Render for Hidden {
                 .trailing(show);
             list = list.item(id("item"), placement, line);
         }
+        if crate::settings::frame::as_page(cx) {
+            let empty = self.rows.is_empty();
+            let none = div()
+                .id("hidden-projects-empty")
+                .reads(say!("settings.hidden.empty"))
+                .text_interface()
+                .text_color(p.mute)
+                .child(say!("settings.hidden.empty"))
+                .test_support();
+            let none = div()
+                .px(space::LG)
+                .py(space::MD)
+                .rounded(radius::CARD)
+                .bg(p.card)
+                .child(none);
+            let lines = div()
+                .flex()
+                .flex_col()
+                .child(presence("hidden-projects-list-block", !empty, list))
+                .child(presence("hidden-projects-empty-block", empty, none));
+            let title = Some(say!("settings.subjects.general.hidden"));
+            return headed("hidden-projects", title, None, None, lines, cx).into_any_element();
+        }
         let count = self.names.len() + self.bots.len();
         let section = crate::all_settings::scoped(
             Section::new("hidden-projects", say!("settings.hidden.title")),
@@ -151,6 +177,6 @@ impl Render for Hidden {
                     ),
                 )),
         );
-        div().text_color(p.text).child(section)
+        div().text_color(p.text).child(section).into_any_element()
     }
 }

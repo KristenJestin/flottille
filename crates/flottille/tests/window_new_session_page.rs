@@ -251,7 +251,20 @@ fn frames(shell: &Entity<Shell>, cx: &mut VisualTestContext, count: usize) {
     }
 }
 
+/// Opens the dialog of a new session with the button of the project's page, when it is not open.
+fn ask_a_session(cx: &mut VisualTestContext) {
+    if !present(cx, "composer-field") {
+        cx.update(|window, cx| window.click("project-new-session", cx));
+        for _ in 0..30 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    }
+}
+
 fn type_task(text: &str, cx: &mut VisualTestContext) {
+    ask_a_session(cx);
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_input(text);
 }
@@ -438,7 +451,8 @@ fn a_session_that_fails_to_start_says_so_on_its_page(cx: &mut TestAppContext) {
         "kept to send again"
     );
 
-    // Sent again from the page, it starts, there.
+    // Sent again from the page, it starts, there: its dialog has folded away.
+    frames(&shell, cx, 30);
     relay.refuse("agent.start", None);
     let placeholder = session_page(&shell, cx).unwrap();
     cx.update(|window, cx| window.click("session-start-again", cx));
@@ -449,6 +463,35 @@ fn a_session_that_fails_to_start_says_so_on_its_page(cx: &mut TestAppContext) {
     until(&shell, cx, "the failure folded away", |cx| {
         !present(cx, "session-not-started")
     });
+}
+
+#[gpui_kit::test]
+fn a_refused_start_is_edited_in_its_dialog(cx: &mut TestAppContext) {
+    let user = user();
+    project(&user, "atlas");
+    let relay = Relay::default();
+    relay.refuse("agent.start", Some("made-up failure"));
+    let (shell, cx) = window(&user, relay.connect(&user), cx);
+    open_project(&shell, "atlas", cx);
+    type_task("Try the broken start", cx);
+    cx.update(|window, cx| window.click("send", cx));
+    until(&shell, cx, "the page says it did not start", |cx| {
+        present(cx, "session-not-started")
+    });
+    frames(&shell, cx, 30);
+
+    cx.update(|window, cx| window.click("session-start-edit", cx));
+    frames(&shell, cx, 30);
+    let (open, written) = shell.read_with(cx, |s, cx| {
+        let form = s.new_session_form().read(cx);
+        let composer = form.composer().expect("its composer").read(cx);
+        (
+            form.is_open(),
+            composer.field().read(cx).value().to_string(),
+        )
+    });
+    assert!(open, "the dialog is open again");
+    assert_eq!(written, "Try the broken start");
 }
 
 #[gpui_kit::test]
@@ -607,6 +650,7 @@ fn a_first_message_of_pictures_only_shows_its_pictures(cx: &mut TestAppContext) 
     until(&shell, cx, "the picture is attached", |cx| {
         composer.read_with(cx, |c, _| c.attachments().len() == 1)
     });
+    ask_a_session(cx);
     cx.update(|window, cx| window.click("send", cx));
     until(&shell, cx, "the page of the session being started", |cx| {
         session_page(&shell, cx).is_some()
@@ -772,7 +816,7 @@ fn start_on_the_server_then_leave(
         s.open(Selection::Project("site".into()), window, cx)
     });
     until(shell, cx, "the server's page of site", |cx| {
-        shown(shell, cx).as_deref() == Some("server") && present(cx, "place-picker")
+        shown(shell, cx).as_deref() == Some("server") && present(cx, "project-new-session")
     });
     frames(shell, cx, 30);
     type_task("Ship the site", cx);
@@ -854,7 +898,7 @@ fn a_machine_that_loses_its_last_project_lands_on_this_machine_s(cx: &mut TestAp
         s.open(Selection::Project("site".into()), window, cx)
     });
     until(&shell, cx, "the server's page of site", |cx| {
-        shown(&shell, cx).as_deref() == Some("server") && present(cx, "place-picker")
+        shown(&shell, cx).as_deref() == Some("server") && present(cx, "project-new-session")
     });
     frames(&shell, cx, 20);
 
@@ -1218,6 +1262,7 @@ fn a_refused_start_sent_anew_from_its_project_is_left_for_good(cx: &mut TestAppC
         })
     });
     frames(&shell, cx, 30);
+    ask_a_session(cx);
     cx.update(|window, cx| window.click("send", cx));
     frames(&shell, cx, 2);
     let page = session_page(&shell, cx).expect("the new start's page");

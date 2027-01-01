@@ -240,7 +240,7 @@ pub(crate) struct Found {
 
 impl CheckSection {
     /// Whether answers are waited for.
-    pub(crate) fn is_checking(&self) -> bool {
+    pub fn is_checking(&self) -> bool {
         self.pending > 0
     }
 

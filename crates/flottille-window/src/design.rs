@@ -80,6 +80,17 @@ pub const SETTING: Pixels = px(46.);
 /// The width of a select at the end of a setting: of one word, of a few.
 pub const SELECT: Pixels = px(152.);
 pub const WIDE_SELECT: Pixels = px(224.);
+/// The width of the choice of who decides, the same on each line so that they make a column.
+pub const ANSWER: Pixels = px(166.);
+/// The square of a service, and the picture in it.
+pub const SERVICE: Pixels = px(32.);
+pub const SERVICE_PICTURE: Pixels = px(18.);
+/// What is between two groups of fields of a dialog.
+pub const GROUPS: Pixels = px(28.);
+/// The picture of what a line of a choice names, and how high a list of them gets before it
+/// scrolls: five lines with what each says under it.
+pub const CHOICE_PICTURE: Pixels = px(20.);
+pub const FIVE_CHOICES: Pixels = px(308.);
 /// The height of a button, and the side of one that is only an icon.
 pub const BUTTON: Pixels = px(32.);
 
@@ -111,6 +122,29 @@ pub mod steps {
     /// Where the words of a line start: its side, its icon and the gap after it.
     pub const INDENT: Pixels = px(8. + 16. + 10.);
 }
+
+/// The card of what waits for the user, above the field.
+pub mod asked {
+    use gpui_kit::{Pixels, px};
+
+    /// The seat of the icon of its kind, how round it is, that icon, and how much of the orange is
+    /// behind it.
+    pub const SEAT: Pixels = px(38.);
+    pub const CORNER: Pixels = px(11.);
+    pub const ICON: Pixels = px(20.);
+    pub const TINT: f32 = 0.14;
+    /// Between that seat and the words, and where what is under them starts.
+    pub const BESIDE: Pixels = px(13.);
+    pub const INSET: Pixels = px(38. + 13.);
+    /// The sign beside "Can be undone", and the one of a machine that is off.
+    pub const UNDO: Pixels = px(15.);
+    pub const OFF: Pixels = px(17.);
+    /// The share of the text's ink in the thin rule between two voices.
+    pub const RULE: f32 = 0.09;
+    /// The least a line of words keeps before what is beside it goes under it.
+    pub const LINE: Pixels = px(220.);
+}
+
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};

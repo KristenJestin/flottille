@@ -54,7 +54,45 @@ pub struct Compaction {
     pub lifetimes: Vec<(String, Option<u64>)>,
 }
 
+impl Default for Compaction {
+    /// What the page shows until the daemon says it.
+    fn default() -> Self {
+        Self::of(&Value::Null)
+    }
+}
+
 impl Compaction {
+    /// How long the talk of each program is cheap to read again.
+    pub(super) fn lifetimes_said(&self) -> String {
+        let lifetimes = self
+            .lifetimes
+            .iter()
+            .map(|(provider, seconds)| {
+                let title = provider_title(provider);
+                match seconds {
+                    Some(seconds) if seconds % 3_600 == 0 => say_count!(
+                        "settings.compaction.lifetime.hours",
+                        seconds / 3_600,
+                        title = title
+                    ),
+                    Some(seconds) => say_count!(
+                        "settings.compaction.lifetime.minutes",
+                        seconds / 60,
+                        title = title
+                    ),
+                    None => say!("settings.compaction.lifetime.unknown", title = title),
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" · ");
+        say!("settings.compaction.lifetimes", lifetimes = lifetimes)
+    }
+
+    /// Whether a conversation is summed up by Flottille, whoever writes the summary.
+    pub fn is_on(&self) -> bool {
+        self.compactor.is_some() || self.by_agent
+    }
+
     pub fn of(value: &Value) -> Compaction {
         let compactor = &value["compactor"];
         let text = |key: &str| compactor[key].as_str().map(str::to_owned);
@@ -88,9 +126,9 @@ pub const THRESHOLDS: [u64; 5] = [50, 60, 70, 80, 90];
 /// The maximum sizes it offers, in tokens, after No ceiling.
 pub const MAXIMUMS: [u64; 4] = [100_000, 150_000, 200_000, 400_000];
 /// A value of the compaction offered as a segment: its key, its words and the value.
-type Choice = (&'static str, &'static str, u64);
+pub(super) type Choice = (&'static str, &'static str, u64);
 /// The margins before a cache's expiry it offers, in minutes; the daemon takes 1 to 30.
-fn margins() -> [Choice; 4] {
+pub(super) fn margins() -> [Choice; 4] {
     [
         ("2", say!("settings.compaction.margins.min_2"), 2),
         ("5", say!("settings.compaction.margins.min_5"), 5),
@@ -157,52 +195,24 @@ impl SettingsPage {
         cx.notify();
     }
 
-    /// The compaction's page of Features (`docs/extensions.md`, "Compaction"): its switch, its
-    /// sentence and its usage line, and while it is on the summary's model, "Compact
-    /// automatically" with the threshold under it, "More settings" folded, and what a summary
-    /// keeps.
-    pub(super) fn compaction_page(
-        &mut self,
-        window: &mut Window,
+    /// Turns the summing up on, by the model Flottille picks, or off: each program is left to its own.
+    pub(super) fn flip_compaction(&mut self, cx: &mut Context<Self>) {
+        let params = match self.compaction.as_ref().is_some_and(Compaction::is_on) {
+            true => json!({"compactor": "none", "summary": "compactor"}),
+            false => json!({"compactor": "pick"}),
+        };
+        self.set_compaction(params, cx)
+    }
+
+    /// Who writes the summary: the agent itself or a model, `label` its visible name.
+    pub(super) fn summary_choice(
+        &self,
+        label: &'static str,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let shown = self.compaction.clone().unwrap_or(Compaction {
-            compactor: None,
-            picked: false,
-            by_agent: false,
-            automatic: true,
-            threshold: 70,
-            maximum: None,
-            kept: 20_000,
-            before_expiry: false,
-            margin: 5,
-            after_expiry: true,
-            minimum: 50_000,
-            lifetimes: Vec::new(),
-        });
+    ) -> ModelChoice {
+        let shown = self.compaction.clone().unwrap_or_default();
         let off = self.compaction.is_none() || self.compaction_pending;
         let this = cx.entity().downgrade();
-        let some = shown.compactor.is_some() || shown.by_agent;
-        let switch = Switch::new(
-            "compaction-switch",
-            some,
-            say!("settings.compaction.switch"),
-        )
-        .hint(say!("settings.compaction.hint"))
-        .disabled(off)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            let on = this
-                .compaction
-                .as_ref()
-                .is_some_and(|c| c.compactor.is_some() || c.by_agent);
-            let params = if on {
-                json!({"compactor": "none", "summary": "compactor"})
-            } else {
-                json!({"compactor": "pick"})
-            };
-            this.set_compaction(params, cx)
-        }));
         let chosen = match (&shown.compactor, shown.by_agent) {
             (_, true) => Chosen::Choice("agent".into()),
             (Some((provider, model, _)), false) => {
@@ -212,13 +222,7 @@ impl SettingsPage {
         };
         // Marked recommended: the model Flottille picks for the compactor.
         let smallest = Providers::smallest();
-        let summary = ModelChoice::new(
-            "compaction-summary",
-            say!("settings.compaction.written_by"),
-            chosen,
-        );
-        let summary = self
-            .dressed(summary)
+        self.dressed(ModelChoice::new("compaction-summary", label, chosen))
             .choice(
                 "agent",
                 say!("settings.compaction.own_agent"),
@@ -232,7 +236,6 @@ impl SettingsPage {
                     .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
             )
             .picked(shown.picked)
-            .cost(say!("settings.compaction.cost"))
             .disabled(off)
             .on_choose({
                 let this = this.clone();
@@ -254,7 +257,33 @@ impl SettingsPage {
                     this.update(cx, |this, cx| this.set_compaction(params, cx))
                         .ok();
                 }
-            });
+            })
+    }
+
+    /// The compaction's page of Features (`docs/extensions.md`, "Compaction"): its switch, its
+    /// sentence and its usage line, and while it is on the summary's model, "Compact
+    /// automatically" with the threshold under it, "More settings" folded, and what a summary
+    /// keeps.
+    pub(super) fn compaction_page(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = palette(cx);
+        let shown = self.compaction.clone().unwrap_or_default();
+        let off = self.compaction.is_none() || self.compaction_pending;
+        let this = cx.entity().downgrade();
+        let some = shown.is_on();
+        let switch = Switch::new(
+            "compaction-switch",
+            some,
+            say!("settings.compaction.switch"),
+        )
+        .hint(say!("settings.compaction.hint"))
+        .disabled(off)
+        .on_click(cx.listener(|this, _, _, cx| this.flip_compaction(cx)));
+        let summary = (self.summary_choice(say!("settings.compaction.written_by"), cx))
+            .cost(say!("settings.compaction.cost"));
         let automatic = Switch::new(
             "compaction-automatic",
             shown.automatic,
@@ -342,7 +371,7 @@ impl SettingsPage {
     /// A select of numbers, one of which is chosen, for a setting of the compaction: the value in
     /// force is offered too when a file edited by hand holds another.
     #[allow(clippy::type_complexity)]
-    fn compaction_select(
+    pub(super) fn compaction_select(
         off: bool,
         this: WeakEntity<Self>,
     ) -> impl Fn(
@@ -381,7 +410,7 @@ impl SettingsPage {
     /// sliding to the one clicked. A value a file edited by hand holds outside the four is offered
     /// in a select beside them, as the others are.
     #[allow(clippy::too_many_arguments)]
-    fn compaction_choice(
+    pub(super) fn compaction_choice(
         off: bool,
         this: WeakEntity<Self>,
         id: &'static str,
@@ -462,20 +491,7 @@ impl SettingsPage {
     /// settings around the cache's expiry and the cache lifetime of each provider.
     pub(super) fn compaction_more(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
-        let shown = self.compaction.clone().unwrap_or(Compaction {
-            compactor: None,
-            picked: false,
-            by_agent: false,
-            automatic: true,
-            threshold: 70,
-            maximum: None,
-            kept: 20_000,
-            before_expiry: false,
-            margin: 5,
-            after_expiry: true,
-            minimum: 50_000,
-            lifetimes: Vec::new(),
-        });
+        let shown = self.compaction.clone().unwrap_or_default();
         let off = self.compaction.is_none() || self.compaction_pending;
         let select = Self::compaction_select(off, cx.entity().downgrade());
         let mut maximums: Vec<Option<u64>> = vec![None];
@@ -547,28 +563,7 @@ impl SettingsPage {
             tokens,
             "minimum",
         );
-        let lifetimes = shown
-            .lifetimes
-            .iter()
-            .map(|(provider, seconds)| {
-                let title = provider_title(provider);
-                match seconds {
-                    Some(seconds) if seconds % 3_600 == 0 => say_count!(
-                        "settings.compaction.lifetime.hours",
-                        seconds / 3_600,
-                        title = title
-                    ),
-                    Some(seconds) => say_count!(
-                        "settings.compaction.lifetime.minutes",
-                        seconds / 60,
-                        title = title
-                    ),
-                    None => say!("settings.compaction.lifetime.unknown", title = title),
-                }
-            })
-            .collect::<Vec<_>>()
-            .join(" · ");
-        let lifetimes = say!("settings.compaction.lifetimes", lifetimes = lifetimes);
+        let lifetimes = shown.lifetimes_said();
         div()
             .flex()
             .flex_col()

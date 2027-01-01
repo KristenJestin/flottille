@@ -345,8 +345,10 @@ fn a_session_that_starts_waiting_marks_its_row_and_its_folded_project_and_the_co
     assert_eq!(project.read_with(cx, |p, _| p.mark()), None);
 
     send(&user, &id, "read the env");
+    // The mark and the count come from two answers: one snapshot can hold the first alone.
     until(&shell, cx, "the session waits for the user", |cx| {
         mark_of(&shell, &id, cx) == Some(AgentState::NeedsYou)
+            && shell.read_with(cx, |s, cx| s.top().read(cx).waiting()) == 1
     });
     assert_eq!(
         project.read_with(cx, |p, _| p.mark()),
@@ -496,6 +498,7 @@ fn the_shell_drawn_again_leaves_the_project_s_composer_as_it_is(cx: &mut TestApp
             })
         })
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
     let composer = composer_of(&shell, "atlas", cx);
     let renders = |cx: &mut VisualTestContext| composer.read_with(cx, |c, _| c.renders());
     // At rest first: what the daemon still says is drawn before the count is taken.
@@ -791,8 +794,13 @@ fn advance(cx: &mut VisualTestContext, by: Duration) {
     cx.run_until_parked();
 }
 
-/// Types `text` in the composer's field, given the focus by a click as a user would.
+/// Types `text` in the field of a new session's dialog, opened by the page's button when it is not,
+/// given the focus by a click as a user would.
 fn type_task(text: &str, cx: &mut VisualTestContext) {
+    if cx.update(|window, _| window.try_find("composer-field").is_none()) {
+        cx.update(|window, cx| window.click("project-new-session", cx));
+        settle(cx);
+    }
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_input(text);
 }
@@ -974,7 +982,7 @@ fn the_project_page_has_no_running_agents_tab(cx: &mut TestAppContext) {
     });
     open_project(&shell, "atlas", cx);
     cx.update(|window, _| {
-        assert!(window.try_find("composer-field").is_some());
+        assert!(window.try_find("project-new-session").is_some());
         for gone in ["tab-task", "tab-running", "running-list"] {
             assert!(window.try_find(gone).is_none(), "{gone} is shown");
         }
@@ -1062,12 +1070,12 @@ fn the_composer_has_no_new_task_row(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
 
     cx.update(|window, _| {
-        let composer = window.find("composer").bounds();
+        let composer = window.find("composer-area").bounds();
         let field = window.find("composer-field").bounds();
-        // The shell's padding and border, and nothing above the field.
+        // Its border, and nothing above the field.
         assert!(
             field.origin.y - composer.origin.y <= px(10.),
             "a row sits above the field: {:?} below the composer's top",
@@ -1117,6 +1125,8 @@ fn the_place_picker_s_new_workspace_opens_the_same_modal_as_the_page_s_action(
     settle(cx);
     assert!(!form.read_with(cx, |f, _| f.is_open()));
 
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("place-picker", cx));
     cx.update(|window, cx| window.click("place-choice-new", cx));
     settle(cx);
@@ -1167,6 +1177,8 @@ fn a_workspace_made_from_the_composer_s_picker_becomes_its_place(cx: &mut TestAp
         .unwrap();
     let composer = composer_of(&shell, "atlas", cx);
 
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("place-picker", cx));
     cx.update(|window, cx| window.click("place-choice-new", cx));
     settle(cx);
@@ -1196,11 +1208,16 @@ fn a_workspace_made_from_the_page_s_action_leaves_the_composer_s_place(cx: &mut 
     let composer = composer_of(&shell, "atlas", cx);
 
     // Opened from the picker first, then closed: the page's own action must not inherit it.
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("place-picker", cx));
     cx.update(|window, cx| window.click("place-choice-new", cx));
     settle(cx);
-    cx.simulate_keystrokes("escape");
-    settle(cx);
+    // The form first, then the dialog it was asked from.
+    for _ in 0..2 {
+        cx.simulate_keystrokes("escape");
+        settle(cx);
+    }
     cx.update(|window, cx| window.click("new-workspace", cx));
     settle(cx);
     cx.simulate_input("from-page");
@@ -1234,7 +1251,7 @@ fn the_composer_grows_line_by_line_up_to_a_limit_then_scrolls(cx: &mut TestAppCo
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     let lines = |n: usize| vec!["a line of the task"; n].join("\n");
 
@@ -1269,12 +1286,14 @@ fn the_project_pages_empty_composer_is_three_lines_high_and_the_replys_input_is_
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     // Padding 12 above and below, three lines of 23 px.
     assert_eq!(field_height(&composer, "", cx), 93., "no text");
 
     // The session's reply input keeps the height it had.
+    cx.simulate_keystrokes("escape");
+    settle(cx);
     let lead = start(&user, "atlas", None, "Release notes for 2.4");
     until(&shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(&lead)).is_some())
@@ -1303,6 +1322,8 @@ fn typing_in_the_composer_does_not_redraw_the_page(cx: &mut TestAppContext) {
     until(&shell, cx, "the page shows its cards", |cx| {
         card_of(&shell, Some("login"), cx).is_some()
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
+    settle(cx);
     // A click gives the field the focus, and a first key puts the window in keyboard mode: GPUI
     // draws the whole window again for each, once, which is not typing.
     cx.update(|window, cx| window.click("composer-field", cx));
@@ -1388,6 +1409,13 @@ fn open_project(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext
                 .is_some_and(|page| page.read(cx).name() == project)
         })
     });
+    settle(cx);
+}
+
+/// Opens the dialog that starts a session of `project`, over its page.
+fn open_composer(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext) {
+    open_project(shell, project, cx);
+    shell.update_in(cx, |s, window, cx| s.new_session_in(project, window, cx));
     settle(cx);
 }
 
@@ -1541,18 +1569,17 @@ fn a_session_started_after_switching_project_stays_with_its_project(cx: &mut Tes
     let agents = user.call("agent.list", json!({})).unwrap();
     assert_eq!(agents["agents"].as_array().map(Vec::len), Some(1));
     assert_eq!(field_of(&atlas, cx), "", "atlas's field is emptied");
-    open_project(&shell, "atlas", cx);
+    cx.simulate_keystrokes("escape");
+    settle(cx);
+    open_composer(&shell, "atlas", cx);
     assert_eq!(
         shell.read_with(cx, |s, cx| s
-            .main()
-            .read(cx)
-            .project_page()
-            .unwrap()
+            .new_session_form()
             .read(cx)
             .composer()
-            .clone()),
-        atlas,
-        "atlas's page shows atlas's composer"
+            .cloned()),
+        Some(atlas),
+        "atlas's dialog shows atlas's composer"
     );
 }
 
@@ -2476,10 +2503,12 @@ fn writing_in_main_in_ask_makes_a_card_to_judge_with_allow_and_deny_only(cx: &mu
 
     assert!(!card.base);
     assert_eq!(card.judgement, None, "in Ask, no judge is asked");
-    assert_eq!(
-        text_of(&format!("approval-class-{number}"), cx).as_deref(),
-        Some("To judge")
-    );
+    let class = cx.update(|window, _| {
+        window
+            .try_find(format!("approval-class-{number}"))
+            .is_some()
+    });
+    assert!(!class, "its class is not said");
     cx.update(|window, _| {
         assert!(window.find(format!("allow-{number}")).visible());
         assert!(window.find(format!("deny-{number}")).visible());
@@ -4681,7 +4710,7 @@ fn choosing_the_other_and_a_model_starts_the_session_on_them_and_the_tree_shows_
         user.call("agent.show", json!({"agent": first})).unwrap()["agent"]["state"] == "idle"
     });
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on the first ready", |cx| {
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
@@ -4780,7 +4809,7 @@ fn an_unready_provider_shows_its_reason_in_settings_and_is_not_offered(cx: &mut 
     });
     assert!(said_of(&page, "claude", cx).contains(&"Ready".to_owned()));
 
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer knows the providers", |cx| {
         !composer_offers(&composer, cx).is_empty()
@@ -4796,7 +4825,7 @@ fn when_nothing_is_ready_the_composer_says_why_and_links_to_the_settings_page(
     user.write_providers("[claude]\nenabled = false\n[opencode]\nenabled = false\n");
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer says why", |cx| {
         composer.read_with(cx, |c, _| !c.not_ready().is_empty())
@@ -4857,7 +4886,7 @@ fn the_pickers_start_on_the_project_s_default_then_on_the_last_ones_used(cx: &mu
     )
     .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let atlas = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "atlas starts on its own default", |cx| {
         atlas.read_with(cx, |c, _| {
@@ -4899,7 +4928,7 @@ fn choosing_provider_model_effort_and_mode_in_the_new_controls_starts_the_sessio
     project(&user, "atlas");
     learn_models(&user, "atlas", "opencode", "open/small");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on the first ready", |cx| {
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
@@ -5032,7 +5061,7 @@ fn a_project_with_a_model_and_no_provider_shows_that_model_and_its_efforts_and_s
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("model = \"fake-large\"\n{text}")).unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(
         &shell,
@@ -5103,7 +5132,7 @@ fn a_project_model_the_list_dropped_is_picked_as_the_model_of_its_family(cx: &mu
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("model = \"large\"\n{text}")).unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(
         &shell,
@@ -5149,7 +5178,7 @@ fn composer_on_setting<'a>(
     let model = chosen["model"].as_str().map(str::to_owned);
     user.call("provider.set_new_session", chosen).unwrap();
     let (shell, cx) = window(user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on the setting", |cx| {
         composer.read_with(cx, |c, _| {
@@ -5262,7 +5291,7 @@ fn a_project_model_its_provider_is_known_not_to_offer_is_said_instead_of_dropped
     )
     .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(
         &shell,
@@ -5585,8 +5614,8 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
     workspace(&user, "atlas", "login");
     learn_models(&user, "atlas", "claude", "fake-small");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    cx.simulate_resize(size(px(1280.), px(560.)));
-    open_project(&shell, "atlas", cx);
+    cx.simulate_resize(size(px(1280.), px(760.)));
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
         !effort_shown(cx).is_empty()
@@ -5622,21 +5651,26 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
         cx.update(|window, _| assert!(window.try_find(menu).is_none(), "{menu} stays open"));
     }
 
-    // The effort's list opens over the places' cards and the new-workspace card: what is under
-    // the pointer is the entry, not the card.
+    // The effort's list opens over the dialog's other fields: what is under the pointer is the
+    // entry, not the field.
     cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
     let covers = cx.update(|window, _| {
         let list = window.find("agent-picker-menu").bounds();
-        ["project-tabs", "place-main", "place-login"]
-            .iter()
-            .any(|card| {
-                window
-                    .try_find(*card)
-                    .is_some_and(|c| c.bounds().intersects(&list))
-            })
+        [
+            "new-session-project-atlas",
+            "place-picker",
+            "start-mode",
+            "send",
+        ]
+        .iter()
+        .any(|field| {
+            window
+                .try_find(*field)
+                .is_some_and(|found| found.bounds().intersects(&list))
+        })
     });
-    assert!(covers, "the list is drawn over a card");
+    assert!(covers, "the list is drawn over a field");
     cx.update(|window, cx| window.click("agent-picker-effort-high", cx));
     assert_eq!(
         composer
@@ -5649,7 +5683,7 @@ fn an_open_dropdown_is_above_the_elements_under_it_and_inside_the_window(cx: &mu
         .unwrap();
     assert!(
         !form.read_with(cx, |f, _| f.is_open()),
-        "no card took the click"
+        "no field took the click"
     );
 }
 
@@ -5683,7 +5717,7 @@ fn a_provider_s_default_alias_shows_as_the_model_it_stands_for_selected_with_a_r
     // A session opened before the window: its models are what the picker offers.
     start(&user, "atlas", None, "hello");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "claude's models are known", models_known);
 
@@ -5745,7 +5779,7 @@ fn a_session_started_with_nothing_picked_names_the_model_shown(cx: &mut TestAppC
     start(&user, "atlas", None, "hello");
     let before = user.claude_received().len();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "claude's models are known", models_known);
     assert_eq!(composer.read_with(cx, |c, _| c.pick().model.clone()), None);
@@ -5789,7 +5823,7 @@ fn the_project_s_model_still_wins_and_is_marked(cx: &mut TestAppContext) {
     std::fs::write(&file, format!("model = \"haiku\"\n{text}")).unwrap();
     let before = user.claude_received().len();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(
         &shell,
@@ -5855,7 +5889,7 @@ fn no_picker_ever_says_chosen_by(cx: &mut TestAppContext) {
     let user = providers_user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on claude", |cx| {
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
@@ -5884,7 +5918,7 @@ fn picking_the_default_model_s_row_while_the_project_has_its_own_model_names_the
     let text = std::fs::read_to_string(&file).unwrap();
     std::fs::write(&file, format!("model = \"haiku\"\n{text}")).unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(
         &shell,
@@ -5931,7 +5965,7 @@ fn the_effort_shown_is_the_one_the_model_runs_with(cx: &mut TestAppContext) {
     project(&user, "atlas");
     start(&user, "atlas", None, "hello");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
         !effort_shown(cx).is_empty()
     });
@@ -5957,7 +5991,7 @@ fn the_effort_a_model_runs_with_is_shown_selected_with_a_recommended_note(cx: &m
     project(&user, "atlas");
     learn_models(&user, "atlas", "claude", "fake-small");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the efforts are known", |cx| {
         !effort_shown(cx).is_empty()
@@ -5988,7 +6022,7 @@ fn before_a_session_said_its_models_the_picker_says_they_are_learnt_at_the_first
     let user = providers_user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_project(&shell, "atlas", cx);
+    open_composer(&shell, "atlas", cx);
     let composer = composer_of(&shell, "atlas", cx);
     until(&shell, cx, "the composer starts on claude", |cx| {
         composer.read_with(cx, |c, _| c.pick().provider.as_deref() == Some("claude"))
@@ -7475,6 +7509,13 @@ fn alt_left_works_with_the_caret_in_a_composer(cx: &mut TestAppContext) {
         "Fix the timeout"
     );
 
+    // The dialog first, then the page.
+    cx.simulate_keystrokes("alt-left");
+    settle(cx);
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Project("bravo".into()))
+    );
     cx.simulate_keystrokes("alt-left");
     assert_eq!(
         selected(&shell, cx),
@@ -7734,7 +7775,7 @@ fn back_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
-    open_project(&shell, "bravo", cx);
+    open_composer(&shell, "bravo", cx);
     cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
     assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_some()));
@@ -7745,6 +7786,13 @@ fn back_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppContext)
         selected(&shell, cx),
         Some(Selection::Project("bravo".into())),
         "the button only closed the list"
+    );
+    // Then the dialog the list is in.
+    back(cx);
+    settle(cx);
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Project("bravo".into()))
     );
     back(cx);
     assert_eq!(
@@ -7819,7 +7867,7 @@ fn alt_left_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppCont
     project(&user, "bravo");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     open_project(&shell, "atlas", cx);
-    open_project(&shell, "bravo", cx);
+    open_composer(&shell, "bravo", cx);
     cx.update(|window, cx| window.click("agent-picker", cx));
     settle(cx);
     assert!(cx.update(|window, _| window.try_find("agent-picker-menu").is_some()));
@@ -7831,6 +7879,13 @@ fn alt_left_with_a_dropdown_open_closes_it_and_goes_nowhere(cx: &mut TestAppCont
         selected(&shell, cx),
         Some(Selection::Project("bravo".into())),
         "the key only closed the list"
+    );
+    // Then the dialog the list is in.
+    cx.simulate_keystrokes("alt-left");
+    settle(cx);
+    assert_eq!(
+        selected(&shell, cx),
+        Some(Selection::Project("bravo".into()))
     );
     cx.simulate_keystrokes("alt-left");
     assert_eq!(
@@ -12400,7 +12455,7 @@ fn rect_of(id: &str, cx: &mut VisualTestContext) -> gpui_kit::Bounds<gpui_kit::P
 }
 
 #[gpui_kit::test]
-fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_one_compact_line(
+fn a_request_waits_above_the_field_and_the_conversation_keeps_one_compact_line(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12413,22 +12468,15 @@ fn a_request_waits_in_the_rail_with_allow_and_deny_and_the_conversation_keeps_on
     settle(cx);
 
     let rail = rect_of("session-rail", cx);
-    let waiting = rect_of("rail-waiting", cx);
-    let allow = rect_of(&format!("allow-{number}"), cx);
-    let deny = rect_of(&format!("deny-{number}"), cx);
-    assert!(
-        allow.origin.x >= rail.origin.x && deny.origin.x >= rail.origin.x,
-        "Allow and Deny are in the rail: {allow:?} {rail:?}"
-    );
-    assert!(
-        rail.bottom() - waiting.bottom() < px(24.),
-        "the section is at the bottom of the rail: {waiting:?} in {rail:?}"
-    );
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("rail-waiting-heading-title").label(),
-            Some("Waiting for you")
+    let field = rect_of("reply", cx);
+    for part in ["allow", "deny"] {
+        let button = rect_of(&format!("{part}-{number}"), cx);
+        assert!(
+            button.right() <= rail.origin.x && button.bottom() <= field.origin.y,
+            "{part} is above the field: {button:?} {field:?}"
         );
+    }
+    cx.update(|window, _| {
         let line = window.find(format!("approval-line-{number}"));
         assert_eq!(
             line.label(),
@@ -12469,7 +12517,7 @@ fn on_the_session_page_needs_you_is_said_at_most_once(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn three_requests_do_not_pile_up_in_the_conversation_they_wait_in_the_rail(
+fn three_requests_do_not_pile_up_in_the_conversation_they_wait_above_the_field(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12494,20 +12542,13 @@ fn three_requests_do_not_pile_up_in_the_conversation_they_wait_in_the_rail(
         span < px(3. * 44. + 30.),
         "three lines, not three cards: {span:?}"
     );
-    let rail = rect_of("session-rail", cx);
-    for number in &numbers {
-        let allow = rect_of(&format!("allow-{number}"), cx);
-        assert!(
-            allow.origin.x >= rail.origin.x,
-            "request {number} in the rail"
-        );
-    }
+    let field = rect_of("reply", cx);
+    let stack = rect_of("ask-dock", cx);
+    assert!(stack.bottom() <= field.origin.y && lines.last().unwrap().bottom() <= stack.origin.y);
 }
 
 #[gpui_kit::test]
-fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
-    cx: &mut TestAppContext,
-) {
+fn the_conversation_s_line_lights_its_card_and_the_light_goes_out(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, _) = lead_in_w(&user);
     let (shell, cx) = open_session(&user, &lead, 1280., cx);
@@ -12521,7 +12562,7 @@ fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
     settle(cx);
 
     cx.update(|window, cx| window.click(format!("approval-line-{}", numbers[2]), cx));
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert_eq!(
         waiting.read_with(cx, |w, _| w.pointed()),
         Some(numbers[2]),
@@ -12538,7 +12579,7 @@ fn the_conversation_s_line_lights_its_card_in_the_rail_and_the_light_goes_out(
 }
 
 #[gpui_kit::test]
-fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the_outcome(
+fn an_answered_request_leaves_the_stack_and_its_line_in_the_conversation_says_the_outcome(
     cx: &mut TestAppContext,
 ) {
     let user = team_user();
@@ -12554,11 +12595,11 @@ fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the
         cx.update(|window, _| window.try_find(format!("deny-{number}")).is_none())
     });
     settle(cx);
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert!(waiting.read_with(cx, |w, _| w.cards().is_empty()));
     assert!(
-        cx.update(|window, _| window.try_find("rail-waiting".to_owned()).is_none()),
-        "no section is left"
+        cx.update(|window, _| window.try_find("ask-dock".to_owned()).is_none()),
+        "nothing is left above the field"
     );
     unfold_request(&shell, number, cx);
     assert_eq!(
@@ -12574,7 +12615,7 @@ fn an_answered_request_leaves_the_rail_and_its_line_in_the_conversation_says_the
 }
 
 #[gpui_kit::test]
-fn a_base_request_keeps_its_alarm_and_its_sentence_in_the_rail(cx: &mut TestAppContext) {
+fn a_base_request_keeps_its_alarm_and_its_sentence(cx: &mut TestAppContext) {
     let user = team_user();
     let (lead, mcp, shell, cx) = lead_in_main(&user, cx);
     let _ = lead;
@@ -12589,7 +12630,7 @@ fn a_base_request_keeps_its_alarm_and_its_sentence_in_the_rail(cx: &mut TestAppC
         text_of(&format!("approval-base-{number}"), cx).as_deref(),
         Some(flottille_window::session::BASE_SAYS)
     );
-    assert!(rect_of(&format!("approval-base-{number}"), cx).origin.x >= rail.origin.x);
+    assert!(rect_of(&format!("approval-base-{number}"), cx).right() <= rail.origin.x);
     // In the chat the line is in the alarm colour too: a base request is never quiet.
     cx.update(|window, _| {
         assert!(window.try_find(format!("approval-line-{number}")).is_some());
@@ -13343,7 +13384,16 @@ fn the_developer_mode_is_switched_in_settings_with_its_log_s_path_beside_the_swi
     until(&shell, cx, "the page knows the developer mode", |cx| {
         page.read_with(cx, |page, _| page.developer().is_some())
     });
+    // The last of the tab, under what Check Flottille finds on this machine: a line more there and
+    // it is under the fold, where a click meets nothing.
+    until(&shell, cx, "what is above it is read", |cx| {
+        let check = page.read_with(cx, |page, _| page.check().clone());
+        check.read_with(cx, |check, _| {
+            !check.is_checking() && !check.providers().is_empty()
+        })
+    });
     settle(cx);
+    scroll_settings_to(&shell, cx, "developer-switch");
     assert!(!page.read_with(cx, |page, _| page.developer_on()));
     cx.update(|window, _| {
         assert!(window.find("developer-switch-label").visible());

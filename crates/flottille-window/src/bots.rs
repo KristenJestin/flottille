@@ -14,6 +14,7 @@ mod new;
 mod notebook;
 pub mod sessions;
 mod settings;
+mod starts;
 
 pub use avatar::{
     avatar, avatar_face_id, colour_hex, face, face_expression, face_of, face_shade, off_mark,
@@ -31,6 +32,7 @@ pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
 pub use settings::{BotSettings, NO_ROUTINES};
+pub use starts::{NewBotStarts, Then as StartsThen};
 
 use gpui_design_system::Icon;
 use gpui_kit::ElementId;
@@ -130,10 +132,6 @@ pub fn rail_toggle_id() -> ElementId {
 }
 pub fn rail_toggle_counts_id() -> ElementId {
     "bot-rail-toggle-counts".into()
-}
-/// Its mark, while the work is closed and something waits for the user in it.
-pub fn rail_toggle_waiting_id() -> ElementId {
-    "bot-rail-toggle-waiting".into()
 }
 
 pub fn bot_state_id(id: &str) -> ElementId {
