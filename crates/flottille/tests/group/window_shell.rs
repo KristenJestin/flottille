@@ -37,6 +37,8 @@ mod window_blocked;
 mod window_bot_dialogs;
 #[path = "../window_bot_face.rs"]
 mod window_bot_face;
+#[path = "../window_bot_form.rs"]
+mod window_bot_form;
 #[path = "../window_bot_sessions.rs"]
 mod window_bot_sessions;
 #[path = "../window_bot_state_once.rs"]

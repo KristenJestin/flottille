@@ -424,8 +424,10 @@ pub struct Shell {
     /// Each removal asked, by the bot's id: what opens after it, taken as it was asked, so that a
     /// read of the bots in between does not change it.
     bot_removals: HashMap<String, Option<Selection>>,
-    /// Whether the default bot was opened, as the window opens: once.
-    default_bot_opened: bool,
+    /// The page the daemon keeps as the one the window was left on ([`crate::kept::PAGE`]).
+    page_kept: Option<String>,
+    /// A page was asked since the window opened: the one it was left on is no longer.
+    opened: bool,
     /// The bots whose picture, or role, was asked for.
     bots_asked: HashSet<String>,
     /// The role of each bot of another machine, which its light list leaves out, read there: the
@@ -1062,7 +1064,8 @@ impl Shell {
             bot_routines: HashMap::new(),
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
-            default_bot_opened: false,
+            page_kept: None,
+            opened: false,
             bots_asked: HashSet::new(),
             bot_roles: HashMap::new(),
             bot_scopes: HashMap::new(),

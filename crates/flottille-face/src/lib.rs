@@ -64,6 +64,14 @@ pub const PALETTE: [(&str, u32); 8] = [
     ("purple", 0xa371f7),
 ];
 
+/// The shade (`0xrrggbb`) of the colour of hair named `colour`, as a form shows it alone.
+pub fn hair_shade(colour: &str) -> u32 {
+    let mut style = Style::default();
+    style.wear("hair_colour", colour);
+    let [r, g, b] = worn::redrawn::hair_ink(style.hair_colour).map(|part| part as u32);
+    r << 16 | g << 8 | b
+}
+
 /// The shape of a head.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Head {

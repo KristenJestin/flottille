@@ -33,7 +33,7 @@ mod still;
 
 pub use flottille_face::{
     Beard, Expression, Eyes, FaceSize, Glasses, Hair, HairColour, Head, Kept, Look, Mark, Outfit,
-    PALETTE, Part, Shuffle, Spacing, Style, Temper, Top, hat_for,
+    PALETTE, Part, Shuffle, Spacing, Style, Temper, Top, hair_shade, hat_for,
 };
 pub(crate) use picture::Picture;
 pub use sheet::Sheet;

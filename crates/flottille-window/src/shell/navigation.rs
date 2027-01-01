@@ -153,6 +153,7 @@ impl Shell {
     /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_panels(window, cx);
+        self.opened = true;
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -235,6 +236,7 @@ impl Shell {
         if !modal {
             self.focus_panel(before, window, cx);
         }
+        self.keep_page(cx);
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
@@ -329,10 +331,49 @@ impl Shell {
                 self.feed_progress(cx);
             }
         }
+        self.keep_page(cx);
         self.leave_panels(window, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
         self.focus_panel(before, window, cx);
+    }
+
+    /// The daemon keeps the page shown: the window opens on it the next time. Not one it only shows
+    /// until the page it was left on can be, nor a dialog over a page.
+    fn keep_page(&mut self, cx: &App) {
+        if !self.kept_read || self.reopen.is_some() || self.shows_modal(cx) {
+            return;
+        }
+        let page = match &self.selected {
+            // A project of another machine by its row, which opens that machine's.
+            Some(Selection::Project(name)) => {
+                let row = self.row_of(self.front.as_deref(), name);
+                Some(format!("project:{row}"))
+            }
+            _ => self.page_name(cx),
+        };
+        if page.is_some() && page != self.page_kept {
+            self.page_kept = page.clone();
+            self.perform_here(Command::WindowSet {
+                key: crate::kept::PAGE.to_owned(),
+                value: serde_json::json!(page),
+            });
+        }
+    }
+
+    /// The daemon said the page the window was left on: it opens, unless another was asked since or
+    /// this machine hides it.
+    pub(super) fn page_as_kept(&mut self, page: Option<String>) {
+        self.page_kept = page;
+        let left = self.page_kept.as_deref().and_then(page_named);
+        let hidden = match &left {
+            Some((Selection::Bot(id), _)) => self.is_bot_hidden(id),
+            Some((Selection::Project(name), _)) => self.is_hidden(name),
+            _ => false,
+        };
+        if self.reopen.is_none() && !self.opened && !hidden {
+            self.reopen = left;
+        }
     }
 
     /// The history stands on the subject the settings show, when they are the page open.

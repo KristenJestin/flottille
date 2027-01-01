@@ -77,6 +77,11 @@ fn lacks(provider: &Provider) -> Option<(String, String)> {
     Some((say!("models.lacks.not_ready", title = title), line))
 }
 
+/// Why `provider` cannot run a model now, in a sentence; none while it can.
+pub(crate) fn why_not(provider: &Provider) -> Option<String> {
+    lacks(provider).map(|(_, line)| line)
+}
+
 /// An account as the choice lists it: its name, and its fullest limit.
 fn account(one: &Account) -> ModelAccount {
     let title = said(&one.name);

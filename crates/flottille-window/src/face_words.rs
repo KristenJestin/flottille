@@ -1,6 +1,6 @@
 //! What the user reads for each part of a bot's face and for each of its pieces.
 
-use crate::face::{Kept, Part};
+use crate::face::Part;
 use crate::sentences::say;
 
 pub fn title(part: Part) -> &'static str {
@@ -115,17 +115,7 @@ pub fn piece(part: Part, name: &str) -> &'static str {
     }
 }
 
-/// What the maker says under "Surprise me".
-pub fn keeps(kept: Kept) -> String {
-    let titles = Part::ALL.into_iter().filter(|part| kept.has(*part));
-    let titles: Vec<String> = titles.map(|part| title(part).to_lowercase()).collect();
-    match titles.is_empty() {
-        true => say!("face.keeps_nothing").to_owned(),
-        false => say!("face.keeps", parts = titles.join(", ")),
-    }
-}
-
-/// What it says when a surprise has nothing new to give.
+/// What the form says when a surprise has nothing new to give.
 pub fn nothing_left() -> &'static str {
     say!("face.nothing_left")
 }

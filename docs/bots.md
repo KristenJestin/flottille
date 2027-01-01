@@ -1156,7 +1156,9 @@ memory stays there ("Its memory"). To make it stop working on something, the use
   tokens by default ("Its compaction").
 - **Other bots**: whether it talks with the user's other bots, which it does until it is set apart
   ("Bots between them").
-- **Default**: the bot the window opens at start; one at most.
+
+No bot is the default one: the window opens on the page it was left on (#2696). What a store or a client
+of before says of it (`default`) is read and ignored, and `flottille bot set --default` says that it is gone.
 
 ## The models it may use
 
@@ -1169,9 +1171,15 @@ and OpenCode, here and for a launch on another machine.
   model (`description` of `provider.list`); a model of which it says nothing has none: nothing is invented. The
   same model is there twice only with another effort, which the command line gives: in the window, a
   model another row has is there greyed ("In the list"). **The first is the usual one**, taken when the bot names none.
-- **The rule is said by one sentence**, in the settings: with two or more, "It picks among these by the
-  task, and asks you for any other."; with one, "It uses this one, and asks you for any other."; with
-  none, "Any model. It takes the one it wants, and does not ask." The bot reads the same, said to it.
+- **The rule is said by one sentence**, over the list of its sessions: with two or more, "It picks among these
+  by the task, and asks you for any other."; with one, "It uses this one, and asks you for any other."; with
+  none, the card says "Any model. It takes the one it wants, and does not ask.", with **Choose them**. The
+  bot reads the same, said to it.
+- **In the window** (#2696), a card holds a line for each: its provider's mark, the model and its effort, **Usual**
+  on the first when there are two or more, **Make it usual** in its place on the others, under the pointer or the
+  focus, a bin, and what it is for, typed in place. "Choose them" fills it with what the bot's machine proposes
+  ("The models proposed for it") and says from which programs until the first change; when nothing is proposed it says
+  why, and puts the first model offered.
 - **Its helpers have three states**, each kept as such: **as its sessions**, which follows that list
   whatever it becomes and copies none of it; a list of their own; or none, any model.
 - **The bot reads it before it launches**: each line and what it is for, in the answer of `bot_task`
@@ -1528,31 +1536,31 @@ window chooses them ("Choosing a face").
 
 ### Choosing a face
 
-**The maker** (`crates/flottille-window/src/face_maker.rs`), in New bot and in a bot's settings when
-the look is a face, is the validated prototype's:
+**The maker** (`crates/flottille-window/src/face_maker.rs`) is unfolded by **Change its face**, under the
+bot as it will be at the top of its form ("The form of a bot"):
 
-- **The large face** lives and shows what is chosen at once, with the change of its own ("What tells
-  one bot from another"). Beside it, **Surprise me** and what it keeps.
-- **A grid a family**, in this order: on the head, the head, the colour (then any other colour, in the
-  custom swatch), the eyes, how far apart they are, the lashes, the eyebrows, the hair, its colour, the
-  mark, the glasses, the beard, the outfit, the temper (`Part` of `flottille-face`); then the mouth, a
-  switch. Each option is drawn on the bot's own face: its head, its colour, its eyes and its mouth, and
-  all it wears in the grids of the head and of the colour. The one chosen is ringed. The name of the option
-  under the pointer, else of the one chosen, is on the family's line, and each says its own to a
-  screen reader.
-- **The hat of the role** ("Suggested") slides to the first place as the role is written. It is never
-  put on by itself.
-- **A padlock a family**: closed, "Surprise me" keeps it. What is chosen by hand locks itself. In a
-  bot's settings the head and the colour start locked: it is known by them.
-- **Surprise me** gives a face never given before, unlike those of the user's bots on every machine;
-  when nothing new is left with what is locked, it says so.
+- **Eight families**, one shown at a time: its head, its colour (then any other colour, in the custom
+  swatch), its eyes (how far apart they are, the lashes and the eyebrows with them), its hair (and its
+  colour), what is on its head, its face (whiskers or a muzzle, glasses, a beard, and the mouth, a switch), its
+  outfit, its temper (`FAMILIES`).
+- **Each tile is the whole bot with one piece changed**: only what would hide the piece comes off, the
+  hat for the hair, the glasses for the eyes (`Part::ground` of `flottille-face`). A colour is shown
+  alone. The tempers have larger tiles, with their names. The one chosen is ringed. The name of the tile under
+  the pointer, else of the one chosen, is over the grid, and each says its own to a screen reader.
+- **The hat of the role** ("Suggested") slides to the first place as the role is written, and is offered
+  under the bot's name ("Chef's hat, for this work?"). It is never put on by itself.
+- **Keep** has "Surprise me" leave the family as it is. What is chosen by hand keeps itself. In a bot's
+  settings the head and the colour are kept at first: it is known by them.
+- **Surprise me**, under its name, gives a face never given before, unlike those of the user's bots on every
+  machine, one in three plain; when nothing new is left with what is kept, it says so.
+- **Shown as**, under the families: a colour, a face, an icon or a picture, one of them and never two.
 - **The keyboard** goes through a grid as through a group of choices: one stop of the Tab key, the
   arrows, Home and End choosing. The option chosen is brought in sight; where none is, a screen reader
   is given the first.
-- **It costs no frame at rest**: an option is a still picture, built again only when the head, the
-  colour, the eyes or the mouth under it change (`face/picture.rs`; once a colour being picked rests),
-  each family is a view of its own, only the large face lives, and the temper looked at, which shows
-  its habits. Nothing of it is built once the dialog is closed.
+- **It costs no frame at rest**: a tile is a still picture, built again only when what is under its piece
+  changes (`face/picture.rs`; once a colour being picked rests), each grid is a view of its own, only the
+  large face lives, and the temper looked at, which shows its habits. Nothing of it is built while it is
+  folded, nor once the dialog is closed.
 - It is kept with Create or Save, as the rest of the form.
 
 **On the phone** (`FaceMaker.kt`, #2471), in a bot's settings when its look is a face: the large face
@@ -1612,8 +1620,8 @@ what waits for it waits there; it comes back by itself with its machine.
   unfolds again when it is shown. It is this machine's view alone, kept by this machine's daemon
   (`bot.hide`, `bot.hidden`, `docs/protocol.md`): it hides nothing on another machine's window,
   sends nothing to the bot's machine, and leaves the bot as it is, whichever machine it runs on. If
-  its page is in front, the next shown bot's page opens, else the first project's; a hidden default
-  bot does not open at start. Its page, opened from a notification or the switcher, stays in
+  its page is in front, the next shown bot's page opens, else the first project's; the window does not
+  open on the page of a bot hidden since. Its page, opened from a notification or the switcher, stays in
   front whatever else is hidden or shown, and its menus offer **Show on this machine** instead. A
   removed bot leaves the list. When every bot is hidden, the section says so in one faint line,
   `Every bot is hidden on this machine`, and nothing else. While a question or a request of it waits, it is back in the sidebar, and
@@ -1638,9 +1646,19 @@ what waits for it waits there; it comes back by itself with its machine.
   front in a focused window) until its page is seen, its row shows the small dot a session's row
   shows for something new, when no other mark takes its place. It is its notification's
   unread, counted once: seeing its page reads both.
-- **New bot** asks a name, a look (a colour, an icon, a face made as "Choosing a face" says, or a picture of the user's) and the role, an
-  empty field whose placeholder is `What this bot may do alone, and what it asks you first`; and
-  the machine it runs on, when the user has more than one that runs agents. A picture chosen is
+- **The form of a bot** (#2696) is one, in New bot and in its settings (`src/bots/form.rs`): the bot as it
+  will be, its name under it, **Surprise me** and **Change its face** ("Choosing a face"); **What it does**, a
+  text, with three examples to press while it is empty; **Where it works**, everywhere or in some projects,
+  each with its picture; **Runs on**, the machine, when the user has more than one that runs agents; **What it may
+  do alone**, its mode; its **Models** ("The models it may use") and, with its own, its account. Its settings have
+  **More** besides, folded: whether it talks with the other bots, when a task is stuck, past which size it
+  sums up its conversation, its routines and its machine.
+  **New bot** opens with a face drawn by chance and a name from a short list, none that a bot of the user's
+  has, which "Surprise me" changes until the user writes one: an example pressed, it can be made.
+  **A form closed keeps what was written or chosen** until the application closes: New bot opens on it again,
+  with **Start over**; settings closed with changes say so in a toast, with **Go on**, and have **Undo changes**.
+  **A bot changed elsewhere meanwhile** is said in its settings, what is being changed left as it is, with **Read
+  it again**. A picture chosen is
   shrunk by the window to the 128 px square before it is sent, so a large file reaches another
   machine; one over 2000 px on a side, or one that cannot be read, is refused with its reason.
 - **Its page is its conversation** (#2681): a header of 64 px over the whole page, with its name (and
@@ -1711,8 +1729,7 @@ what waits for it waits there; it comes back by itself with its machine.
   stay in its settings too), Memory (its own memory, read
   from its machine: the list and actions of a project's Memory tab, its entries alone), What was done
   (between two days, in the projects of its scope, [`done.md`](done.md)), Show its
-  work (a check that shows its work beside what it tells, "What the user sees"), Mark as
-  default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
+  work (a check that shows its work beside what it tells, "What the user sees"), Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
   project's memory and the sessions it launched stay). No Stop, no Start. Save sends only what
   changed. What it does is seen, and said by no toast: a bot made opens its page, one saved shows
@@ -1843,7 +1860,13 @@ what waits for it waits there; it comes back by itself with its machine.
   Nothing marks it: no avatar on its row, which would read as if the bot were the one working
   (#2042); who launched it stays in the session itself. Its header says nothing of its parent, and
   its menus have no "Keep it for me".
-- **The default bot opens at start**; with no bot, the window opens on the first project, as it did.
+- **The window opens on the page it was left on** (`page` of its state, `docs/protocol.md`), a bot's or any
+  other; the first time, or when that page is gone, on the first project.
+- **Made, it says hello** (#2696): its page starts with a greeting of Flottille's, its name and where it works,
+  and three openings to press, each sent as the user's own message. A sentence of its role that gives
+  it a routine ("Every Friday, …") is the first of them. No model is run for it: `bot.created` holds the facts
+  (`docs/events.md`), the window has the words, and nothing of it is ever given to the agent. The openings
+  fold away once the user wrote.
 - **No bot yet** (#2692): with no bot on any machine and no project to open, the page is a boat on the
   water, one sentence and one button, **New bot**, which opens the same dialog as the "+" of the list.
   The water moves while something just happened (the page comes or changes size, the theme changes, the

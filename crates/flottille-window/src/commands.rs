@@ -5,6 +5,7 @@
 //! one.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 
 use flottille_core::commands::TEMPLATES;
 use gpui_design_system::toast::uncovered;
@@ -188,7 +189,7 @@ pub(crate) fn problem_line(
     problem: Option<SharedString>,
     above: Pixels,
     cx: &App,
-) -> impl IntoElement {
+) -> impl IntoElement + use<> {
     let p = palette(cx);
     presence_of(format!("{id}-block"), problem, move |problem| {
         div()
@@ -252,6 +253,33 @@ pub(crate) fn section_blocks(
 /// A child that is always there, in a [`stack`] of the same `gap`.
 pub(crate) fn spaced(gap: Pixels, child: impl IntoElement) -> gpui_kit::Div {
     div().mt(gap).child(child)
+}
+
+/// How much of what one may press is shown on its button: the rest is said once it is pressed.
+const OFFERED: usize = 72;
+
+/// Words one may press in place of writing them, a button each, `<id>-<its place>`; `on_press` is
+/// given the place of the one pressed.
+pub(crate) fn offered(
+    id: &str,
+    words: &[String],
+    on_press: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> gpui_kit::Div {
+    let on_press = Rc::new(on_press);
+    let buttons = words.iter().enumerate().map(move |(at, words)| {
+        let on_press = on_press.clone();
+        let shown = match words.char_indices().nth(OFFERED) {
+            Some((end, _)) => format!("{}…", words[..end].trim_end()),
+            None => words.clone(),
+        };
+        Button::secondary(format!("{id}-{at}"), shown)
+            .on_click(move |_, window, cx| on_press(at, window, cx))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(design::step::TIGHT)
+        .children(buttons)
 }
 
 /// The "⋯" menu of a row of a list, made once per row and kept: its button is

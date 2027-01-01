@@ -1,6 +1,6 @@
 //! The bots in the window (`docs/bots.md`, "In the window"): the Bots section heads the sidebar
 //! above the projects, New bot makes one through `bot.create` with a name, a look and an empty
-//! role, the default bot opens at start, and its page's "⋯" has no Stop or Start; a new bot's row
+//! role, the window opens on the page it was left on, and a bot's page's "⋯" has no Stop or Start; a new bot's row
 //! unfolds. On GPUI's test platform in front of a real daemon with its own temporary HOME and XDG
 //! folders, a fake agent and a throwaway repository. No window opens on a screen.
 
@@ -105,13 +105,8 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_k
 }
 
 /// A bot named `name` made through the daemon: its id.
-fn made(user: &User, name: &str, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": default}),
-        )
-        .unwrap();
+fn made(user: &User, name: &str, opens: bool) -> String {
+    let made = user.bot_opened(json!({"name": name, "look": {"colour": "#4f8cf7"}}), opens);
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -145,7 +140,7 @@ fn the_bots_section_sits_above_the_projects(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_role(
+fn new_bot_makes_one_through_bot_create_with_a_name_a_face_and_an_empty_role(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -157,9 +152,9 @@ fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_rol
     click(&shell, cx, flottille_window::bots::new_bot_id());
     assert!(shell.read_with(cx, |shell, cx| shell.new_bot_dialog().read(cx).is_open()));
     for field in [
+        "new-bot-look-preview",
         "new-bot-name",
-        "new-bot-colour",
-        "new-bot-look-kind",
+        "new-bot-face",
         "new-bot-role",
     ] {
         assert!(present(cx, field), "{field}");
@@ -175,6 +170,7 @@ fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_rol
     });
     assert_eq!(role, "");
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -184,7 +180,7 @@ fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_rol
     assert_eq!(made.len(), 1);
     assert_eq!(made[0]["name"], "Ada");
     assert_eq!(made[0]["role"], "");
-    assert!(made[0]["look"]["colour"].is_string(), "{}", made[0]);
+    assert!(made[0]["look"]["face"]["head"].is_string(), "{}", made[0]);
     let id = made[0]["id"].as_str().unwrap().to_owned();
     until(&shell, cx, "its page open", |cx| {
         label(cx, "bot-title").as_deref() == Some("Ada")
@@ -193,19 +189,47 @@ fn new_bot_makes_one_through_bot_create_with_only_a_name_a_look_and_an_empty_rol
 }
 
 #[gpui_kit::test]
-fn the_default_bot_opens_at_start(cx: &mut TestAppContext) {
+fn the_window_opens_on_the_page_it_was_left_on(cx: &mut TestAppContext) {
     let user = user();
-    made(&user, "Grace", false);
+    let grace = made(&user, "Grace", false);
     made(&user, "Ada", true);
 
     let (shell, cx) = window(&user, cx);
-
-    until(&shell, cx, "the default bot's page", |cx| {
+    until(&shell, cx, "the page it was left on", |cx| {
         label(cx, "bot-title").as_deref() == Some("Ada")
     });
     assert!(present(cx, "bot-header"));
     // The button of its work (#2124), closed while it has nothing (#2682).
     assert!(present(cx, flottille_window::bots::rail_toggle_id()));
+
+    // Another page opened is the one it is left on.
+    shell.update_in(cx, |shell, window, cx| shell.open_bot(&grace, window, cx));
+    let left = || user.call("window.get", json!({})).unwrap()["state"]["page"].clone();
+    until(&shell, cx, "the page kept", |_| {
+        left() == json!(format!("bot:{grace}"))
+    });
+    // A dialog over it is no page.
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(&grace, window, cx)
+    });
+    settle(&shell, cx);
+    assert_eq!(left(), json!(format!("bot:{grace}")));
+}
+
+#[gpui_kit::test]
+fn a_page_asked_before_the_one_it_was_left_on_stays(cx: &mut TestAppContext) {
+    let user = user();
+    let grace = made(&user, "Grace", false);
+    made(&user, "Ada", true);
+    let (shell, cx) = window(&user, cx);
+    shell.update_in(cx, |shell, window, cx| {
+        shell.show_bot_page(&grace, window, cx)
+    });
+    until(&shell, cx, "the page asked", |cx| {
+        label(cx, "bot-title").as_deref() == Some("Grace")
+    });
+    settle(&shell, cx);
+    assert_eq!(label(cx, "bot-title").as_deref(), Some("Grace"));
 }
 
 #[gpui_kit::test]
@@ -223,7 +247,6 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
         "bot-menu-routines-label",
         "bot-menu-memory-label",
         "bot-menu-done-label",
-        "bot-menu-default-label",
         "bot-menu-hide-label",
         "bot-menu-remove-label",
     ]
@@ -238,7 +261,6 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("What was done".to_owned()),
-            Some("Mark as default".to_owned()),
             Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned())
         ]
@@ -453,11 +475,13 @@ fn new_bot_takes_a_picture_for_its_look(cx: &mut TestAppContext) {
         present(cx, flottille_window::bots::new_bot_id())
     });
     click(&shell, cx, flottille_window::bots::new_bot_id());
+    click(&shell, cx, "new-bot-face-change");
     click(&shell, cx, "new-bot-look-kind-picture");
     assert!(present(cx, "new-bot-picture"), "the look offers a picture");
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
     dialog.update(cx, |dialog, cx| dialog.take_picture(&picture, cx));
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -542,6 +566,7 @@ fn grace_s_settings_over_a_save_of_ada<'a>(
         dialog.close(cx);
         dialog.open(bot.unwrap(), vec!["app".to_owned()], window, cx);
     });
+    let name = dialog.read_with(cx, |dialog, _| dialog.name_field().clone());
     name.update_in(cx, |field, window, cx| {
         field.set_value("Hopper", window, cx)
     });
@@ -811,6 +836,7 @@ fn new_bot_is_made_on_the_machine_chosen(cx: &mut TestAppContext) {
         dialog.choose_machine("server", window, cx)
     });
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -1036,7 +1062,7 @@ fn scope_of(user: &User, id: &str) -> Value {
 }
 
 #[gpui_kit::test]
-fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_picked_are_sent(
+fn the_projects_unfold_when_it_works_in_some_alone_and_those_ticked_are_sent(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -1053,7 +1079,7 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
         "folded: no list"
     );
 
-    cx.update(|window, cx| window.click("bot-settings-scope-all", cx));
+    cx.update(|window, cx| window.click("bot-settings-scope-some", cx));
     let mut heights = Vec::new();
     for _ in 0..30 {
         step(&shell, cx);
@@ -1066,17 +1092,10 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
         "it appeared at once: {heights:?}"
     );
     assert_eq!(ticked(cx, "bot-settings-scope-all"), Some(false));
-    // Never none: switched off, it covers the first project.
-    assert!(present(cx, "bot-settings-scope-projects-chip-app"));
-
-    let search = shell.read_with(cx, |shell, cx| {
-        shell.bot_settings_dialog().read(cx).scope_search().clone()
-    });
-    open_picker(&shell, &search, cx);
-    click(&shell, cx, "bot-settings-scope-projects-item-site");
-    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
-    // A click outside the menu closes it, and does no more.
-    click(&shell, cx, "bot-settings-title");
+    // Never none: it covers the first project.
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-app"), Some(true));
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-site"), Some(false));
+    click(&shell, cx, "bot-settings-scope-projects-site");
     click(&shell, cx, "bot-settings-save");
 
     until(&shell, cx, "the scope kept", |_| {
@@ -1085,7 +1104,7 @@ fn the_scope_chips_unfold_when_all_projects_is_switched_off_and_the_projects_pic
 }
 
 #[gpui_kit::test]
-fn switching_all_projects_on_folds_the_chips_away_and_sends_all(cx: &mut TestAppContext) {
+fn working_everywhere_folds_the_projects_away_and_sends_all(cx: &mut TestAppContext) {
     let user = user();
     add_site(&user);
     let id = made(&user, "Ada", true);
@@ -1093,7 +1112,7 @@ fn switching_all_projects_on_folds_the_chips_away_and_sends_all(cx: &mut TestApp
         .unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
-    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-site"), Some(true));
     let open = height(cx, "bot-settings-scope-list");
     assert!(open > 0.0);
 
@@ -1135,12 +1154,11 @@ fn the_settings_have_no_home_project_and_every_project_of_the_scope_can_be_left_
     assert!(!present(cx, "bot-settings-home"), "no Home project field");
     assert!(!present(cx, "bot-settings-home-field"));
     assert!(!present(cx, "bot-settings-scope-home"), "no line of a home");
-    assert!(present(cx, "bot-settings-scope-projects-chip-app"));
-    assert!(present(cx, "bot-settings-scope-projects-chip-site"));
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-app"), Some(true));
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-site"), Some(true));
 
-    click(&shell, cx, "bot-settings-scope-projects-chip-app-remove");
-    settle(&shell, cx);
-    assert!(!present(cx, "bot-settings-scope-projects-chip-app"));
+    click(&shell, cx, "bot-settings-scope-projects-app");
+    assert_eq!(ticked(cx, "bot-settings-scope-projects-app"), Some(false));
     click(&shell, cx, "bot-settings-save");
 
     until(&shell, cx, "the scope kept", |_| {
@@ -1158,17 +1176,17 @@ fn the_last_project_of_the_scope_cannot_be_removed_and_its_toast_says_why(cx: &m
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
 
-    click(&shell, cx, "bot-settings-scope-projects-chip-site-remove");
-    settle(&shell, cx);
+    click(&shell, cx, "bot-settings-scope-projects-site");
 
-    assert!(
-        present(cx, "bot-settings-scope-projects-chip-site"),
-        "the last chip stays"
+    assert_eq!(
+        ticked(cx, "bot-settings-scope-projects-site"),
+        Some(true),
+        "the last one stays"
     );
     let said = toasts(&shell, cx);
     assert!(
         said.iter()
-            .any(|toast| toast.contains(flottille_window::bots::PICK_A_PROJECT)),
+            .any(|toast| toast.contains(flottille_window::bots::pick_a_project())),
         "{said:?}"
     );
     click(&shell, cx, "bot-settings-save");
@@ -1273,26 +1291,11 @@ fn the_settings_show_the_bots_machine_with_its_icon_in_its_colour(cx: &mut TestA
     });
     settle(&shell, cx);
     settings_opened(&shell, &id, cx);
+    click(&shell, cx, "bot-settings-more");
     assert_eq!(label(cx, "bot-settings-machine").as_deref(), Some("server"));
     assert_eq!(
         colour("bot-settings-machine-leading"),
         Some(shade_of(&shell, Some("server"), cx)),
         "the server, its icon in its colour"
     );
-}
-
-/// Focuses the field `search` of a picker of chips: the caret coming to it opens its menu.
-fn open_picker(
-    shell: &Entity<Shell>,
-    search: &Entity<gpui_kit::base::input::InputState>,
-    cx: &mut VisualTestContext,
-) {
-    let search = search.clone();
-    cx.update(|window, cx| window.blur(cx));
-    settle(shell, cx);
-    cx.update(|window, cx| {
-        let focus = gpui_kit::Focusable::focus_handle(search.read(cx), cx);
-        window.focus(&focus, cx);
-    });
-    settle(shell, cx);
 }

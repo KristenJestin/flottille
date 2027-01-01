@@ -1857,6 +1857,19 @@ impl Row {
                     .children(card);
                 presence(id("date-shown"), self.date.is_some(), card).into_any_element()
             }
+            Block::Greeting { greeting, offers } => {
+                let page = self.page.clone();
+                let said = move |opening, _: &mut Window, cx: &mut App| {
+                    let reply = page.update(cx, |page, _| page.reply().cloned());
+                    if let Some(reply) = reply.ok().flatten() {
+                        reply.update(cx, |reply, cx| reply.say(opening, cx));
+                    }
+                };
+                div()
+                    .max_w(crate::design::TALK)
+                    .child(crate::greeting::drawn(greeting, *offers, said))
+                    .into_any_element()
+            }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
                 let (page, run) = (self.page.clone(), result.run.clone());
