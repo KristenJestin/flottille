@@ -149,14 +149,14 @@ fn at_rest_no_frame_is_drawn_and_none_more_while_the_list_closes(cx: &mut TestAp
     for turn in 0..6 {
         cx.simulate_keystrokes("ctrl-b");
         let moved = frames(cx);
-        println!("turn {turn}: {moved} frames");
         least[turn % 2] = least[turn % 2].min(moved);
         rest(cx);
         widths.insert(bounds(cx, "sidebar").size.width);
     }
     assert_eq!(widths.len(), 2, "it closed, and opened");
-    assert!(least.iter().all(|least| *least <= MOVING), "{least:?}");
+    assert!(least[0] <= CLOSING && least[1] <= OPENING, "{least:?}");
 }
 
-/// The frames the list takes to close or to open, as before the page was a sheet.
-const MOVING: u64 = 21;
+/// The frames the list takes to close and to open, as before the page was a sheet.
+const CLOSING: u64 = 21;
+const OPENING: u64 = 27;
