@@ -7,9 +7,9 @@ use std::sync::Arc;
 
 use gpui_kit::{AppContext as _, Context, Entity, Window};
 
+use super::Shell;
 use super::forms::Forms;
 use super::settings::settings_of;
-use super::{Selection, Shell};
 use crate::actions::{Actions, Command, Outcome};
 use crate::extensions::Registry;
 use crate::link::{self, Seen, Update};
@@ -159,11 +159,6 @@ impl Shell {
         }
         // Another machine shown, however it was chosen: All machines is chosen again to be shown.
         cx.set_global(crate::settings::SettingsOfAll(false));
-        // The tab of the Settings left is the one the next machine's shows.
-        if self.selected == Some(Selection::Settings) {
-            let tab = self.settings.read(cx).tab();
-            self.selected_on = Some((self.front.clone(), tab));
-        }
         let pages = match self.sides.remove(&machine) {
             Some(pages) => pages,
             None => self.pages_for(machine.as_deref(), window, cx),

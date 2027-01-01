@@ -1,18 +1,17 @@
 //! Agents, new sessions: the model, the effort and the mode they start with.
 
 use gpui_design_system::{
-    Chosen, ModelChoice, Section, Segmented, Skeleton, Toast, awaiting, palette, presence_of,
-    space, toast,
+    Chosen, ModelChoice, Segmented, Toast, palette, presence_of, space, toast,
 };
 use gpui_kit::{
     AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div, px,
+    TestSupportExt as _, div,
 };
 
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::design::{Scale as _, radius};
+use crate::design::Scale as _;
 use crate::providers::NewSession;
 use crate::sentences::say;
 
@@ -240,76 +239,5 @@ impl SettingsPage {
         )
         .space(space::MD)
         .into_any_element()
-    }
-
-    /// "New sessions": what a session starts on, and its mode, under one visible label each.
-    pub(super) fn new_sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let (choice, notice) = (self.new_session_choice(cx), self.new_session_notice(cx));
-        let (mode, full_note) = (self.new_session_modes(cx), self.full_note(cx));
-        let mode_row = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            // In a narrow window the choice goes under its words, never squeezing them.
-            .flex_wrap()
-            .gap(space::LG)
-            .child(
-                div()
-                    .flex_1()
-                    .min_w(px(160.))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XS)
-                    .child(
-                        div()
-                            .text_interface()
-                            .child(say!("settings.new_sessions.mode")),
-                    )
-                    .child(
-                        div()
-                            .id("new-sessions-mode-hint")
-                            .reads(say!("settings.new_sessions.mode_hint"))
-                            .text_detail()
-                            .text_color(p.mute)
-                            .child(say!("settings.new_sessions.mode_hint"))
-                            .test_support(),
-                    ),
-            )
-            .child(mode);
-        let card = div()
-            .id("new-sessions")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(choice)
-            .child(notice)
-            .child(
-                div()
-                    .mt(space::MD)
-                    .pt(space::MD)
-                    .border_t_1()
-                    .border_color(p.line)
-                    .child(mode_row),
-            )
-            .child(full_note)
-            .test_support();
-        // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        self.scoped(
-            Section::new("new-sessions", say!("settings.new_sessions.title")),
-            "new-sessions",
-            cx,
-        )
-        .sentence(say!("settings.new_sessions.sentence"))
-        .child(awaiting(
-            "new-sessions-waiting",
-            !self.providers.known,
-            Skeleton::new("new-sessions-skeleton").h(px(96.)),
-            card,
-        ))
     }
 }

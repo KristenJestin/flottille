@@ -11,21 +11,20 @@
 //! project's beside its settings' modal, as its other dialogs are.
 
 use gpui_design_system::{
-    Button, Field, Modal, RadioChoices, Section, Skeleton, Toast, awaiting, changing, follow_theme,
-    palette, presence_of, space, toast,
+    Button, Field, Modal, Toast, follow_theme, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div,
 };
 use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
-use crate::design::{self, Scale as _, radius};
+use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, VALUE};
 
@@ -131,8 +130,6 @@ pub struct WorkspacesFolder {
     /// own.
     modals: Option<Entity<Modals>>,
     form: Opened,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -150,7 +147,6 @@ impl WorkspacesFolder {
             problem: None,
             modals: None,
             form: Opened::default(),
-            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -456,234 +452,6 @@ impl WorkspacesFolder {
                     .disabled(!s.savable(cx))
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
-    }
-}
-
-impl Render for WorkspacesFolder {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        // Made with the page: the dialog fills it as it opens.
-        if self.field.is_none() {
-            self.make_field(window, cx);
-        }
-        let scope = self.project.clone().unwrap_or_else(|| "default".to_owned());
-        let id = |part: &str| ElementId::Name(format!("workspaces-{part}-{scope}").into());
-        let named = |part: &'static str| {
-            let scope = scope.clone();
-            move || ElementId::Name(format!("workspaces-{part}-{scope}").into())
-        };
-        let project = self.project.is_some();
-        let known = self.shown.is_some();
-        let place = self.place();
-
-        let this = cx.entity().downgrade();
-        let mut kinds = RadioChoices::new(id("choice"), "Where");
-        let order: &[Place] = if project {
-            &[Place::Data, Place::Own]
-        } else {
-            &[Place::Data, Place::Beside, Place::Own]
-        };
-        for kind in order {
-            kinds = match (kind, project) {
-                (Place::Data, true) => kinds.choice(
-                    "data",
-                    "As in Settings",
-                    // The folder it gives, relative to `~`.
-                    match self
-                        .shown
-                        .as_ref()
-                        .and_then(|shown| shown.default_folder.as_deref())
-                    {
-                        Some(folder) => relative_to_home(folder),
-                        None => "The folder set for every project in Settings.".to_owned(),
-                    },
-                ),
-                (Place::Data, false) => kinds.choice(
-                    "data",
-                    "In Flottille's data folder",
-                    // The real folder, which XDG_DATA_HOME may have moved, relative to `~`.
-                    match self.shown.as_ref().and_then(|shown| shown.data.as_deref()) {
-                        Some(data) => format!("{}/workspaces/<project>", relative_to_home(data)),
-                        None => "<data folder>/workspaces/<project>".to_owned(),
-                    },
-                ),
-                (Place::Beside, _) => kinds.choice(
-                    "beside",
-                    "Beside each project",
-                    "<parent of the project folder>/<project>-work.",
-                ),
-                (Place::Own, true) => kinds.choice(
-                    "own",
-                    "A folder for this project",
-                    "Where its workspaces go, whatever Settings says.",
-                ),
-                (Place::Own, false) => kinds.choice(
-                    "own",
-                    "A folder you choose",
-                    "A path where <project> is replaced by the project's name and ~ is your home.",
-                ),
-            };
-        }
-        let chosen = order.iter().position(|kind| *kind == place).unwrap_or(0);
-        let kinds = kinds.chosen(chosen).on_choose(move |index, window, cx| {
-            let kind = order[index];
-            this.update(cx, |this, cx| this.choose(kind, window, cx))
-                .ok();
-        });
-
-        // The page says the folder kept and holds Change; the folder is typed in a dialog.
-        let kept_own = self
-            .shown
-            .as_ref()
-            .filter(|shown| shown.place == Place::Own)
-            .and_then(|shown| shown.path.clone())
-            .map(SharedString::from);
-        let (own_id, own_change_id) = (named("own"), named("own-change"));
-        let own_line = presence_of(id("own-block"), kept_own, {
-            let change = Button::secondary(id("change"), "Change")
-                .disabled(self.unread.holds(VALUE, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
-            move |folder| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .h(design::FIELD)
-                            .px(space::MD)
-                            .rounded(radius::CONTROL)
-                            .border_1()
-                            .border_color(p.line2)
-                            .flex()
-                            .items_center()
-                            // Another folder fades in where the last one was.
-                            .child(changing(own_change_id(), folder, {
-                                let own_id = own_id.clone();
-                                move |folder| {
-                                    div()
-                                        .id(own_id())
-                                        .reads(folder.clone())
-                                        .mono_code()
-                                        .overflow_hidden()
-                                        .text_ellipsis()
-                                        .whitespace_nowrap()
-                                        .child(folder)
-                                        .test_support()
-                                        .into_any_element()
-                                }
-                            })),
-                    )
-                    .child(div().flex_none().child(change))
-                    .into_any_element()
-            }
-        })
-        .space(space::MD);
-
-        let (problem_id, error_id) = (named("problem"), named("error"));
-        let (folder_change_id, folder_id) = (named("folder-change"), named("folder"));
-        let problem = presence_of(id("problem-block"), self.problem.clone(), move |problem| {
-            div()
-                .id(problem_id())
-                .reads(problem.clone())
-                .text_detail()
-                .text_color(p.fail)
-                .child(problem)
-                .test_support()
-                .into_any_element()
-        })
-        .space(space::MD);
-        let unread = presence_of(
-            id("error-block"),
-            self.shown
-                .as_ref()
-                .and_then(|shown| shown.error.clone())
-                .map(|error| {
-                    SharedString::from(format!(
-                        "workspaces.toml cannot be followed, so the data folder is used: {error}."
-                    ))
-                }),
-            move |error| {
-                div()
-                    .id(error_id())
-                    .reads(error.clone())
-                    .text_detail()
-                    .text_color(p.fail)
-                    .child(error)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
-
-        // The folder that results, for a project: its line fades when it changes.
-        let resulting = self.folder().map(|folder| {
-            let fallback = self
-                .shown
-                .as_ref()
-                .and_then(|shown| shown.fallback.as_deref())
-                .map(|why| {
-                    format!(". The default cannot be followed, so the data folder is used: {why}")
-                })
-                .unwrap_or_default();
-            SharedString::from(format!("Its workspaces are made in {folder}{fallback}"))
-        });
-        let resulting = presence_of(id("folder-block"), resulting, move |line| {
-            changing(folder_change_id(), line, move |line| {
-                div()
-                    .id(folder_id())
-                    .reads(line.clone())
-                    .mono_code()
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(line)
-                    .test_support()
-                    .into_any_element()
-            })
-            .into_any_element()
-        })
-        .space(space::MD);
-
-        // A project's section has no sentence: the choice says it all.
-        let (title, sentence): (&str, Option<&str>) = if project {
-            ("Folder", None)
-        } else {
-            (
-                "Workspaces folder",
-                Some("Where new workspaces are made. A project can choose its own."),
-            )
-        };
-        let section = Section::new(
-            // The global page's tab is "workspaces", and its section is named by its tab.
-            if project {
-                format!("workspaces-section-{scope}")
-            } else {
-                "workspaces".to_owned()
-            },
-            title,
-        );
-        let section = crate::all_settings::scoped(section, self.scope.get(), cx).child(
-            div()
-                .flex()
-                .flex_col()
-                // A skeleton stands for the choice until the daemon says it.
-                .child(awaiting(
-                    id("waiting"),
-                    !known && self.problem.is_none(),
-                    Skeleton::new(id("skeleton")).h(px(96.)),
-                    Field::new(id("choice-field"), "Where", kinds),
-                ))
-                .child(own_line)
-                .children((!known).then_some(problem))
-                .child(unread)
-                .children(project.then_some(resulting)),
-        );
-        match sentence {
-            Some(sentence) => section.sentence(sentence),
-            None => section,
-        }
     }
 }
 

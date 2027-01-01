@@ -43,7 +43,7 @@ impl Framed for ProjectSettingsPage {
     }
 
     fn show(&mut self, subject: &'static str, cx: &mut Context<Self>) {
-        self.subject = Some(subject);
+        self.subject = subject;
         self.read_again(cx);
         cx.notify();
     }

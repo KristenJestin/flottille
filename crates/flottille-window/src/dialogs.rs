@@ -2,10 +2,9 @@
 //! its view draws it, whether it is open. While one is, the window holds this machine's update
 //! back (`docs/releases.md`, "Install when idle"): a restart would lose what the user is filling.
 //! One way to make a dialog, so that none forgets it: `Modal::new` and `Confirm::new` are refused
-//! anywhere else (`tests/window_rules.rs`), but for the two Settings modals of `page.rs`, which
-//! hold no input of their own (every edit in them is a dialog, which holds), and What's new
-//! (`whats_new.rs`), which holds no input and is opened from the update's own button: left open,
-//! it would hold back the install it describes.
+//! anywhere else (`tests/window_rules.rs`), but for What's new (`whats_new.rs`), which holds no
+//! input and is opened from the update's own button: left open, it would hold back the install it
+//! describes.
 //!
 //! A dialog is known by its id and the view that draws it (each machine's Settings has its own
 //! sections, so one id may be drawn by several views), and only its changes are said: nothing is

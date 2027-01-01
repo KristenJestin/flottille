@@ -411,10 +411,6 @@ fn no_dialog_of_the_window_offers_a_segmented_control() {
 
 // ── A dialog open holds the update back (#1572) ───────────────────────────────────────────────
 
-/// The Settings modals of `page.rs`: they hold no input of their own (every edit in them is a
-/// dialog, which holds), so that Settings left open does not hold the update back for ever.
-const SETTINGS_MODALS: [&str; 2] = ["\"settings-dialog\"", "\"project-settings-dialog\""];
-
 /// What's new (`whats_new.rs`, its `DIALOG`): it holds no input, and it is opened from the
 /// update's own button; left open, it would hold back the install it describes.
 const WHATS_NEW: &str = "Modal::new(DIALOG";
@@ -435,7 +431,7 @@ fn dialogs_not_said(source: &str) -> Vec<(usize, String)> {
                 .filter(|_| broken)
                 .map_or("", |(_, next)| next);
             let id = format!("{line} {next}");
-            !SETTINGS_MODALS.iter().any(|settings| id.contains(settings)) && !id.contains(WHATS_NEW)
+            !id.contains(WHATS_NEW)
         })
         .map(|(_, (at, line))| (*at, (*line).to_owned()))
         .collect()
@@ -453,7 +449,7 @@ fn dialog_makers() -> Vec<(PathBuf, String)> {
 fn a_dialog_made_without_dialogs_is_found() {
     let sample = "let modal = Modal::new(\"task-modal\", title)\n\
                   Confirm::new(\"remove-task\", question)\n\
-                  Modal::new(\"settings-dialog\", \"Settings\")\n\
+                  Modal::new(DIALOG, \"What's new\")\n\
                   crate::dialogs::modal(\"task-modal\", title, open, cx)";
     assert_eq!(dialogs_not_said(sample).len(), 2);
 }
@@ -1790,7 +1786,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 40] = [
     (
         "services/page.rs",
         "leave_settings",
@@ -1970,12 +1966,6 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
         "removal_dialog",
         "removal.open = false;",
         CLICKED,
-    ),
-    (
-        "shell/navigation.rs",
-        "go",
-        "self.close_modal(window, cx);",
-        "the user goes to another page",
     ),
     ("shell/switcher.rs", "toggle", "self.close(cx);", CLICKED),
     ("shell/switcher.rs", "choose", "self.close(cx);", CLICKED),

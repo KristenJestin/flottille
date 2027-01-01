@@ -250,9 +250,6 @@ pub const DIALOG_AROUND: f32 = 2. * 28. + 2.;
 
 /// The height of a switch.
 const SWITCH: Pixels = px(22.);
-/// Where the label of a switch starts, for what is said under it: past its track, which the kit
-/// draws 37 px wide for this height, and the gap of 10 px.
-pub const UNDER_SWITCH: Pixels = px(37. + 10.);
 
 /// A step of the scale: its size, its line and its weight.
 const fn style(step: TextStep) -> TextStyle {

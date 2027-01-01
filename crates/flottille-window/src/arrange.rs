@@ -94,14 +94,6 @@ pub struct Listed {
 }
 
 impl Listed {
-    /// The group a project is in, if any.
-    pub fn group_of(&self, key: &str) -> Option<&str> {
-        self.groups
-            .iter()
-            .find(|group| group.projects.iter().any(|k| k == key))
-            .map(|group| group.id.as_str())
-    }
-
     /// Every project, groups first, in the order drawn.
     pub fn keys(&self) -> Vec<String> {
         self.groups

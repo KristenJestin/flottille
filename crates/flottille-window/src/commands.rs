@@ -9,8 +9,8 @@ use std::collections::HashMap;
 use flottille_core::commands::TEMPLATES;
 use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
-    Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section,
-    Toast, follow_theme, icon, palette, presence, presence_of, space, toast,
+    Button, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Toast,
+    follow_theme, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
 use gpui_kit::{
@@ -26,7 +26,6 @@ use crate::claude::{Found, found_block};
 use crate::design::{self, Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::sentences::say;
-use crate::settings::frame::as_page;
 use crate::shell::Shell;
 use crate::vault::page::headed;
 
@@ -946,23 +945,10 @@ impl Render for CommandsSection {
             },
             cx,
         );
-        let on_page = as_page(cx);
-        let add = Button::secondary(
-            "add-command",
-            match on_page {
-                true => say!("project_settings.add"),
-                false => "New command",
-            },
-        )
-        .leading(Icon::Plus)
-        .on_click(cx.listener(|this, _, _, cx| this.add(cx)));
-        let none = match on_page {
-            true => say!("project_settings.told.commands_none"),
-            false => {
-                "No command yet. Start from a template (open the pull requests, merge a stack, \
-                 close a workspace) or write your own."
-            }
-        };
+        let add = Button::secondary("add-command", say!("project_settings.add"))
+            .leading(Icon::Plus)
+            .on_click(cx.listener(|this, _, _, cx| this.add(cx)));
+        let none = say!("project_settings.told.commands_none");
         let blocks = section_blocks(
             "commands-blocks",
             count > 0 || empty || !self.found_rows.is_empty() || self.problem.is_some(),
@@ -985,23 +971,15 @@ impl Render for CommandsSection {
                     cx,
                 )),
         );
-        let section = match on_page {
-            true => headed(
-                "commands",
-                Some(say!("project_settings.told.commands")),
-                Some(say!("project_settings.told.commands_line")),
-                Some(add),
-                blocks,
-                cx,
-            )
-            .into_any_element(),
-            false => Section::new("commands", "Commands")
-                .count(count.to_string())
-                .sentence(SENTENCE)
-                .action(add)
-                .child(blocks)
-                .into_any_element(),
-        };
+        let section = headed(
+            "commands",
+            Some(say!("project_settings.told.commands")),
+            Some(say!("project_settings.told.commands_line")),
+            Some(add),
+            blocks,
+            cx,
+        )
+        .into_any_element();
         div()
             .text_color(p.text)
             .child(section)

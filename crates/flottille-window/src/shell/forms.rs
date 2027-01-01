@@ -128,12 +128,11 @@ impl Shell {
                 let (subject, place) = at.place();
                 frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
             }
-            made.update(cx, |page, cx| page.reveal(at, cx));
         }
         Some(made)
     }
 
-    /// The settings `page` in the frame of the main area, while the settings are pages. The same
+    /// The settings `page` in the frame of the main area. The same
     /// project's, of another machine or made again, keep the frame, which stays on its subject.
     fn frame_project_settings(
         &mut self,
@@ -141,9 +140,6 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !crate::settings::frame::as_page(cx) {
-            return;
-        }
         let name = page.read(cx).name().to_owned();
         let there = self.main.read(cx).project_frame().cloned();
         if let Some(frame) = there.filter(|frame| frame.read(cx).page().read(cx).name() == name) {
@@ -319,35 +315,6 @@ impl Shell {
     ) -> Option<&Entity<ProjectNode>> {
         self.gone
             .get(&(name.to_owned(), machine.map(str::to_owned)))
-    }
-
-    /// Closes Settings or a project's settings: the page under the modal, of the machine it was
-    /// of, is in front again as it was, never drawn anew.
-    pub fn close_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.shows_modal(cx) {
-            return;
-        }
-        crate::opening::forget_edit(cx);
-        let (machine, selection) = self.behind.take().unwrap_or((self.front.clone(), None));
-        self.bring(machine, window, cx);
-        // A copy read for the modal (another machine's project's settings) ends with it, as when
-        // another page is shown: only a project's page of the machine in front keeps its own.
-        let of_a_project = matches!(selection, Some(Selection::Project(_)));
-        let (front, composed) = (self.front.clone(), self.composed_on(cx));
-        self.copies.retain(|machine, _| {
-            let it = Some(machine.as_str());
-            (of_a_project && front.as_deref() == it) || composed.as_deref() == it
-        });
-        self.selected = selection;
-        let tab = self.settings.read(cx).tab();
-        self.selected_on = Some((self.front.clone(), tab));
-        self.main.update(cx, |main, cx| main.close_modal(cx));
-        self.hold_shown_page(cx);
-        self.highlight(cx);
-        self.say_reading(cx);
-        self.refresh_project(cx);
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// Opens the settings of the project of a row of the sidebar, on the machine its row opens

@@ -12,14 +12,14 @@ use std::collections::HashMap;
 
 use flottille_protocol::accounts::said;
 use gpui_design_system::{
-    Button, Disclosure, EmptyLine, Field, Icon, Item, ListCard, ListRow, Listing, Menu, Modal,
-    Section, Toast, changing, palette, presence, presence_of, space, toast,
+    Button, Disclosure, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, Section, Toast,
+    changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable as _,
-    InteractiveElement as _, IntoElement, ParentElement, Render, SharedString, Styled,
-    Subscription, TestSupportExt as _, Window, div, px,
+    InteractiveElement as _, IntoElement, ParentElement, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Value, json};
 
@@ -50,23 +50,6 @@ pub fn dialog_sentence(title: &str) -> String {
     format!(
         "A folder of its own where {title} keeps this account's sign-in. Flottille only checks \
          that it is signed in."
-    )
-}
-
-/// What a program's list says while a sign-in variable is set where the daemon runs: the program
-/// signs in with it, whatever the account (`docs/agents.md`, "Accounts").
-pub fn api_key_line(name: &str, title: &str) -> String {
-    format!(
-        "{name} is set where Flottille runs: every {title} session signs in with it, whichever \
-         account it starts on."
-    )
-}
-
-/// The same for a program whose accounts go over the variable, which serves one model provider.
-pub fn api_key_beside_line(name: &str, title: &str) -> String {
-    format!(
-        "{name} is set where Flottille runs: each {title} account uses it for what it is not signed \
-         in to."
     )
 }
 
@@ -183,14 +166,6 @@ impl Account {
             .unwrap_or_default()
     }
 
-    /// What its row says of it, once.
-    fn said(&self, sign_in: &SignIn) -> String {
-        match self.signed_in {
-            true => "Signed in".to_owned(),
-            false => format!("Not signed in: run this in a terminal{}", sign_in.then),
-        }
-    }
-
     /// The command that signs it in, in a terminal: its program in its folder.
     pub fn sign_in_command(&self, sign_in: &SignIn) -> String {
         sign_in.line((!self.first()).then(|| self.place()).as_deref())
@@ -301,11 +276,6 @@ pub struct AccountsSection {
     /// The programs and their accounts as the daemon listed them; `None` for a daemon that lists
     /// none.
     listed: Option<Vec<Program>>,
-    /// The programs as drawn, and the accounts of each: one turned off, or an account removed, folds
-    /// away before it is gone.
-    programs: Listing<Program>,
-    rows: HashMap<String, Listing<Account>>,
-    menus: HashMap<String, Entity<Menu>>,
     /// Open on the program the account is added to, or on the account that is named.
     form: Opened<Form>,
     /// The dialog's title, which it still has while it fades away, and what it says under it.
@@ -333,9 +303,6 @@ impl AccountsSection {
             shell,
             modals,
             listed: None,
-            programs: Listing::default(),
-            rows: HashMap::new(),
-            menus: HashMap::new(),
             form: Opened::default(),
             title: String::new(),
             sentence: None,
@@ -649,137 +616,6 @@ impl AccountsSection {
         cx.notify();
     }
 
-    fn menu(&mut self, provider: &str, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
-        let this = cx.entity().downgrade();
-        let of: Of = (provider.to_owned(), name.to_owned());
-        let key = format!("{provider}-{name}");
-        menu_of(&mut self.menus, "account", &key, cx, move |key, menu| {
-            menu.danger(
-                format!("remove-account-{key}"),
-                "Remove…",
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.remove(&of.0, &of.1, cx))
-                        .ok();
-                },
-            )
-        })
-    }
-
-    fn row(&mut self, program: &Program, account: &Account, cx: &mut Context<Self>) -> ListRow {
-        let p = palette(cx);
-        let key = format!("{}-{}", program.provider, account.name);
-        let id = |part: &str| ElementId::Name(format!("account-{part}-{key}").into());
-        let mut row = ListRow::new(
-            ElementId::Name(format!("account-{key}").into()),
-            SharedString::from(account.called()),
-        )
-        .tag(SharedString::from(account.place()))
-        .line(account.said(&program.sign_in));
-        // With one account there is nothing to choose. The mark comes last: it unfolds beside the
-        // folder, and the button of the one that had it fades in as the mark leaves.
-        let several = program.accounts.len() > 1;
-        if several && account.active {
-            row = row.tag(DEFAULT_MARK);
-        }
-        let of: Of = (program.provider.clone(), account.name.clone());
-        row = row.trailing(presence(
-            id("default-block"),
-            several && !account.active,
-            Button::quiet(id("default"), "Make default")
-                .disabled(self.changing)
-                .on_click(cx.listener(move |this, _, _, cx| this.choose(&of.0, &of.1, cx))),
-        ));
-        // The command unfolds under the row while it is not signed in, and folds away once it is.
-        let sign_in = presence(
-            id("sign-in-block"),
-            !account.signed_in,
-            crate::programs::command_row(
-                format!("account-sign-in-{key}"),
-                SharedString::from(account.sign_in_command(&program.sign_in)),
-                p,
-            ),
-        )
-        .space(space::SM);
-        // Told as a text: the bars that fold away are the last ones there were.
-        let windows = (!account.limits.is_empty()).then(|| json!(account.limits).to_string());
-        let limits = presence_of(id("limits-block"), windows.map(SharedString::from), {
-            let key = format!("account-limit-{key}");
-            move |windows| limits(&key, &windows, p)
-        })
-        .space(space::SM);
-        row = row.below(div().flex().flex_col().child(sign_in).child(limits));
-        if !account.first() {
-            row = row.more(self.menu(&program.provider, &account.name, cx));
-        }
-        row
-    }
-
-    /// The list of a program: its name, one more account, what overrides them and each of them.
-    fn program(&mut self, program: &Program, cx: &mut Context<Self>) -> Section {
-        let p = palette(cx);
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let provider = program.provider.clone();
-        let rows = self.rows.entry(provider.clone()).or_default();
-        rows.sync(
-            program
-                .accounts
-                .iter()
-                .map(|account| (account.name.clone(), account.clone())),
-            now,
-            reduce,
-        );
-        let count = rows.len();
-        let drawn: Vec<_> = rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new(ElementId::Name(format!("account-list-{provider}").into()));
-        for (key, placement, account) in drawn {
-            let row = self.row(program, &account, cx);
-            let item = ElementId::Name(format!("account-item-{provider}-{key}").into());
-            list = list.item(item, placement, row);
-        }
-        let key_id = format!("accounts-api-key-{provider}");
-        let api_key = presence_of(
-            ElementId::Name(format!("{key_id}-block").into()),
-            (program.api_key.as_deref()).map(|name| {
-                let line = match program.sign_in.key_overrides {
-                    true => api_key_line(name, &program.title),
-                    false => api_key_beside_line(name, &program.title),
-                };
-                SharedString::from(line)
-            }),
-            move |said| {
-                div()
-                    .id(ElementId::Name(key_id.into()))
-                    .reads(said.clone())
-                    .text_detail()
-                    .text_color(p.wait_ink())
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
-        let new = ElementId::Name(format!("account-new-{provider}").into());
-        Section::new(
-            ElementId::Name(format!("accounts-{provider}").into()),
-            SharedString::from(program.title.clone()),
-        )
-        .count(count.to_string())
-        .action(
-            Button::secondary(new, "Add an account")
-                .leading(Icon::Plus)
-                .on_click(cx.listener(move |this, _, window, cx| this.add(&provider, window, cx))),
-        )
-        .child(
-            stack(space::MD)
-                .child(api_key)
-                .child(spaced(space::MD, list)),
-        )
-    }
-
     /// The confirmation of a removal, for the page that draws the accounts itself.
     pub(crate) fn confirmation(this: &Entity<Self>, cx: &mut App) -> gpui_design_system::Confirm {
         let section = this.read(cx);
@@ -994,102 +830,6 @@ impl AccountsSection {
 }
 
 impl EventEmitter<Added> for AccountsSection {}
-
-/// How much of each limit of an account is used, and when it resets, each with its bar: those the
-/// account has and no other, some plans having the week alone. `windows` as the daemon gave them.
-fn limits(id: &str, windows: &str, p: gpui_design_system::Palette) -> AnyElement {
-    let windows: Vec<Value> = serde_json::from_str(windows).unwrap_or_default();
-    let bars = windows.iter().enumerate().filter_map(|(at, window)| {
-        let used = window["used_percent"].as_u64()?;
-        let words =
-            flottille_core::provider::limits_said(&json!([window]), crate::shell::now_ms())?;
-        let id = format!("{id}-{at}");
-        let ink = if used >= 100 { p.wait_ink() } else { p.mute };
-        let named = ElementId::Name(id.clone().into());
-        // Its numbers move while it stays: they fade.
-        let words = changing(
-            ElementId::Name(format!("{id}-change").into()),
-            words,
-            move |words| {
-                div()
-                    .id(named)
-                    .reads(words.clone())
-                    .text_detail()
-                    .text_color(ink)
-                    .child(words)
-                    .test_support()
-                    .into_any_element()
-            },
-        );
-        let share = used.min(100) as f64 / 100.;
-        Some(
-            div()
-                .flex_1()
-                .min_w(px(240.))
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .child(words)
-                .child(crate::usage::meter(&id, share)),
-        )
-    });
-    div()
-        .flex()
-        .flex_wrap()
-        .gap(space::MD)
-        .children(bars)
-        .into_any_element()
-}
-
-impl Render for AccountsSection {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        let listed = self.listed.clone().unwrap_or_default();
-        let none = listed.is_empty();
-        self.programs.sync(
-            listed
-                .into_iter()
-                .map(|program| (program.provider.clone(), program)),
-            now,
-            reduce,
-        );
-        let drawn: Vec<_> = self
-            .programs
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut programs = stack(space::LG).child(
-            presence(
-                "accounts-empty-block",
-                none,
-                EmptyLine::new(
-                    "accounts-empty",
-                    crate::glyphs::PROGRAM,
-                    "No program is on: turn one on above to have its accounts here.",
-                ),
-            )
-            .space(space::LG),
-        );
-        for (key, placement, program) in drawn {
-            // The space above it is its own: it folds away with it.
-            let list = spaced(space::LG, self.program(&program, cx));
-            let item = ElementId::Name(format!("accounts-item-{key}").into());
-            programs = programs.child(Item::new(item, placement, list));
-        }
-        let section = Section::new("accounts", "Accounts")
-            .sentence(SENTENCE)
-            .child(programs);
-        div().text_color(p.text).child(section).child(Self::confirm(
-            &cx.entity(),
-            self.asked.clone(),
-            self.asked_called.clone(),
-            self.confirming.is_some(),
-            cx,
-        ))
-    }
-}
 
 #[cfg(test)]
 mod tests {

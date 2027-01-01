@@ -275,16 +275,6 @@ impl Modals {
         level.page.as_ref().is_none_or(|page| *page == self.page)
     }
 
-    /// Settings opens over the page: nothing under it gets the focus back.
-    pub fn forget_focus(&mut self) {
-        self.noted = None;
-        for level in &mut self.levels {
-            if level.page.is_none() {
-                level.before = None;
-            }
-        }
-    }
-
     /// A dialog of the window opened or closed: one that closed gives the focus back.
     pub fn changed(
         &mut self,

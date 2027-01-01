@@ -9,20 +9,16 @@
 //! when its words change (`changing`), a fix unfolds and folds away with the state it mends
 //! (`presence_of`), and the buttons are the kit's (their hover and press fade).
 
-use gpui_design_system::{
-    Button, Icon, ListCard, ListRow, Section, Skeleton, Toast, awaiting, changing, icon, palette,
-    presence_of, space, toast,
-};
+use gpui_design_system::{Icon, Toast, icon, toast};
 use gpui_kit::{
-    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    Styled, TestSupportExt as _, Window, div, px,
+    Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, Styled,
+    TestSupportExt as _, div, px,
 };
 use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::design::Scale as _;
-use crate::glyphs;
 use crate::programs::ProgramState;
 use crate::providers::Provider;
 use crate::sentences::say;
@@ -75,14 +71,11 @@ pub struct CheckSection {
     programs: Vec<Needed>,
     /// Requests sent and not answered: Check again waits for them.
     pending: usize,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl CheckSection {
     pub fn new(shell: crate::commands::ShellOf) -> Self {
         Self {
-            scope: Default::default(),
             shell,
             started: false,
             providers: None,
@@ -293,178 +286,5 @@ impl CheckSection {
             });
         }
         Some(found)
-    }
-}
-
-/// The mark before a row's title, so that no row starts with an empty slot.
-fn mark_of(id: &str, glyph: Icon, ink: gpui_kit::Hsla) -> impl IntoElement {
-    div()
-        .id(ElementId::Name(format!("{id}-mark").into()))
-        .child(icon(glyph).size(px(14.)).text_color(ink))
-        .test_support()
-}
-
-/// What a provider's row says of whether its agents can run.
-fn provider_state(provider: &Provider) -> &'static str {
-    match (provider.enabled, provider.ready) {
-        (false, _) => say!("common.is_off"),
-        (true, true) => say!("settings.check.can_run"),
-        (true, false) => say!("settings.check.cannot_run"),
-    }
-}
-
-impl Render for CheckSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let skeleton = Skeleton::new("check-flottille-skeleton").h(px(160.));
-        let again = Button::secondary("check-flottille-again", say!("settings.check.again"))
-            .disabled(self.pending > 0)
-            .on_click(cx.listener(|this, _, _, cx| this.check_again(cx)));
-        let scope = self.scope.get().cloned();
-        let section = |body, cx: &gpui_kit::App| {
-            let section = Section::new("check-flottille", say!("settings.check.title"));
-            crate::all_settings::scoped(section, scope.as_ref(), cx)
-                .sentence(say!("settings.check.sentence"))
-                .action(again)
-                .child(body)
-        };
-        let Some(providers) = self.providers.clone() else {
-            return section(
-                awaiting("check-flottille-awaiting", true, skeleton, div()),
-                cx,
-            )
-            .into_any_element();
-        };
-        let mut list = ListCard::new("check-flottille-list");
-        for provider in &providers {
-            let id = format!("check-flottille-provider-{}", provider.name);
-            let state = provider_state(provider);
-            let said = SharedString::from(state);
-            let mark = changing(
-                ElementId::Name(format!("{id}-state-change").into()),
-                state.to_owned(),
-                {
-                    let id = id.clone();
-                    move |_| {
-                        div()
-                            .id(ElementId::Name(format!("{id}-state").into()))
-                            .reads(said.clone())
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_interface()
-                            .text_color(p.text)
-                            .child(said)
-                            .test_support()
-                            .into_any_element()
-                    }
-                },
-            );
-            let fix = {
-                let this = cx.entity().downgrade();
-                let name = provider.name.clone();
-                let button_id = ElementId::Name(format!("{id}-fix").into());
-                presence_of(
-                    ElementId::Name(format!("{id}-fix-presence").into()),
-                    (!provider.enabled).then(|| SharedString::from(say!("settings.check.turn_on"))),
-                    move |label| {
-                        Button::quiet(button_id, label)
-                            .on_click(move |_, _, cx| {
-                                this.update(cx, |this, cx| this.turn_on(&name, cx)).ok();
-                            })
-                            .into_any_element()
-                    },
-                )
-                .space(space::SM)
-            };
-            let trailing = div()
-                .flex()
-                .flex_none()
-                .items_center()
-                .gap(space::MD)
-                .child(mark)
-                .child(fix);
-            let mut why: Vec<String> = Vec::new();
-            if provider.enabled && !provider.ready {
-                why.extend(provider.why.clone());
-            }
-            why.extend(provider.warnings.iter().cloned());
-            let mut row = ListRow::new(ElementId::Name(id.clone().into()), provider.title.clone())
-                .leading(mark_of(&id, glyphs::AGENTS, p.faint))
-                .trailing(trailing);
-            if !why.is_empty() {
-                row = row.line(why.join(" · "));
-            }
-            list = list.row(row);
-        }
-        let sandbox = match &self.sandbox {
-            None => (say!("settings.check.reading").to_owned(), None),
-            Some(Err(why)) => (
-                say!("settings.check.not_said").to_owned(),
-                Some(why.clone()),
-            ),
-            Some(Ok(sandbox)) if sandbox.warnings.is_empty() => {
-                (say!("settings.check.confined").to_owned(), None)
-            }
-            Some(Ok(sandbox)) => (
-                say!("settings.check.gaps").to_owned(),
-                Some(sandbox.warnings.join(" · ")),
-            ),
-        };
-        let mut row = ListRow::new("check-flottille-sandbox", say!("settings.check.sandbox"))
-            .leading(mark_of("check-flottille-sandbox", glyphs::SHIELD, p.faint))
-            .trailing(
-                div()
-                    .id("check-flottille-sandbox-state")
-                    .reads(SharedString::from(sandbox.0.clone()))
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .text_interface()
-                    .text_color(p.text)
-                    .child(SharedString::from(sandbox.0))
-                    .test_support(),
-            );
-        if let Some(line) = sandbox.1 {
-            row = row.line(line);
-        }
-        list = list.row(row);
-        for needed in &self.programs {
-            let state = &needed.state;
-            let id = format!("check-flottille-program-{}-{}", state.program, state.host);
-            let line = state
-                .lacks()
-                .map(|lacks| format!("{lacks} · {}", needed.used_by.join(", ")))
-                .unwrap_or_else(|| format!("{} · {}", state.said(), needed.used_by.join(", ")));
-            let mark = if state.is_ready() {
-                say!("settings.check.ready")
-            } else {
-                say!("settings.check.to_do")
-            };
-            list = list.row(
-                ListRow::new(ElementId::Name(id.clone().into()), state.program.clone())
-                    .leading(mark_of(&id, Icon::Terminal, p.faint))
-                    .line(line)
-                    .trailing(
-                        div()
-                            .id(ElementId::Name(format!("{id}-state").into()))
-                            .reads(SharedString::from(mark))
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .text_interface()
-                            .text_color(p.text)
-                            .child(SharedString::from(mark))
-                            .test_support(),
-                    ),
-            );
-        }
-        section(
-            awaiting(
-                "check-flottille-awaiting",
-                false,
-                skeleton,
-                div().id("check-flottille-card").child(list).test_support(),
-            ),
-            cx,
-        )
-        .into_any_element()
     }
 }

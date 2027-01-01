@@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
 
 use gpui_design_system::{
     Button, Confirm, Dropdown, EmptyLine, Field, Group, Grouped, Icon, Item, ListCard, ListRow,
-    Listing, Menu, MenuItem, Modal, Section, Select, SelectOption, Toast, icon, palette, presence,
+    Listing, Menu, MenuItem, Modal, Select, SelectOption, Toast, icon, palette, presence,
     presence_of, space, toast,
 };
 use gpui_design_system::{fade, look, motion::PANEL};
@@ -24,44 +24,14 @@ use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, VaultWrite};
-use crate::commands::{
-    boxed, boxed_short, line_field, menu_of, perform_later, problem_line, spaced,
-};
+use crate::commands::{boxed, line_field, menu_of, perform_later, problem_line, spaced};
 use crate::design::Scale as _;
 use crate::extensions::connections::Server;
 use crate::modals::Modals;
-use crate::opening::{For, Opened, Unread, said_opening};
+use crate::opening::{For, Opened, Unread};
 use crate::sentences::say;
-use crate::settings::frame::as_page;
 
 pub(crate) mod page;
-
-/// What the section says the vault is for.
-pub const SENTENCE: &str = "Secrets agents use through Flottille's tools, without seeing them \
-                            in Ask and Auto. In Full, a command they run can read them. Your \
-                            keyring keeps them.";
-
-/// How an entry is used, said once under the sentence (rule 14).
-pub const USAGE: &str = "An agent names an entry; Flottille puts the secret where it goes. A \
-                         connection picks its own here.";
-
-/// What the dialog says of the secret, under its field.
-pub const SECRET_HINT: &str = "Kept by your keyring and never shown again, here or anywhere.";
-
-/// What it says of the secret of an entry that exists.
-pub const KEEP_SECRET_HINT: &str = "Leave empty to keep the current secret";
-
-/// What the form says of an entry of every project, opened from one project's Vault tab.
-pub const EVERY_PROJECT_NOTE: &str = "This entry is every project's: changing it changes it \
-                                      for all of them.";
-
-/// What the form says of an entry a connection's server is given: why it is every project's.
-pub fn connection_note(connection: &str) -> String {
-    format!(
-        "For the connection {connection}: its server is given this entry when it starts and \
-         serves every project's agents, so the entry is every project's."
-    )
-}
 
 /// What the dialog says once a use is added to an entry: more of Flottille reads its secret.
 pub const WIDENS: &str = "A use added widens who reads this secret: its feature can use it too.";
@@ -117,22 +87,6 @@ type DrawnRow = (ElementId, gpui_design_system::Placement, VaultEntry);
 
 /// A group of a project's fold, its count and its rows.
 type PlaceRows = (Option<String>, usize, Vec<DrawnRow>);
-
-/// The order of the places, as the daemon orders its list (`vault::listed_order`): every
-/// project's first, then each project by name; within one, its groups alphabetically, the entries
-/// with none last.
-fn place_order(place: &Place) -> PlaceOrder {
-    (place.0.clone(), place.1.is_none(), place.1.clone())
-}
-
-/// How the id of a project's fold names it: `vault-fold-<name>`, or `vault-fold-*` for every
-/// project's, which no project's name can be (`project::valid_name`).
-fn project_key(project: &Option<String>) -> String {
-    match project {
-        None => "*".to_owned(),
-        Some(project) => project.clone(),
-    }
-}
 
 impl VaultEntry {
     pub fn of(value: &Value) -> Self {
@@ -248,10 +202,6 @@ impl FeatureKeyRow {
     }
 }
 
-/// What the "Feature keys" section says of what it holds.
-pub const FEATURE_KEYS_SENTENCE: &str = "Keys Flottille's own features use, set in each feature's \
-                                         settings. Agents never see them.";
-
 struct Fields {
     name: Entity<InputState>,
     secret: Entity<InputState>,
@@ -364,8 +314,6 @@ pub struct VaultSection {
     machines: Option<Result<Vec<String>, String>>,
     machine_rows: RefCell<Listing<String>>,
     _subscriptions: Vec<Subscription>,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
     /// The keys of Flottille's features that are set, read-only here; `None` until listed.
     keys: Option<Vec<FeatureKeyRow>>,
     /// The rows of "Feature keys" as drawn: one that comes unfolds, one that goes folds away.
@@ -394,68 +342,10 @@ fn line(
         .into_any_element()
 }
 
-/// An entry's row, as Settings' Vault and a project's Vault tab draw it: its name, its project
-/// (or every project's) when `tagged` (Settings' list says it in the fold the row is in), and one
-/// line of what it is for, never a value.
-pub fn entry_row(id: ElementId, entry: &VaultEntry, tagged: bool, cx: &App) -> ListRow {
-    let p = palette(cx);
-    // The first URL, and how many more.
-    let url = entry.url.clone().map(|url| match entry.more_urls.len() {
-        0 => url,
-        more => format!("{url} +{more}"),
-    });
-    let line = [entry.description.clone(), url, entry.username.clone()]
-        .into_iter()
-        .flatten()
-        .next();
-    let used = Some(flottille_core::vault::uses_said(&entry.bound)).filter(|used| !used.is_empty());
-    let line = match (used, line) {
-        (Some(used), Some(line)) => format!("For {used} alone · {line}"),
-        (Some(used), None) => format!("For {used} alone"),
-        (None, line) => line.unwrap_or_else(|| "No description".to_owned()),
-    };
-    let mute = p.mute;
-    // Where a copy came from unfolds under the row's line once the daemon says it.
-    let shared = presence_of(
-        SharedString::from(format!("vault-shared-block-{}", entry.name)),
-        entry
-            .shared_from
-            .as_ref()
-            .map(|machine| SharedString::from(format!("Shared from {machine}"))),
-        {
-            let name = entry.name.clone();
-            move |said| {
-                div()
-                    .id(SharedString::from(format!("vault-shared-{name}")))
-                    .reads(said.clone())
-                    .text_detail()
-                    .text_color(mute)
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            }
-        },
-    );
-    let row = ListRow::new(id, SharedString::from(entry.name.clone()))
-        .mono()
-        .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint));
-    let row = match tagged {
-        true => row.tag(SharedString::from(
-            entry
-                .project
-                .clone()
-                .unwrap_or_else(|| EVERY_PROJECT.to_owned()),
-        )),
-        false => row,
-    };
-    row.line(SharedString::from(line)).below(shared)
-}
-
 impl VaultSection {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         let unread = Unread::of(&shell, "vault");
         Self {
-            scope: Default::default(),
             shell,
             modals,
             listed: None,
@@ -509,11 +399,6 @@ impl VaultSection {
         self.keys_open
     }
 
-    pub fn toggle_keys(&mut self, open: bool, cx: &mut Context<Self>) {
-        self.keys_open = open;
-        cx.notify();
-    }
-
     /// The daemon's list of the features' keys. What the upgrade made of an entry is said once,
     /// in a toast, then told to the daemon, which forgets it.
     pub fn keys_listed(
@@ -565,14 +450,6 @@ impl VaultSection {
 
     pub fn is_confirming(&self) -> bool {
         self.confirming.is_some()
-    }
-
-    /// The dialog's title, `None` while it is closed.
-    pub fn form_title(&self) -> Option<String> {
-        self.form.on().map(|editing| match editing {
-            Some(name) => format!("Edit {name}"),
-            None => "New entry".to_owned(),
-        })
     }
 
     pub fn form_error(&self) -> Option<&str> {
@@ -1092,10 +969,7 @@ impl VaultSection {
         // The secret as typed: spaces may be part of it.
         let secret = fields.secret.read(cx).value().to_string();
         if name.is_empty() || (original.is_none() && secret.is_empty()) {
-            self.form_error = Some(match as_page(cx) {
-                true => say!("settings.subjects.vault.form.needs").into(),
-                false => "An entry needs a name and a secret.".into(),
-            });
+            self.form_error = Some(say!("settings.subjects.vault.form.needs").into());
             cx.notify();
             return;
         }
@@ -1337,14 +1211,11 @@ impl VaultSection {
 
     fn menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
-        let (edit, share_with, remove_it) = match as_page(cx) {
-            true => (
-                say!("common.change"),
-                say!("settings.subjects.vault.copy"),
-                say!("settings.subjects.vault.remove"),
-            ),
-            false => ("Edit", "Share with…", "Remove…"),
-        };
+        let (edit, share_with, remove_it) = (
+            say!("common.change"),
+            say!("settings.subjects.vault.copy"),
+            say!("settings.subjects.vault.remove"),
+        );
         menu_of(&mut self.menus, "vault", name, cx, move |name, menu| {
             let (replace, share, remove) = (this.clone(), this.clone(), this.clone());
             let (to_replace, to_share, to_remove) =
@@ -1377,16 +1248,6 @@ impl VaultSection {
         })
     }
 
-    fn row(&mut self, entry: &VaultEntry, cx: &mut Context<Self>) -> ListRow {
-        let name = entry.name.clone();
-        let menu = self.menu(&name, cx);
-        let id = ElementId::Name(format!("vault-{name}").into());
-        let waits = self.unread.is_awaited(&name, cx);
-        said_opening(entry_row(id, entry, false, cx), waits)
-            .more(menu)
-            .on_click(cx.listener(move |this, _, window, cx| this.replace(&name, window, cx)))
-    }
-
     /// The confirmation of a removal.
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked.clone();
@@ -1406,31 +1267,18 @@ impl VaultSection {
             })
             .unwrap_or_default();
         let stops = Some(stops.join(" and ")).filter(|stops| !stops.is_empty());
-        let paged = as_page(cx);
         let sentence = match stops {
-            Some(stops) if paged => say!("settings.subjects.vault.removes_used", stops = stops),
-            None if paged => say!("settings.subjects.vault.removes").to_owned(),
-            Some(stops) => format!(
-                "Its secret is deleted from your keyring, and {stops} while it names this entry."
-            ),
-            None => "Its secret is deleted from your keyring, and the tools that use it can no \
-                     longer."
-                .to_owned(),
+            Some(stops) => say!("settings.subjects.vault.removes_used", stops = stops),
+            None => say!("settings.subjects.vault.removes").to_owned(),
         };
         crate::dialogs::confirm(
             "vault-removal",
-            match paged {
-                true => say!("settings.subjects.vault.removal", name = name),
-                false => format!("Remove the entry {name}?"),
-            },
+            say!("settings.subjects.vault.removal", name = name),
             self.confirming.is_some(),
             cx,
         )
         .sentence(sentence)
-        .action(match paged {
-            true => say!("settings.subjects.vault.removal_action"),
-            false => "Remove entry",
-        })
+        .action(say!("settings.subjects.vault.removal_action"))
         .on_confirm(move |_, cx| {
             let name = name.clone();
             this.update(cx, |this, cx| this.remove(&name, cx)).ok();
@@ -1968,16 +1816,9 @@ impl VaultSection {
 
     /// The entry's dialog, open or closing: the window's host draws it over the page shown.
     pub fn dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
-        let p = palette(cx);
         let s = this.read(cx);
         let open = s.form.is_open();
-        let title = match as_page(cx) {
-            true => s.key_title(),
-            false => s
-                .form_title()
-                .unwrap_or_else(|| "New entry".to_owned())
-                .into(),
-        };
+        let title = s.key_title();
         let closed = this.downgrade();
         let modal =
             crate::dialogs::modal_of(MODAL, title, open, this, cx).on_close(move |window, cx| {
@@ -1986,161 +1827,7 @@ impl VaultSection {
         if !open {
             return modal;
         }
-        if as_page(cx) {
-            return Self::key_form(this, modal, window, cx);
-        }
-        let urls = Self::urls_block(this, "URL".into(), window, cx);
-        let s = this.read(cx);
-        let Some(original) = s.form.on().cloned() else {
-            return modal;
-        };
-        let select = s.project_select(this.downgrade(), cx);
-        let binding = s.binding(this.downgrade(), "Uses".into(), cx);
-        let groups = s.groups_offered(this.downgrade(), cx);
-        let error =
-            problem_line("vault-error", s.form_error.clone(), space::LG, cx).into_any_element();
-        let saving = s.form.is_waiting();
-        let fields = s.fields.as_ref().expect("made when the form opens");
-        let description = Field::new(
-            "vault-description-field",
-            "What it is for",
-            boxed("vault-description", Input::new(&fields.description), cx),
-        )
-        .optional();
-        let description = match &s.why {
-            Some(why) => description.hint(SharedString::from(format!("Why the agent asks: {why}"))),
-            None => description,
-        };
-        // An entry that exists is renamed here: its secret moves with it, and what names it follows.
-        let name = boxed_short("vault-name", Input::new(&fields.name), cx);
-        let name_hint = match &original {
-            Some(_) => {
-                "How agents ask for it. A new name keeps its secret, and every connection \
-                        that names it follows."
-            }
-            None => "How agents ask for it.",
-        };
-        let body = div()
-            .id("vault-form")
-            .max_h(window.viewport_size().height - px(240.))
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .child(Field::new("vault-name-field", "Name", name).hint(name_hint))
-            .child(spaced(
-                space::LG,
-                Field::new(
-                    "vault-secret-field",
-                    "Secret",
-                    boxed("vault-secret", Input::new(&fields.secret), cx),
-                )
-                .hint(if original.is_some() {
-                    KEEP_SECRET_HINT
-                } else {
-                    SECRET_HINT
-                }),
-            ))
-            .child(spaced(space::LG, description))
-            .child(spaced(space::LG, urls))
-            // The username and the group side by side: the form keeps its height.
-            .child(spaced(
-                space::LG,
-                div()
-                    .flex()
-                    .gap(space::LG)
-                    .child(
-                        div().flex_1().min_w_0().child(
-                            Field::new(
-                                "vault-username-field",
-                                "Username",
-                                boxed_short("vault-username", Input::new(&fields.username), cx),
-                            )
-                            .optional(),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                Field::new(
-                                    "vault-group-field",
-                                    "Group",
-                                    boxed_short("vault-group", Input::new(&fields.group), cx),
-                                )
-                                .optional(),
-                            )
-                            .child(groups),
-                    ),
-            ))
-            .child(spaced(
-                space::LG,
-                // The note goes once a project is chosen: it said what the entry was when the form
-                // opened, not what it is about to become.
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(Field::new(
-                        "vault-project-field",
-                        "Seen by agents of",
-                        select,
-                    ))
-                    .child(
-                        presence_of(
-                            "vault-connection-note-block",
-                            s.connection
-                                .as_deref()
-                                .map(|connection| SharedString::from(connection_note(connection))),
-                            move |note| {
-                                div()
-                                    .id("vault-connection-note")
-                                    .reads(note.clone())
-                                    .text_detail()
-                                    .text_color(p.mute)
-                                    .child(note)
-                                    .test_support()
-                                    .into_any_element()
-                            },
-                        )
-                        .space(space::XS),
-                    )
-                    .child(
-                        presence_of(
-                            "vault-every-project-note-block",
-                            (s.every_project && s.project.is_none())
-                                .then(|| SharedString::from(EVERY_PROJECT_NOTE)),
-                            move |note| {
-                                div()
-                                    .id("vault-every-project-note")
-                                    .reads(note.clone())
-                                    .text_detail()
-                                    .text_color(p.mute)
-                                    .child(note)
-                                    .test_support()
-                                    .into_any_element()
-                            },
-                        )
-                        .space(space::XS),
-                    ),
-            ))
-            .child(binding)
-            .test_support();
-        let body = crate::dialogs::following("vault-form", body, window, cx);
-        modal
-            .sentence(
-                "Agents see its name, what it is for, its URL and its username; never its secret.",
-            )
-            .child(div().flex().flex_col().child(body).child(error))
-            .action(
-                Button::primary(
-                    "save-vault-entry",
-                    if original.is_some() { "Save" } else { "Add" },
-                )
-                .disabled(saving)
-                .on_click(window.listener_for(this, |this, _, window, cx| this.save(window, cx))),
-            )
+        Self::key_form(this, modal, window, cx)
     }
 }
 
@@ -2148,7 +1835,6 @@ impl VaultSection {
     /// The rows of the features' keys: each key set, its feature, its account, its state and the
     /// link to its setting; nothing here shows, edits or removes it.
     fn key_list(&mut self, cx: &mut Context<Self>) -> ListCard {
-        let p = palette(cx);
         let keys = self.keys.clone().unwrap_or_default();
         let now = cx.background_executor().now();
         let reduce = cx.reduce_motion();
@@ -2169,10 +1855,7 @@ impl VaultSection {
                 let (project, at) = (key.project.clone(), key.at.clone().unwrap_or_default());
                 Button::quiet(
                     SharedString::from(format!("vault-key-open-{feature}")),
-                    match as_page(cx) {
-                        true => say!("settings.subjects.vault.see"),
-                        false => "Open its setting",
-                    },
+                    say!("settings.subjects.vault.see"),
                 )
                 .on_click(move |_, window, cx| {
                     shell
@@ -2201,12 +1884,7 @@ impl VaultSection {
                 SharedString::from(key.said.clone()),
             )
             .line(SharedString::from(line));
-            let row = match as_page(cx) {
-                true => row.trailing(div().children(link)),
-                false => row
-                    .leading(icon(Icon::Key).size(px(14.)).text_color(p.faint))
-                    .below(div().flex().children(link)),
-            };
+            let row = row.trailing(div().children(link));
             list = list.item(
                 ElementId::Name(format!("vault-key-item-{feature}").into()),
                 placement,
@@ -2214,45 +1892,6 @@ impl VaultSection {
             );
         }
         list
-    }
-
-    /// "Feature keys", folded at the vault's bottom.
-    fn feature_keys(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let p = palette(cx);
-        let list = self.key_list(cx);
-        let count = self.keys.as_ref().map_or(0, Vec::len);
-        let this = cx.entity().downgrade();
-        div().child(
-            presence(
-                "vault-keys-block",
-                count > 0,
-                gpui_design_system::Disclosure::new("vault-keys", "Feature keys", self.keys_open)
-                    .summary(SharedString::from(match count {
-                        1 => "1 key".to_owned(),
-                        n => format!("{n} keys"),
-                    }))
-                    .on_toggle(move |open, _, cx| {
-                        this.update(cx, |this, cx| this.toggle_keys(open, cx)).ok();
-                    })
-                    .body(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .id("vault-keys-sentence")
-                                    .reads(FEATURE_KEYS_SENTENCE)
-                                    .text_detail()
-                                    .text_color(p.mute)
-                                    .child(FEATURE_KEYS_SENTENCE)
-                                    .test_support(),
-                            )
-                            .child(list),
-                    ),
-            )
-            .space(space::LG),
-        )
     }
 }
 
@@ -2320,53 +1959,6 @@ impl VaultSection {
             .collect()
     }
 
-    /// The entries, one fold per project they are seen by (every project's first), each holding
-    /// its groups' folds in alphabetical order, then its entries with no group.
-    fn folds(&mut self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let places = self.drawn(place_of);
-        let mut projects: Vec<(Option<String>, Vec<PlaceRows>)> = Vec::new();
-        for ((project, group), count, rows) in places {
-            match projects.last_mut() {
-                Some((last, groups)) if *last == project => groups.push((group, count, rows)),
-                _ => projects.push((project, vec![(group, count, rows)])),
-            }
-        }
-        let mut column = div().id("vault-list").flex().flex_col();
-        for (project, groups) in projects {
-            let key = project_key(&project);
-            let id = format!("vault-fold-{key}");
-            let count = groups.iter().map(|(_, count, _)| count).sum();
-            let mut children: Vec<gpui_kit::AnyElement> = Vec::new();
-            for (group, group_count, rows) in groups {
-                // Titled by the first spelling met: the rows come in the daemon's order.
-                let title = rows
-                    .iter()
-                    .find_map(|(_, _, entry)| entry.group.clone())
-                    .or_else(|| group.clone());
-                let mut list = ListCard::new(SharedString::from(match &group {
-                    Some(group) => format!("vault-list-{key}-{group}"),
-                    None => format!("vault-list-{key}"),
-                }));
-                for (row_id, placement, entry) in rows {
-                    let row = self.row(&entry, cx);
-                    list = list.item(row_id, placement, row);
-                }
-                children.push(match (group, title) {
-                    (Some(group), Some(title)) => {
-                        let group_id = format!("vault-fold-{key}-group-{group}");
-                        self.fold(group_id, title, group_count, cx)
-                            .child(list)
-                            .into_any_element()
-                    }
-                    _ => list.into_any_element(),
-                });
-            }
-            let title = project.unwrap_or_else(|| EVERY_PROJECT.to_owned());
-            column = column.child(self.fold(id, title, count, cx).children(children));
-        }
-        column
-    }
-
     /// A fold of the list, the kit's `Group`: a click on its header folds or unfolds its rows.
     fn fold(&self, id: String, title: String, count: usize, cx: &mut Context<Self>) -> Group {
         let this = cx.entity().downgrade();
@@ -2391,59 +1983,7 @@ impl VaultSection {
 
 impl Render for VaultSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        if as_page(cx) {
-            return self.page(cx);
-        }
-        self.sync_rows(place_of, place_order, cx);
-        let list = self.folds(cx);
-        let count: usize = self.rows.groups().map(|g| g.len()).sum();
-        let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
-        let section = crate::all_settings::scoped(
-            Section::new("vault", "Vault"),
-            self.scope.get(),
-            cx,
-        )
-        .count(count.to_string())
-        .sentence(SENTENCE)
-        .action(
-            Button::secondary("add-vault-entry", "New entry")
-                .leading(Icon::Plus)
-                .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(crate::extensions::usage_line("vault-usage", USAGE, cx))
-                .child(presence("vault-list-block", count > 0, list).space(space::MD))
-                .child(
-                    presence(
-                        "no-vault-block",
-                        empty,
-                        EmptyLine::new(
-                            "no-vault",
-                            Icon::Key,
-                            "No entry yet. Add a secret an agent needs, such as a test account's \
-                                 login. In Ask and Auto agents use it through Flottille's tools \
-                                 without seeing it. In Full, a command they run can read it.",
-                        ),
-                    )
-                    .space(space::MD),
-                )
-                .child(problem_line(
-                    "vault-problem",
-                    self.problem.clone(),
-                    space::MD,
-                    cx,
-                ))
-                .child(self.feature_keys(cx)),
-        );
-        div()
-            .text_color(p.text)
-            .child(section)
-            .child(self.confirm(cx))
-            .into_any_element()
+        self.page(cx)
     }
 }
 

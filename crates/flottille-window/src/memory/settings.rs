@@ -16,9 +16,8 @@
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Card, Chosen, Field, Icon, ListCard, ListRow, Listing, Menu, Modal, ModelChoice,
-    RadioChoices, Section, Skeleton, Switch, Toast, awaiting, changing, enter, palette, presence,
-    presence_of, space, toast,
+    Button, Card, Chosen, Field, ListRow, Listing, Menu, Modal, ModelChoice, RadioChoices,
+    Skeleton, Toast, awaiting, changing, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::InputState;
 use gpui_kit::{
@@ -33,11 +32,9 @@ use crate::actions::Command;
 use crate::commands::{ShellOf, boxed, line_field, menu_of, perform_later, spaced, stack};
 use crate::design::Scale as _;
 use crate::modals::Modals;
-use crate::opening::{For, OPENING, Opened, Unread, said_opening};
+use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::{Providers, next_read};
 use crate::sentences::say;
-use crate::settings::frame::as_page;
-use crate::settings::subject::place;
 
 mod page;
 
@@ -45,11 +42,6 @@ mod page;
 pub const KEEP_MODAL: &str = "memory-keep-form";
 pub const GIVEN_MODAL: &str = "memory-given-form";
 pub const TYPE_MODAL: &str = "memory-type-form";
-
-/// What the switch says under its label.
-pub const SWITCH_HINT: &str = "Flottille records what happens in each project, agents note the \
-     why of their choices, and a session starts with a few lines of it. Nothing waits for you: \
-     you correct, move or remove what is wrong.";
 
 /// What the memory writer's choice says of its cost.
 pub const WRITER_COST: &str = "Each turn that noted something is filed by a run of this model, \
@@ -519,13 +511,6 @@ impl MemorySettings {
         }
     }
 
-    /// Edit on `what` of the settings, which says that it waits.
-    fn edit_button(&self, id: &'static str, what: &str, cx: &App) -> Button {
-        let waits = self.unread.is_awaited(what, cx);
-        Button::secondary(id, if waits { OPENING } else { "Edit" })
-            .disabled(self.settings.is_none() || waits)
-    }
-
     /// Nothing asked before opens over the dialog asked now.
     fn forget_asked(&mut self, cx: &mut Context<Self>) {
         self.unread.forget(cx);
@@ -883,11 +868,7 @@ impl MemorySettings {
         let closed = this.downgrade();
         let open = this.read(cx).type_form.is_open();
         let editing = this.read(cx).type_editing.clone();
-        let title: SharedString = match &editing {
-            kind if as_page(cx) => Self::kind_title(kind.as_ref()),
-            Some(kind) => format!("Edit {}", kind.name).into(),
-            None => "New type".into(),
-        };
+        let title = Self::kind_title(editing.as_ref());
         let modal = crate::dialogs::modal_of(TYPE_MODAL, title, open, this, cx)
             .sentence(
                 "What an entry is, and when to use it: the memory writer chooses a type by \
@@ -996,168 +977,6 @@ impl MemorySettings {
 // The sections.
 
 impl MemorySettings {
-    fn switch(&self, cx: &mut Context<Self>) -> AnyElement {
-        Card::new()
-            .id("memory-switch")
-            .child(
-                div().p(space::LG).child(
-                    Switch::new("memory-on", self.on(), "Keep the memory of the work")
-                        .hint(SWITCH_HINT)
-                        .disabled(self.switching.is_some() || self.settings.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
-                ),
-            )
-            .into_any_element()
-    }
-
-    /// A card of the tab, the kit's: `body` in it, a skeleton of `height` in its place while the
-    /// daemon has not said the memory's settings (rule 11).
-    fn framed(&self, id: &'static str, height: f32, body: impl IntoElement) -> AnyElement {
-        awaiting(
-            named(format!("{id}-wait")),
-            self.settings.is_none(),
-            Skeleton::new(named(format!("{id}-skeleton"))).h(px(height)),
-            Card::new().id(id).child(body),
-        )
-        .into_any_element()
-    }
-
-    /// One labelled value of a card, the words fading in where the former ones were.
-    fn value_line(id: &'static str, label: &'static str, value: String, cx: &App) -> AnyElement {
-        let p = palette(cx);
-        let value_id = ElementId::Name(id.into());
-        let said = SharedString::from(value);
-        div()
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .py(space::XS)
-            .child(
-                div()
-                    .w(px(200.))
-                    .flex_none()
-                    .text_interface()
-                    .text_color(p.mute)
-                    .child(label),
-            )
-            .child(changing(named(format!("{id}-change")), said, move |said| {
-                div()
-                    .id(value_id.clone())
-                    .reads(said.clone())
-                    .flex_1()
-                    .min_w_0()
-                    .mono_code()
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            }))
-            .into_any_element()
-    }
-
-    /// What a card of the tab holds, with the card's padding.
-    fn card(id: &'static str) -> gpui_kit::Stateful<gpui_kit::Div> {
-        div()
-            .id(named(format!("{id}-body")))
-            .px(space::LG)
-            .py(space::MD)
-            .flex()
-            .flex_col()
-    }
-
-    fn given(&self, cx: &mut Context<Self>) -> AnyElement {
-        let tokens = self.said().and_then(|said| said["digest"].as_u64());
-        let said = match tokens {
-            Some(0) => "None".to_owned(),
-            Some(tokens) => format!("{tokens} tokens"),
-            None => "600 tokens".to_owned(),
-        };
-        Section::new("memory-given", "What a session is given")
-            .sentence(
-                "A session starts with a few lines of its project's memory, before your words. \
-                 It recalls the rest when it needs it.",
-            )
-            .action(
-                self.edit_button("memory-given-edit", "digest", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_given(window, cx))),
-            )
-            .child(
-                self.framed(
-                    "memory-given-card",
-                    44.,
-                    Self::card("memory-given-card")
-                        .child(Self::value_line("memory-given-size", "At most", said, cx))
-                        .test_support(),
-                ),
-            )
-            .into_any_element()
-    }
-
-    fn keep_section(&self, cx: &mut Context<Self>) -> AnyElement {
-        let keep = self.keep();
-        let known = self.settings.is_some();
-        let days = |key: &str, none: &str| match keep[key].as_u64() {
-            _ if !known => "…".to_owned(),
-            Some(1) => "1 day".to_owned(),
-            Some(days) => format!("{days} days"),
-            None => none.to_owned(),
-        };
-        let number = |key: &str, fallback: u64| {
-            if !known {
-                return "…".to_owned();
-            }
-            let n = keep[key].as_u64().unwrap_or(fallback);
-            // Thousands apart, as the user reads them.
-            let digits = n.to_string();
-            let mut said = String::new();
-            for (at, digit) in digits.chars().enumerate() {
-                if at > 0 && (digits.len() - at).is_multiple_of(3) {
-                    said.push(',');
-                }
-                said.push(digit);
-            }
-            said
-        };
-        Section::new("memory-keep", "How long it is kept")
-            .sentence("What this machine drops on its own: never a pinned entry.")
-            .action(
-                self.edit_button("memory-keep-edit", "keep", cx)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_keep(window, cx))),
-            )
-            .child(
-                self.framed(
-                    "memory-keep-card",
-                    140.,
-                    Self::card("memory-keep-card")
-                        .child(Self::value_line(
-                            "memory-keep-recorded",
-                            "Recorded entries",
-                            days("recorded_days", "365 days"),
-                            cx,
-                        ))
-                        .child(Self::value_line(
-                            "memory-keep-written",
-                            "Written entries",
-                            days("written_days", "Until removed"),
-                            cx,
-                        ))
-                        .child(Self::value_line(
-                            "memory-keep-entries",
-                            "Entries per project",
-                            number("entries", 20_000),
-                            cx,
-                        ))
-                        .child(Self::value_line(
-                            "memory-keep-notes",
-                            "Notes per session",
-                            number("notes", 20),
-                            cx,
-                        ))
-                        .test_support(),
-                ),
-            )
-            .into_any_element()
-    }
-
     /// How many notes wait, and why, as the daemon says it.
     fn waiting(&self) -> (usize, Option<String>) {
         let Some(notes) = &self.notes else {
@@ -1289,20 +1108,6 @@ impl MemorySettings {
             .child(presence("memory-notes-line", count > 0, waiting).space(space::MD))
     }
 
-    fn writer(&self, cx: &mut Context<Self>) -> AnyElement {
-        let card = Self::card("memory-writer-card")
-            .child(self.writer_body("Model", cx))
-            .test_support();
-        let card = self.framed("memory-writer-card", 96., card);
-        Section::new("memory-writer", "The memory writer")
-            .sentence(
-                "An agent Flottille runs in the background to file what the agents noted: it \
-                 picks the type, finds what the memory holds of the same thing and updates it.",
-            )
-            .child(card)
-            .into_any_element()
-    }
-
     fn type_row(&mut self, kind: &Kind, cx: &mut Context<Self>) -> ListRow {
         let menu = {
             let (edit, retire) = (cx.entity().downgrade(), cx.entity().downgrade());
@@ -1393,60 +1198,6 @@ impl MemorySettings {
             .collect()
     }
 
-    fn types(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let rows = self.kind_rows(cx);
-        let mut list = ListCard::new("memory-types-list");
-        for (key, placement, kind) in rows {
-            let row = self.type_row(&kind, cx);
-            list = list.item(
-                ElementId::Name(format!("memory-type-item-{key}").into()),
-                placement,
-                row,
-            );
-        }
-        let count = self.kinds.as_ref().map_or(0, Vec::len);
-        let retiring = self.retiring.clone().unwrap_or_default();
-        let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let confirm = crate::dialogs::confirm(
-            "memory-type-retire-confirm",
-            format!("Retire the type {retiring}?"),
-            self.retiring.is_some(),
-            cx,
-        )
-        .sentence("It takes no new entry. Its entries stay, and you can still edit them.")
-        .action("Retire type")
-        .on_confirm(move |_, cx| {
-            this.update(cx, |this, cx| this.retire(cx)).ok();
-        })
-        .on_cancel(move |_, cx| {
-            again
-                .update(cx, |this, cx| {
-                    this.retiring = None;
-                    cx.notify();
-                })
-                .ok();
-        });
-        div()
-            .child(
-                Section::new("memory-types", "Types")
-                    .count(count.to_string())
-                    .sentence(
-                        "What an entry is, and when to use it. The memory writer reads each \
-                         sentence to choose, and may define a type when none fits.",
-                    )
-                    .action(
-                        Button::secondary("memory-type-new", "New type")
-                            .leading(Icon::Plus)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_type(None, window, cx)),
-                            ),
-                    )
-                    .child(list),
-            )
-            .child(confirm)
-            .into_any_element()
-    }
-
     /// The entries the global memory left, while there are some: how to keep or remove them.
     fn left_line(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
@@ -1492,45 +1243,6 @@ fn can_be_retired(kind: &Kind) -> bool {
 
 impl Render for MemorySettings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if as_page(cx) {
-            return self.page(window, cx);
-        }
-        let on = self.on();
-        let sections = [
-            ("given", place("memory-given", self.given(cx))),
-            ("keep", place("memory-keep", self.keep_section(cx))),
-            ("writer", place("memory-writer", self.writer(cx))),
-            ("types", place("memory-types", self.types(cx))),
-        ];
-        // The sections enter one after the other, under the switch, and fold away with it.
-        let column = sections.into_iter().enumerate().fold(
-            div().flex().flex_col(),
-            |column, (n, (part, section))| {
-                column.child(
-                    presence(
-                        ElementId::Name(format!("memory-{part}-block").into()),
-                        on,
-                        enter(
-                            ElementId::Name(format!("enter-memory-{part}").into()),
-                            1 + n,
-                            section,
-                        ),
-                    )
-                    .space(space::XXL),
-                )
-            },
-        );
-        div()
-            .id("memory-settings")
-            .flex()
-            .flex_col()
-            .child(enter(
-                "enter-memory-switch",
-                0,
-                place("memory-on", self.switch(cx)),
-            ))
-            .child(column)
-            .child(self.left_line(cx))
-            .into_any_element()
+        self.page(window, cx)
     }
 }

@@ -9,17 +9,40 @@ use crate::history::Way;
 use crate::page::Page;
 use crate::project::PageTab;
 
-/// The page a name of [`Shell::page_name`] is, and the tab of Settings it names.
-pub(super) fn page_named(name: &str) -> Option<(Selection, Option<usize>)> {
+/// The subject each tab of the settings of 0.7 is now: a window of 0.7 started again by an update
+/// names the tab it showed by its number.
+const TABS: [&str; 9] = [
+    "programs",
+    "approvals",
+    "connections",
+    "memory",
+    "notifications",
+    "vault",
+    "machines",
+    "usage",
+    "general",
+];
+
+/// The page a name of [`Shell::page_name`] is, and the subject of its settings it names.
+pub(super) fn page_named(name: &str) -> Option<(Selection, Option<String>)> {
     let (kind, rest) = name.split_once(':').unwrap_or((name, ""));
+    let subject = |named: &str| (!named.is_empty()).then(|| named.to_owned());
     Some(match kind {
         "session" => (Selection::Session(rest.to_owned()), None),
         // A bot's page, which a window started again by an update opens again (#2143).
         "bot" => (Selection::Bot(rest.to_owned()), None),
         "project" => (Selection::Project(rest.to_owned()), None),
-        "settings" => (Selection::Settings, rest.parse().ok()),
-        "project-settings" => (Selection::ProjectSettings(rest.to_owned()), None),
-        "services" => (Selection::Services, None),
+        "settings" => {
+            let tab = rest.parse().ok().and_then(|tab: usize| TABS.get(tab));
+            (Selection::Settings, subject(tab.copied().unwrap_or(rest)))
+        }
+        "project-settings" => {
+            let (project, named) = rest.split_once('/').unwrap_or((rest, ""));
+            let project = Selection::ProjectSettings(project.to_owned());
+            (project, subject(named))
+        }
+        // A page of its own in 0.7.
+        "services" => (Selection::Settings, subject("services")),
         "whats-new" => (Selection::WhatsNew, None),
         _ => return None,
     })
@@ -67,17 +90,24 @@ impl Shell {
     }
 
     /// The page shown, named for [`Shell::reopen`]: `session:<id>`, `project:<name>`,
-    /// `settings:<tab>`, `project-settings:<name>`, `services`. What's new
+    /// `settings:<subject>`, `project-settings:<name>/<subject>`. What's new
     /// is a dialog over the page, never the page shown: `whats-new` is a name `reopen` takes (it
     /// opens the dialog) and this never gives.
     pub fn page_name(&self, cx: &gpui_kit::App) -> Option<String> {
+        let main = self.main.read(cx);
         Some(match self.selected.as_ref()? {
             Selection::Session(id) => format!("session:{id}"),
             Selection::Bot(id) => format!("bot:{id}"),
             Selection::Project(name) => format!("project:{name}"),
-            Selection::Settings => format!("settings:{}", self.settings.read(cx).tab()),
-            Selection::ProjectSettings(name) => format!("project-settings:{name}"),
-            Selection::Services => "services".to_owned(),
+            Selection::Settings => {
+                let at = main.settings_frame().read(cx).at(cx);
+                format!("settings:{}", at.unwrap_or_default())
+            }
+            Selection::ProjectSettings(name) => {
+                let frame = main.project_frame().map(|frame| frame.read(cx));
+                let at = frame.and_then(|frame| frame.at(cx));
+                format!("project-settings:{name}/{}", at.unwrap_or_default())
+            }
             Selection::WhatsNew => "whats-new".to_owned(),
         })
     }
@@ -243,29 +273,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A modal is no place of the history: Back goes to the pages under it.
-        let modal = self.is_modal(&selection, cx);
-        if !modal {
-            self.stand_on_bot(&selection);
-            self.history.open(selection.clone(), self.front.clone());
-        }
+        self.stand_on_bot(&selection);
+        self.history.open(selection.clone(), self.front.clone());
         let before = self.under_id(cx);
         self.show_selection(selection, window, cx);
         self.note_subject(cx);
-        if !modal {
-            self.focus_panel(before, window, cx);
-        }
+        self.focus_panel(before, window, cx);
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
     /// which still exists. A session's page shows the agent that was shown there.
     pub fn go(&mut self, way: Way, window: &mut Window, cx: &mut Context<Self>) {
         self.choosing = None;
-        // A modal is no place of the history: Back or Forward closes it, as a click outside.
-        if self.shows_modal(cx) {
-            self.close_modal(window, cx);
-            return;
-        }
         let exists = |visit: &crate::history::Visit| self.visit_exists(visit, cx);
         let Some(at) = self.history.find(way, exists) else {
             return;
@@ -328,9 +347,8 @@ impl Shell {
             }
         }
         // The settings show the subject that was shown there.
-        if visit.selection == Selection::Settings
-            && let Some(frame) = self.main.read(cx).settings_frame().cloned()
-        {
+        if visit.selection == Selection::Settings {
+            let frame = self.main.read(cx).settings_frame().clone();
             frame.update(cx, |frame, cx| frame.stand(visit.subject, window, cx));
         }
         if matches!(visit.selection, Selection::ProjectSettings(_))
@@ -364,7 +382,7 @@ impl Shell {
     pub(super) fn note_subject(&mut self, cx: &App) {
         let main = self.main.read(cx);
         let at = match self.selected {
-            Some(Selection::Settings) => main.settings_frame().map(|frame| frame.read(cx).at(cx)),
+            Some(Selection::Settings) => Some(main.settings_frame().read(cx).at(cx)),
             Some(Selection::ProjectSettings(_)) => {
                 main.project_frame().map(|frame| frame.read(cx).at(cx))
             }
@@ -377,8 +395,8 @@ impl Shell {
 
     /// The row of the sidebar that shows the page open: the session's own, or the launcher's of a
     /// launch, which has no row of its own (#1635).
-    pub(super) fn highlighted(&self, cx: &App) -> Option<String> {
-        let Some(Selection::Session(id)) = self.selected_under(cx) else {
+    pub(super) fn highlighted(&self) -> Option<String> {
+        let Some(Selection::Session(id)) = self.selected.as_ref() else {
             return None;
         };
         Some(self.launcher_of(id).unwrap_or_else(|| id.clone()))
@@ -393,27 +411,16 @@ impl Shell {
             .and_then(|session| self.snapshot.launcher_row(session))
     }
 
-    /// The page open, the one under it while a modal is over it: its row keeps its state.
-    fn selected_under(&self, cx: &App) -> Option<&Selection> {
-        match &self.selected {
-            Some(selection) if self.is_modal(selection, cx) => self
-                .behind
-                .as_ref()
-                .and_then(|(_, selection)| selection.as_ref()),
-            selected => selected.as_ref(),
-        }
-    }
-
     /// Gives the selected state to the row that shows the page open, and takes it from the others.
     pub(super) fn highlight(&mut self, cx: &mut Context<Self>) {
-        let on = self.highlighted(cx);
+        let on = self.highlighted();
         for (id, row) in &self.sessions {
             let selected = on.as_deref() == Some(id.as_str());
             if row.read(cx).is_selected() != selected {
                 row.update(cx, |row, cx| row.set_selected(selected, cx));
             }
         }
-        let project = match self.selected_under(cx) {
+        let project = match &self.selected {
             Some(Selection::Project(name)) => Some(name.clone()),
             _ => None,
         };
@@ -447,21 +454,6 @@ impl Shell {
         }
         // A run's result whose session is not read yet gives way to it as well.
         self.run_to_open = None;
-        // A modal over the page: the page, its row and what it reads stay as they are.
-        let modal = self.is_modal(&selection, cx);
-        let from_a_modal = self.shows_modal(cx);
-        // Recorded when the modal is asked (`reach` brings another machine's pages first).
-        if modal && !from_a_modal && self.behind.is_none() {
-            self.behind = Some((self.front.clone(), self.selected.clone()));
-        } else if !modal {
-            self.behind = None;
-        }
-        // The window's root holds the keys under a modal: Escape closes the topmost dialog
-        // first, then the modal.
-        if modal && !from_a_modal {
-            self.modals.update(cx, |modals, _| modals.forget_focus());
-            window.focus(&self.focus, cx);
-        }
         // Opened, the session's changes are seen: its mark goes, and its notifications are read.
         if let Selection::Session(id) = &selection {
             self.read_session(id);
@@ -485,27 +477,19 @@ impl Shell {
             cx.defer(move |cx| switcher.update(cx, |switcher, _| switcher.visited(&id)));
         }
         // Opened, the page reads the providers again: the file is the user's to edit by hand.
-        let tab = self.selected_on.as_ref().map(|(_, tab)| *tab);
-        let moved = self.selected_on.as_ref().map(|(front, _)| front) != Some(&self.front);
+        let moved = self.selected_on.as_ref() != Some(&self.front);
         if moved || self.selected.as_ref() != Some(&selection) {
             crate::opening::forget_edit(cx);
         }
         if selection == Selection::Settings && (self.selected != Some(Selection::Settings) || moved)
         {
-            // A page opened afresh starts on its first tab; a link then chooses its own. Another
-            // machine chosen in it stays on the tab shown.
-            let tab = match self.selected == Some(Selection::Settings) {
-                true => tab.unwrap_or(0),
-                false => 0,
-            };
-            self.settings.update(cx, |page, cx| page.choose(tab, cx));
-            if let Some(frame) = self.main.read(cx).settings_frame().cloned() {
-                let open = self.selected == Some(Selection::Settings);
-                frame.update(cx, |frame, cx| match open {
-                    true => frame.read(cx),
-                    false => frame.opened(window, cx),
-                });
-            }
+            // Another machine chosen in it stays on the subject shown.
+            let open = self.selected == Some(Selection::Settings);
+            let frame = self.main.read(cx).settings_frame().clone();
+            frame.update(cx, |frame, cx| match open {
+                true => frame.read(cx),
+                false => frame.opened(window, cx),
+            });
             self.actions.send(Command::ReadProviders);
             self.read_settings();
             self.read_pages(cx);
@@ -526,7 +510,7 @@ impl Shell {
         let lists = matches!(
             selection,
             Selection::Settings | Selection::ProjectSettings(_)
-        ) && crate::settings::frame::as_page(cx);
+        );
         if let Some(front) = self.front.clone().filter(|_| lists) {
             self.copy_of(&front);
         }
@@ -538,25 +522,13 @@ impl Shell {
                 Selection::Project(_) | Selection::ProjectSettings(_)
             );
         let (front, composed) = (self.front.clone(), self.composed_on(cx));
-        if !modal {
-            self.copies.retain(|machine, _| {
-                let it = Some(machine.as_str());
-                (of_a_project && front.as_deref() == it) || composed.as_deref() == it
-            });
-        }
-        // Left, the services page stops reading the output it shows: nothing is in sight.
-        if self.selected == Some(Selection::Services) && selection != Selection::Services && !modal
-        {
-            self.services.update(cx, |page, cx| page.close_output(cx));
-        }
+        self.copies.retain(|machine, _| {
+            let it = Some(machine.as_str());
+            (of_a_project && front.as_deref() == it) || composed.as_deref() == it
+        });
         // The settings left, what they read as they stand there is read no more.
-        if self.selected == Some(Selection::Settings) && selection != Selection::Settings && !modal
-        {
+        if self.selected == Some(Selection::Settings) && selection != Selection::Settings {
             self.settings.update(cx, |page, cx| page.leave(cx));
-        }
-        // Opened, the services are read again: what runs changes outside the window too.
-        if selection == Selection::Services && self.selected != Some(Selection::Services) {
-            self.services.update(cx, |page, cx| page.opened(cx));
         }
         let page = self.page_of(&selection, cx);
         // A session of this machine the read left out (one that ended before those "Ended"
@@ -570,8 +542,7 @@ impl Shell {
         self.selected = Some(selection);
         self.tell_window_presence(window);
         self.highlight(cx);
-        let tab = self.settings.read(cx).tab();
-        self.selected_on = Some((self.front.clone(), tab));
+        self.selected_on = Some(self.front.clone());
         self.show_page(page, window, cx);
         self.say_reading(cx);
         self.refresh_project(cx);
@@ -618,7 +589,6 @@ impl Shell {
                 _ => Page::Empty,
             },
             Selection::Settings => Page::Settings,
-            Selection::Services => Page::Services,
             // A dialog over the page, never a page.
             Selection::WhatsNew => Page::Empty,
             // A project just added is not in the daemon's last read yet: its page, open, stays.

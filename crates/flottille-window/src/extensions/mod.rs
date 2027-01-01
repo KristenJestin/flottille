@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::{
-    Chosen, Field, Icon, ModelChoice, SetHere, Switch, Toast, enter, hoverable, palette, presence,
+    Chosen, Field, ModelChoice, SetHere, Switch, Toast, enter, hoverable, palette, presence,
     presence_of, space, toast,
 };
 use gpui_kit::{
@@ -28,7 +28,6 @@ use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::design::{Scale as _, radius};
-use crate::glyphs;
 use crate::rules::RulesEditor;
 
 /// One of its settings, as the daemon lists it.
@@ -1051,82 +1050,6 @@ fn card(
         .test_support()
 }
 
-/// The page of the feature `name` (`docs/extensions.md`, "In the window"; rule 14): its switch,
-/// labelled with what it does, its sentence as hint and its usage line, then, while it is on, its
-/// settings and its guidance. Off, that block alone.
-pub fn feature_page(registry: &Entity<Registry>, name: &str, cx: &App) -> Option<AnyElement> {
-    let read = registry.read(cx);
-    let listed = read.listed(name)?.clone();
-    let on = read.switch_on(name, None);
-    let pending = read
-        .pending
-        .contains_key(&(name.to_owned(), None::<String>));
-    let flip = {
-        let (registry, name) = (registry.downgrade(), name.to_owned());
-        move |_: &gpui_kit::ClickEvent, _: &mut gpui_kit::Window, cx: &mut App| {
-            registry
-                .update(cx, |registry, cx| registry.flip(&name, None, cx))
-                .ok();
-        }
-    };
-    let switch = Switch::new(
-        SharedString::from(format!("{name}-switch")),
-        on,
-        listed.switch.clone(),
-    )
-    .hint(listed.sentence.clone())
-    .disabled(pending)
-    .on_click(flip);
-    let settings = match name {
-        review::NAME => review::checks(registry, &listed, None, name, cx),
-        _ => fields(registry, &listed, None, listed.settings.iter(), name, cx),
-    };
-    let said = match name {
-        review::NAME => review::usage(&listed, None),
-        _ => listed.usage.clone(),
-    };
-    let usage = usage_line(format!("{name}-usage"), &said, cx).into_any_element();
-    let card = card(
-        name,
-        switch,
-        Some(usage),
-        on && listed.enabled,
-        settings,
-        listed.error.clone(),
-        cx,
-    );
-    // Its guidance, a section of its own under the settings while it is on, in the editor the
-    // judge's has.
-    let guidance = read.guidance(name).cloned().map(|editor| {
-        presence(
-            SharedString::from(format!("{name}-guidance-block")),
-            on && listed.enabled,
-            editor.into_any_element(),
-        )
-        .space(space::XXL)
-    });
-    let others = projects_line(registry, name, on, cx);
-    // The card and its line keep `MD` between them, the guidance has `XXL` above it.
-    Some(
-        div()
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .child(enter(
-                        SharedString::from(format!("{name}-page-enter")),
-                        0,
-                        card,
-                    ))
-                    .child(others),
-            )
-            .children(guidance)
-            .into_any_element(),
-    )
-}
-
 /// The line under the global page that names the projects that do otherwise, each a link to its
 /// own page of the feature (`notes-app turns it off`); only while there is one.
 fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) -> impl IntoElement {
@@ -1195,17 +1118,6 @@ fn projects_line(registry: &Entity<Registry>, name: &str, on: bool, cx: &App) ->
             .test_support(),
     )
     .space(space::MD)
-}
-
-/// The icon a declaration names (a Lucide file name): the one of the closed list that says it, else
-/// a connection's.
-pub fn icon_named(name: &str) -> Icon {
-    match name {
-        "scan-search" => glyphs::SHOW,
-        "globe" => glyphs::GLOBE,
-        "shrink" => glyphs::BLANK,
-        _ => glyphs::PLUG,
-    }
 }
 
 /// The page of the feature `name` in the settings of `project` (rule 14): the project's switch, with

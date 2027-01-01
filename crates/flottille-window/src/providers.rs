@@ -310,11 +310,6 @@ impl Provider {
             && self.api_key.is_none()
     }
 
-    /// Whether the row offers its start check again, on its own line: one was made, and none runs.
-    pub fn offers_check(&self) -> bool {
-        self.enabled && self.checked && !self.checking
-    }
-
     /// What the row gives to copy for a user who accepts what its start check refused.
     pub fn offered_consent(&self) -> Option<String> {
         self.consent
@@ -335,12 +330,6 @@ impl Provider {
             "opencode" => Some("https://opencode.ai/docs/"),
             _ => None,
         }
-    }
-
-    /// Whether each of its accounts says its own limits: its row then says none.
-    pub fn accounts_say_limits(&self) -> bool {
-        let mut accounts = self.accounts.iter().flatten();
-        accounts.any(|account| !account.limits.is_empty())
     }
 
     /// The command that signs its program in, on the account new sessions start on.

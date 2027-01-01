@@ -11,7 +11,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 
 use gpui_design_system::{
-    Button, Field, Icon, ListCard, ListRow, Listing, Modal, Section, Skeleton, Toast, awaiting,
+    Button, Field, Icon, ListCard, ListRow, Listing, Modal, Skeleton, Toast, awaiting,
     follow_theme, growing, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
@@ -24,14 +24,12 @@ use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::commands::{perform_later, section_blocks, spaced, stack};
+use crate::commands::perform_later;
 use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread};
 use crate::project::{only_at_root, repository_label};
-use crate::project_settings::value_row;
 use crate::sentences::{say, say_count};
 use crate::settings::card::{SettingsCard, told};
-use crate::settings::frame::as_page;
 
 /// What the section says they are for.
 pub const SENTENCE: &str = "Command lines run before an agent commits in a repository: before \
@@ -473,88 +471,6 @@ impl CommitChecks {
         Some(field)
     }
 
-    /// One repository's block on the page: its name when the project has several, its two lists
-    /// of checks on their rows with Edit, and how many lines its hooks propose.
-    fn repository_block(&self, path: &str, named: bool, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let project = self.project.clone();
-        let id =
-            |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}-{path}").into());
-        let Some(repository) = self.repository(path) else {
-            return div().into_any_element();
-        };
-        let label = repository_label(&self.project, path);
-        let waits = self.saves.holds(path, cx);
-        let rows = HOOKS.iter().enumerate().map(|(at, (hook, _))| {
-            let editing = path.to_owned();
-            let edit = Button::secondary(id(&format!("{hook}-edit")), "Edit")
-                .disabled(waits)
-                .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)));
-            let title = match at {
-                0 => "Before the commit (pre-commit)",
-                _ => "On its message (commit-msg)",
-            };
-            Field::new(
-                id(&format!("{hook}-field")),
-                title,
-                value_row(
-                    |part| id(&format!("{hook}-{part}")),
-                    &repository.saved[at].join("\n"),
-                    "None",
-                    edit,
-                    cx,
-                ),
-            )
-        });
-        let proposed = match repository.proposed() {
-            0 => None,
-            1 => Some(SharedString::from(
-                "Its hooks hold a line you can add: Edit to see it.",
-            )),
-            n => Some(SharedString::from(format!(
-                "Its hooks hold {n} lines you can add: Edit to see them."
-            ))),
-        };
-        let proposed_id = id("proposed");
-        // A column whose blocks each hold their own space: the proposed line comes and goes.
-        let column = stack(space::MD).children(named.then(|| {
-            spaced(
-                space::MD,
-                div()
-                    .id(id("name"))
-                    .reads(SharedString::from(label.clone()))
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_interface()
-                    .child(icon(Icon::Folder).size(px(14.)).text_color(p.faint))
-                    .child(SharedString::from(label.clone()))
-                    .test_support(),
-            )
-        }));
-        div()
-            .id(id("repository"))
-            .child(
-                column
-                    .children(rows.map(|row| spaced(space::MD, row)))
-                    .child(
-                        presence_of(id("proposed-block"), proposed, move |line| {
-                            div()
-                                .id(proposed_id)
-                                .reads(line.clone())
-                                .text_detail()
-                                .text_color(p.mute)
-                                .child(line)
-                                .test_support()
-                                .into_any_element()
-                        })
-                        .space(space::MD),
-                    ),
-            )
-            .test_support()
-            .into_any_element()
-    }
-
     /// The dialog of the repository being edited, drawn beside the project's settings: its two
     /// fields, what its hooks propose with Add, and Save. A refusal is said under the field of
     /// the hook it names, and the dialog stays.
@@ -765,8 +681,6 @@ impl CommitChecks {
 
 impl Render for CommitChecks {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let project = self.project.clone();
         let paths: Vec<String> = self
             .repositories
             .iter()
@@ -774,48 +688,8 @@ impl Render for CommitChecks {
             .map(|repository| repository.path.clone())
             .collect();
         let named = !only_at_root(&paths);
-        let blocks: Vec<AnyElement> = paths
-            .iter()
-            .map(|path| self.repository_block(path, named, cx))
-            .collect();
         let pending = self.repositories.is_none() && self.unread.is_none();
-        if as_page(cx) {
-            return self.card(&paths, named, pending, cx);
-        }
-        let id = |part: &str| ElementId::Name(format!("commit-checks-{part}-{project}").into());
-        Section::new(format!("commit-checks-{project}"), "Commit checks")
-            .sentence(SENTENCE)
-            .child(awaiting(
-                id("read"),
-                pending,
-                Skeleton::new(id("skeleton")).h(px(96.)),
-                div()
-                    .id(id("repositories"))
-                    .flex()
-                    .flex_col()
-                    .gap(space::XL)
-                    .children(blocks)
-                    .test_support(),
-            ))
-            .child(section_blocks(
-                "commit-checks-blocks",
-                self.unread.is_some(),
-                space::MD,
-                stack(space::MD).child(
-                    presence_of(id("unread-block"), self.unread.clone(), move |why| {
-                        div()
-                            .id("commit-checks-unread")
-                            .reads(why.clone())
-                            .text_detail()
-                            .text_color(p.fail)
-                            .child(why)
-                            .test_support()
-                            .into_any_element()
-                    })
-                    .space(space::MD),
-                ),
-            ))
-            .into_any_element()
+        self.card(&paths, named, pending, cx)
     }
 }
 

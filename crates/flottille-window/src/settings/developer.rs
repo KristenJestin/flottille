@@ -1,8 +1,7 @@
 //! General, the developer mode: the findings, the timings.
 
 use gpui_design_system::{
-    Button, EmptyLine, Icon, ListCard, PresenceOf, Section, Switch, Toast, palette, presence,
-    presence_of, space, toast,
+    Button, Icon, ListCard, PresenceOf, Toast, palette, presence_of, space, toast,
 };
 use gpui_kit::{
     Context, ElementId, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
@@ -12,7 +11,7 @@ use gpui_kit::{
 use super::SettingsPage;
 use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::design::{Scale as _, radius};
+use crate::design::Scale as _;
 use crate::sentences::say;
 
 /// The developer mode as the daemon says it (`developer.show`).
@@ -280,72 +279,6 @@ impl SettingsPage {
         (list, self.finding_rows.len(), open)
     }
 
-    /// What the findings add under the developer mode's switch: the list, and the export that
-    /// writes it for the lead agent. It comes with the switch and folds away with it.
-    fn findings_block(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let (list, count, open) = self.findings_list(cx);
-        let empty = self.findings.as_ref().is_some_and(Vec::is_empty);
-        let said_open = say!("settings.findings.open", count = open);
-        div()
-            .id("findings")
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(space::MD)
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(space::SM)
-                                    .text_interface()
-                                    .child(say!("settings.findings.count", count = count))
-                                    .child(
-                                        div()
-                                            .id("findings-open")
-                                            .reads(SharedString::from(said_open.clone()))
-                                            .text_color(p.mute)
-                                            .child(said_open)
-                                            .test_support(),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_detail()
-                                    .text_color(p.mute)
-                                    .child(say!("settings.findings.hint")),
-                            ),
-                    )
-                    .child(
-                        div().flex_none().child(
-                            Button::secondary("findings-export", say!("settings.findings.export"))
-                                .leading(Icon::File)
-                                .disabled(open == 0 || self.exporting)
-                                .on_click(cx.listener(|this, _, _, cx| this.export_findings(cx))),
-                        ),
-                    ),
-            )
-            .child(presence("findings-list-block", count > 0, list).space(space::MD))
-            .child(self.filing.clone())
-            .child(
-                presence(
-                    "no-findings-block",
-                    empty,
-                    EmptyLine::new("no-findings", Icon::Warning, say!("settings.findings.none")),
-                )
-                .space(space::MD),
-            )
-    }
-
     /// Where the log is, with its folder to open: it comes with the switch, folds away with it.
     pub(super) fn log_file(&self, cx: &mut Context<Self>) -> PresenceOf {
         let p = palette(cx);
@@ -396,57 +329,6 @@ impl SettingsPage {
                 .test_support()
                 .into_any_element()
         })
-    }
-
-    pub(super) fn developer_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let switch = Switch::new(
-            "developer-switch",
-            self.developer_on(),
-            say!("settings.developer.switch"),
-        )
-        .hint(say!("settings.developer.hint"))
-        .disabled(self.developer.is_none() || self.developer_pending.is_some())
-        .on_click(cx.listener(|this, _, _, cx| this.flip_developer(cx)));
-        let timings = Switch::new(
-            "timings-switch",
-            self.timings_on(),
-            say!("settings.developer.timings"),
-        )
-        .hint(say!("settings.developer.timings_hint"))
-        .disabled(self.developer.is_none() || self.timings_pending.is_some())
-        .on_click(cx.listener(|this, _, _, cx| this.flip_timings(cx)));
-        let card = div()
-            .id("developer")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(switch)
-            .child(self.log_file(cx).space(space::MD))
-            .child(
-                presence(
-                    "developer-findings-block",
-                    self.developer_on(),
-                    self.findings_block(cx),
-                )
-                .space(space::MD),
-            )
-            .child(div().pt(space::MD).child(timings))
-            .child(
-                presence("timings-block", self.timings_on(), self.timings_block(cx))
-                    .space(space::MD),
-            )
-            .test_support();
-        self.scoped(
-            Section::new("developer", say!("settings.developer.title")),
-            "developer",
-            cx,
-        )
-        .child(card)
     }
 
     /// What comes under the timings' switch: the summary, where the file is, and Copy summary.

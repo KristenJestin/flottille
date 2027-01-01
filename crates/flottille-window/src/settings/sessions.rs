@@ -1,31 +1,19 @@
 //! Agents, the sessions: when they end by themselves, resume and remind.
 
-use gpui_design_system::{
-    Field, Section, Select, SelectOption, Switch, Toast, palette, presence, space, toast,
-};
-use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div,
-};
+use gpui_design_system::{Toast, toast};
+use gpui_kit::Context;
 
 use super::SettingsPage;
 use crate::actions::{Command, SessionsSetting};
-use crate::design::radius;
-use crate::sentences::{say, say_count};
+use crate::sentences::say;
 
 /// The days the Sessions select offers. The daemon takes any number from 1 to 90
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
 pub const DAYS: [u64; 7] = [1, 3, 7, 14, 30, 60, 90];
 
-/// The days a first switch on chooses.
-const FIRST_DAYS: u64 = 7;
-
 /// The minutes the reminder's select offers. The daemon takes any number from 1 to 30
 /// (`docs/protocol.md`): a file edited by hand keeps its own, shown as one more option.
 pub const REMIND_MINUTES: [u64; 7] = [1, 2, 3, 5, 10, 15, 30];
-
-/// The minutes a first switch on chooses: the daemon's default.
-const FIRST_REMIND: u64 = 3;
 
 impl SettingsPage {
     /// Whether the daemon said the setting of inactive sessions.
@@ -129,169 +117,5 @@ impl SettingsPage {
         self.remind_pending = Some(minutes);
         self.shell.perform(Command::RemindSet { minutes }, cx);
         cx.notify();
-    }
-
-    /// The card of the reminder of what is unanswered: its switch, and the minutes under it while
-    /// it is on.
-    fn remind_card(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let shown = self.remind_minutes();
-        let waiting = self.remind.is_none() || self.remind_pending.is_some();
-        let switch = Switch::new(
-            "sessions-remind-switch",
-            shown.is_some(),
-            say!("settings.sessions.remind"),
-        )
-        .hint(say!("settings.sessions.remind_hint"))
-        .disabled(waiting)
-        .on_click(cx.listener(|this, _, _, cx| {
-            let minutes = match this.remind_minutes() {
-                Some(_) => None,
-                None => Some(FIRST_REMIND),
-            };
-            this.choose_remind(minutes, cx)
-        }));
-        let mut minutes: Vec<u64> = REMIND_MINUTES.to_vec();
-        if let Some(own) = shown
-            && !REMIND_MINUTES.contains(&own)
-        {
-            minutes.push(own);
-            minutes.sort();
-        }
-        let options = minutes.iter().map(|minutes| {
-            SelectOption::new(
-                SharedString::from(minutes.to_string()),
-                SharedString::from(say_count!("settings.sessions.minutes", *minutes)),
-            )
-        });
-        let chosen = minutes
-            .iter()
-            .position(|minutes| Some(*minutes) == shown)
-            .unwrap_or(0);
-        let this = cx.entity().downgrade();
-        let picked = minutes.clone();
-        let select = Select::new("sessions-remind-minutes", options, chosen)
-            .disabled(waiting)
-            .on_choose(move |index, _, cx| {
-                let minutes = picked[index];
-                this.update(cx, |this, cx| this.choose_remind(Some(minutes), cx))
-                    .ok();
-            });
-        div()
-            .id("sessions-remind")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(switch)
-            .child(presence(
-                "sessions-remind-block",
-                shown.is_some(),
-                div().pt(space::MD).child(Field::new(
-                    "sessions-remind-field",
-                    say!("settings.sessions.after"),
-                    select,
-                )),
-            ))
-            .test_support()
-    }
-
-    pub(super) fn sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let shown = self.sessions_days();
-        let switch = Switch::new(
-            "sessions-switch",
-            shown.is_some(),
-            say!("settings.sessions.end"),
-        )
-        .hint(say!("settings.sessions.end_hint"))
-        .disabled(self.sessions.is_none() || self.sessions_pending.is_some())
-        .on_click(cx.listener(|this, _, _, cx| {
-            let days = match this.sessions_days() {
-                Some(_) => None,
-                None => Some(FIRST_DAYS),
-            };
-            this.choose_sessions(days, cx)
-        }));
-        let mut days: Vec<u64> = DAYS.to_vec();
-        if let Some(own) = shown
-            && !DAYS.contains(&own)
-        {
-            days.push(own);
-            days.sort();
-        }
-        let options = days.iter().map(|days| {
-            SelectOption::new(
-                SharedString::from(days.to_string()),
-                SharedString::from(say_count!("settings.sessions.days", *days)),
-            )
-        });
-        let chosen = days
-            .iter()
-            .position(|days| Some(*days) == shown)
-            .unwrap_or(0);
-        let this = cx.entity().downgrade();
-        let picked = days.clone();
-        let select = Select::new("sessions-days", options, chosen)
-            .disabled(self.sessions.is_none() || self.sessions_pending.is_some())
-            .on_choose(move |index, _, cx| {
-                let days = picked[index];
-                this.update(cx, |this, cx| this.choose_sessions(Some(days), cx))
-                    .ok();
-            });
-        let card = div()
-            .id("sessions")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(switch)
-            .child(presence(
-                "sessions-days-block",
-                shown.is_some(),
-                div().pt(space::MD).child(Field::new(
-                    "sessions-days-field",
-                    say!("settings.sessions.after"),
-                    select,
-                )),
-            ))
-            .test_support();
-        let resume = Switch::new(
-            "sessions-resume-switch",
-            self.resume_pending.or(self.resume).unwrap_or(false),
-            say!("settings.sessions.resume"),
-        )
-        .hint(say!("settings.sessions.resume_hint"))
-        .disabled(self.resume.is_none() || self.resume_pending.is_some())
-        .on_click(cx.listener(|this, _, _, cx| this.choose_resume(cx)));
-        let resume_card = div()
-            .id("sessions-resume")
-            .p(space::LG)
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(resume)
-            .test_support();
-        self.scoped(
-            Section::new("sessions", say!("settings.sessions.title")),
-            "sessions",
-            cx,
-        )
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(card)
-                .child(resume_card)
-                .child(self.remind_card(cx)),
-        )
     }
 }

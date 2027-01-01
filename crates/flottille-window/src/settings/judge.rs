@@ -1,17 +1,10 @@
 //! Approvals, the Auto judge: its model and its guidance.
 
-use gpui_design_system::{
-    Chosen, ModelChoice, Section, Skeleton, Switch, Toast, awaiting, palette, presence, space,
-    toast,
-};
-use gpui_kit::{
-    Context, Entity, InteractiveElement, IntoElement, ParentElement, Styled, TestSupportExt as _,
-    div, px,
-};
+use gpui_design_system::{Chosen, ModelChoice, Toast, toast};
+use gpui_kit::{Context, Entity};
 
 use super::SettingsPage;
 use crate::actions::Command;
-use crate::design::radius;
 use crate::providers::Providers;
 use crate::rules::RulesEditor;
 use crate::sentences::say;
@@ -135,54 +128,5 @@ impl SettingsPage {
                         .ok();
                 }
             })
-    }
-
-    pub(super) fn judge_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let on = self.judge_on();
-        let switch = Switch::new("judge-switch", on, say!("settings.judge.switch"))
-            .hint(say!("settings.judge.hint"))
-            .disabled(self.judge_pending)
-            .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
-        let model = (self.judge_choice(say!("settings.judge.model"), cx)).cost(judge_quota());
-        let unready = crate::not_ready::not_ready(
-            "judge",
-            &self.providers,
-            crate::not_ready::opens_providers(self.shell.clone()),
-            cx,
-        );
-        let card = div()
-            .id("judge")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(switch)
-            .child(div().pt(space::SM).child(crate::extensions::usage_line(
-                "judge-usage",
-                say!("settings.judge.usage"),
-                cx,
-            )))
-            .child(presence(
-                "judge-model-block",
-                on,
-                div().pt(space::MD).child(model).child(unready),
-            ))
-            .test_support();
-        // Its models are the providers': the card crossfades in from a skeleton once they are known.
-        self.scoped(
-            Section::new("judge", say!("settings.judge.title")),
-            "judge",
-            cx,
-        )
-        .child(awaiting(
-            "judge-waiting",
-            !self.providers.known,
-            Skeleton::new("judge-skeleton").h(px(96.)),
-            card,
-        ))
     }
 }

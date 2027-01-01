@@ -1457,18 +1457,6 @@ pub struct Scope {
 }
 
 impl Scope {
-    /// The scope of the section `part`, which is the machine's alone, while the machine has a hub
-    /// or not.
-    pub fn machine_only(shared: &Entity<AllSettings>, part: &'static str, hub: bool) -> Self {
-        Self {
-            shared: shared.clone(),
-            part,
-            hub,
-            of: None,
-            only: true,
-        }
-    }
-
     /// The scope of the section `part` of the page of `of` (this machine's when None), while the
     /// machine has a hub or not; None for a section all machines have nothing to do with.
     pub fn of_part(

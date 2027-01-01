@@ -18,35 +18,29 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Instant;
 
-use gpui_design_system::motion::{HOVER, Motion, PANEL};
+use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    BulkBar, Button, CheckState, Checkbox, ChoiceRow, Confirm, DiffLine, DiffLines, EmptyLine,
-    Field, FilterChip, FilterChips, Group, Grouped, Icon, Item, ListCard, ListRow, Listing, Menu,
-    Modal, RadioChoices, SearchField, Section, Select, SelectOption, Skeleton, Summary, Switch,
-    Tag, Toast, Tone, Type as _, Unfolding, awaiting, changing, enter, fade, fuzzy, icon, palette,
-    presence, presence_of, space, tipped_when_cut, toast,
+    Button, Confirm, DiffLine, EmptyLine, Field, Grouped, Icon, ListCard, ListRow, Listing, Menu,
+    Modal, Select, SelectOption, Switch, Tag, Toast, Tone, Type as _, changing, fuzzy, icon,
+    palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, KeyDownEvent, MouseButton, ParentElement, Render,
-    SharedString, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div, px, relative,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
+    TestSupportExt as _, Window, div, px,
 };
 use serde_json::{Map, Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::commands::{
-    boxed, boxed_short, line_field, optional_line, perform_later, problem_line, section_blocks,
-    spaced, stack,
-};
-use crate::design::{Scale as _, radius};
+use crate::commands::{boxed, boxed_short, line_field, perform_later, problem_line};
+use crate::design::Scale as _;
 use crate::glyphs;
 use crate::modals::Modals;
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::providers::next_read;
 use crate::sentences::say;
-use crate::settings::frame::as_page;
 use crate::vault::{VaultEntry, VaultSection};
 
 /// Its name in `extension.list`.
@@ -92,14 +86,6 @@ impl Elsewhere {
 pub const SENTENCE: &str = "Each server is one tool of every agent once you have reviewed what \
                             it gives them.";
 
-/// What the empty list says to add, and why.
-pub const EMPTY: &str = "No server yet. Add an MCP server you run as a program or reach at a \
-                         URL: every agent gets it as one tool, behind the gate.";
-
-/// What the form dialog says of a server.
-pub const FORM_SENTENCE: &str = "Flottille starts it and talks to it; agents only see one tool, \
-                                 and you review what it gives them before they can call it.";
-
 /// What the variables' field says: where their values come from.
 pub const VARIABLES_HINT: &str = "Each one's value is a vault entry every project sees, put \
                                   where it goes when the server starts. In Ask and Auto, agents do \
@@ -117,48 +103,6 @@ pub const LIMITS_HINT: &str = "An argument of that name may take only these valu
 
 /// The radio's label of what happens when an agent calls an action.
 pub const WHEN_CALLED: &str = "When an agent calls it";
-
-/// Where the setting `word` stands in [`SETTINGS`]: a word it does not name is read as Judged,
-/// what the daemon makes of an action it was not told about.
-fn slot_of(word: &str) -> usize {
-    let find = |word: &str| SETTINGS.iter().position(|(key, ..)| *key == word);
-    find(word)
-        .or_else(|| find("judged"))
-        .expect("Judged is one of the four settings")
-}
-
-/// The four answers to it, in the order of the pill's list: the daemon's word, the word said,
-/// the sentence under it, and how the pill is drawn while it is the one chosen.
-const SETTINGS: [(&str, &str, &str, Tone); 4] = [
-    ("off", "Off", "Hidden from agents.", Tone::Outline),
-    (
-        "passes",
-        "Allowed",
-        "It runs in every mode, without asking.",
-        Tone::Ok,
-    ),
-    (
-        "judged",
-        "Judged",
-        "The judge decides in Auto; you are asked in Ask.",
-        Tone::Quiet,
-    ),
-    (
-        "asked",
-        "Asked",
-        "It always comes to you, never to the judge.",
-        Tone::Strong,
-    ),
-];
-
-/// The groups the review sorts its actions into, in the order they are drawn: what comes to the
-/// user first, what is left to the judge last.
-const GROUPS: [(&str, &str, &str); 4] = [
-    ("asked", "Asked", "Always a card for you."),
-    ("passes", "Allowed", "Run without asking."),
-    ("off", "Off", "Hidden from agents."),
-    ("judged", "Judged", "The judge decides in Auto, you in Ask."),
-];
 
 /// The header most services take a key in, and what is before it there.
 const KEY_HEADER: &str = "Authorization";
@@ -627,22 +571,6 @@ impl Diff {
             }),
         }
     }
-
-    /// What the dialog says under its title.
-    fn sentence(&self) -> String {
-        if self.first {
-            "Read what it gives agents before they can call it.".into()
-        } else if !self.changes.is_empty() {
-            format!(
-                "Changed since you accepted it: {}.",
-                self.changes.join("; ")
-            )
-        } else if self.declaration_changed {
-            "You edited how it is reached: read what it gives agents again.".into()
-        } else {
-            "Nothing changed since you accepted it; you may set what each action does.".into()
-        }
-    }
 }
 
 /// What a write was, for the toast its answer says.
@@ -812,28 +740,13 @@ struct Review {
     answer: Option<Result<Diff, String>>,
     /// What each action will be, by its name.
     settings: BTreeMap<String, String>,
-    unchanged_open: bool,
     instructions_open: bool,
-    /// Whether what the adapter changed is unfolded under the sentence that says it applies.
-    adapter_open: bool,
     accepting: bool,
     error: Option<SharedString>,
     /// The field that filters the actions, made with the first frame of the dialog.
     search: Option<Entity<InputState>>,
-    /// The chip chosen: `all`, a change (`new`, `changed`, `removed`) or a setting's word.
-    filter: String,
-    /// The actions ticked, which a pill or the bar sets together.
-    picked: BTreeSet<String>,
-    /// The list of rows, which takes Ctrl+A once a click has put the focus in it.
-    list_focus: Option<FocusHandle>,
     /// The actions whose row is unfolded, whichever group they are in.
     opened: HashSet<String>,
-    /// The groups folded by a click on their header.
-    folded: HashSet<&'static str>,
-    /// The actions of the groups, a row that changes setting leaving one and arriving in another.
-    rows: Grouped<&'static str, usize>,
-    /// The actions of "What changed" in a re-review.
-    changes: Listing<usize>,
     /// What the text typed found among the actions, made once for each text.
     found: Found,
     /// The rows folded by a click, with when: their body is still drawn while they fold away.
@@ -881,126 +794,10 @@ impl Review {
         self.found.hits.get(at).copied().unwrap_or(true)
     }
 
-    /// Whether the action at `at` shows under what is searched and the chip chosen.
-    fn shows(&self, at: usize, action: &ActionDiff) -> bool {
-        self.found(at) && self.counts_for(action, &self.filter)
-    }
-
-    /// Whether the action is one the chip `key` counts: a change, or a setting.
-    fn counts_for(&self, action: &ActionDiff, key: &str) -> bool {
-        match key {
-            "all" => true,
-            "new" => action.change == "added",
-            "changed" => action.change == "changed",
-            "removed" => action.change == "removed",
-            setting => action.change != "removed" && self.setting_of(&action.name) == setting,
-        }
-    }
-
-    /// [`picked_shown`](Self::picked_shown) of the answer the review holds, for what a click sets.
-    fn shown_picks(&mut self) -> Vec<String> {
-        let answer = self.answer.take();
-        let shown = match &answer {
-            Some(Ok(diff)) => self.picked_shown(diff),
-            _ => Vec::new(),
-        };
-        self.answer = answer;
-        shown
-    }
-
-    /// The names of the rows ticked that show now: what the bar and a pill set. A ticked row the
-    /// search or a chip hides stays ticked, and is set once it shows again.
-    fn picked_shown(&self, diff: &Diff) -> Vec<String> {
-        diff.actions
-            .iter()
-            .enumerate()
-            .filter(|(at, action)| {
-                self.shows(*at, action)
-                    && action.locked.is_none()
-                    && self.picked.contains(&action.name)
-            })
-            .map(|(_, action)| action.name.clone())
-            .collect()
-    }
-
-    /// Whether the row of the action at `at` has a box: a locked or a removed row has none.
-    fn tickable(&self, at: usize, action: &ActionDiff) -> bool {
-        self.shows(at, action) && action.locked.is_none() && action.change != "removed"
-    }
-
-    /// The names of every row that shows and has a box: what Select all shown and Ctrl+A tick.
-    fn tickable_shown(&self, diff: &Diff) -> Vec<String> {
-        diff.actions
-            .iter()
-            .enumerate()
-            .filter(|(at, action)| self.tickable(*at, action))
-            .map(|(_, action)| action.name.clone())
-            .collect()
-    }
-
-    /// The names of the rows of a group that have a box, from the actions it holds.
-    fn tickable_in(&self, diff: &Diff, rows: impl Iterator<Item = usize>) -> Vec<String> {
-        rows.filter_map(|at| diff.actions.get(at).map(|action| (at, action)))
-            .filter(|(at, action)| self.tickable(*at, action))
-            .map(|(_, action)| action.name.clone())
-            .collect()
-    }
-
-    /// The list an action is drawn in: "changes" for a changed one of a re-review, else the group
-    /// of its setting.
-    fn home_of(&self, diff: &Diff, action: &ActionDiff) -> &'static str {
-        match !diff.first && action.change != "unchanged" {
-            true => "changes",
-            false => GROUPS
-                .iter()
-                .find(|(key, ..)| *key == self.setting_of(&action.name))
-                .map_or("judged", |(key, ..)| *key),
-        }
-    }
-
-    /// Whether any action of the list `home` has a box, whatever the search shows: a header keeps
-    /// its tick while a search leaves the group only rows without one, so that its title stays.
-    fn has_boxes(&self, diff: &Diff, home: &str) -> bool {
-        diff.actions.iter().any(|action| {
-            action.locked.is_none()
-                && action.change != "removed"
-                && self.home_of(diff, action) == home
-        })
-    }
-
-    /// What the tick of a group says of its `names`: none, some or all of them ticked.
-    fn tick_of(&self, names: &[String]) -> CheckState {
-        let ticked = names.iter().filter(|n| self.picked.contains(*n)).count();
-        match ticked {
-            0 => CheckState::Empty,
-            n if n == names.len() => CheckState::Checked,
-            _ => CheckState::Mixed,
-        }
-    }
-
     /// What the action will be: what was chosen, else what the daemon proposes.
     fn setting_of(&self, name: &str) -> &str {
         self.settings.get(name).map_or("judged", String::as_str)
     }
-}
-
-/// A number that moves to `target` over a panel's time whenever it changes, as the kit's `fade`
-/// moves a state between 0 and 1: `id` keeps it, and a first value is simply there.
-fn eased(id: ElementId, target: f32, window: &mut Window, cx: &mut gpui_kit::App) -> f32 {
-    let key = ElementId::NamedChild(Arc::new(id), "eased".into());
-    let state = window.use_keyed_state(key, cx, move |_, _| Motion::settled(target));
-    let now = cx.background_executor().now();
-    let reduce = cx.reduce_motion();
-    let motion = state.update(cx, |motion, _| {
-        if motion.target() != target {
-            motion.animate(target, PANEL, now, reduce);
-        }
-        *motion
-    });
-    if motion.is_running(now) {
-        window.request_animation_frame();
-    }
-    motion.value(now)
 }
 
 /// The entries a line of the form may be given and the options of the select that picks among
@@ -1372,13 +1169,6 @@ impl ConnectionsSection {
         self.listed.as_deref()
     }
 
-    /// How many are ready to be called: the tag of its row of Features.
-    pub fn on_count(&self) -> Option<usize> {
-        self.listed
-            .as_ref()
-            .map(|servers| servers.iter().filter(|s| s.is_on()).count())
-    }
-
     pub fn form_fields(&self) -> Option<FormFields> {
         self.fields.clone()
     }
@@ -1662,7 +1452,7 @@ impl ConnectionsSection {
         if let Writing::Switched(name, _) = &writing {
             self.switching.remove(name);
         }
-        if let (true, Ok(saved)) = (as_page(cx), &answer) {
+        if let Ok(saved) = &answer {
             match &writing {
                 // What it may do is seen at once, unless nothing starts it.
                 Writing::Added(name) if saved["state"] != "off" => {
@@ -1832,15 +1622,7 @@ impl ConnectionsSection {
 
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FormFields {
         if self.fields.is_none() {
-            let examples = match as_page(cx) {
-                true => form::examples(),
-                false => [
-                    "almanac",
-                    "The notes and decisions I keep",
-                    "almanac mcp",
-                    "https://notes.example.com/mcp",
-                ],
-            };
+            let examples = form::examples();
             let [name, about, command, url] = examples;
             let fields = FormFields {
                 name: line_field(name, window, cx),
@@ -1883,9 +1665,8 @@ impl ConnectionsSection {
     fn watch(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         self._subscriptions
             .push(cx.subscribe(input, |this, _, event, cx| {
-                if matches!(event, InputEvent::Change)
-                    && (this.form_error.take().is_some() || this.url_fault.is_some() || as_page(cx))
-                {
+                if matches!(event, InputEvent::Change) {
+                    this.form_error = None;
                     cx.notify();
                 }
             }));
@@ -1992,7 +1773,7 @@ impl ConnectionsSection {
             let named = s.env.len() + s.headers.len() + s.secrets.len() + s.only.len();
             named > 0 || s.client_id.is_some() || s.idle_minutes.is_some()
         });
-        if as_page(cx) && server.is_none() {
+        if server.is_none() {
             self.reach = Reach::Url;
         }
         self.vault.update(cx, |vault, cx| vault.read(cx));
@@ -2262,9 +2043,7 @@ impl ConnectionsSection {
             }
         }
         params["only"] = Value::Object(only);
-        if as_page(cx) {
-            self.left_out(editing, &mut params, cx);
-        }
+        self.left_out(editing, &mut params, cx);
         if !editing {
             for key in ["env", "headers", "only"] {
                 if params[key].as_object().is_some_and(Map::is_empty) {
@@ -2371,19 +2150,11 @@ impl ConnectionsSection {
             name: name.to_owned(),
             answer: None,
             settings: BTreeMap::new(),
-            unchanged_open: false,
             instructions_open: false,
-            adapter_open: false,
             accepting: false,
             error: None,
             search: None,
-            filter: "all".into(),
-            picked: BTreeSet::new(),
-            list_focus: None,
             opened: HashSet::new(),
-            folded: HashSet::new(),
-            rows: Grouped::new("connection-review-row").at_rest(),
-            changes: Listing::default().at_rest(),
             found: Found::default(),
             folding: HashMap::new(),
             does: does::State::default(),
@@ -2478,15 +2249,10 @@ impl ConnectionsSection {
         }
         let this = cx.entity().downgrade();
         let name = server.name.clone();
-        let on = server.enabled;
         let id = ElementId::Name(format!("connection-more-{name}").into());
-        // In the page of the settings, its line has its switch.
-        let page = as_page(cx);
         let menu = cx.new(|cx| {
-            let (edit, review, switch, remove) =
-                (this.clone(), this.clone(), this.clone(), this.clone());
-            let (to_edit, to_review, to_switch, to_remove) =
-                (name.clone(), name.clone(), name.clone(), name.clone());
+            let (edit, review, remove) = (this.clone(), this.clone(), this.clone());
+            let (to_edit, to_review, to_remove) = (name.clone(), name.clone(), name.clone());
             let menu = Menu::new(id, "More", cx)
                 .entry(
                     format!("edit-connection-{name}"),
@@ -2499,10 +2265,7 @@ impl ConnectionsSection {
                 )
                 .entry(
                     format!("review-connection-{name}"),
-                    match page {
-                        true => say!("settings.subjects.connections.may_do"),
-                        false => "Review",
-                    },
+                    say!("settings.subjects.connections.may_do"),
                     Some(glyphs::SHOW),
                     move |_, cx| {
                         review
@@ -2510,19 +2273,6 @@ impl ConnectionsSection {
                             .ok();
                     },
                 );
-            let menu = match page {
-                true => menu,
-                false => menu.entry(
-                    format!("switch-connection-{name}"),
-                    if on { "Turn off" } else { "Turn on" },
-                    None,
-                    move |_, cx| {
-                        switch
-                            .update(cx, |this, cx| this.switch(&to_switch, cx))
-                            .ok();
-                    },
-                ),
-            };
             // Signing in is a URL's: a program reaches no account of the user's.
             let menu = match url {
                 true => {
@@ -2676,47 +2426,14 @@ impl ConnectionsSection {
             .child(browser)
     }
 
-    fn row(&mut self, server: &Server, cx: &mut Context<Self>) -> ListRow {
-        let p = palette(cx);
-        let name = server.name.clone();
-        let menu = self.menu(server, cx);
-        let mut row = ListRow::new(
-            ElementId::Name(format!("connection-{name}").into()),
-            SharedString::from(name.clone()),
-        )
-        .mono()
-        .leading(icon(glyphs::PLUG).size(px(14.)).text_color(p.faint));
-        if let Some(version) = &server.version {
-            row = row.tag(SharedString::from(version.clone()));
-        }
-        let line = match self.signing.contains(&server.name) {
-            true => "Signing in: finish it in your browser".to_owned(),
-            false => server.line(),
-        };
-        let row = row
-            .line(SharedString::from(line))
-            .below(self.under(server, cx))
-            .more(menu)
-            .on_click(cx.listener(move |this, _, window, cx| this.edit(&name, window, cx)));
-        said_opening(row, self.unread.is_awaited(&server.name, cx))
-    }
-
     fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
         let name = self.asked_name.clone();
         let (this, again) = (cx.entity().downgrade(), cx.entity().downgrade());
-        let (question, sentence, action) = match as_page(cx) {
-            true => (
-                say!("settings.subjects.connections.remove.question", name = name),
-                say!("settings.subjects.connections.remove.sentence"),
-                say!("settings.subjects.connections.remove.action"),
-            ),
-            false => (
-                format!("Remove the server {name}?"),
-                "Its tool leaves every agent, its server is stopped, and what you accepted of it \
-                 is forgotten.",
-                "Remove server",
-            ),
-        };
+        let (question, sentence, action) = (
+            say!("settings.subjects.connections.remove.question", name = name),
+            say!("settings.subjects.connections.remove.sentence"),
+            say!("settings.subjects.connections.remove.action"),
+        );
         crate::dialogs::confirm(
             "connection-removal",
             question,
@@ -3147,1470 +2864,21 @@ impl ConnectionsSection {
 
     /// The server's form, open or closing: the window's host draws it over the page shown.
     pub fn form_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
-        if as_page(cx) {
-            return form::dialog(this, window, cx);
-        }
-        let p = palette(cx);
-        let s = this.read(cx);
-        let title = match s.form.on() {
-            Some(Some(name)) => format!("Edit {name}"),
-            _ => "New server".to_owned(),
-        };
-        // A form that answers an agent's request says so, and what Save and Cancel do to it.
-        let (title, sentence) = match s.request {
-            Some(number) => (
-                format!("Request #{number}: {title}"),
-                format!(
-                    "This answers the agent's request #{number}: Save writes your values and \
-                     answers it, Cancel leaves it waiting for you."
-                ),
-            ),
-            None => (title, FORM_SENTENCE.to_owned()),
-        };
-        let open = s.form.is_open();
-        let closed = this.downgrade();
-        let modal = crate::dialogs::modal_of(FORM_MODAL, title, open, this, cx)
-            .wide()
-            .on_close(move |_, cx| {
-                closed.update(cx, |this, cx| this.close(cx)).ok();
-            });
-        let s = this.read(cx);
-        let Some(original) = s.form.on().cloned() else {
-            return modal;
-        };
-        let Some(fields) = s.fields.clone() else {
-            return modal;
-        };
-        let FormMore {
-            variables: variables_field,
-            secrets: secrets_field,
-            limits: limits_field,
-            client_id,
-            idle_minutes,
-        } = s.form_more(this, &original, &fields, window, cx);
-
-        let name = match &original {
-            Some(name) => div()
-                .id("connection-name")
-                .h(px(32.))
-                .flex()
-                .items_center()
-                .text_color(p.mute)
-                .child(SharedString::from(name.clone()))
-                .test_support()
-                .into_any_element(),
-            None => boxed_short("connection-name", Input::new(&fields.name), cx).into_any_element(),
-        };
-        let reach = {
-            let this = this.downgrade();
-            RadioChoices::new("connection-reach", "How it is reached")
-                .choice(
-                    "command",
-                    "A program",
-                    "Flottille starts it on this machine and stops it when no session runs.",
-                )
-                .choice(
-                    "url",
-                    "A URL",
-                    "A server you run yourself, or one elsewhere over HTTPS.",
-                )
-                .chosen(match s.reach {
-                    Reach::Command => 0,
-                    Reach::Url => 1,
-                })
-                .on_choose(move |index, _, cx| {
-                    this.update(cx, |this, cx| {
-                        this.reach = if index == 0 {
-                            Reach::Command
-                        } else {
-                            Reach::Url
-                        };
-                        this.form_error = None;
-                        cx.notify();
-                    })
-                    .ok();
-                })
-        };
-        let command = Field::new(
-            "connection-command-field",
-            "Command",
-            boxed("connection-command", Input::new(&fields.command), cx),
-        )
-        .hint("The program and its arguments, run without a shell.");
-        // The fault of the URL saved stays under its field while the field is left empty.
-        let url_fault = s
-            .url_fault
-            .clone()
-            .filter(|_| fields.url.read(cx).value().trim().is_empty())
-            .map(|fault| {
-                let why = fault.strip_prefix("url: ").unwrap_or(&fault);
-                SharedString::from(format!(
-                    "The URL saved is not reached ({why}). Type it again."
-                ))
-            });
-        let url = Field::new(
-            "connection-url-field",
-            "URL",
-            boxed("connection-url", Input::new(&fields.url), cx),
-        )
-        .hint("https://, or http:// on this machine.")
-        .error(url_fault);
-        let body = div()
-            .id("connection-form")
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::LG)
-                    .child(
-                        Section::new("connection-section-what", "What it is")
-                            .tag("required")
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(space::LG)
-                                    .child(Field::new("connection-name-field", "Name", name).hint(
-                                        "Lower-case letters, digits and _; its tool is conn_ \
-                                             and this name.",
-                                    ))
-                                    .child(Field::new(
-                                        "connection-about-field",
-                                        "What it is for",
-                                        boxed("connection-about", Input::new(&fields.about), cx),
-                                    )),
-                            ),
-                    )
-                    .child(
-                        Section::new("connection-section-reach", "How it is reached").child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(reach)
-                                .child(
-                                    presence(
-                                        "connection-command-block",
-                                        s.reach == Reach::Command,
-                                        command,
-                                    )
-                                    .space(space::LG),
-                                )
-                                .child(
-                                    presence("connection-url-block", s.reach == Reach::Url, url)
-                                        .space(space::LG),
-                                ),
-                        ),
-                    )
-                    .child(optional_line("connection-optional", cx)),
-            )
-            .child(
-                presence(
-                    "connection-variables-block",
-                    s.reach == Reach::Command,
-                    variables_field,
-                )
-                .space(space::LG),
-            )
-            .child(
-                presence(
-                    "connection-secrets-block",
-                    s.reach == Reach::Url,
-                    secrets_field,
-                )
-                .space(space::LG),
-            )
-            .child(
-                presence(
-                    "connection-idle-minutes-block",
-                    s.reach == Reach::Command && drives_a_browser(&fields.command.read(cx).value()),
-                    idle_minutes,
-                )
-                .space(space::LG),
-            )
-            .child(
-                presence(
-                    "connection-client-id-block",
-                    s.reach == Reach::Url,
-                    client_id,
-                )
-                .space(space::LG),
-            )
-            .child(spaced(space::LG, limits_field))
-            .test_support();
-        // What a modal keeps in sight is a column without a gap: nothing to fold but the line.
-        let error = problem_line("connection-error", s.form_error.clone(), px(0.), cx);
-        modal.sentence(sentence).child(body).kept(error).action(
-            Button::primary(
-                "save-connection",
-                match (s.form.is_waiting(), original.is_some()) {
-                    (true, true) => "Saving…",
-                    (true, false) => "Adding…",
-                    (false, true) => "Save",
-                    (false, false) => "Add",
-                },
-            )
-            .disabled(s.form.is_waiting())
-            .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
-        )
+        form::dialog(this, window, cx)
     }
 
     // ── The review dialog ────────────────────────────────────────────────────────────────────
 
-    /// Takes the rows the review shows now into its lists, so that a row that left folds away and
-    /// one that arrived unfolds: a changed one goes to "What changed" (a re-review), the others to
-    /// the group of their setting.
-    fn sync_review(review: &mut Review, diff: &Diff, now: Instant, reduce: bool) {
-        let (mut grouped, mut changes) = (Vec::new(), Vec::new());
-        for (at, action) in diff.actions.iter().enumerate() {
-            if !review.shows(at, action) {
-                continue;
-            }
-            match review.home_of(diff, action) {
-                "changes" => changes.push((action.name.clone(), at)),
-                group => grouped.push((action.name.clone(), group, at)),
-            }
-        }
-        review
-            .rows
-            .sync(GROUPS.map(|(key, ..)| key), grouped, now, reduce);
-        review.changes.sync(changes, now, reduce);
-    }
-
-    /// The description, arguments and hints of an action as the lines it shows: both texts where it
-    /// changed, the removed one alone where it went.
-    fn action_lines(action: &ActionDiff) -> Vec<Line> {
-        match (action.pinned.as_deref(), action.now.as_deref()) {
-            (Some(old), Some(new)) if old != new => line_diff(old, new),
-            (_, Some(now)) => now.lines().map(|l| Line::Same(l.to_owned())).collect(),
-            (Some(old), None) => old.lines().map(|l| Line::Removed(l.to_owned())).collect(),
-            (None, None) => Vec::new(),
-        }
-    }
-
-    /// One row of the review: a checkbox, the name, the first line of what it does and a pill with
-    /// its setting; it unfolds into its whole text and the four choices. `part` names what the row
-    /// holds: a row of a group and a row of "What changed" have ids of their own.
-    fn action_row(
-        section: &WeakEntity<Self>,
-        review: &Review,
-        diff: &Diff,
-        at: usize,
-        part: &dyn Fn(&str) -> ElementId,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let action = &diff.actions[at];
-        let removed = action.change == "removed";
-        // An action the adapter locks is off whatever was chosen, and no setting turns it on.
-        let locked = action.locked.as_deref();
-        let setting = match locked {
-            Some(_) => "off".to_owned(),
-            None => review.setting_of(&action.name).to_owned(),
-        };
-        let change = match (diff.first, action.change.as_str()) {
-            (true, _) | (_, "unchanged") => None,
-            (_, "added") => Some("New"),
-            (_, "removed") => Some("Removed"),
-            _ => Some("Changed"),
-        };
-        let about = match removed {
-            true => "Leaves the pin.".to_owned(),
-            false => action
-                .now
-                .as_deref()
-                .and_then(|text| text.lines().next())
-                .unwrap_or_default()
-                .to_owned(),
-        };
-        // What is off is dimmed, over a hover's time when its setting changes.
-        let dim = fade(part("dim"), removed || setting == "off", HOVER, window, cx);
-        let name = div()
-            .id(part("name"))
-            .reads(SharedString::from(action.name.clone()))
-            // One width for every name, so that the pills and the sentences line up.
-            .w(space::XL * 7.)
-            .flex_none()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .mono_code()
-            .medium()
-            .text_color(p.text)
-            .child(SharedString::from(action.name.clone()));
-        let name = match removed {
-            true => name.line_through(),
-            false => name,
-        };
-        let said = div()
-            .id(part("about"))
-            .reads(SharedString::from(about.clone()))
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .whitespace_nowrap()
-            .text_ellipsis()
-            .text_color(p.mute)
-            .child(SharedString::from(about.clone()));
-        let line = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .opacity(1.0 - 0.45 * dim)
-            .child(tipped_when_cut(
-                name,
-                SharedString::from(action.name.clone()),
-                window,
-                cx,
-            ))
-            .children(change.map(|change| Tag::new(part("change"), change)))
-            .child(tipped_when_cut(said, SharedString::from(about), window, cx));
-
-        let this = section.clone();
-        let key = action.name.clone();
-        let opened = review.opened.contains(&action.name);
-        let mut row =
-            Unfolding::new(part("row"), opened)
-                .line(line)
-                .on_toggle(move |open, _, cx| {
-                    let now = cx.background_executor().now();
-                    this.update(cx, |this, cx| {
-                        if let Some(mut review) = this.review_mut() {
-                            match open {
-                                true => {
-                                    review.folding.remove(&key);
-                                    review.opened.insert(key.clone())
-                                }
-                                false => {
-                                    review.folding.insert(key.clone(), now);
-                                    review.opened.remove(&key)
-                                }
-                            };
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                });
-
-        // A row's text and choices are drawn while it is open and while it folds away, not on
-        // every frame of a long list.
-        let now = cx.background_executor().now();
-        let folding = !cx.reduce_motion()
-            && review
-                .folding
-                .get(&action.name)
-                .is_some_and(|since| now.saturating_duration_since(*since) < PANEL + HOVER);
-        let drawn = opened || folding;
-        let mut body = div().flex().flex_col().gap(space::SM);
-        if drawn {
-            body = body.child(DiffLines::new(
-                part("text"),
-                Self::action_lines(action).iter().map(Line::diff_line),
-            ));
-        }
-        if !removed {
-            // Ticked, it is one of the rows a pill or the bar sets together; a locked row is
-            // never one of them, so it has no box.
-            if locked.is_none() {
-                let state = match review.picked.contains(&action.name) {
-                    true => CheckState::Checked,
-                    false => CheckState::Empty,
-                };
-                let this = section.clone();
-                let key = action.name.clone();
-                row = row.leading(
-                    Checkbox::new(part("pick"), state, format!("Select {}", action.name))
-                        .on_change(move |state, _, cx| {
-                            this.update(cx, |this, cx| {
-                                if let Some(mut review) = this.review_mut() {
-                                    match state {
-                                        CheckState::Checked => review.picked.insert(key.clone()),
-                                        _ => review.picked.remove(&key),
-                                    };
-                                }
-                                cx.notify();
-                            })
-                            .ok();
-                        }),
-                );
-            }
-            let chosen = slot_of(&setting);
-            let (this, key) = (section.clone(), action.name.clone());
-            row = row.trailing(
-                Select::new(
-                    part("setting"),
-                    SETTINGS.map(|(key, title, line, tone)| {
-                        SelectOption::new(key, title).line(line).tone(tone)
-                    }),
-                    chosen,
-                )
-                .compact()
-                .disabled(locked.is_some())
-                .on_choose(move |index, _, cx| {
-                    this.update(cx, |this, cx| this.set_actions(&key, SETTINGS[index].0, cx))
-                        .ok();
-                }),
-            );
-            if let (true, Some(why)) = (drawn, locked) {
-                let said = match action.unserved {
-                    true => format!("Off, {why}."),
-                    false => format!("Off while Flottille's adapter applies: {why}."),
-                };
-                body = body.child(
-                    div()
-                        .id(part("locked"))
-                        .reads(SharedString::from(said.clone()))
-                        .text_detail()
-                        .text_color(p.mute)
-                        .child(SharedString::from(said))
-                        .test_support(),
-                );
-            } else if drawn {
-                let choose = part("choose");
-                let choices = SETTINGS
-                    .iter()
-                    .enumerate()
-                    .map(|(index, (key, title, line, _))| {
-                        let (this, name) = (section.clone(), action.name.clone());
-                        let id = match &choose {
-                            ElementId::Name(id) => ElementId::Name(format!("{id}-{key}").into()),
-                            other => ElementId::NamedChild(Arc::new(other.clone()), (*key).into()),
-                        };
-                        ChoiceRow::new(id, *title)
-                            .description(*line)
-                            .chosen(index == chosen)
-                            .on_click(move |_, cx| {
-                                this.update(cx, |this, cx| this.set_actions(&name, key, cx))
-                                    .ok();
-                            })
-                    });
-                body = body.child(Field::new(
-                    part("when"),
-                    WHEN_CALLED,
-                    div().flex().flex_col().gap(space::XS).children(choices),
-                ));
-            }
-        }
-        row.body(body).into_any_element()
-    }
-
-    /// The instructions as one row that unfolds into their lines: what the server says to agents
-    /// about itself, third-party text.
-    fn instructions_row(
-        section: &WeakEntity<Self>,
-        diff: &Diff,
-        review: &Review,
-        cx: &mut App,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let now = diff.instructions_now.as_deref();
-        let changed = !diff.first && diff.instructions_pinned.as_deref() != now;
-        let lines = match (&diff.instructions_pinned, &diff.instructions_now) {
-            (None, None) => vec![Line::Same("It gives no instructions.".into())],
-            (old, new) if !diff.first => line_diff(
-                old.as_deref().unwrap_or_default(),
-                new.as_deref().unwrap_or_default(),
-            ),
-            _ => now
-                .unwrap_or_default()
-                .lines()
-                .map(|l| Line::Same(l.to_owned()))
-                .collect(),
-        };
-        let about = match changed {
-            true => {
-                let n = lines.iter().filter(|l| !matches!(l, Line::Same(_))).count();
-                format!("{n} lines changed")
-            }
-            false => match now {
-                Some(text) => text.lines().next().unwrap_or_default().to_owned(),
-                None => "It gives no instructions.".to_owned(),
-            },
-        };
-        let this = section.clone();
-        Unfolding::new("connection-review-instructions", review.instructions_open)
-            .line(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .id("connection-review-instructions-title")
-                            .reads("Instructions")
-                            .flex_none()
-                            .medium()
-                            .text_color(p.text)
-                            .child("Instructions")
-                            .test_support(),
-                    )
-                    .children(
-                        changed
-                            .then(|| Tag::new("connection-review-instructions-change", "Changed")),
-                    )
-                    .child(
-                        div()
-                            .id("connection-review-instructions-about")
-                            .reads(SharedString::from(about.clone()))
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .whitespace_nowrap()
-                            .text_ellipsis()
-                            .text_color(p.mute)
-                            .child(SharedString::from(about))
-                            .test_support(),
-                    ),
-            )
-            .body(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .text_detail()
-                            .text_color(p.faint)
-                            .child("Third-party text, given to an agent only when it asks for it."),
-                    )
-                    .child(DiffLines::new(
-                        "connection-review-instructions-text",
-                        lines.iter().map(Line::diff_line),
-                    )),
-            )
-            .on_toggle(move |open, _, cx| {
-                this.update(cx, |this, cx| {
-                    if let Some(mut review) = this.review_mut() {
-                        review.instructions_open = open;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            })
-            .into_any_element()
-    }
-
-    /// What the review lists: the instructions, the rows (of "What changed" and of the groups, or
-    /// of the groups alone in a first review), the limits and the names refused.
-    fn review_body(
-        section: &WeakEntity<Self>,
-        diff: &Diff,
-        review: &Review,
-        query: &str,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let heading = |id: &str, title: &str| {
-            div()
-                .id(SharedString::from(id.to_owned()))
-                .text_interface()
-                .medium()
-                .text_color(p.text)
-                .child(SharedString::from(title.to_owned()))
-        };
-
-        // "What changed": the rows that are new, changed or gone, flat, before anything else.
-        let changes = (!diff.first).then(|| {
-            let items: Vec<AnyElement> = review
-                .changes
-                .rows()
-                .map(|row| {
-                    let (name, at) = (row.key.to_owned(), *row.value);
-                    let part = move |part: &str| -> ElementId {
-                        ElementId::Name(format!("connection-review-change-{name}-{part}").into())
-                    };
-                    let content = Self::action_row(section, review, diff, at, &part, window, cx);
-                    Item::new(
-                        ElementId::Name(format!("connection-review-change-{}", row.key).into()),
-                        row.placement,
-                        content,
-                    )
-                    .into_any_element()
-                })
-                .collect();
-            let this = section.clone();
-            let since = diff
-                .pinned
-                .as_deref()
-                .map(|pinned| format!("since {}", pinned.rsplit(' ').next().unwrap_or(pinned)));
-            let names = review.tickable_in(diff, review.changes.rows().map(|row| *row.value));
-            let mut group = Group::new(
-                "connection-review-changes",
-                "What changed",
-                review.changes.len(),
-            )
-            .open(!review.folded.contains("changes"))
-            .on_toggle(move |open, _, cx| {
-                this.update(cx, |this, cx| this.fold_group("changes", !open, cx))
-                    .ok();
-            })
-            .children(items);
-            if let Some(since) = since {
-                group = group.sentence(since);
-            }
-            if review.has_boxes(diff, "changes") {
-                group = group.select(review.tick_of(&names), Self::tick_group(section, names));
-            }
-            group.gap(space::SM)
-        });
-
-        // The groups, one per setting: all the rows of a first review, the unchanged ones of a
-        // re-review under their line.
-        let mut groups = Vec::new();
-        for (rows, (key, title, sentence)) in review.rows.groups().zip(GROUPS) {
-            let items: Vec<AnyElement> = rows
-                .rows()
-                .map(|row| {
-                    let part = |name: &str| row.part(name);
-                    let content =
-                        Self::action_row(section, review, diff, *row.value, &part, window, cx);
-                    Item::new(row.id(), row.placement, content).into_any_element()
-                })
-                .collect();
-            let this = section.clone();
-            let names = review.tickable_in(diff, rows.rows().map(|row| *row.value));
-            let mut group = Group::new(format!("connection-review-group-{key}"), title, rows.len())
-                .sentence(sentence)
-                .open(!review.folded.contains(key))
-                .on_toggle(move |open, _, cx| {
-                    this.update(cx, |this, cx| this.fold_group(key, !open, cx))
-                        .ok();
-                })
-                .children(items)
-                .gap(space::SM);
-            if review.has_boxes(diff, key) {
-                group = group.select(review.tick_of(&names), Self::tick_group(section, names));
-            }
-            groups.push(group);
-        }
-        let in_groups: usize = review.rows.groups().map(|g| g.len()).sum();
-        let unchanged = diff
-            .actions
-            .iter()
-            .filter(|a| a.change == "unchanged")
-            .collect::<Vec<_>>();
-        // A first review lists its groups as they are; a re-review holds them under one line.
-        let listed = match diff.first || unchanged.is_empty() {
-            true => div()
-                .flex()
-                .flex_col()
-                .children(groups.into_iter().map(IntoElement::into_any_element))
-                .into_any_element(),
-            false => {
-                let this = section.clone();
-                let finding = (!query.is_empty() || review.filter != "all") && in_groups > 0;
-                Summary::new(
-                    "connection-review-unchanged",
-                    format!("{} unchanged", unchanged.len()),
-                    review.unchanged_open,
-                )
-                .detail(Self::tally(review, &unchanged))
-                .unfolded_by(finding)
-                .on_toggle(move |open, _, cx| {
-                    this.update(cx, |this, cx| {
-                        if let Some(mut review) = this.review_mut() {
-                            review.unchanged_open = open;
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                })
-                .children(groups.into_iter().map(IntoElement::into_any_element))
-                .into_any_element()
-            }
-        };
-        // What no row shows says so, with what was asked for, folding as the rows come back.
-        let nothing =
-            (in_groups == 0 && review.changes.is_empty()).then(|| match query.is_empty() {
-                true => "No action here.".to_owned(),
-                false => format!("No action matches \u{201c}{query}\u{201d}."),
-            });
-        let none = presence_of(
-            "connection-review-none-block",
-            nothing.map(SharedString::from),
-            move |said| {
-                div()
-                    .id("connection-review-none")
-                    .reads(said.clone())
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
-
-        let limits = diff.limits.iter().map(|limit| {
-            let LimitCover {
-                argument,
-                values,
-                covers,
-                not,
-            } = limit;
-            let mut said = format!("{argument} may only be {}", values.join(", "));
-            if !covers.is_empty() {
-                said.push_str(&format!(", in {}", covers.join(", ")));
-            }
-            if !not.is_empty() {
-                said.push_str(&format!("; not limited in {}", not.join(", ")));
-            }
-            div()
-                .id(SharedString::from(format!(
-                    "connection-review-limit-{argument}"
-                )))
-                .reads(SharedString::from(said.clone()))
-                .text_detail()
-                .text_color(p.mute)
-                .child(SharedString::from(said))
-                .test_support()
-        });
-        let refused = (!diff.refused.is_empty()).then(|| {
-            let said = format!(
-                "Never offered, their names are not allowed: {}.",
-                diff.refused.join(", ")
-            );
-            div()
-                .id("connection-review-refused")
-                .reads(SharedString::from(said.clone()))
-                .text_detail()
-                .text_color(p.wait_ink())
-                .child(SharedString::from(said))
-                .test_support()
-        });
-        stack(space::MD)
-            .child(spaced(
-                space::MD,
-                Self::instructions_row(section, diff, review, cx),
-            ))
-            .children(changes.map(|changes| spaced(space::MD, changes)))
-            .child(spaced(space::MD, listed))
-            .child(none)
-            .children((!diff.limits.is_empty()).then(|| {
-                spaced(
-                    space::MD,
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(space::SM)
-                        .child(heading("connection-review-limits-title", "Its limits"))
-                        .children(limits),
-                )
-            }))
-            .children(refused.map(|refused| spaced(space::MD, refused)))
-            .into_any_element()
-    }
-
-    /// What the actions are set to, said in words: `1 allowed · 1 asked · 7 judged`.
-    fn tally(review: &Review, actions: &[&ActionDiff]) -> String {
-        [
-            ("passes", "allowed"),
-            ("asked", "asked"),
-            ("off", "off"),
-            ("judged", "judged"),
-        ]
-        .iter()
-        .filter_map(|(key, word)| {
-            let n = actions
-                .iter()
-                .filter(|a| a.change != "removed" && review.setting_of(&a.name) == *key)
-                .count();
-            (n > 0).then(|| format!("{n} {word}"))
-        })
-        .collect::<Vec<_>>()
-        .join(" · ")
-    }
-
-    /// The chips that filter the review: every action, what changed (a re-review), then each
-    /// setting. Each counts what it would show under what is searched.
-    fn review_chips(section: &WeakEntity<Self>, diff: &Diff, review: &Review) -> FilterChips {
-        let count = |key: &str| {
-            diff.actions
-                .iter()
-                .enumerate()
-                .filter(|(at, a)| review.found(*at) && review.counts_for(a, key))
-                .count()
-        };
-        let mut keys: Vec<(&str, &str)> = vec![("all", "All")];
-        if !diff.first {
-            keys.extend([
-                ("new", "New"),
-                ("changed", "Changed"),
-                ("removed", "Removed"),
-            ]);
-        }
-        keys.extend([
-            ("passes", "Allowed"),
-            ("judged", "Judged"),
-            ("asked", "Asked"),
-            ("off", "Off"),
-        ]);
-        let chosen = keys
-            .iter()
-            .position(|(key, _)| *key == review.filter)
-            .unwrap_or(0);
-        let order: Vec<String> = keys.iter().map(|(key, _)| (*key).to_owned()).collect();
-        let this = section.clone();
-        FilterChips::new(
-            "connection-review-filter",
-            "Filter the actions",
-            keys.iter()
-                .map(|(key, title)| FilterChip::new(*key, *title, count(key))),
-            chosen,
-        )
-        .on_choose(move |index, _, cx| {
-            this.update(cx, |this, cx| {
-                if let Some(mut review) = this.review_mut() {
-                    review.filter = order[index].clone();
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-    }
-
-    /// What the review leaves to the judge and where it does not, over every action it holds
-    /// (not the ones the search shows): a sentence and a thin bar split by setting. The numbers
-    /// change as the text does, the split over a panel's time.
-    fn review_split(diff: &Diff, review: &Review, window: &mut Window, cx: &mut App) -> AnyElement {
-        let p = palette(cx);
-        let held: Vec<&ActionDiff> = diff
-            .actions
-            .iter()
-            .filter(|a| a.change != "removed")
-            .collect();
-        let count = |key: &str| {
-            held.iter()
-                .filter(|a| review.setting_of(&a.name) == key)
-                .count()
-        };
-        let (judged, exceptions) = (
-            count("judged"),
-            [("passes", "allowed"), ("asked", "asked"), ("off", "off")]
-                .map(|(key, word)| (key, count(key), word)),
-        );
-        let said: Vec<String> = exceptions
-            .iter()
-            .filter(|(_, n, _)| *n > 0)
-            .map(|(_, n, word)| format!("{n} {word}"))
-            .collect();
-        let sentence = match said.is_empty() {
-            true => format!("All {judged} left to the judge"),
-            false => format!(
-                "{judged} left to the judge \u{b7} your exceptions: {}",
-                said.join(", ")
-            ),
-        };
-        let total = held.len().max(1) as f32;
-        let segments = [
-            ("judged", judged, p.line2),
-            ("passes", exceptions[0].1, p.ok),
-            ("asked", exceptions[1].1, p.text),
-            ("off", exceptions[2].1, p.faint),
-        ]
-        .map(|(key, n, color)| {
-            let id = ElementId::Name(format!("connection-review-bar-{key}").into());
-            let share = eased(id.clone(), n as f32 / total, window, cx);
-            div()
-                .id(id)
-                .h_full()
-                .w(relative(share))
-                .bg(color)
-                .test_support()
-        });
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .child(
-                div()
-                    .id("connection-review-left")
-                    .reads(SharedString::from(sentence.clone()))
-                    .text_detail()
-                    .child(changing(
-                        "connection-review-left-words",
-                        sentence,
-                        move |said| {
-                            let (lead, rest) = said
-                                .split_once(" \u{b7} ")
-                                .map_or((said.as_ref(), ""), |(a, b)| (a, b));
-                            div()
-                                .flex()
-                                .gap(space::XS)
-                                .text_color(p.mute)
-                                .child(
-                                    div()
-                                        .medium()
-                                        .text_color(p.text)
-                                        .child(SharedString::from(lead.to_owned())),
-                                )
-                                .children(
-                                    (!rest.is_empty())
-                                        .then(|| SharedString::from(format!("\u{b7} {rest}"))),
-                                )
-                                .into_any_element()
-                        },
-                    ))
-                    .test_support(),
-            )
-            .child(
-                div()
-                    .id("connection-review-bar")
-                    .w_full()
-                    .h(px(7.))
-                    .flex()
-                    .rounded(radius::CONTROL)
-                    .overflow_hidden()
-                    .bg(p.line)
-                    .children(segments)
-                    .test_support(),
-            )
-            .into_any_element()
-    }
-
-    /// What Flottille's adapter is to this server, in sight above the bar: that it applies (its
-    /// name and range), and why `login` would be refused, which the user reads before Accept.
-    /// What it changed unfolds under it.
-    fn adapter_block(
-        section: &WeakEntity<Self>,
-        adapter: &AdapterSaid,
-        review: &Review,
-        cx: &mut App,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let this = section.clone();
-        let said = div()
-            .id("connection-review-adapter")
-            .reads(SharedString::from(adapter.said.clone()))
-            .text_interface()
-            .text_color(p.text)
-            .child(SharedString::from(adapter.said.clone()))
-            .test_support();
-        let changed = Unfolding::new("connection-review-adapter-changes", review.adapter_open)
-            .line(
-                div()
-                    .id("connection-review-adapter-changes-title")
-                    .reads("What it changed")
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child("What it changed")
-                    .test_support(),
-            )
-            .body(div().flex().flex_col().gap(space::XS).children(
-                adapter.changed.iter().enumerate().map(|(at, line)| {
-                    let line = format!("\u{b7} {line}.");
-                    div()
-                        .id(SharedString::from(format!(
-                            "connection-review-adapter-change-{at}"
-                        )))
-                        .reads(SharedString::from(line.clone()))
-                        .text_detail()
-                        .text_color(p.mute)
-                        .child(SharedString::from(line))
-                        .test_support()
-                }),
-            ))
-            .on_toggle(move |open, _, cx| {
-                this.update(cx, |this, cx| {
-                    if let Some(mut review) = this.review_mut() {
-                        review.adapter_open = open;
-                    }
-                    cx.notify();
-                })
-                .ok();
-            });
-        let changed = (!adapter.changed.is_empty()).then_some(changed);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .child(said)
-            .children(changed)
-            .into_any_element()
-    }
-
-    /// The bar of the rows ticked, and what the review is set to, which stay in sight.
-    fn review_kept(
-        section: &WeakEntity<Self>,
-        diff: &Diff,
-        review: &Review,
-        cx: &mut App,
-    ) -> AnyElement {
-        let p = palette(cx);
-        let mut bar =
-            BulkBar::new("connection-review-bulk", review.picked_shown(diff).len()).gap(space::SM);
-        for (key, title, ..) in SETTINGS {
-            let this = section.clone();
-            bar = bar.action(
-                Button::secondary(format!("connection-review-bulk-{key}"), title).on_click(
-                    move |_, _, cx| {
-                        this.update(cx, |this, cx| this.set_picked(key, cx)).ok();
-                    },
-                ),
-            );
-        }
-        let this = section.clone();
-        let bar = bar.on_select_all(move |_, cx| {
-            this.update(cx, |this, cx| this.select_all_shown(cx)).ok();
-        });
-        let this = section.clone();
-        let bar = bar.on_clear(move |_, cx| {
-            this.update(cx, |this, cx| {
-                if let Some(mut review) = this.review_mut() {
-                    review.picked.clear();
-                }
-                cx.notify();
-            })
-            .ok();
-        });
-        let all: Vec<&ActionDiff> = diff.actions.iter().collect();
-        let tally = Self::tally(review, &all);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .child(bar)
-            .child(
-                div()
-                    .id("connection-review-tally")
-                    .reads(SharedString::from(tally.clone()))
-                    .mono_small()
-                    .text_color(p.faint)
-                    .child(SharedString::from(tally))
-                    .test_support(),
-            )
-            .into_any_element()
-    }
-
-    /// Sets the action `from`, and with it every row ticked when it is one of them.
-    fn set_actions(&mut self, from: &str, setting: &str, cx: &mut Context<Self>) {
-        let Some(mut review) = self.review_mut() else {
-            return;
-        };
-        let shown = review.shown_picks();
-        let names = match shown.iter().any(|name| name == from) {
-            true => shown,
-            false => vec![from.to_owned()],
-        };
-        for name in names {
-            review.picked.remove(&name);
-            review.settings.insert(name, setting.to_owned());
-        }
-        cx.notify();
-    }
-
-    /// Sets every row ticked, and unticks them.
-    fn set_picked(&mut self, setting: &str, cx: &mut Context<Self>) {
-        let Some(mut review) = self.review_mut() else {
-            return;
-        };
-        for name in review.shown_picks() {
-            review.picked.remove(&name);
-            review.settings.insert(name, setting.to_owned());
-        }
-        cx.notify();
-    }
-
-    /// What a click on the tick of a group does to its rows: ticks them all, or unticks them all.
-    fn tick_group(
-        section: &WeakEntity<Self>,
-        names: Vec<String>,
-    ) -> impl Fn(CheckState, &mut Window, &mut gpui_kit::App) + 'static {
-        let this = section.clone();
-        move |state, _, cx| {
-            this.update(cx, |this, cx| {
-                if let Some(mut review) = this.review_mut() {
-                    for name in &names {
-                        match state {
-                            CheckState::Checked => review.picked.insert(name.clone()),
-                            _ => review.picked.remove(name),
-                        };
-                    }
-                }
-                cx.notify();
-            })
-            .ok();
-        }
-    }
-
-    /// Ticks every row that shows: what the search and the chip leave out is left as it was.
-    fn select_all_shown(&mut self, cx: &mut Context<Self>) {
-        let Some(mut review) = self.review_mut() else {
-            return;
-        };
-        let Some(Ok(diff)) = review.answer.as_ref() else {
-            return;
-        };
-        let shown = review.tickable_shown(diff);
-        review.picked.extend(shown);
-        cx.notify();
-    }
-
-    /// Folds a group of rows, or unfolds it.
-    fn fold_group(&mut self, group: &'static str, folded: bool, cx: &mut Context<Self>) {
-        if let Some(mut review) = self.review_mut() {
-            match folded {
-                true => review.folded.insert(group),
-                false => review.folded.remove(group),
-            };
-            cx.notify();
-        }
-    }
-
     /// The review of a connection, open or closing: the window's host draws it over the page
     /// shown.
     pub fn review_dialog(this: &Entity<Self>, window: &mut Window, cx: &mut App) -> Modal {
-        if as_page(cx) {
-            return does::dialog(this, window, cx);
-        }
-        let s = this.read(cx);
-        let title = s
-            .review_ref()
-            .map_or_else(String::new, |r| format!("Review {}", r.name));
-        let (open, shared) = (s.review_open, s.review.clone());
-        let closed = this.downgrade();
-        let modal = crate::dialogs::modal_of(REVIEW_MODAL, title, open, this, cx)
-            .wide()
-            .takes_focus()
-            .on_close(move |_, cx| {
-                closed.update(cx, |this, cx| this.review_left(cx)).ok();
-            });
-        let Some(shared) = shared else {
-            return modal;
-        };
-        // What the section says of the review, read before the frame is drawn: what draws it
-        // writes the window's state, never the section's.
-        let (signing, named) = {
-            let s = this.read(cx);
-            let name = shared.borrow().name.clone();
-            let named = s
-                .server(&name)
-                .map(|server| {
-                    let headers = server.headers.values().cloned();
-                    headers
-                        .chain(server.secrets.iter().map(|secret| secret.entry.clone()))
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_default();
-            (s.signing.contains(&name), named)
-        };
-        let weak = this.downgrade();
-        let mut review = shared.borrow_mut();
-        let p = palette(cx);
-        // Its search is made with its first frame, as opening it has no window: kept in the
-        // review it draws, it writes nothing of the section.
-        if review.search.is_none() {
-            review.search = Some(line_field("Search the actions", window, cx));
-        }
-        let search = review.search.clone().expect("made above");
-        let query = search.read(cx).value().to_string();
-        // The answer is out of the review while the frame is drawn, so that it is borrowed and
-        // not copied on every frame.
-        let answer = review.answer.take();
-        let (sentence, content, under, kept, ready) = match &answer {
-            Some(Ok(diff)) => {
-                review.found.of(diff, &query);
-                let now = cx.background_executor().now();
-                review
-                    .folding
-                    .retain(|_, since| now.saturating_duration_since(*since) < PANEL + HOVER);
-                Self::sync_review(&mut review, diff, now, cx.reduce_motion());
-                let server = match &diff.pinned {
-                    Some(pinned) if *pinned != diff.now => {
-                        let version = diff.now.rsplit(' ').next().unwrap_or_default();
-                        format!("{pinned}, now {version}")
-                    }
-                    _ => diff.now.clone(),
-                };
-                let total = diff
-                    .actions
-                    .iter()
-                    .filter(|a| a.change != "removed")
-                    .count();
-                // The sections come one after the other, the adapter's among them.
-                let sections: Vec<(&str, AnyElement)> = [
-                    Some((
-                        "server",
-                        div()
-                            .id("connection-review-server")
-                            .reads(SharedString::from(server.clone()))
-                            .mono_code()
-                            .text_color(p.text)
-                            .child(SharedString::from(server))
-                            .test_support()
-                            .into_any_element(),
-                    )),
-                    diff.adapter.as_ref().map(|adapter| {
-                        ("adapter", Self::adapter_block(&weak, adapter, &review, cx))
-                    }),
-                    Some(("split", Self::review_split(diff, &review, window, cx))),
-                    Some((
-                        "search",
-                        SearchField::new("connection-review-search", &search, "Search the actions")
-                            .placeholder(format!("Search {total} actions by name or description"))
-                            .into_any_element(),
-                    )),
-                    Some((
-                        "chips",
-                        Self::review_chips(&weak, diff, &review).into_any_element(),
-                    )),
-                ]
-                .into_iter()
-                .flatten()
-                .collect();
-                let under = div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .children(
-                        sections
-                            .into_iter()
-                            .enumerate()
-                            .map(|(at, (key, section))| {
-                                enter(format!("connection-review-section-{key}"), at, section)
-                            }),
-                    )
-                    .into_any_element();
-                (
-                    Some(diff.sentence()),
-                    Self::review_body(&weak, diff, &review, &query, window, cx),
-                    Some(under),
-                    Some(Self::review_kept(&weak, diff, &review, cx)),
-                    true,
-                )
-            }
-            Some(Err(why)) if flottille_core::vault::refused_entry(why) => (
-                // The server refused what the user's entries gave it: the way out is an entry.
-                Some(
-                    "Its server refused what it was given, so there is nothing to read yet."
-                        .to_owned(),
-                ),
-                div()
-                    .id("connection-review-needs-entry")
-                    .reads(SharedString::from(why.clone()))
-                    .text_detail()
-                    .text_color(p.wait_ink())
-                    .child(SharedString::from(why.clone()))
-                    .test_support()
-                    .into_any_element(),
-                None,
-                None,
-                false,
-            ),
-            Some(Err(why)) if flottille_core::vault::asks_sign_in(why) => {
-                // A state, in the attention tone, not an error: the way out is a button.
-                let name = review.name.clone();
-                (
-                    Some("Its server asks you to sign in before it can be read.".to_owned()),
-                    div()
-                        .id("connection-review-needs-sign-in")
-                        .reads(SharedString::from(format!("{name} needs a sign-in")))
-                        .text_detail()
-                        .text_color(p.wait_ink())
-                        .child(SharedString::from(format!(
-                            "Sign in to {name}: this review reads its server again by itself, \
-                             and shows its actions."
-                        )))
-                        .test_support()
-                        .into_any_element(),
-                    None,
-                    None,
-                    false,
-                )
-            }
-            Some(Err(why)) => (
-                Some("Its server did not start, so there is nothing to read yet.".to_owned()),
-                div()
-                    .id("connection-review-error")
-                    .reads(SharedString::from(why.clone()))
-                    .text_detail()
-                    .text_color(p.fail)
-                    .child(SharedString::from(why.clone()))
-                    .test_support()
-                    .into_any_element(),
-                None,
-                None,
-                false,
-            ),
-            None => (None, div().into_any_element(), None, None, false),
-        };
-        let pending = answer.is_none();
-        let error = problem_line(
-            "connection-accept-error",
-            review.error.clone(),
-            space::MD,
-            cx,
-        );
-        let accepting = review.accepting;
-        let focus = review
-            .list_focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        let sign_in = match &answer {
-            Some(Err(why)) if flottille_core::vault::asks_sign_in(why) => Some(review.name.clone()),
-            _ => None,
-        };
-        let entries: Vec<String> = match &answer {
-            Some(Err(why)) if flottille_core::vault::refused_entry(why) => {
-                let mut kept: Vec<String> = Vec::new();
-                for entry in named {
-                    if !kept.contains(&entry) {
-                        kept.push(entry);
-                    }
-                }
-                kept
-            }
-            _ => Vec::new(),
-        };
-        review.answer = answer;
-        drop(review);
-        let clicked = focus.clone();
-        let body = div()
-            .id("connection-review-body")
-            .track_focus(&focus)
-            // A click anywhere in the list puts the focus in it, so that Ctrl+A is the list's and
-            // not the text field's.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&clicked, cx);
-            })
-            .on_key_down(
-                window.listener_for(this, |this, event: &KeyDownEvent, _, cx| {
-                    let keys = &event.keystroke;
-                    if keys.key == "a" && keys.modifiers.secondary(cx) && !keys.modifiers.shift {
-                        cx.stop_propagation();
-                        this.select_all_shown(cx);
-                    }
-                }),
-            )
-            .w_full()
-            .flex()
-            .flex_col()
-            .child(awaiting(
-                "connection-review-waiting",
-                pending,
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::MD)
-                    .child(Skeleton::new("connection-review-skeleton-0").w(px(220.)))
-                    .child(Skeleton::new("connection-review-skeleton-1").h(px(80.)))
-                    .child(Skeleton::new("connection-review-skeleton-2").h(px(120.))),
-                content,
-            ))
-            .child(error);
-        let mut modal = modal.under_title(under).child(body);
-        if let Some(kept) = kept {
-            modal = modal.kept(kept);
-        }
-        if let Some(sentence) = sentence {
-            modal = modal.sentence(sentence);
-        }
-        if let Some(name) = sign_in {
-            modal = modal.action(
-                Button::primary("connection-review-sign-in", "Sign in")
-                    .leading(glyphs::LOCK)
-                    .disabled(signing)
-                    .on_click(
-                        window.listener_for(this, move |this, _, _, cx| this.sign_in(&name, cx)),
-                    ),
-            );
-        }
-        let several = entries.len() > 1;
-        for entry in entries {
-            let (label, id) = match several {
-                true => (
-                    format!("Edit {entry}"),
-                    format!("connection-review-edit-{entry}"),
-                ),
-                false => (
-                    "Edit entry".to_owned(),
-                    "connection-review-edit-entry".to_owned(),
-                ),
-            };
-            modal = modal.action(
-                Button::primary(SharedString::from(id), SharedString::from(label))
-                    .leading(glyphs::LOCK)
-                    .on_click(window.listener_for(this, move |this, _, window, cx| {
-                        this.edit_entry(&entry, window, cx)
-                    })),
-            );
-        }
-        if ready {
-            modal = modal.action(
-                Button::primary("accept-connection", "Accept")
-                    .disabled(accepting)
-                    .on_click(window.listener_for(this, |this, _, _, cx| this.accept(cx))),
-            );
-        }
-        modal
+        does::dialog(this, window, cx)
     }
 }
 
 impl Render for ConnectionsSection {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if as_page(cx) {
-            return self.services(cx);
-        }
-        let p = palette(cx);
-        if let Some(listed) = self.listed.clone() {
-            let now = cx.background_executor().now();
-            let reduce = cx.reduce_motion();
-            self.rows
-                .sync(listed.into_iter().map(|s| (s.name.clone(), s)), now, reduce);
-        }
-        let drawn: Vec<_> = self
-            .rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new("connection-list");
-        for (key, placement, server) in drawn {
-            let row = self.row(&server, cx);
-            list = list.item(
-                ElementId::Name(format!("connection-item-{key}").into()),
-                placement,
-                row,
-            );
-        }
-        let count = self.rows.len();
-        let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
-        let section = Section::new("connection-servers", "Servers")
-            .count(count.to_string())
-            .sentence(SENTENCE)
-            .action(
-                Button::secondary("new-connection", "New server")
-                    .leading(Icon::Plus)
-                    .on_click(cx.listener(|this, _, window, cx| this.add(window, cx))),
-            )
-            .child(section_blocks(
-                "connection-blocks",
-                count > 0 || empty || self.problem.is_some(),
-                space::MD,
-                stack(space::MD)
-                    .child(presence("connection-list-block", count > 0, list).space(space::MD))
-                    .child(
-                        presence(
-                            "no-connection-block",
-                            empty,
-                            EmptyLine::new("no-connection", glyphs::PLUG, EMPTY),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(problem_line(
-                        "connection-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    )),
-            ));
-        div()
-            .text_color(p.text)
-            .child(section)
-            .child(self.confirm(cx))
-            .into_any_element()
+        self.services(cx)
     }
 }
 

@@ -157,8 +157,6 @@ pub enum Selection {
     Settings,
     /// A project's own settings.
     ProjectSettings(String),
-    /// The services of the machine.
-    Services,
     /// What is new since the version last run: a dialog over the page, never a page of its own
     /// nor a place of the history (#1575).
     WhatsNew,
@@ -213,7 +211,7 @@ pub struct Shell {
     /// `local` when the binary gave none (a test's connection connects only).
     hold_connect: Option<Connect>,
     /// The page to open once the daemon's first read is in: the one shown before a re-exec.
-    reopen: Option<(Selection, Option<usize>)>,
+    reopen: Option<(Selection, Option<String>)>,
     /// The Version section of Settings, General.
     version: Entity<crate::version::VersionSection>,
     snapshot: Snapshot,
@@ -366,8 +364,6 @@ pub struct Shell {
     /// a composer with no project default starts there.
     last_pick: Option<Pick>,
     settings: Entity<SettingsPage>,
-    /// The services page, one for the window's life.
-    services: Entity<crate::services::ServicesPage>,
     /// What's new, one dialog for the window's life: it follows the daemon while closed too.
     whats_new: Entity<crate::whats_new::WhatsNew>,
     /// The editor of the user's rules, on the settings page.
@@ -516,10 +512,7 @@ pub struct Shell {
     /// What a page of another machine reads before anything of it was.
     nothing: Snapshot,
     /// The machine in front when the page was last shown, and the tab of its Settings then.
-    selected_on: Option<(Option<String>, usize)>,
-    /// While Settings or a project's settings are open as a modal, the page under it and its
-    /// machine: closing the modal goes back to it as it was (#1145).
-    behind: Option<(Option<String>, Option<Selection>)>,
+    selected_on: Option<Option<String>>,
     /// The reads of a machine (`None`: this one) that failed alone, said once each.
     not_read_said: HashSet<(Option<String>, String)>,
     /// The pages in the shell's fields are not those of the page shown: a machine's that is not
@@ -720,8 +713,6 @@ impl Shell {
                 connections.update(cx, |section, cx| section.read(cx));
             });
         }
-        // The services are this machine's (`docs/services.md`), whichever is in front.
-        let services = settings.read(cx).services().clone();
         let whats_new = {
             let this = this.clone();
             cx.new(|_| crate::whats_new::WhatsNew::new(this))
@@ -740,21 +731,18 @@ impl Shell {
                 cx,
             );
         });
-        let settings_frame = crate::settings::frame::as_page(cx).then(|| {
+        let settings_frame = {
             let settings = settings.clone();
-            let frame = cx.new(|cx| crate::settings::frame::Frame::new(settings, window, cx));
-            cx.subscribe(
-                &frame,
-                |shell, _, went: &crate::settings::frame::Went, _| {
-                    shell.history.show_subject(went.0)
-                },
-            )
-            .detach();
-            frame
-        });
+            cx.new(|cx| crate::settings::frame::Frame::new(settings, window, cx))
+        };
+        cx.subscribe(
+            &settings_frame,
+            |shell, _, went: &crate::settings::frame::Went, _| shell.history.show_subject(went.0),
+        )
+        .detach();
         let main = {
-            let (this, settings, services) = (this.clone(), settings.clone(), services.clone());
-            cx.new(|cx| MainArea::new(this, settings, services, settings_frame, cx))
+            let (this, settings) = (this.clone(), settings.clone());
+            cx.new(|cx| MainArea::new(this, settings, settings_frame, cx))
         };
         let toasts = cx.new(ToastStack::new);
         let connection_request = cx.new(|_| ConnectionRequest::new(this.clone().into()));
@@ -1044,7 +1032,6 @@ impl Shell {
             providers_read: 0,
             last_pick: None,
             settings,
-            services,
             whats_new,
             rules,
             judge_noticed: false,
@@ -1114,7 +1101,6 @@ impl Shell {
             pages_read: true,
             nothing: Snapshot::default(),
             selected_on: None,
-            behind: None,
             not_read_said: HashSet::new(),
             aside: false,
             closing: HashSet::new(),
@@ -1139,22 +1125,6 @@ impl Shell {
         // Given once the window is built: a root built after would take it back.
         cx.defer_in(window, |this, window, cx| window.focus(&this.focus, cx));
         shell
-    }
-
-    /// Whether `selection` is shown as a modal over the page: the settings, a machine's or a
-    /// project's, while they are no page of their own (`settings/frame.rs`).
-    fn is_modal(&self, selection: &Selection, cx: &App) -> bool {
-        matches!(
-            selection,
-            Selection::Settings | Selection::ProjectSettings(_)
-        ) && self.main.read(cx).settings_frame().is_none()
-    }
-
-    /// Whether what is shown is a modal over the page.
-    fn shows_modal(&self, cx: &App) -> bool {
-        self.selected
-            .as_ref()
-            .is_some_and(|selection| self.is_modal(selection, cx))
     }
 
     /// The quick switcher.
@@ -1508,16 +1478,6 @@ impl Render for Shell {
                     && dismiss_top_overlay(window, cx)
                 {
                     cx.stop_propagation();
-                    return;
-                }
-                // Settings, or a project's settings, open with nothing over them: Escape closes
-                // them, wherever the focus is.
-                if event.keystroke.key == "escape"
-                    && event.keystroke.modifiers == Modifiers::default()
-                    && this.shows_modal(cx)
-                {
-                    cx.stop_propagation();
-                    this.close_modal(window, cx);
                     return;
                 }
                 // A session open over its bot's page: Escape closes its panel, wherever the focus

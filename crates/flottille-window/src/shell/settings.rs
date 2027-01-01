@@ -236,20 +236,6 @@ pub(super) fn unread_words(said: &str) -> String {
 }
 
 impl Shell {
-    /// Opens Settings on the tab of that section of [`crate::settings::SECTIONS`].
-    pub fn open_settings_tab(&mut self, tab: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let there = self.selected == Some(Selection::Settings);
-        self.open(Selection::Settings, window, cx);
-        let subject = match crate::settings::SECTIONS.get(tab) {
-            Some(("agents", _)) => "programs",
-            Some(("features", _)) => "connections",
-            Some((key, _)) => *key,
-            None => "",
-        };
-        self.lead_to_setting((subject, ""), there, window, cx);
-        self.settings.update(cx, |page, cx| page.choose(tab, cx));
-    }
-
     /// The providers as the daemon lists them, to the settings page and to every composer; an
     /// answer to a read asked before the last one applied is older than it, and dropped.
     pub(super) fn set_providers(
@@ -523,13 +509,12 @@ impl Shell {
     ) {
         self.open(Selection::ProjectSettings(project.to_owned()), window, cx);
         match self.settings_of_project(project, cx) {
-            Some(page) => {
+            Some(_) => {
                 if let Some(frame) = self.main.read(cx).project_frame().cloned() {
                     let (subject, place) = at.place();
                     frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
                     self.note_subject(cx);
                 }
-                page.update(cx, |page, cx| page.reveal(at, cx))
             }
             // The page is made once the project is read: it opens there then.
             None => self.reveal_asked = Some((project.to_owned(), at)),
@@ -545,7 +530,7 @@ impl Shell {
         }
     }
 
-    /// Opens Settings at a section: its tab is the one chosen.
+    /// Opens Settings at a setting.
     pub fn open_settings_at(
         &mut self,
         at: crate::settings::Reveal,
@@ -555,10 +540,9 @@ impl Shell {
         let there = self.selected == Some(Selection::Settings);
         self.open(Selection::Settings, window, cx);
         self.lead_to_setting(at.place(), there, window, cx);
-        self.settings.update(cx, |page, cx| page.reveal(at, cx));
     }
 
-    /// Leads to a setting on the page of the settings, while they are one: its line lights. Opened
+    /// Leads to a setting on the page of the settings: its line lights. Opened
     /// by the link (`there` false), the page is one place of the history, not two.
     fn lead_to_setting(
         &mut self,
@@ -567,9 +551,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(frame) = self.main.read(cx).settings_frame().cloned() else {
-            return;
-        };
+        let frame = self.main.read(cx).settings_frame().clone();
         frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
         if !there {
             self.note_subject(cx);
@@ -590,9 +572,6 @@ impl Shell {
         self.open(Selection::Settings, window, cx);
         self.choose_machine(machine.clone(), window, cx);
         self.lead_to_setting(at.place(), false, window, cx);
-        if let Some(page) = self.settings_on(&machine) {
-            page.update(cx, |page, cx| page.reveal(at, cx));
-        }
     }
 
     /// The tab of the open project's page was chosen by the user: Progress and Routines are

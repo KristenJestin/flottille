@@ -13,21 +13,21 @@ use std::collections::{HashMap, HashSet};
 use std::time::Duration;
 
 use gpui_design_system::{
-    Button, Confirm, Field, Icon, ListCard, ListRow, Listing, Modal, Section, Skeleton, Toast,
-    awaiting, changing, hoverable, icon, palette, presence, presence_of, space, toast,
+    Button, Confirm, Field, Icon, Listing, Modal, Skeleton, Toast, awaiting, changing, hoverable,
+    icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement, Styled, Task, TestSupportExt as _, Window, div, px,
+    InteractiveElement, IntoElement, ParentElement, SharedString, StatefulInteractiveElement,
+    Styled, Task, TestSupportExt as _, Window, div, px,
 };
 use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::{Command, Login, PastedCode};
-use crate::commands::{boxed, perform_later, problem_line, spaced};
+use crate::commands::{boxed, perform_later};
 use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::providers::Providers;
@@ -248,8 +248,6 @@ pub struct SignInSection {
     modals: Entity<Modals>,
     /// The programs as last listed; `None` until the daemon said.
     listed: Option<Vec<SignInRow>>,
-    /// The forges' rows as drawn: a row arrives, leaves and moves animated.
-    rows: Listing<SignInRow>,
     problem: Option<SharedString>,
     /// The sign-in the dialog shows, while it is open.
     flow: Option<Flow>,
@@ -270,18 +268,14 @@ pub struct SignInSection {
     /// The programs whose check is asked and not answered: a list read again meanwhile does not
     /// ask it twice.
     checks: HashSet<String>,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl SignInSection {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
-            scope: Default::default(),
             shell,
             modals,
             listed: None,
-            rows: Listing::default(),
             problem: None,
             flow: None,
             shown: Flow::default(),
@@ -1159,97 +1153,6 @@ impl SignInSection {
             ),
             None => modal,
         }
-    }
-}
-
-impl Render for SignInSection {
-    /// The section of the forges and trackers: a card of rows, a skeleton until the daemon said
-    /// them, and the confirmation of a sign-out.
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let this = cx.entity();
-        let forges: Vec<SignInRow> = self
-            .listed
-            .iter()
-            .flatten()
-            .filter(|row| !row.agent)
-            .cloned()
-            .collect();
-        let now = cx.background_executor().now();
-        let reduce = cx.reduce_motion();
-        self.rows.sync(
-            forges.into_iter().map(|row| (row.program.clone(), row)),
-            now,
-            reduce,
-        );
-        let drawn: Vec<_> = self
-            .rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new("forges-list");
-        for (key, placement, row) in drawn {
-            let mut item = ListRow::new(
-                ElementId::Name(format!("sign-in-row-{key}").into()),
-                SharedString::from(row.title.clone()),
-            )
-            .tag(SharedString::from(row.program.clone()));
-            if let Some(version) = &row.version {
-                item = item.tag(SharedString::from(version.clone()));
-            }
-            if let Some(host) = &row.host {
-                item = item.tag(SharedString::from(host.clone()));
-            }
-            let controls = self.controls(&this, &key, true, true, window, cx);
-            list = list.item(
-                ElementId::Name(format!("sign-in-item-{key}").into()),
-                placement,
-                item.below(controls),
-            );
-        }
-        let known = self.listed.is_some();
-        let count = self
-            .listed
-            .iter()
-            .flatten()
-            .filter(|row| !row.agent && row.signed_in == Some(true))
-            .count();
-        let check = Button::secondary("forges-check", "Check again")
-            .on_click(cx.listener(|this, _, _, cx| this.read(cx)));
-        let section = crate::all_settings::scoped(
-            Section::new("forges", "Forges and trackers"),
-            self.scope.get(),
-            cx,
-        )
-        .when(known, |section| section.count(count.to_string()))
-        .sentence(SENTENCE)
-        .action(check)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(problem_line(
-                    "forges-problem",
-                    self.problem.clone(),
-                    space::MD,
-                    cx,
-                ))
-                .child(spaced(
-                    space::MD,
-                    awaiting(
-                        "forges-waiting",
-                        !known,
-                        Skeleton::new("forges-skeleton").h(px(96.)),
-                        presence("forges-list-block", !self.rows.is_empty(), list),
-                    ),
-                )),
-        );
-        div().text_color(p.text).child(section).child(Self::confirm(
-            &this,
-            self.asked.clone(),
-            self.confirming.is_some(),
-            cx,
-        ))
     }
 }
 

@@ -3,8 +3,6 @@
 //! list, and each opens in its place. The page knows nothing of what a subject holds
 //! ([`super::subject`]): a machine's settings and a project's are the same page, whose subjects
 //! differ ([`Framed`]).
-//!
-//! It is not shown to the user yet: the dialog of before is ([`SettingsAsPage`]).
 
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
@@ -15,27 +13,14 @@ use gpui_kit::base::input::{InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle,
-    Global, InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window,
-    div, point, px,
+    InteractiveElement, IntoElement, ParentElement, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, Window, div, point, px,
 };
 
 use super::subject::{Hit, Line, Pointed, Subject, find, path_of};
 use crate::a11y::Told as _;
 use crate::design::{Scale as _, step};
 use crate::sentences::say;
-
-/// Whether the settings are this page rather than the dialog: never yet but in the tests and in the
-/// example of the shell. The last ticket of the settings turns it on, and it goes.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct SettingsAsPage(pub bool);
-
-impl Global for SettingsAsPage {}
-
-/// Whether the settings are a page in this window.
-pub fn as_page(cx: &App) -> bool {
-    cx.try_global::<SettingsAsPage>().is_some_and(|page| page.0)
-}
 
 /// At this width and under, the page has one column.
 pub const ONE_COLUMN: Pixels = px(800.);

@@ -19,23 +19,21 @@
 //! top bar's panel asks it too). In the top bar's panel, the What's new row's dot and its Dismiss
 //! fold away sideways and fade over `PANEL` once it is seen, Dismiss's hover and press the kit's.
 
-use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::{
-    Badge, Button, Confirm, DotKind, Icon, Progress, Section, Segmented, Skeleton, Toast,
-    Type as _, awaiting, changing, hoverable, palette, presence, presence_of, space, toast,
+    Badge, Button, Confirm, DotKind, Icon, Progress, Segmented, Toast, Type as _, changing,
+    palette, presence, presence_of, space, toast,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
-    div, px,
+    AnyElement, Context, ElementId, InteractiveElement, IntoElement, ParentElement, SharedString,
+    StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window, div, px,
 };
 use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
-use crate::design::{Scale as _, radius};
+use crate::design::Scale as _;
 use crate::shell::Shell;
 use crate::update_bar::Close;
 
@@ -49,9 +47,6 @@ const DOWNLOADING: &str = "Downloading…";
 
 /// The channels the window chooses, as `update.set` takes them, and their words.
 const CHANNELS: [(&str, &str); 3] = [("stable", "Stable"), ("beta", "Beta"), ("next", "Next")];
-
-/// What the Next channel is, under the choice: no one picks a channel they cannot read.
-const NEXT_IS: &str = "Next is the version after the stable one, built on every change";
 
 /// What `update.show` says.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -316,8 +311,6 @@ pub struct VersionSection {
     /// The window started again from the build that replaced its own: the update is said once the
     /// daemon says its version.
     announce: bool,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
     /// How far the panel's What's new dot and Dismiss are unfolded; none until the panel was
     /// first drawn, where they are simply there or not.
     news_mark: Option<Motion>,
@@ -348,7 +341,6 @@ impl VersionSection {
             downloads: 0,
             finishing: false,
             announce: false,
-            scope: Default::default(),
             news_mark: None,
             details: false,
             working_on_it: false,
@@ -684,59 +676,9 @@ impl VersionSection {
         .child(sessions)
         .child(wait)
     }
-
-    fn line(
-        id: &'static str,
-        label: &'static str,
-        value: AnyElement,
-        cx: &Context<Self>,
-    ) -> AnyElement {
-        Self::line_in(palette(cx), id, label, value)
-    }
-
-    fn line_in(
-        p: gpui_design_system::Palette,
-        id: &'static str,
-        label: &'static str,
-        value: AnyElement,
-    ) -> AnyElement {
-        div()
-            .id(id)
-            .flex()
-            .gap(space::MD)
-            .text_interface()
-            .child(div().w(px(96.)).flex_none().text_color(p.mute).child(label))
-            .child(div().min_w_0().text_color(p.text).child(value))
-            .test_support()
-            .into_any_element()
-    }
 }
 
 impl VersionSection {
-    /// The value of the Channel row: Stable, Beta or Next as a choice that acts at once, as
-    /// Appearance and the update's choice do, and what Next is under it; a channel the command
-    /// line chose (an alpha with its branch) is said, with a way back to each. The swap between
-    /// the two fades.
-    fn channel_choice(&self, shown: &Shown, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let choice = Self::channel_control(cx.entity().downgrade(), shown, self.asking);
-        div()
-            .flex()
-            .flex_col()
-            .gap(space::XS)
-            .child(choice)
-            .child(
-                div()
-                    .id("version-channel-next-line")
-                    .reads(NEXT_IS)
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(NEXT_IS)
-                    .test_support(),
-            )
-            .into_any_element()
-    }
-
     /// The choice alone, waiting while a request of the section `this` does (`busy`).
     pub(crate) fn channel_control(this: WeakEntity<Self>, shown: &Shown, busy: bool) -> AnyElement {
         match shown.choice() {
@@ -782,210 +724,6 @@ impl VersionSection {
                 .into_any_element()
             }
         }
-    }
-
-    /// The row of a download: its bar, the amount received in the quiet ink, and Cancel, in the
-    /// column of the other values. Drawn from the download last shown, so that it keeps its
-    /// content while it folds away.
-    fn download_row(&self, p: gpui_design_system::Palette, cx: &mut Context<Self>) -> AnyElement {
-        let Some((bar, amount)) = self.download_bar("version-bar") else {
-            return div().into_any_element();
-        };
-        div()
-            .id("version-download")
-            .flex()
-            .gap(space::MD)
-            .child(div().w(px(96.)).flex_none())
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .gap(space::MD)
-                    .child(div().flex_1().min_w_0().child(bar))
-                    .child(
-                        div()
-                            .id("version-download-amount")
-                            .reads(amount.clone())
-                            .flex_none()
-                            .text_detail()
-                            .text_color(p.mute)
-                            .child(amount)
-                            .test_support(),
-                    )
-                    .child(
-                        Button::quiet("version-download-cancel", "Cancel")
-                            .disabled(self.asking || self.finishing)
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel_download(cx))),
-                    ),
-            )
-            .test_support()
-            .into_any_element()
-    }
-}
-
-impl Render for VersionSection {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let skeleton = Skeleton::new("version-skeleton").h(px(160.));
-        let Some(shown) = self.shown.clone() else {
-            return crate::all_settings::scoped(
-                Section::new("version", "Version"),
-                self.scope.get(),
-                cx,
-            )
-            .child(awaiting("version-awaiting", true, skeleton, div()))
-            .into_any_element();
-        };
-        let this_build = changing("version-build", shown.build_line(), |text| {
-            div()
-                .id("version-build-text")
-                .reads(text.clone())
-                .child(text)
-                .test_support()
-                .into_any_element()
-        })
-        .into_any_element();
-        // The state fades when it changes.
-        let line = SharedString::from(shown.state_line());
-        let state = changing("version-state", shown.state_line(), move |_| {
-            div()
-                .id("version-state-text")
-                .reads(line.clone())
-                .child(line)
-                .test_support()
-                .into_any_element()
-        })
-        .into_any_element();
-        // One message at a time, the most recent cause first.
-        let message = shown
-            .refused
-            .clone()
-            .or(shown.download_failed.clone())
-            .or(shown.failed.clone())
-            .map(SharedString::from);
-        let busy = self.asking || shown.downloading.is_some();
-        let mut actions = div().flex().gap(space::SM).pt(space::MD);
-        if shown.staged.is_some() {
-            actions = actions.child(
-                Button::primary("version-restart-button", "Restart to update")
-                    .disabled(busy || shown.when_idle)
-                    .on_click(cx.listener(|this, _, _, cx| this.restart(cx))),
-            );
-        } else if shown.latest.is_some() {
-            actions = actions.child(
-                Button::primary("version-download", "Download")
-                    .disabled(busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.download(cx))),
-            );
-        }
-        actions = actions.child(
-            Button::secondary("version-check-now", "Check now")
-                .disabled(busy || shown.checking)
-                .on_click(cx.listener(|this, _, _, cx| this.check_now(cx))),
-        );
-        let channel = self.channel_choice(&shown, cx);
-        const CHECKS: [(&str, &str); 3] = [
-            ("automatically", "Check only"),
-            ("install", "Install when idle"),
-            ("never", "Never"),
-        ];
-        let chosen = match (shown.install, shown.automatically) {
-            (true, _) => 1,
-            (false, true) => 0,
-            (false, false) => 2,
-        };
-        let check = Segmented::new("version-check", "Updates", CHECKS, chosen)
-            .disabled(self.asking)
-            .on_choose({
-                let this = cx.entity().downgrade();
-                move |index, _, cx| {
-                    this.update(cx, |this, cx| this.set_check(CHECKS[index].0, cx))
-                        .ok();
-                }
-            });
-        let card = div()
-            .id("version-card")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(Self::line("version-this", "This build", this_build, cx))
-            .child(div().pt(space::SM).child(Self::line(
-                "version-channel-line",
-                "Channel",
-                channel,
-                cx,
-            )))
-            .child(
-                div()
-                    .pt(space::SM)
-                    .child(Self::line("version-latest", "Update", state, cx)),
-            )
-            .child(
-                presence(
-                    "version-download-line",
-                    shown.downloading.is_some() || self.finishing,
-                    self.download_row(p, cx),
-                )
-                .space(space::SM),
-            )
-            .child(
-                presence_of(
-                    "version-whats-new-line",
-                    self.whats_new
-                        .clone()
-                        .map(|since| SharedString::from(format!("Since {since}"))),
-                    {
-                        let this = cx.entity().downgrade();
-                        move |since| {
-                            // A quiet link: it reads as text, its ink fades to the accent.
-                            let link = div()
-                                .id("version-whats-new-open")
-                                .aria_label(since.clone())
-                                .cursor_pointer()
-                                .child(since)
-                                .presses(move |_, window, cx| {
-                                    this.update(cx, |this, cx| this.open_whats_new(window, cx))
-                                        .ok();
-                                });
-                            let link = hoverable(link, move |d, t| {
-                                d.text_color(mix(p.mute, p.acc_ink(), t))
-                            });
-                            Self::line_in(
-                                p,
-                                "version-whats-new",
-                                "What's new",
-                                link.into_any_element(),
-                            )
-                        }
-                    },
-                )
-                .space(space::SM),
-            )
-            .child(
-                presence_of("version-message-line", message, move |why| {
-                    div()
-                        .id("version-message")
-                        .reads(why.clone())
-                        .text_detail()
-                        .text_color(p.fail)
-                        .child(why)
-                        .test_support()
-                        .into_any_element()
-                })
-                .space(space::SM),
-            )
-            .child(div().pt(space::MD).child(check))
-            .child(actions)
-            .test_support();
-        crate::all_settings::scoped(Section::new("version", "Version"), self.scope.get(), cx)
-            .child(awaiting("version-awaiting", false, skeleton, card))
-            .into_any_element()
     }
 }
 

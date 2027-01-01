@@ -499,7 +499,7 @@ impl Shell {
                 Start::Nowhere { .. } => None,
             },
             Selection::ProjectSettings(_) | Selection::Settings => self.front.clone(),
-            Selection::Services | Selection::WhatsNew => None,
+            Selection::WhatsNew => None,
         }
     }
 
@@ -518,11 +518,6 @@ impl Shell {
         // are one"): its page says the machine is off, and what is sent waits for it.
         let off_too = matches!(selection, Selection::Session(_));
         self.reach_with(machine, off_too, window, cx, move |shell, window, cx| {
-            // A modal of another machine: the page under it is the one shown now, of the machine
-            // in front now. A reach refused never gets here, and records nothing.
-            if shell.is_modal(&selection, cx) && !shell.shows_modal(cx) {
-                shell.behind = Some((shell.front.clone(), shell.selected.clone()));
-            }
             shell.bring(to, window, cx);
             shell.select(selection, window, cx);
         });

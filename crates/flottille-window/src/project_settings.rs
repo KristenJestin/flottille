@@ -1,52 +1,40 @@
-//! A project's settings: everything that configures the project, once, on one page of tabs, one
-//! section shown at a time (`docs/projects.md`). Its repositories (with their forge, `docs/projects.md`, "Forges
-//! and tracker"), its tracker, then its Skills, Commands, Tasks and Setup (`docs/skills.md`,
-//! `docs/commands.md`), then its rules. The project page only shows and runs.
-//!
-//! Every item is a row: a click opens its dialog, its "⋯" holds the rest, a removal asks in a
-//! confirmation, and what a save did is said in a toast. Flottille never guesses a forge: a
-//! repository whose remote is a known forge's address is offered that forge ("acme/api on
-//! GitHub? Use"), and nothing is read nor written on a forge until it is declared. The window
-//! never writes the project's file: a save asks the daemon (`project.set_settings`), which checks
-//! each forge against its remote and keeps the file's comments.
+//! The settings of a project (`docs/projects.md`): what the page of its ten subjects shows
+//! (`project_settings/page.rs`, `subjects/`). It holds what the daemon said of the project and what was
+//! asked of it, and the dialogs of what is typed. Flottille never guesses a forge: a repository whose
+//! remote is a known forge's address is offered that forge, and nothing is read nor written on a
+//! forge until it is declared. The window never writes the project's file: a save asks the daemon
+//! (`project.set_settings`), which checks each forge against its remote and keeps the file's comments.
 
 use crate::a11y::Told as _;
-use crate::design::{self, Scale as _, radius, step};
-use crate::glyphs;
+use crate::design::{self, Scale as _, radius};
 use std::cell::RefCell;
-use std::collections::HashMap;
-use std::time::Instant;
 
 use flottille_core::declared::{ProjectTracker, RepositoryForge};
-use flottille_core::project::{branch_matches, cycle_sentence};
-use gpui_design_system::motion::{ENTER, MAX_STAGGER, STAGGER};
+use flottille_core::project::branch_matches;
 use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
-    Button, ChipOption, ChipPicker, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Menu,
-    Section, Select, SelectOption, Skeleton, Subpage, Switch, Tabs, Toast, Type, awaiting,
-    changing, enter, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
+    Button, EmptyLine, Field, Icon, ListCard, ListRow, Listing, Section, Select, SelectOption,
+    Toast, Type, follow_theme, hoverable, icon, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
+    InteractiveElement, IntoElement, ParentElement, Render, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
-    px, relative,
+    px,
 };
 use serde_json::{Value, json};
 
 use crate::actions::{Command, TrackerKey};
-use crate::commands::{
-    CommandsSection, boxed, boxed_short, menu_of, problem_line, section_blocks, spaced, stack,
-};
+use crate::commands::{CommandsSection, boxed, boxed_short, problem_line, spaced, stack};
 use crate::commit_checks::CommitChecks;
 use crate::conventions::{Convention, Kind};
 use crate::message_checks::MessageChecks;
 use crate::notification_settings::NotificationSettings;
-use crate::opening::{For, Next, Opened, Unread, forget_edit, said_opening};
-use crate::programs::{ProgramChecks, ProgramState, ProgramValue, program_block};
-use crate::project::{only_at_root, repository_label};
+use crate::opening::{For, Next, Opened, Unread};
+use crate::programs::ProgramChecks;
+use crate::project::repository_label;
 use crate::project_removal::ProjectRemoval;
 use crate::repositories::{ProjectRepositories, RepositoryInfo};
 use crate::rules::RulesEditor;
@@ -75,60 +63,6 @@ pub fn styled_input(
     field
 }
 
-/// A value of a project's settings as its row says it, with Edit beside it (#1650): every edit
-/// is a dialog, never a field typed on the page. Its words fade in where the former ones were
-/// when they change; `empty` stands, faint, for a value that is not set.
-pub(crate) fn value_row(
-    id: impl Fn(&str) -> ElementId,
-    value: &str,
-    empty: &'static str,
-    edit: Button,
-    cx: &App,
-) -> AnyElement {
-    let p = palette(cx);
-    let set = !value.trim().is_empty();
-    let said = SharedString::from(if set {
-        value.to_owned()
-    } else {
-        empty.to_owned()
-    });
-    let ink = if set { p.text } else { p.faint };
-    let value_id = id("value");
-    let words = changing(id("value-change"), said, move |said| {
-        div()
-            .id(value_id)
-            .reads(said.clone())
-            .mono_code()
-            .text_color(ink)
-            .line_clamp(4)
-            .text_ellipsis()
-            .child(said)
-            .test_support()
-            .into_any_element()
-    });
-    div()
-        .flex()
-        .items_center()
-        .gap(space::SM)
-        .child(
-            div()
-                .id(id("box"))
-                .flex_1()
-                .min_w_0()
-                .min_h(design::FIELD)
-                .px(space::MD)
-                .py(space::XS)
-                .rounded(radius::CONTROL)
-                .border_1()
-                .border_color(p.line2)
-                .flex()
-                .items_center()
-                .child(words),
-        )
-        .child(div().flex_none().child(edit))
-        .into_any_element()
-}
-
 /// A field's frame, `id` for the tests and the captures.
 pub fn field_frame(
     id: impl Into<ElementId>,
@@ -152,17 +86,6 @@ pub fn field_frame(
         .test_support()
 }
 
-/// The sections of the page, in order: each index entry's key and label.
-pub const SECTIONS: [(&str, &str); 7] = [
-    ("repositories", "Repositories"),
-    ("workspaces", "Workspaces"),
-    ("tasks", "Tasks"),
-    ("instructions", "Instructions"),
-    ("features", "Features"),
-    ("vault", "Vault"),
-    ("notifications", "Notifications"),
-];
-
 /// What *Agents may open windows on my screen* says: what a run is given.
 pub const WINDOWS_HINT: &str = "In Ask and Auto, each run of its agents, a program it builds or \
      starts, gets a runtime folder of its own holding your session's Wayland socket alone: never \
@@ -174,13 +97,6 @@ pub const WINDOWS_HINT: &str = "In Ask and Auto, each run of its agents, a progr
      run gets no display, though a program that names X11's socket itself may still reach it. In \
      Full, this setting changes nothing: a command runs as yours, with your own display, session \
      bus and keyring.";
-
-/// What the Vault tab says it lists.
-pub const VAULT_SENTENCE: &str = "The secrets this project's agents can use: its own first, then \
-                                  every project's. A secret is never shown.";
-
-/// The sections of the Repositories tab, in order: the page's children, which a link scrolls to.
-const REPOSITORIES_SECTIONS: [&str; 2] = ["repositories", "tracker"];
 
 /// Which forge a repository is on, as the form chooses it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -289,14 +205,6 @@ impl TrackerKind {
         }
     }
 
-    fn line(self) -> &'static str {
-        match self {
-            TrackerKind::None => "No ticket: workspaces are not linked to one",
-            TrackerKind::Github => "Issues of a repository of the project, read with gh",
-            TrackerKind::Jira => "Issues of a Jira site, read with acli, read only",
-        }
-    }
-
     fn of(tracker: Option<&ProjectTracker>) -> TrackerKind {
         match tracker {
             None => TrackerKind::None,
@@ -398,13 +306,6 @@ fn base_rule(base: &[String]) -> String {
     }
 }
 
-fn base_said(info: &RepositoryInfo) -> String {
-    match info.base.as_slice() {
-        [] => info.branch.clone().unwrap_or_else(|| "none".to_owned()),
-        base => base_rule(base),
-    }
-}
-
 /// What the daemon last answered of the project's own Remove.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Said {
@@ -479,8 +380,6 @@ struct Fields {
     lend_name: Entity<InputState>,
     /// The base branch to add.
     branch: Entity<InputState>,
-    /// What the picker of dependencies searches the other repositories with.
-    depends: Entity<InputState>,
 }
 
 /// What "Lend it to agents too" says of the entry it makes.
@@ -509,38 +408,10 @@ pub enum Reveal {
     Vault,
 }
 
-impl Reveal {
-    /// The index entry of its section.
-    fn entry(&self) -> usize {
-        let key = match self {
-            Reveal::Repository(_) | Reveal::Tracker => "repositories",
-            Reveal::Tasks => "tasks",
-            Reveal::Feature(_) => "features",
-            Reveal::Vault => "vault",
-        };
-        SECTIONS
-            .iter()
-            .position(|(k, _)| *k == key)
-            .expect("a section of the page")
-    }
-}
+impl Reveal {}
 
 pub struct ProjectSettingsPage {
     shell: crate::commands::ShellOf,
-    /// Where it was opened at, when it was.
-    revealed: Option<Reveal>,
-    /// The tab chosen: the index of its section in [`SECTIONS`]. Kept while the page is open.
-    tab: usize,
-    /// The row of Features whose page is open, by its name: kept while another tab is shown.
-    feature: Option<String>,
-    /// The scroll of the tab shown, to bring a section in view from a link.
-    scroll: ScrollHandle,
-    /// The section a link scrolls to (its place in the tab) and until when it is held there: the
-    /// rows of a tab that was not shown enter one after the other above it, and the section keeps
-    /// its place at the top meanwhile.
-    scroll_to: Option<(usize, Instant)>,
-    /// The views of the pages of Features, made once.
-    feature_pages: HashMap<String, Entity<FeaturePage>>,
     name: String,
     folder: String,
     /// The daemon answered once.
@@ -559,13 +430,9 @@ pub struct ProjectSettingsPage {
     /// The command lines its forges and tracker need, checked (`docs/protocol.md`).
     programs: Entity<ProgramChecks>,
     repository_rows: Listing<RepositoryRow>,
-    menus: HashMap<String, Entity<Menu>>,
-    more: Entity<Menu>,
     dialog: Opened<Dialog>,
     /// What the dialog chooses.
     forge_kind: ForgeKind,
-    tracker_kind: TrackerKind,
-    tracker_repository: Option<String>,
     /// The tracker's key as the daemon lists it (`docs/vault.md`, "Feature keys"), its state
     /// said beside its field; `None` until listed.
     tracker_key: Option<FeatureKeyRow>,
@@ -584,9 +451,6 @@ pub struct ProjectSettingsPage {
     /// never updated (#2019).
     base_rows: RefCell<Listing<String>>,
     base_error: Option<SharedString>,
-    depends: Vec<String>,
-    /// The dialog's "Delete the branch on merge", as edited and not yet saved.
-    delete_branch: bool,
     fields: Option<Fields>,
     dialog_error: Option<SharedString>,
     /// What is saved and not read again, on which Edit waits: one save at a time, as each sends
@@ -599,7 +463,6 @@ pub struct ProjectSettingsPage {
     next: Next<Dialog>,
     /// The confirmation of its removal, which reads what the removal would do.
     removal: Entity<ProjectRemoval>,
-    narrow: bool,
     /// The switch of the machines that have the project is open.
     machine_menu: bool,
     /// This project's own rules (`docs/projects.md`, "Rules").
@@ -646,8 +509,8 @@ pub struct ProjectSettingsPage {
     people: People,
     /// The folds open, by their subject.
     unfolded: std::collections::BTreeSet<&'static str>,
-    /// The subject drawn, while the settings are a page (`settings/frame.rs`).
-    subject: Option<&'static str>,
+    /// The subject drawn.
+    subject: &'static str,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -703,18 +566,7 @@ impl ProjectSettingsPage {
             setting.update(cx, |section, cx| section.read(cx));
             reading.update(cx, |section, cx| section.read(cx));
         });
-        let this = cx.entity().downgrade();
         let removal = cx.new(|_| ProjectRemoval::new(shell.clone(), name.clone()));
-        let more = cx.new(|cx| {
-            Menu::new("project-more", "More", cx).danger(
-                "remove-project",
-                "Remove project…",
-                move |_, cx| {
-                    this.update(cx, |this, cx| this.ask_removal(cx)).ok();
-                },
-            )
-        });
-        // A count in the tabs follows its list.
         let observed = cx.observe(&repositories, |_, _, cx| cx.notify());
         let checked = cx.observe(&programs, |_, _, cx| cx.notify());
         // The window taking the focus back while the Repositories tab is shown: the programs and
@@ -742,12 +594,6 @@ impl ProjectSettingsPage {
         ];
         Self {
             shell,
-            revealed: None,
-            tab: 0,
-            feature: None,
-            scroll: ScrollHandle::new(),
-            scroll_to: None,
-            feature_pages: HashMap::new(),
             name,
             folder: String::new(),
             loaded: false,
@@ -760,12 +606,8 @@ impl ProjectSettingsPage {
             repositories,
             programs,
             repository_rows: Listing::default(),
-            menus: HashMap::new(),
-            more,
             dialog: Opened::default(),
             forge_kind: ForgeKind::None,
-            tracker_kind: TrackerKind::None,
-            tracker_repository: None,
             tracker_key: None,
             lend_open: false,
             lend_use: 0,
@@ -775,15 +617,12 @@ impl ProjectSettingsPage {
             bases: Vec::new(),
             base_rows: RefCell::default(),
             base_error: None,
-            depends: Vec::new(),
-            delete_branch: false,
             fields: None,
             dialog_error: None,
             unread,
             key_unread: false,
             next: Next::default(),
             removal,
-            narrow: false,
             machine_menu: false,
             rules,
             message_checks,
@@ -808,7 +647,7 @@ impl ProjectSettingsPage {
             typed: rare::Form::default(),
             people: People::default(),
             unfolded: Default::default(),
-            subject: None,
+            subject: "",
             _subscriptions: [observed, checked, focused]
                 .into_iter()
                 .chain(counted)
@@ -1067,11 +906,6 @@ impl ProjectSettingsPage {
         self.dialog_error.as_deref()
     }
 
-    /// The tracker the dialog chooses.
-    pub fn tracker_choice(&self) -> TrackerKind {
-        self.tracker_kind
-    }
-
     /// The forge the dialog chooses.
     pub fn forge_choice(&self) -> ForgeKind {
         self.forge_kind
@@ -1109,13 +943,6 @@ impl ProjectSettingsPage {
 
     pub fn forge_host_field(&self) -> Option<&Entity<InputState>> {
         self.fields.as_ref().map(|f| &f.host)
-    }
-
-    pub fn set_narrow(&mut self, narrow: bool, cx: &mut Context<Self>) {
-        if self.narrow != narrow {
-            self.narrow = narrow;
-            cx.notify();
-        }
     }
 
     /// The daemon's answer to the read `asked_at` or to a save: the repositories' forges and the
@@ -1285,38 +1112,6 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// What a save sends: `project.set_settings`'s parameters, every forge and the tracker as
-    /// the file declares them, but for `forge` (a repository's) or `tracker` given.
-    fn params(
-        &self,
-        forge: Option<(&str, Option<RepositoryForge>)>,
-        lists: Option<(&str, &[String], &[String], bool)>,
-        tracker: Option<Option<ProjectTracker>>,
-    ) -> Value {
-        let repositories: Vec<Value> = self
-            .forms
-            .iter()
-            .map(|form| {
-                let declared = match forge {
-                    Some((path, ref chosen)) if path == form.path => chosen.clone(),
-                    _ => form.declared.clone(),
-                };
-                match lists {
-                    Some((path, base, depends_on, delete_branch)) if path == form.path => {
-                        json!({"path": form.path, "forge": declared, "base": base,
-                            "depends_on": depends_on, "delete_branch_on_merge": delete_branch})
-                    }
-                    _ => json!({"path": form.path, "forge": declared}),
-                }
-            })
-            .collect();
-        json!({
-            "name": self.name,
-            "repositories": repositories,
-            "tracker": tracker.unwrap_or_else(|| self.tracker.clone()),
-        })
-    }
-
     fn send(&mut self, settings: Value, asked: For<Saving>, cx: &mut Context<Self>) {
         if self.unread.is_saving(cx) || !self.loaded {
             return;
@@ -1343,11 +1138,11 @@ impl ProjectSettingsPage {
         else {
             return;
         };
-        let settings = self.params(Some((path, Some(proposal))), None, None);
         let saving = Saving::Forge {
             path: path.to_owned(),
         };
-        self.send(settings, For::no_form(saving), cx);
+        let keys = json!({"forge": proposal});
+        self.save_repository(path, keys, For::no_form(saving), cx);
     }
 
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> &Fields {
@@ -1368,7 +1163,6 @@ impl ProjectSettingsPage {
                 }),
                 lend_name: line("jira-api", window, cx),
                 branch: line("develop", window, cx),
-                depends: line("Add a repository…", window, cx),
             };
             self._subscriptions.push(cx.subscribe_in(
                 &fields.branch,
@@ -1428,12 +1222,8 @@ impl ProjectSettingsPage {
         repository_field.update(cx, |f, cx| f.set_value(repository, window, cx));
         let branch_field = self.fields(window, cx).branch.clone();
         branch_field.update(cx, |f, cx| f.set_value("", window, cx));
-        let depends_field = self.fields(window, cx).depends.clone();
-        depends_field.update(cx, |f, cx| f.set_value("", window, cx));
         self.forge_kind = shown.as_ref().map_or(ForgeKind::None, ForgeKind::of);
         self.bases = form.base.clone();
-        self.depends = form.depends_on.clone();
-        self.delete_branch = form.delete_branch_on_merge;
         // The rows of another repository's dialog are not this one's to fold away.
         self.base_rows = RefCell::default();
         self.base_error = None;
@@ -1488,39 +1278,9 @@ impl ProjectSettingsPage {
         &self.bases
     }
 
-    /// The repositories the dialog's repository depends on.
-    pub fn depends(&self) -> &[String] {
-        &self.depends
-    }
-
-    /// Whether the dialog's repository deletes the branch of a pull request it merges.
-    pub fn deletes_branch_on_merge(&self) -> bool {
-        self.delete_branch
-    }
-
-    /// "Delete the branch on merge", flipped.
-    pub fn toggle_delete_branch(&mut self, cx: &mut Context<Self>) {
-        self.delete_branch = !self.delete_branch;
-        self.dialog_error = None;
-        cx.notify();
-    }
-
     /// The branch field's refusal, under its field.
     pub fn base_error(&self) -> Option<&str> {
         self.base_error.as_deref()
-    }
-
-    /// The repositories the dialog's repository depends on, as the picker gives them: in the order
-    /// they were added.
-    pub fn set_dependencies(&mut self, depends: Vec<String>, cx: &mut Context<Self>) {
-        self.depends = depends;
-        self.dialog_error = None;
-        cx.notify();
-    }
-
-    /// The field the picker of dependencies searches the other repositories with.
-    pub fn depends_search(&self) -> Option<&Entity<InputState>> {
-        self.fields.as_ref().map(|f| &f.depends)
     }
 
     pub fn branch_field(&self) -> Option<&Entity<InputState>> {
@@ -1561,15 +1321,6 @@ impl ProjectSettingsPage {
         lend_field.update(cx, |f, cx| f.set_value(lend_name, window, cx));
         self.lend_open = false;
         self.lend_use = 0;
-        // On the page the others are chosen there: only Jira has a dialog.
-        self.tracker_kind = match self.subject {
-            Some(_) => TrackerKind::Jira,
-            None => TrackerKind::of(self.tracker.as_ref()),
-        };
-        self.tracker_repository = match &self.tracker {
-            Some(ProjectTracker::Github { repository }) => Some(repository.clone()),
-            _ => None,
-        };
         self.dialog.open(Dialog::Tracker);
         self.dialog_error = None;
         cx.notify();
@@ -1584,17 +1335,6 @@ impl ProjectSettingsPage {
     pub fn choose_forge(&mut self, kind: ForgeKind, cx: &mut Context<Self>) {
         self.forge_kind = kind;
         self.dialog_error = None;
-        cx.notify();
-    }
-
-    pub fn choose_tracker(&mut self, kind: TrackerKind, cx: &mut Context<Self>) {
-        self.tracker_kind = kind;
-        self.dialog_error = None;
-        cx.notify();
-    }
-
-    pub fn choose_tracker_repository(&mut self, path: String, cx: &mut Context<Self>) {
-        self.tracker_repository = Some(path);
         cx.notify();
     }
 
@@ -1750,76 +1490,29 @@ impl ProjectSettingsPage {
                         repository,
                     }),
                 };
-                // Said here as a sentence: the daemon would refuse the same cycle in the file's
-                // words, which are for the command line.
-                let graph: Vec<(String, Vec<String>)> = self
-                    .forms
-                    .iter()
-                    .map(|form| match form.path == path {
-                        true => (path.clone(), self.depends.clone()),
-                        false => (form.path.clone(), form.depends_on.clone()),
-                    })
-                    .collect();
-                if let Some(sentence) = cycle_sentence(&graph, &path) {
-                    self.dialog_error = Some(sentence.into());
-                    cx.notify();
-                    return;
-                }
-                let lists = (
-                    &path[..],
-                    &self.bases[..],
-                    &self.depends[..],
-                    self.delete_branch,
-                );
-                let settings = self.params(Some((&path, forge)), Some(lists), None);
-                let asked = self.dialog.ask(Saving::Forge { path });
-                self.send(settings, asked, cx);
+                let keys = json!({"forge": forge, "base": self.bases});
+                let asked = self.dialog.ask(Saving::Forge { path: path.clone() });
+                self.save_repository(&path, keys, asked, cx);
             }
             Some(Dialog::Tracker) => {
-                let tracker = match self.tracker_kind {
-                    TrackerKind::None => None,
-                    TrackerKind::Github => {
-                        let paths = self.github_paths();
-                        let repository = self
-                            .tracker_repository
-                            .clone()
-                            .filter(|path| paths.contains(path))
-                            .or_else(|| paths.first().cloned());
-                        match repository {
-                            Some(repository) => Some(ProjectTracker::Github { repository }),
-                            None => {
-                                self.dialog_error = Some(
-                                    "No repository of the project is on GitHub: give one its \
-                                     forge first."
-                                        .into(),
-                                );
-                                cx.notify();
-                                return;
-                            }
-                        }
-                    }
-                    TrackerKind::Jira => Some(ProjectTracker::Jira {
-                        site: value(&fields.site),
-                        projects: value(&fields.keys)
-                            .split([',', ' '])
-                            .map(str::trim)
-                            .filter(|key| !key.is_empty())
-                            .map(str::to_owned)
-                            .collect(),
-                        worklog_token: None,
-                    }),
+                let projects = value(&fields.keys);
+                let projects = projects.split([',', ' ']).map(str::trim);
+                let tracker = ProjectTracker::Jira {
+                    site: value(&fields.site),
+                    projects: projects
+                        .filter(|key| !key.is_empty())
+                        .map(str::to_owned)
+                        .collect(),
+                    worklog_token: None,
                 };
-                let key = match &tracker {
-                    Some(ProjectTracker::Jira { .. }) => self.key_change(&fields, cx),
-                    _ => None,
-                };
+                let key = self.key_change(&fields, cx);
                 // The key leaves the field as it is sent: nothing of the window keeps it.
                 if key.as_ref().is_some_and(|key| key.secret.is_some()) {
                     fields
                         .key
                         .update(cx, |field, cx| field.set_value("", window, cx));
                 }
-                let settings = self.params(None, None, Some(tracker));
+                let settings = json!({"name": self.name, "tracker": tracker});
                 if self.unread.is_saving(cx) || !self.loaded {
                     return;
                 }
@@ -1845,308 +1538,6 @@ impl ProjectSettingsPage {
         self.removal.update(cx, |removal, cx| removal.ask(cx));
     }
 
-    fn repository_menu(&mut self, path: &str, cx: &mut Context<Self>) -> Entity<Menu> {
-        let this = cx.entity().downgrade();
-        let repositories = self.repositories.downgrade();
-        menu_of(
-            &mut self.menus,
-            "repository",
-            path,
-            cx,
-            move |path, menu| {
-                let (edit, path_edit, path_remove) =
-                    (this.clone(), path.to_owned(), path.to_owned());
-                menu.entry(
-                    format!("edit-repository-{path}"),
-                    "Edit",
-                    None,
-                    move |window, cx| {
-                        edit.update(cx, |this, cx| this.open_repository(&path_edit, window, cx))
-                            .ok();
-                    },
-                )
-                .danger(
-                    format!("remove-repository-{path}"),
-                    "Remove from the project…",
-                    move |_, cx| {
-                        repositories
-                            .update(cx, |section, cx| section.remove(&path_remove, cx))
-                            .ok();
-                    },
-                )
-            },
-        )
-    }
-
-    /// The labelled values of a repository's row: where it starts from, its remote, its forge.
-    fn values(&self, info: &RepositoryInfo, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let path = info.path.clone();
-        let form = self.forms.iter().find(|form| form.path == path);
-        let id = |part: &str| ElementId::Name(format!("repository-{part}-{path}").into());
-        let value =
-            |id: ElementId, label_id: ElementId, label: &'static str, text: String, width: f32| {
-                div()
-                    .w(relative(width))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(
-                        div()
-                            .id(label_id)
-                            .reads(label)
-                            .text_small()
-                            .text_color(p.faint)
-                            .child(label)
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .id(id)
-                            .reads(SharedString::from(text.clone()))
-                            .mono_code()
-                            .text_color(p.mute)
-                            .whitespace_nowrap()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .child(SharedString::from(text))
-                            .test_support(),
-                    )
-            };
-        let remote = match &info.url {
-            Some(url) => format!("{} · {}", info.remote, short_remote(url, &self.folder)),
-            None => "local only".to_owned(),
-        };
-        // The form holds what was saved last; the repository's reading may be older.
-        let declared = form
-            .and_then(|form| form.declared.as_ref())
-            .or(info.forge.as_ref());
-        let forge: gpui_kit::AnyElement = match form {
-            Some(form) if form.proposed() => {
-                let proposal = form.proposal.clone().expect("proposed");
-                let said = format!(
-                    "{} on {}?",
-                    proposal.repository(),
-                    ForgeKind::of(&proposal).label()
-                );
-                let used = path.clone();
-                div()
-                    .w(relative(0.41))
-                    .min_w_0()
-                    .flex()
-                    .flex_col()
-                    .child(div().text_small().text_color(p.faint).child("Forge"))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(space::SM)
-                            .child(
-                                div()
-                                    .id(id("forge"))
-                                    .reads(SharedString::from(said.clone()))
-                                    .flex_1()
-                                    .min_w_0()
-                                    .mono_code()
-                                    .text_color(p.run)
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child(SharedString::from(said))
-                                    .test_support(),
-                            )
-                            .child(hoverable(
-                                div()
-                                    .id(id("use"))
-                                    .aria_label("Use")
-                                    .flex_none()
-                                    .px(space::SM)
-                                    .rounded(radius::SMALL)
-                                    .border_1()
-                                    .border_color(p.line2)
-                                    .text_small()
-                                    .medium()
-                                    .text_color(p.text)
-                                    .cursor_pointer()
-                                    .child("Use")
-                                    .presses(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        cx.stop_propagation();
-                                        this.use_proposal(&used, cx)
-                                    })),
-                                move |d, t| d.bg(p.hover.opacity(t)),
-                            )),
-                    )
-                    .into_any_element()
-            }
-            Some(RepositoryForm {
-                declared: Some(forge),
-                disagrees: Some(why),
-                ..
-            }) => div()
-                .w(relative(0.41))
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().text_small().text_color(p.faint).child("Forge"))
-                .child(
-                    div()
-                        .id(id("forge"))
-                        .reads(SharedString::from(forge_said(forge)))
-                        .mono_code()
-                        .text_color(p.fail)
-                        .whitespace_nowrap()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .child(SharedString::from(format!("{} · {why}", forge_said(forge))))
-                        .test_support(),
-                )
-                .into_any_element(),
-            _ => {
-                match declared {
-                    None => value(
-                        id("forge"),
-                        id("forge-label"),
-                        "Forge",
-                        "None".to_owned(),
-                        0.41,
-                    )
-                    .into_any_element(),
-                    Some(forge) => {
-                        // The repository on the forge is said only when the remote does not
-                        // lead to it already.
-                        let from_remote = form
-                            .and_then(|form| form.proposal.as_ref())
-                            .is_some_and(|proposal| proposal == forge);
-                        let head = if from_remote {
-                            ForgeKind::of(forge).label().to_owned()
-                        } else {
-                            forge_said(forge)
-                        };
-                        let kind = ForgeKind::of(forge);
-                        ProgramValue::new(
-                            id("forge"),
-                            id("forge-label"),
-                            "Forge",
-                            Some(head),
-                            kind.program().unwrap_or_default(),
-                            self.programs.read(cx).repository(&path),
-                        )
-                        .width(0.41)
-                        .into_any_element()
-                    }
-                }
-            }
-        };
-        let programs = self.programs.read(cx);
-        // A read that never succeeded is said on the line of each program the page needs.
-        let state = programs.repository(&path).cloned().or_else(|| {
-            let program = ForgeKind::of(declared?).program()?;
-            programs.is_unread().then(|| ProgramState::unread(program))
-        });
-        let block = program_block(
-            &format!("repository-program-{path}"),
-            state.as_ref(),
-            &self.shell,
-            &self.programs,
-            cx,
-        );
-        div()
-            .mt(step::TIGHT)
-            .flex()
-            .flex_col()
-            .child(
-                div()
-                    .flex()
-                    .gap(space::LG)
-                    .child(value(
-                        id("base"),
-                        id("base-label"),
-                        "Starts from",
-                        base_said(info),
-                        0.22,
-                    ))
-                    .child(value(
-                        id("remote"),
-                        id("remote-label"),
-                        "Remote",
-                        remote,
-                        0.37,
-                    ))
-                    .child(forge),
-            )
-            .child(block)
-    }
-
-    fn repository_row(&mut self, row: &RepositoryRow, cx: &mut Context<Self>) -> ListRow {
-        let p = palette(cx);
-        match row {
-            RepositoryRow::Known(info) => {
-                let label = repository_label(&self.name, &info.path);
-                let menu = self.repository_menu(&info.path, cx);
-                let path = info.path.clone();
-                let mut row = ListRow::new(
-                    ElementId::Name(format!("repository-{}", info.path).into()),
-                    SharedString::from(label),
-                )
-                .mono()
-                .leading(icon(Icon::Folder).size(px(15.)).text_color(p.faint))
-                .below(self.values(info, cx))
-                .more(menu)
-                .on_click(
-                    cx.listener(move |this, _, window, cx| this.open_repository(&path, window, cx)),
-                );
-                let depends_on = self
-                    .forms
-                    .iter()
-                    .find(|form| form.path == info.path)
-                    .map(|form| {
-                        let labels: Vec<_> = form
-                            .depends_on
-                            .iter()
-                            .map(|path| repository_label(&self.name, path))
-                            .collect();
-                        labels.join(", ")
-                    })
-                    .unwrap_or_default();
-                if !depends_on.is_empty() {
-                    row = row.detail(SharedString::from(format!("depends on {depends_on}")));
-                }
-                if !info.found {
-                    row = row.tag("not in the folder");
-                }
-                let shown = Dialog::Repository(info.path.clone());
-                said_opening(row, self.next.on(cx) == Some(&shown))
-            }
-            RepositoryRow::Found(path) => {
-                let label = repository_label(&self.name, path);
-                let adding = self.repositories.read(cx).is_adding(path);
-                let busy = self.repositories.read(cx).is_busy();
-                let (added, repositories) = (path.clone(), self.repositories.downgrade());
-                ListRow::new(
-                    ElementId::Name(format!("found-repository-{path}").into()),
-                    SharedString::from(format!("{label}/")),
-                )
-                .mono()
-                .leading(icon(Icon::Folder).size(px(15.)).text_color(p.line2))
-                .detail("found in the folder")
-                .trailing(
-                    Button::secondary(
-                        ElementId::Name(format!("add-repository-{path}").into()),
-                        if adding { "Adding…" } else { "Add" },
-                    )
-                    .leading(Icon::Plus)
-                    .disabled(busy)
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        repositories
-                            .update(cx, |section, cx| section.add(&added, cx))
-                            .ok();
-                    }),
-                )
-            }
-        }
-    }
-
     /// The rows follow the repositories as they were last read.
     fn sync_repositories(&mut self, cx: &mut Context<Self>) {
         let read = self.repositories.read(cx).repositories().cloned();
@@ -2164,104 +1555,6 @@ impl ProjectSettingsPage {
                 );
             self.repository_rows.sync(rows, now, cx.reduce_motion());
         }
-    }
-
-    fn repositories_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        self.sync_repositories(cx);
-        let read = self.repositories.read(cx).repositories().cloned();
-        let drawn: Vec<_> = self
-            .repository_rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new("repository-list");
-        for (key, placement, row) in drawn {
-            let row = self.repository_row(&row, cx);
-            list = list.item(
-                ElementId::Name(format!("repository-item-{key}").into()),
-                placement,
-                row,
-            );
-        }
-        let count = read.as_ref().map_or(0, |read| read.listed.len());
-        let problem = self
-            .repositories
-            .read(cx)
-            .problem()
-            .map(|why| SharedString::from(why.to_owned()));
-        // The folder is the only repository: the section does not read as a list of one.
-        let alone = read.as_ref().is_some_and(|read| {
-            let paths: Vec<_> = read.listed.iter().map(|info| info.path.clone()).collect();
-            only_at_root(&paths)
-        });
-        let none = read
-            .as_ref()
-            .is_some_and(|read| read.listed.is_empty() && read.new.is_empty());
-        let section = Section::new("repositories", "Repositories")
-            .when(!alone, |section| section.count(count.to_string()))
-            .sentence(if alone {
-                "The project folder is the repository."
-            } else {
-                "The git repositories of the project. Each workspace gets its own copy of each."
-            })
-            .child(section_blocks(
-                "repositories-blocks",
-                !self.repository_rows.is_empty() || none || problem.is_some(),
-                space::MD,
-                stack(space::MD)
-                    .child(
-                        presence(
-                            "repository-list-block",
-                            !self.repository_rows.is_empty(),
-                            list,
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence(
-                            "no-repositories-block",
-                            none,
-                            EmptyLine::new(
-                                "no-repositories",
-                                Icon::Folder,
-                                "No git repository in this folder yet. Flottille looks again \
-                                 when you come back.",
-                            ),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(problem_line("repositories-problem", problem, space::MD, cx)),
-            ));
-        // Adding a second repository (or removing the last other) changes the section's words:
-        // it fades back in rather than swapping them at once.
-        changing(
-            "repositories-framing",
-            if alone { "alone" } else { "several" },
-            move |_| section.into_any_element(),
-        )
-    }
-
-    /// The branches of the project's workspaces: the prefix, a field with its Save, empty
-    /// allowed, then the format every branch must match.
-    fn branches_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
-        let id = |part: &str| ElementId::Name(format!("branch-prefix-{part}-{}", self.name).into());
-        let kept = self.branch_prefix.clone().unwrap_or_default();
-        let warning = Self::refused_by_format(kept.trim(), &self.branch_format, cx);
-        let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.branch_prefix.is_none() || self.unread.holds(PREFIX_SAVED, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.edit_branch_prefix(window, cx)));
-        Section::new(format!("branches-section-{}", self.name), "Branches")
-            .sentence("How new workspaces name their branch.")
-            .child(
-                Field::new(
-                    id("field"),
-                    "Prefix",
-                    value_row(id, &kept, "None", edit, cx),
-                )
-                .hint(Self::prefix_said(&kept))
-                .warning(warning),
-            )
-            .child(self.branch_format.clone())
     }
 
     /// What a prefix gives a new workspace's branch.
@@ -2331,71 +1624,6 @@ impl ProjectSettingsPage {
                 "New workspaces get {prefix}/…, which the branch format refuses."
             ))
         })
-    }
-
-    fn tracker_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let kind = TrackerKind::of(self.tracker.as_ref());
-        let detail = match &self.tracker {
-            None => "workspaces are not linked to a ticket".to_owned(),
-            Some(ProjectTracker::Github { repository }) => format!(
-                "of {} · a ticket is #123",
-                repository_label(&self.name, repository)
-            ),
-            Some(ProjectTracker::Jira { site, projects, .. }) => {
-                let key = projects.first().map_or("ABC", String::as_str);
-                format!("{site} · {} · a ticket is {key}-123", projects.join(", "))
-            }
-        };
-        let programs = self.programs.read(cx);
-        let state = programs.tracker().cloned().or_else(|| {
-            let program = kind.program()?;
-            programs.is_unread().then(|| ProgramState::unread(program))
-        });
-        let block = program_block(
-            "tracker-program",
-            state.as_ref(),
-            &self.shell,
-            &self.programs,
-            cx,
-        );
-        // The program its tickets are read with, said as a repository's forge says it.
-        let reads_with = kind.program().map(|program| {
-            ProgramValue::new(
-                "tracker-program-value",
-                "tracker-program-value-label",
-                "Reads with",
-                None,
-                program,
-                programs.tracker(),
-            )
-        });
-        let row = ListRow::new("tracker-row", kind.label())
-            .leading(icon(glyphs::TICKET).size(px(15.)).text_color(p.faint))
-            .detail(SharedString::from(detail))
-            .below(
-                div()
-                    .mt(step::TIGHT)
-                    .flex()
-                    .flex_col()
-                    .children(reads_with)
-                    .child(block),
-            )
-            .on_click(cx.listener(|this, _, window, cx| this.open_tracker(window, cx)));
-        let row = said_opening(row, self.next.on(cx) == Some(&Dialog::Tracker));
-        Section::new("tracker", "Tracker")
-            .sentence("Where the project's tickets come from.")
-            // A skeleton stands for the row until the project's file is read.
-            .child(awaiting(
-                "tracker-waiting",
-                !self.loaded && self.error.is_none(),
-                Skeleton::new("tracker-skeleton").h(px(56.)),
-                Field::new(
-                    "tracker-tickets-from",
-                    "Tickets from",
-                    ListCard::new("tracker-list").row(row),
-                ),
-            ))
     }
 
     /// The base branches of the repository's dialog: a list of branches in order of preference
@@ -2527,101 +1755,6 @@ impl ProjectSettingsPage {
             .error(self.base_error.clone())
     }
 
-    /// The other repositories of the project, in a picker of chips: the ones this repository
-    /// depends on, in the order they were added.
-    fn depends_picker(
-        &self,
-        path: &str,
-        search: &Entity<InputState>,
-        this: WeakEntity<Self>,
-        cx: &App,
-    ) -> gpui_kit::AnyElement {
-        let p = palette(cx);
-        let others: Vec<_> = self.forms.iter().filter(|form| form.path != path).collect();
-        let options: Vec<ChipOption> = others
-            .iter()
-            .map(|form| {
-                let remote = match &form.url {
-                    Some(url) => short_remote(url, &self.folder),
-                    None => "local only".to_owned(),
-                };
-                ChipOption::new(form.path.clone(), repository_label(&self.name, &form.path))
-                    .detail(remote)
-            })
-            .collect();
-        let hint = match others.is_empty() {
-            true => "The project has no other repository.",
-            false => {
-                "Prepared and merged first. A repository never depends on itself or on one \
-                      that depends on it."
-            }
-        };
-        let picker = ChipPicker::new(
-            "depends-on",
-            "Depends on",
-            search,
-            options,
-            self.depends.iter().cloned().map(SharedString::from),
-        )
-        .placeholder("Add a repository…")
-        .on_change(move |keys, _, cx| {
-            let depends = keys.iter().map(ToString::to_string).collect();
-            this.update(cx, |this, cx| this.set_dependencies(depends, cx))
-                .ok();
-        });
-        div()
-            .id("depends-field")
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .child(picker)
-            .child(
-                div()
-                    .id("depends-field-hint")
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(hint)
-                    .test_support(),
-            )
-            .test_support()
-            .into_any_element()
-    }
-
-    /// Whether its agents' runs may open windows on the user's screen: the user's alone.
-    fn windows_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let this = cx.entity().downgrade();
-        Section::new(format!("windows-section-{}", self.name), "Windows")
-            .sentence("What its agents' runs may show on your screen.")
-            .child(
-                Switch::new(
-                    "project-windows",
-                    self.windows,
-                    "Agents may open windows on my screen",
-                )
-                .hint(WINDOWS_HINT)
-                .on_click(move |_, _, cx| {
-                    this.update(cx, |this, cx| this.toggle_windows(cx)).ok();
-                }),
-            )
-    }
-
-    /// What a merge of this repository's pull requests does with their branch.
-    fn delete_branch_switch(&self, this: WeakEntity<Self>) -> Switch {
-        Switch::new(
-            "delete-branch-on-merge",
-            self.delete_branch,
-            "Delete the branch after merging",
-        )
-        .hint(
-            "A merge by an agent deletes the pull request's branch on the forge, unless the \
-             workspace resumed a branch that already existed.",
-        )
-        .on_click(move |_, _, cx| {
-            this.update(cx, |this, cx| this.toggle_delete_branch(cx))
-                .ok();
-        })
-    }
-
     /// The dialog of a repository or of the tracker, made from the page read: it writes nothing
     /// of it (#2019).
     fn dialog_modal(section: &Entity<Self>, window: &mut Window, cx: &mut App) -> impl IntoElement {
@@ -2647,7 +1780,7 @@ impl ProjectSettingsPage {
                 (format!("Repository {label}"), format!("{place}{remote}."))
             }
             Some(Dialog::Tracker) | None => (
-                "Tracker".to_owned(),
+                say!("project_settings.tickets.jira_title").to_owned(),
                 "Where the project's tickets are.".to_owned(),
             ),
         };
@@ -2664,17 +1797,7 @@ impl ProjectSettingsPage {
             return modal;
         };
         // Made before the lines that borrow `cx` for as long as they live.
-        let lists = match s.dialog.on().cloned() {
-            Some(Dialog::Repository(path)) => {
-                let bases = s.base_field(section.downgrade(), &fields.branch, cx);
-                Some((
-                    bases,
-                    s.depends_picker(&path, &fields.depends, section.downgrade(), cx),
-                    s.delete_branch_switch(section.downgrade()),
-                ))
-            }
-            _ => None,
-        };
+        let bases = s.base_field(section.downgrade(), &fields.branch, cx);
         let worklog = s.key_field(section.downgrade(), &fields, cx);
         let error = problem_line("settings-modal-error", s.dialog_error.clone(), px(0.), cx);
         let save = Button::primary("save-settings-modal", "Save")
@@ -2715,8 +1838,6 @@ impl ProjectSettingsPage {
                     format!("As {}.", s.forge_kind.shape())
                 };
                 let disagrees = form.as_ref().and_then(|form| form.disagrees.clone());
-                let (bases, depends, delete_branch) =
-                    lists.expect("made for a repository's dialog");
                 modal
                     .child(
                         div()
@@ -2726,19 +1847,12 @@ impl ProjectSettingsPage {
                             .child(
                                 Section::new("settings-section-branches", "Branches")
                                     .sentence(
-                                        "Where a workspace starts from, and what a merge does \
-                                         with the branch.",
+                                        "Where a workspace starts from.",
                                     )
                                     .child(
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap(space::LG)
-                                            .child(bases)
-                                            .child(delete_branch),
+                                        bases,
                                     ),
                             )
-                            .child(depends)
                             .child(
                                 Section::new("settings-section-forge", "Pull requests")
                                     .sentence(
@@ -2806,116 +1920,19 @@ impl ProjectSettingsPage {
                     .action(save)
             }
             Some(Dialog::Tracker) => {
-                let options = TrackerKind::ALL
-                    .into_iter()
-                    .map(|kind| SelectOption::new(kind.word(), kind.label()).line(kind.line()));
-                let chosen = TrackerKind::ALL
-                    .iter()
-                    .position(|kind| *kind == s.tracker_kind)
-                    .unwrap_or(0);
-                let this = section.downgrade();
-                let select =
-                    Select::new("tracker-kind", options, chosen).on_choose(move |index, _, cx| {
-                        this.update(cx, |this, cx| {
-                            this.choose_tracker(TrackerKind::ALL[index], cx)
-                        })
-                        .ok();
-                    });
-                let paths = s.github_paths();
-                let chosen_path = s
-                    .tracker_repository
-                    .as_ref()
-                    .and_then(|path| paths.iter().position(|p| p == path))
-                    .unwrap_or(0);
-                let forges: HashMap<String, String> = s
-                    .forms
-                    .iter()
-                    .filter_map(|form| {
-                        Some((
-                            form.path.clone(),
-                            form.declared.as_ref()?.repository().to_owned(),
-                        ))
-                    })
-                    .collect();
-                let repositories = paths.iter().map(|path| {
-                    SelectOption::new(
-                        SharedString::from(path.clone()),
-                        SharedString::from(format!(
-                            "{} · {}",
-                            repository_label(&s.name, path),
-                            forges.get(path).cloned().unwrap_or_default()
-                        )),
-                    )
-                });
-                let this = section.downgrade();
-                let picked = paths.clone();
-                let repository = Select::new("tracker-repository", repositories, chosen_path)
-                    .on_choose(move |index, _, cx| {
-                        let path = picked[index].clone();
-                        this.update(cx, |this, cx| this.choose_tracker_repository(path, cx))
-                            .ok();
-                    });
-                let github = if paths.is_empty() {
-                    div()
-                        .id("tracker-no-github")
-                        .text_detail()
-                        .text_color(p.wait_ink())
-                        .child(
-                            "No repository of the project is on GitHub: give one its forge in \
-                             Repositories first.",
-                        )
-                        .test_support()
-                        .into_any_element()
-                } else {
-                    Field::new("tracker-repository-field", "Of the repository", repository)
-                        .hint("A ticket is an issue number: #123.")
-                        .into_any_element()
-                };
-                modal
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(Field::new("tracker-kind-field", "Tickets", select))
-                            .child(
-                                presence(
-                                    "tracker-github-block",
-                                    s.tracker_kind == TrackerKind::Github,
-                                    github,
-                                )
-                                .space(space::LG),
-                            )
-                            .child(
-                                presence(
-                                    "tracker-jira-block",
-                                    s.tracker_kind == TrackerKind::Jira,
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(space::LG)
-                                        .child(Field::new(
-                                            "tracker-site-field",
-                                            "Site",
-                                            boxed("tracker-site", Input::new(&fields.site), cx),
-                                        ))
-                                        .child(
-                                            Field::new(
-                                                "tracker-keys-field",
-                                                "Project keys",
-                                                boxed_short("tracker-keys", Input::new(&fields.keys), cx),
-                                            )
-                                            .hint(
-                                                "A ticket is a key of one of these projects (ABC-123), read \
-                                                 with acli when it is signed in to this site.",
-                                            ),
-                                        )
-                                        .child(worklog),
-                                )
-                                .space(space::LG),
-                            )
-                    )
-                    .kept(error)
-                    .action(save)
+                let site = boxed("tracker-site", Input::new(&fields.site), cx);
+                let keys = boxed_short("tracker-keys", Input::new(&fields.keys), cx);
+                let jira = div()
+                    .flex()
+                    .flex_col()
+                    .gap(space::LG)
+                    .child(Field::new("tracker-site-field", "Site", site))
+                    .child(Field::new("tracker-keys-field", "Project keys", keys).hint(
+                        "A ticket is a key of one of these projects (ABC-123), read with acli \
+                         when it is signed in to this site.",
+                    ))
+                    .child(worklog);
+                modal.child(jira).kept(error).action(save)
             }
         }
     }
@@ -3052,11 +2069,6 @@ impl ProjectSettingsPage {
             .child(presence("tracker-lend-block", self.lend_open, lend).space(space::LG))
     }
 
-    /// Where it was opened at, from the project page.
-    pub fn revealed(&self) -> Option<&Reveal> {
-        self.revealed.as_ref()
-    }
-
     /// The machine whose page this is (`None`: this one).
     pub fn machine(&self) -> Option<&str> {
         self.shell.machine()
@@ -3084,98 +2096,11 @@ impl ProjectSettingsPage {
     /// tracker need and the repositories of the folder. Asked when the tab opens and each time
     /// the window takes the focus back while it is shown; nothing while another tab is.
     fn read_again(&mut self, cx: &mut Context<Self>) {
-        let shown = match self.subject {
-            Some(subject) => matches!(subject, "repositories" | "tickets"),
-            None => SECTIONS[self.tab.min(SECTIONS.len() - 1)].0 == "repositories",
-        };
-        if !shown {
+        if !matches!(self.subject, "repositories" | "tickets") {
             return;
         }
         self.programs.update(cx, |checks, cx| checks.refresh(cx));
         self.repositories.update(cx, |section, cx| section.read(cx));
-    }
-
-    /// Opened at a repository, the tracker, the tasks or a feature: their tab is the one chosen.
-    pub fn reveal(&mut self, at: Reveal, cx: &mut Context<Self>) {
-        let shown = self.tab;
-        self.tab = at.entry();
-        if self.tab != shown {
-            self.read_again(cx);
-        }
-        if let Reveal::Feature(name) = &at {
-            self.feature = Some(name.clone());
-        }
-        // The tab may already be shown, scrolled: the link says where it starts, or the section
-        // it is about.
-        match &at {
-            Reveal::Tracker => {
-                let at = REPOSITORIES_SECTIONS
-                    .iter()
-                    .position(|part| *part == "tracker")
-                    .expect("a section of the tab");
-                self.scroll_to = Some((
-                    at,
-                    cx.background_executor().now() + STAGGER * MAX_STAGGER as u32 + ENTER,
-                ));
-            }
-            // A scroll to the tracker still under way is dropped: this tab starts at its top.
-            _ => {
-                self.scroll_to = None;
-                self.scroll.set_offset(Point::default());
-            }
-        }
-        self.revealed = Some(at);
-        cx.notify();
-    }
-
-    /// What each tab counts, once its list is read: the repositories and the tasks.
-    fn counts(&self, cx: &App) -> [Option<usize>; 7] {
-        [
-            self.repositories
-                .read(cx)
-                .repositories()
-                .map(|read| read.listed.len()),
-            None,
-            self.tasks.read(cx).tasks().map(<[_]>::len),
-            None,
-            None,
-            None,
-            None,
-        ]
-    }
-
-    /// The tab chosen: the index of its section in [`SECTIONS`].
-    pub fn tab(&self) -> usize {
-        self.tab
-    }
-
-    /// Chooses the tab of that section: it shows alone.
-    pub fn choose(&mut self, entry: usize, cx: &mut Context<Self>) {
-        // The section a link held is not the one of another tab.
-        self.scroll_to = None;
-        let entry = entry.min(SECTIONS.len() - 1);
-        if self.tab != entry {
-            self.tab = entry;
-            forget_edit(cx);
-            // A tab starts at its top, not where the former one was scrolled to.
-            self.scroll.set_offset(Point::default());
-            self.read_again(cx);
-            cx.notify();
-        }
-    }
-
-    /// The row of Features whose page is open.
-    pub fn open_feature(&self) -> Option<&str> {
-        self.feature.as_deref()
-    }
-
-    /// Opens the page of a row of Features, or goes back to the list.
-    pub fn set_feature(&mut self, key: Option<String>, cx: &mut Context<Self>) {
-        if self.feature != key {
-            self.feature = key;
-            forget_edit(cx);
-            cx.notify();
-        }
     }
 
     /// The rows follow the keys the project sees, once the vault was read.
@@ -3200,200 +2125,6 @@ impl ProjectSettingsPage {
                 })
                 .ok();
         })
-    }
-
-    /// The Vault tab: the entries the project sees, its own first, then every project's, each
-    /// the row of Settings' Vault (never a value). "New entry" and a row open that page's own
-    /// dialog, and the list follows the vault's changes as the daemon announces them.
-    fn vault_tab(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        self.sync_vault(cx);
-        let drawn: Vec<_> = self
-            .vault_rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut list = ListCard::new("project-vault-list");
-        let vault = self.shell.upgrade().map(|shell| shell.read(cx).vault(cx));
-        for (key, placement, entry) in drawn {
-            let waits = vault
-                .as_ref()
-                .is_some_and(|vault| vault.read(cx).is_opening(&key, cx));
-            let id = ElementId::Name(format!("project-vault-{key}").into());
-            let row = crate::vault::entry_row(id, &entry, true, cx);
-            let row = said_opening(self.opens_key(&key, row), waits);
-            list = list.item(
-                ElementId::Name(format!("project-vault-item-{key}").into()),
-                placement,
-                row,
-            );
-        }
-        let (shell, project) = (self.shell.clone(), self.name.clone());
-        Section::new("project-vault", "Vault")
-            .when(self.vault_read, |section| {
-                section.count(self.vault_rows.len().to_string())
-            })
-            .sentence(VAULT_SENTENCE)
-            .action(
-                Button::secondary("project-vault-add", "New entry")
-                    .leading(Icon::Plus)
-                    .on_click(move |_, window, cx| {
-                        shell
-                            .update(cx, |shell, cx| {
-                                let prefill = VaultEntry {
-                                    project: Some(project.clone()),
-                                    ..VaultEntry::default()
-                                };
-                                shell.add_vault_entry(&prefill, None, window, cx)
-                            })
-                            .ok();
-                    }),
-            )
-            .child(section_blocks(
-                "project-vault-blocks",
-                self.vault_read || !self.vault_rows.is_empty(),
-                space::MD,
-                stack(space::MD)
-                    .child(
-                        presence(
-                            "project-vault-list-block",
-                            !self.vault_rows.is_empty(),
-                            list,
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence(
-                            "no-project-vault-block",
-                            self.vault_read && self.vault_rows.is_empty(),
-                            EmptyLine::new(
-                                "no-project-vault",
-                                Icon::Key,
-                                "No entry this project sees yet. Add a secret its agents need, \
-                                 such as a test account's login. In Ask and Auto they use it through \
-                                 Flottille's tools without seeing it. In Full, a command they run \
-                                 can read it.",
-                            ),
-                        )
-                        .space(space::MD),
-                    ),
-            ))
-            .into_any_element()
-    }
-
-    /// The Features tab: the parts that touch a project, each a row that opens its page in place
-    /// of the list (`Subpage`); one that is off in Settings is a faded row in its place, its line
-    /// a link to where it is turned on.
-    fn features_tab(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let registry = self
-            .shell
-            .upgrade()
-            .map(|shell| shell.read(cx).extensions().clone());
-        let known = registry
-            .as_ref()
-            .is_none_or(|registry| registry.read(cx).is_known());
-        let project = self.name.clone();
-        let mut rows = Vec::new();
-        if let Some(registry) = &registry {
-            let registry = registry.read(cx);
-            for listed in registry.project_rows() {
-                rows.push((
-                    listed.name.clone(),
-                    crate::extensions::icon_named(&listed.icon),
-                    listed.title.clone(),
-                    if registry.switch_on(&listed.name, Some(&project)) {
-                        "On"
-                    } else {
-                        "Off"
-                    },
-                    listed.line.clone(),
-                    listed.enabled,
-                ));
-            }
-        }
-        let open = self
-            .feature
-            .clone()
-            .filter(|key| rows.iter().any(|row| &row.0 == key && row.5));
-        let this = cx.entity().downgrade();
-        let shell = self.shell.clone();
-        let mut subpage = Subpage::new("project-features", "Features")
-            .open(open.as_deref())
-            .on_open(move |key, _, cx| {
-                this.update(cx, |this, cx| {
-                    this.set_feature(key.map(|key| key.to_string()), cx)
-                })
-                .ok();
-            })
-            // A feature that is off in Settings is turned on there.
-            .on_link(move |key, window, cx| {
-                let at = crate::settings::Reveal::Feature(key.to_string());
-                shell
-                    .update(cx, |shell, cx| shell.open_settings_at(at, window, cx))
-                    .ok();
-            });
-        for (key, icon, title, tag, line, enabled) in rows {
-            subpage = subpage.entry(key.clone(), icon, title, tag, line);
-            if !enabled {
-                subpage = subpage.faded(key, "Off in Settings");
-            }
-        }
-        if let Some(key) = open.clone() {
-            subpage = subpage.page(self.feature_page(key, cx));
-        }
-        awaiting(
-            "project-features-waiting",
-            !known,
-            Skeleton::new("project-features-skeleton").h(px(120.)),
-            subpage,
-        )
-        .into_any_element()
-    }
-
-    /// The view of the page of a feature, made once; it observes this page and the registry.
-    fn feature_page(&mut self, name: String, cx: &mut Context<Self>) -> Entity<FeaturePage> {
-        if let Some(view) = self.feature_pages.get(&name) {
-            return view.clone();
-        }
-        let page = cx.entity();
-        let registry = self
-            .shell
-            .upgrade()
-            .map(|shell| shell.read(cx).extensions().clone());
-        let view = cx.new({
-            let (weak, name) = (page.downgrade(), name.clone());
-            move |cx| {
-                cx.observe(&page, |_, _, cx| cx.notify()).detach();
-                if let Some(registry) = &registry {
-                    cx.observe(registry, |_, _, cx| cx.notify()).detach();
-                }
-                FeaturePage { page: weak, name }
-            }
-        });
-        self.feature_pages.insert(name, view.clone());
-        view
-    }
-}
-
-/// A view that draws the page of a feature in this project, for the `Subpage` that holds it.
-pub struct FeaturePage {
-    page: WeakEntity<ProjectSettingsPage>,
-    name: String,
-}
-
-impl Render for FeaturePage {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(page) = self.page.upgrade() else {
-            return div().into_any_element();
-        };
-        let project = page.read(cx).name.clone();
-        page.read(cx)
-            .shell
-            .upgrade()
-            .map(|shell| shell.read(cx).extensions().clone())
-            .and_then(|registry| {
-                crate::extensions::project_page(&registry, &self.name, &project, cx)
-            })
-            .unwrap_or_else(|| div().into_any_element())
     }
 }
 
@@ -3586,166 +2317,12 @@ impl ProjectSettingsPage {
                 },
             ))
     }
-
-    /// What the modal's header holds beside the project's name: its folder under it, and its
-    /// menu and the machine's picker on its right. Made with the page read: the main area draws
-    /// it and writes nothing of the page (#2019).
-    pub fn modal_header(
-        this: &Entity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, Vec<AnyElement>) {
-        let p = palette(cx);
-        let page = this.read(cx);
-        let (folder, more) = (shown_folder(&page.folder), page.more.clone());
-        let folder = SharedString::from(folder);
-        let path = div()
-            .id("project-settings-header-path")
-            .reads(folder.clone())
-            .mono_code()
-            .text_color(p.mute)
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .child(folder)
-            .test_support()
-            .into_any_element();
-        let actions = Self::machine_chooser(this, window, cx)
-            .into_iter()
-            .chain(std::iter::once(more.into_any_element()))
-            .collect();
-        (path, actions)
-    }
 }
 
 impl Render for ProjectSettingsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if let Some(subject) = self.subject {
-            return crate::settings::frame::body(self, subject, window, cx);
-        }
-        let p = palette(cx);
-        // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
-        // are the modal's header; what the page says of its read stays above the tabs.
-        let header = self.notices(cx);
-        if let Some((at, until)) = self.scroll_to {
-            self.scroll.scroll_to_top_of_item(at);
-            if cx.background_executor().now() < until {
-                window.request_animation_frame();
-            } else {
-                self.scroll_to = None;
-            }
-        }
-        let counts = self.counts(cx);
-        // Only the tab shown is built: what it holds enters again as it is shown, and what a
-        // section keeps (its rows' places) is kept by its own view.
-        let core = self.tab.min(SECTIONS.len() - 1);
-        let blocks: Vec<(&str, gpui_kit::AnyElement)> = match SECTIONS[core].0 {
-            "repositories" => vec![
-                (
-                    "repositories",
-                    self.repositories_section(cx).into_any_element(),
-                ),
-                ("tracker", self.tracker_section(cx).into_any_element()),
-            ],
-            "workspaces" => vec![
-                ("workspaces", self.workspaces.clone().into_any_element()),
-                ("branches", self.branches_section(cx).into_any_element()),
-                ("setup", self.setup.clone().into_any_element()),
-                ("teardown", self.teardown.clone().into_any_element()),
-            ],
-            "tasks" => vec![
-                ("tasks", self.tasks.clone().into_any_element()),
-                ("windows", self.windows_section(cx).into_any_element()),
-            ],
-            "instructions" => vec![
-                ("rules", self.rules.clone().into_any_element()),
-                ("title-rule", self.title_rule.clone().into_any_element()),
-                ("commands", self.commands.clone().into_any_element()),
-                ("skills", self.skills.clone().into_any_element()),
-                ("checks", self.message_checks.clone().into_any_element()),
-                (
-                    "commit-checks",
-                    self.commit_checks.clone().into_any_element(),
-                ),
-                (
-                    "template",
-                    self.pull_request_template.clone().into_any_element(),
-                ),
-                ("memory", self.memory.clone().into_any_element()),
-            ],
-            "vault" => vec![("vault", self.vault_tab(cx))],
-            "notifications" => {
-                let this = self.notifications.downgrade();
-                let view = self.notifications.read(cx);
-                vec![(
-                    "notifications",
-                    crate::notification_settings::project_section(view, this, cx)
-                        .into_any_element(),
-                )]
-            }
-            _ => vec![("features", self.features_tab(cx))],
-        };
-        let this = cx.entity().downgrade();
-        let tabs = SECTIONS.iter().zip(counts).fold(
-            Tabs::new("project-settings-tabs", "Sections", core),
-            |tabs, ((key, label), count)| match count {
-                Some(count) => tabs.counted(*key, *label, count.to_string()),
-                None => tabs.tab(*key, *label),
-            },
-        );
-        let tabs = tabs.on_choose(move |entry, _, cx| {
-            this.update(cx, |this, cx| this.choose(entry, cx)).ok();
-        });
-        let project = self.name.clone();
-        let key = |part: &str| ElementId::Name(format!("enter-settings-{project}-{part}").into());
-        let column = |element: gpui_kit::AnyElement| {
-            div()
-                .w_full()
-                .max_w(space::COLUMN)
-                .flex_none()
-                .child(element)
-        };
-        // The header and the tabs stay in place; the section under them scrolls.
-        let top = div()
-            .w_full()
-            .flex_none()
-            .flex()
-            .flex_col()
-            .items_center()
-            .child(column(enter(key("header"), 0, header).into_any_element()))
-            .child(column(enter(key("tabs"), 1, tabs).into_any_element()));
-        // Each section of the tab enters as it is shown (its state is dropped while it is not
-        // drawn, so it plays again), one after the other, after the tabs.
-        let page = div()
-            .id("project-settings-page")
-            .track_scroll(&self.scroll)
-            // The user's own scroll ends the hold on a section: the page stays where they put it.
-            .on_scroll(cx.listener(|this, _, _, _| this.scroll_to = None))
-            .w_full()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(space::XL)
-            .pb(space::XXXL)
-            .children(blocks.into_iter().enumerate().map(|(n, (part, section))| {
-                column(enter(key(part), 2 + n, section).into_any_element())
-                    .when(n > 0, |d| d.mt(space::XXL))
-            }));
-        // Held after its blocks: what it adds comes after them, and a block's place stays its own.
-        let page = crate::machines::hold(page, window, cx).test_support();
-        let page =
-            gpui_design_system::FollowFocus::new("project-settings-page", &self.scroll, page);
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .text_color(p.text)
-            .child(top)
-            .child(page)
-            .into_any_element()
+        let subject = self.subject;
+        crate::settings::frame::body(self, subject, window, cx)
     }
 }
 

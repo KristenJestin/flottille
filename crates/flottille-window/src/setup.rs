@@ -15,7 +15,7 @@ use std::collections::HashMap;
 use flottille_core::project::{OnFailure, SetupStep, TeardownStep};
 use gpui_design_system::{
     Button, CheckState, Checkbox, Confirm, EmptyLine, Field, Icon, ListCard, ListRow, Listing,
-    Menu, Modal, Section, Select, SelectOption, Toast, palette, presence, space, toast,
+    Menu, Modal, Select, SelectOption, Toast, palette, presence, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -34,7 +34,6 @@ use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::repository_label;
 use crate::sentences::say;
-use crate::settings::frame::as_page;
 use crate::vault::page::headed;
 
 /// A step of `setup.list`, without the number the daemon adds; `None` for one this window cannot
@@ -1318,41 +1317,21 @@ impl Render for SetupSection {
         }
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
         let modal = self.modal(cx);
-        let on_page = as_page(cx);
-        let (title, sentence, none) = match (on_page, teardown) {
-            (true, true) => (
+        let (title, sentence, none) = match teardown {
+            true => (
                 say!("project_settings.workspaces.undone"),
                 say!("project_settings.workspaces.undone_line"),
                 say!("project_settings.workspaces.undone_none"),
             ),
-            (true, false) => (
+            false => (
                 say!("project_settings.workspaces.ready"),
                 say!("project_settings.workspaces.ready_line"),
                 say!("project_settings.workspaces.ready_none"),
             ),
-            (false, true) => (
-                "Teardown",
-                "Run in order when a workspace is removed, each chosen in the removal's \
-                 confirmation. Drag to reorder.",
-                "No step yet: removing a workspace runs nothing first. Drop the database the \
-                 setup made, stop its containers, free its port.",
-            ),
-            (false, false) => (
-                "Setup",
-                "Done in order when a workspace is made. Drag to reorder.",
-                "No step yet: a new workspace is a copy of the repositories alone. Copy the .env \
-                 files, link what is shared, run the install.",
-            ),
         };
-        let add = Button::secondary(
-            n("add-setup"),
-            match on_page {
-                true => say!("project_settings.add"),
-                false => "New step",
-            },
-        )
-        .leading(Icon::Plus)
-        .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx)));
+        let add = Button::secondary(n("add-setup"), say!("project_settings.add"))
+            .leading(Icon::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx)));
         let blocks = section_blocks(
             match teardown {
                 true => "teardown-blocks",
@@ -1380,26 +1359,18 @@ impl Render for SetupSection {
                     cx,
                 )),
         );
-        let section = match on_page {
-            true => headed(
-                match teardown {
-                    true => "teardown",
-                    false => "setup",
-                },
-                Some(title),
-                Some(sentence),
-                Some(add),
-                blocks,
-                cx,
-            )
-            .into_any_element(),
-            false => Section::new(n("setup"), title)
-                .count(count.to_string())
-                .sentence(sentence)
-                .action(add)
-                .child(blocks)
-                .into_any_element(),
-        };
+        let section = headed(
+            match teardown {
+                true => "teardown",
+                false => "setup",
+            },
+            Some(title),
+            Some(sentence),
+            Some(add),
+            blocks,
+            cx,
+        )
+        .into_any_element();
         div()
             .text_color(p.text)
             .child(section)

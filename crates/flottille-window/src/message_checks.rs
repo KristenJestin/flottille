@@ -5,7 +5,7 @@
 //! daemon's (`project.set_message_checks`), and the page shows what the daemon says next.
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Toast, follow_theme, growing, palette, space, toast,
+    Button, Field, Modal, Toast, follow_theme, growing, palette, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
@@ -18,10 +18,8 @@ use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, VALUE};
-use crate::project_settings::value_row;
 use crate::sentences::say;
 use crate::settings::card::{SettingsCard, told};
-use crate::settings::frame::as_page;
 
 /// What the section says they are for.
 pub const SENTENCE: &str = "Command lines run on a message before an agent commits, opens a pull \
@@ -298,24 +296,10 @@ impl Render for MessageChecks {
             .disabled(self.saved.is_none() || self.unread.holds(VALUE, cx))
             .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
         let saved = self.saved.clone().unwrap_or_default().join("\n");
-        if as_page(cx) {
-            let none = say!("settings.subjects.no_text");
-            return SettingsCard::new("message-checks")
-                .title(say!("project_settings.ends.words"))
-                .sentence(say!("project_settings.ends.words_line"))
-                .line(told("message-checks", None, &saved, none, true, edit, cx))
-                .into_any_element();
-        }
-        Section::new(
-            format!("message-checks-{project}"),
-            "Commit and pull request checks",
-        )
-        .sentence(SENTENCE)
-        .child(Field::new(
-            id("field"),
-            "One command line per line",
-            value_row(id, &saved, "None", edit, cx),
-        ))
-        .into_any_element()
+        let none = say!("settings.subjects.no_text");
+        SettingsCard::new("message-checks")
+            .title(say!("project_settings.ends.words"))
+            .sentence(say!("project_settings.ends.words_line"))
+            .line(told("message-checks", None, &saved, none, true, edit, cx))
     }
 }

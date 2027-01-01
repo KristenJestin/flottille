@@ -15,8 +15,8 @@
 //! the other unfolds.
 
 use gpui_design_system::{
-    Button, Icon, Section, Switch, Toast, Type as _, changing, follow_theme, hoverable, icon,
-    palette, presence, presence_of, space, toast, turning,
+    Button, Icon, Switch, Toast, Type as _, changing, follow_theme, hoverable, icon, palette,
+    presence, presence_of, space, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
@@ -33,7 +33,6 @@ use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 use crate::settings::Reveal;
 use crate::settings::card::{SettingsCard, setting};
-use crate::settings::frame::as_page;
 
 /// What a project's editor says when its text starts with the global one.
 pub const REPEATS: &str = "These rules repeat the global ones; you can remove that part.";
@@ -144,8 +143,6 @@ pub struct RulesEditor {
     /// The global rules above a project's editor are unfolded.
     global_open: bool,
     problem: Option<SharedString>,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -168,7 +165,6 @@ impl RulesEditor {
             saving_added: false,
             global_open: false,
             problem: None,
-            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -669,10 +665,8 @@ impl Render for RulesEditor {
                 .into(),
             )
         };
-        // On the page of the settings a text is read, and typed once "Edit" is pressed.
-        let words = self.page_words().filter(|_| as_page(cx));
-        let on_page = words.is_some();
-        let typing = !on_page || self.editing || self.save_shown(cx);
+        // A text is read, and typed once "Edit" is pressed; a check's is always typed.
+        let typing = self.editing || self.save_shown(cx);
         // Under the field with the gap of whatever column holds it, and `XS` more.
         let footer = div()
             .flex()
@@ -695,7 +689,7 @@ impl Render for RulesEditor {
                     }
                 },
             )))
-            .children(on_page.then(|| {
+            .children(self.check.is_none().then(|| {
                 Button::quiet(id("cancel"), say!("common.cancel"))
                     .disabled(self.waiting)
                     .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
@@ -779,56 +773,19 @@ impl Render for RulesEditor {
                 .child(spaced(space::SM + space::XS, footer))
                 .into_any_element();
         }
-        let (title, sentence, section): (String, String, String) = match (judge, &self.project) {
-            _ if self.part.is_some() => {
-                let (name, title) = self.part.clone().expect("a part");
-                let (title, sentence) = self.heading.clone().unwrap_or_else(|| {
-                    (
-                        format!("{title} guidance"),
-                        "What its agents are told to look for. It sits inside Flottille's fixed \
-                         text for each of them, which says they modify nothing."
-                            .into(),
-                    )
-                });
-                (title, sentence, format!("{name}-guidance"))
-            }
-            _ if compaction => (
-                "What a summary keeps".into(),
-                "What a summary must keep. It sits inside Flottille's fixed text, which says the \
-                 summary is data and smaller than what it replaces."
-                    .into(),
-                "compaction-guidance".into(),
-            ),
-            (true, _) => (
-                "What the judge is told".into(),
-                "Added to Flottille's own instructions, which always ask before anything \
-                 destructive."
-                    .into(),
-                "guidance".into(),
-            ),
-            (false, Some(_)) => (
-                "Rules".into(),
-                "How the project's agents work, after your rules for every project.".into(),
-                "rules".into(),
-            ),
-            (false, None) => (
-                "Rules for every project".into(),
-                "What every agent is told, in every project. A project adds its own, or uses only \
-                 its own."
-                    .into(),
-                "rules".into(),
-            ),
+        let (title, sentence) = self.page_words();
+        let section = match &self.part {
+            Some((name, _)) => format!("{name}-guidance"),
+            _ if compaction => "compaction-guidance".to_owned(),
+            _ if judge => "guidance".to_owned(),
+            _ => "rules".to_owned(),
         };
         let project_part = self.project.is_some().then(|| {
             let shown = self.shown.clone();
             let alone = shown.as_ref().is_some_and(|shown| shown.alone);
             // The same thing, the same name, whoever wrote what it says and whether or not the
             // daemon has sent it yet: the fold never says another name while it waits.
-            let on_page = as_page(cx);
-            let global_name = match on_page {
-                true => say!("project_settings.told.rules_every"),
-                false => "Rules for every project",
-            };
+            let global_name = say!("project_settings.told.rules_every");
             let global = shown.as_ref().map(|shown| shown.global.clone());
             let open = self.global_open;
             let turned = turning(id("global-chevron"), open, window, cx);
@@ -885,52 +842,25 @@ impl Render for RulesEditor {
                     ),
                 ));
             let waiting = self.waiting || shown.is_none();
-            let switch = Switch::new(
-                id("alone"),
-                alone,
-                match on_page {
-                    true => say!("project_settings.told.alone"),
-                    false => "Use only this project's rules",
-                },
-            );
-            let switch = match on_page {
-                true => switch.unlabelled(),
-                false => switch
-                    .hint("Your rules for every project are left out for this project's agents."),
-            };
-            let switch = switch
+            let switch = Switch::new(id("alone"), alone, say!("project_settings.told.alone"))
+                .unlabelled()
                 .disabled(waiting)
                 .on_click(cx.listener(move |this, _, _, cx| this.set_alone(!alone, cx)));
-            (
-                toggle,
-                presence(id("global-block"), open, body).space(space::MD),
+            let alone = setting(
+                "rules-alone",
+                say!("project_settings.told.alone"),
+                Some(say!("project_settings.told.alone_line").into()),
                 switch,
-            )
+                cx,
+            );
+            let global = div()
+                .py(space::MD)
+                .flex()
+                .flex_col()
+                .child(toggle)
+                .child(presence(id("global-block"), open, body).space(space::MD));
+            (alone, global)
         });
-        // On the page they are lines of the card, under the text.
-        let (page_lines, project_part) = match project_part {
-            Some((toggle, body, switch)) if on_page => {
-                let alone = setting(
-                    "rules-alone",
-                    say!("project_settings.told.alone"),
-                    Some(say!("project_settings.told.alone_line").into()),
-                    switch,
-                    cx,
-                );
-                let global = div()
-                    .py(space::MD)
-                    .flex()
-                    .flex_col()
-                    .child(toggle)
-                    .child(body);
-                (Some((alone, global)), None)
-            }
-            part => (None, part),
-        };
-        let (global_toggle, global_body, alone_switch) = match project_part {
-            Some((toggle, body, switch)) => (Some(toggle), Some(body), Some(switch)),
-            None => (None, None, None),
-        };
         let note = move |id: ElementId| {
             move |said: SharedString| {
                 div()
@@ -944,18 +874,8 @@ impl Render for RulesEditor {
             }
         };
         let body = stack(space::MD)
-            .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
-            .children(global_body)
-            .children(alone_switch.map(|switch| spaced(space::MD, switch)))
-            .children(on_page.then(|| {
-                presence(id("read-block"), !typing, self.read_text(&id, cx)).space(space::MD)
-            }))
-            .child(match on_page {
-                true => presence(id("text-block"), typing, text)
-                    .space(space::MD)
-                    .into_any_element(),
-                false => spaced(space::MD, text).into_any_element(),
-            })
+            .child(presence(id("read-block"), !typing, self.read_text(&id, cx)).space(space::MD))
+            .child(presence(id("text-block"), typing, text).space(space::MD))
             .child(
                 presence_of(
                     id("repeats-block"),
@@ -1008,38 +928,24 @@ impl Render for RulesEditor {
                 )
                 .space(space::MD),
             )
-            .child(match on_page {
-                true => presence(id("footer-block"), typing, footer)
-                    .space(space::MD + space::XS)
-                    .into_any_element(),
-                false => spaced(space::MD + space::XS, footer).into_any_element(),
-            })
+            .child(presence(id("footer-block"), typing, footer).space(space::MD + space::XS))
             .child(self.added_block(&id, cx));
-        // The page of the settings has its own words for each text, over a card as its others.
-        if let Some((title, sentence)) = words {
-            let card = SettingsCard::new(section)
-                .title(title)
-                .sentence(sentence)
-                .line(div().py(space::MD).child(body));
-            return match page_lines {
-                Some((alone, global)) => card.line(alone).line(global),
-                None => card,
-            }
-            .into_any_element();
-        }
-        crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
-            .tag(self.origin())
+        let card = SettingsCard::new(section)
+            .title(title)
             .sentence(sentence)
-            .child(body)
-            .into_any_element()
+            .line(div().py(space::MD).child(body));
+        match project_part {
+            Some((alone, global)) => card.line(alone).line(global),
+            None => card,
+        }
+        .into_any_element()
     }
 }
 
 impl RulesEditor {
-    /// The title and the sentence of this text on the page of the settings; none for a check's.
-    fn page_words(&self) -> Option<(&'static str, &'static str)> {
-        Some(match &self.part {
-            _ if self.check.is_some() => return None,
+    /// The title and the sentence of this text.
+    fn page_words(&self) -> (&'static str, &'static str) {
+        match &self.part {
             _ if self.project.is_some() => (
                 say!("project_settings.told.rules"),
                 say!("project_settings.told.rules_line"),
@@ -1064,7 +970,7 @@ impl RulesEditor {
                 say!("settings.subjects.sessions.told.title"),
                 say!("settings.subjects.sessions.told.line"),
             ),
-        })
+        }
     }
 
     /// The text as it is read on the page of the settings, "Edit" at its right; under it, that the

@@ -36,7 +36,6 @@ use crate::opening::{For, Opened, Unread, said_opening};
 use crate::project::{only_at_root, repository_label};
 use crate::runs::{CommandList, CommandOutput, CommandPanel, CommandRow, Watch};
 use crate::sentences::say;
-use crate::settings::frame::as_page;
 use crate::vault::page::headed;
 
 /// How often the project page reads its runs again while one runs or its output is open.
@@ -2059,23 +2058,10 @@ impl Render for TasksSection {
         let count = self.rows.len();
         let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
         let modal = self.modal(window, cx);
-        let on_page = as_page(cx);
-        let add = Button::secondary(
-            "add-task",
-            match on_page {
-                true => say!("project_settings.add"),
-                false => "New task",
-            },
-        )
-        .leading(Icon::Plus)
-        .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx)));
-        let none = match on_page {
-            true => say!("project_settings.runs.none"),
-            false => {
-                "No task yet: name the lines the project runs (tests, lint, a server). Agents run \
-                 them by name, and the project page has a Run for each."
-            }
-        };
+        let add = Button::secondary("add-task", say!("project_settings.add"))
+            .leading(Icon::Plus)
+            .on_click(cx.listener(|this, _, window, cx| this.open(None, window, cx)));
+        let none = say!("project_settings.runs.none");
         let blocks = section_blocks(
             "tasks-blocks",
             count > 0 || empty || self.problem.is_some(),
@@ -2097,26 +2083,15 @@ impl Render for TasksSection {
                     cx,
                 )),
         );
-        let section = match on_page {
-            true => headed(
-                "tasks",
-                Some(say!("project_settings.runs.tasks")),
-                Some(say!("project_settings.runs.tasks_line")),
-                Some(add),
-                blocks,
-                cx,
-            )
-            .into_any_element(),
-            false => Section::new("tasks", "Tasks")
-                .count(count.to_string())
-                .sentence(
-                    "Command lines the project runs: tests, builds, servers. Agents run them by \
-                     name; you run them with a place's Run on the project page.",
-                )
-                .action(add)
-                .child(blocks)
-                .into_any_element(),
-        };
+        let section = headed(
+            "tasks",
+            Some(say!("project_settings.runs.tasks")),
+            Some(say!("project_settings.runs.tasks_line")),
+            Some(add),
+            blocks,
+            cx,
+        )
+        .into_any_element();
         div()
             .text_color(p.text)
             .child(section)

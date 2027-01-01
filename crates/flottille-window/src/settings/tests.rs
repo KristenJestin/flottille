@@ -2,7 +2,7 @@
 
 use super::subject::find;
 use super::subjects::SUBJECTS;
-use super::{Reveal, SECTIONS, View, grouped, in_dialog};
+use super::{Reveal, grouped};
 
 #[test]
 fn the_compaction_never_says_compactor() {
@@ -220,37 +220,4 @@ fn a_link_leads_to_a_line_of_its_subject() {
             subject.key
         );
     }
-}
-
-/// The quick switcher finds a setting by the page's lines and opens the dialog of before.
-#[test]
-fn a_line_of_a_subject_has_its_place_in_the_dialog() {
-    let mut reached = Vec::new();
-    for subject in SUBJECTS {
-        // The local services have a page of their own beside the dialog, never a tab of it.
-        if subject.key == "services" {
-            assert_eq!(in_dialog("services", "services"), None);
-            continue;
-        }
-        for line in subject.lines {
-            let (tab, view) = in_dialog(subject.key, line.place)
-                .unwrap_or_else(|| panic!("the dialog has no {}", line.place));
-            let own = !matches!(view, View::Top) || tab == subject.key;
-            assert!(
-                own || line.place == "notifications-phone",
-                "{} of {} is nowhere",
-                line.place,
-                subject.key
-            );
-            reached.push(tab);
-        }
-    }
-    for (tab, _) in SECTIONS {
-        assert!(reached.contains(&tab), "no setting opens the tab {tab}");
-    }
-    // A subject alone is where its first setting is.
-    assert_eq!(
-        in_dialog("sessions", ""),
-        Some(("agents", View::Block("rules")))
-    );
 }

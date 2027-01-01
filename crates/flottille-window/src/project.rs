@@ -984,7 +984,7 @@ impl Render for ProjectPage {
                     .child(enter(
                         key(shown_key),
                         if self.switched { 0 } else { 3 },
-                        crate::machines::hold_unless_covered(
+                        crate::machines::hold(
                             div().id("project-shown-held").child(shown),
                             window,
                             cx,

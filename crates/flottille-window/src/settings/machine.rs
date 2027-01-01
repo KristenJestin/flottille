@@ -1,14 +1,13 @@
 //! Which machine the page is of, what is that machine's alone, and the way to a new project.
 
-use gpui_design_system::{Button, Icon, Section, palette, presence_of, space};
+use gpui_design_system::{palette, presence_of, space};
 use gpui_kit::{
     AnyElement, App, Context, Entity, InteractiveElement, IntoElement, ParentElement, SharedString,
     Styled, TestSupportExt as _, Window, div,
 };
 
-use super::{MACHINE_ONLY, SettingsPage, part_of};
+use super::SettingsPage;
 use crate::a11y::Told as _;
-use crate::all_settings::Scope;
 use crate::design::Scale as _;
 use crate::sentences::say;
 
@@ -26,53 +25,6 @@ pub fn of_all(cx: &gpui_kit::App) -> bool {
 }
 
 impl SettingsPage {
-    /// What all machines have to do with the section `part` of this page: none on All machines,
-    /// nor for the version section of another machine's page (it is this window's machine's).
-    pub(super) fn scope(&self, part: &'static str, cx: &gpui_kit::App) -> Option<Scope> {
-        if self.is_of_all(cx) || (part == "version" && self.of.is_some()) {
-            return None;
-        }
-        if MACHINE_ONLY.contains(&part) {
-            return Some(Scope::machine_only(
-                &self.all_settings,
-                part,
-                self.has_hub(cx),
-            ));
-        }
-        Scope::of_part(
-            &self.all_settings,
-            part_of(part),
-            self.has_hub(cx),
-            self.of.as_deref(),
-        )
-    }
-
-    /// The projects, whose own settings are elsewhere: from here, one is added.
-    pub(super) fn projects_section(&self) -> impl IntoElement + use<> {
-        let shell = self.shell.clone();
-        Section::new("settings-projects", say!("settings.projects.title"))
-            .sentence(say!("settings.projects.sentence"))
-            .action(
-                Button::secondary("settings-new-project", say!("new_project.from_form"))
-                    .leading(Icon::Plus)
-                    .on_click(move |_, window, cx| {
-                        shell
-                            .update(cx, |shell, cx| shell.add_project(window, cx))
-                            .ok();
-                    }),
-            )
-    }
-
-    /// `section`, the section `part`, with its scope beside its heading and under it.
-    pub(super) fn scoped(
-        &self,
-        section: Section,
-        part: &'static str,
-        cx: &gpui_kit::App,
-    ) -> Section {
-        crate::all_settings::scoped(section, self.scope(part, cx).as_ref(), cx)
-    }
-
     /// `block`, a card of the page, under where its values come from when all machines share some: the
     /// block `part` of the dialog of before.
     pub(super) fn marked(&self, part: &'static str, block: AnyElement, cx: &App) -> AnyElement {

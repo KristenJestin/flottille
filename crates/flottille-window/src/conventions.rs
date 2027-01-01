@@ -10,20 +10,20 @@
 //! `provider.set_new_session_title_rule` saves.
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Toast, follow_theme, growing, palette, space, toast,
+    Button, Field, Modal, Toast, follow_theme, growing, palette, space, toast,
 };
 use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
     App, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
-    IntoElement, ParentElement, Render, SharedString, Styled, Subscription, TestSupportExt as _,
-    Window, div,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, TestSupportExt as _, Window,
+    div,
 };
 
 use crate::actions::Command;
 use crate::commands::perform_later;
 use crate::design::{Scale as _, radius};
 use crate::opening::{For, Opened, Unread, VALUE};
-use crate::project_settings::{field_frame, styled_input, value_row};
+use crate::project_settings::{field_frame, styled_input};
 
 /// Which convention a section edits.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -81,15 +81,6 @@ impl Kind {
                 "One line, in your words. The limits stay: 3 to 8 words, 60 characters. Empty: \
                  Flottille's guidance alone."
             }
-        }
-    }
-
-    /// What its row says when it is off.
-    fn empty(self) -> &'static str {
-        match self {
-            Kind::BranchFormat => "Any name",
-            Kind::PullRequestTemplate | Kind::GlobalTitleRule => "None",
-            Kind::TitleRule => "The global rule",
         }
     }
 
@@ -182,9 +173,6 @@ pub struct Convention {
     problem: Option<SharedString>,
     /// Its dialog.
     form: Opened,
-    /// What all machines have to do with the global title rule's section, given by the Settings
-    /// page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -200,7 +188,6 @@ impl Convention {
             unread,
             problem: None,
             form: Opened::default(),
-            scope: Default::default(),
             _subscriptions: Vec::new(),
         }
     }
@@ -510,56 +497,6 @@ impl Convention {
                     .disabled(!s.savable(cx))
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
-    }
-}
-
-impl Render for Convention {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (project, kind) = (self.project.clone(), self.kind);
-        let id = |part: &str| element(kind, &project, part);
-        let edit = Button::secondary(id("edit"), "Edit")
-            .disabled(self.saved.is_none() || self.unread.holds(VALUE, cx))
-            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
-        let saved = self.saved.clone().unwrap_or_default();
-        let field = Field::new(
-            id("field"),
-            kind.label(),
-            value_row(id, &saved, kind.empty(), edit, cx),
-        );
-        // The branch format is a field of the page's Branches section, beside the prefix.
-        match kind {
-            Kind::BranchFormat => field.into_any_element(),
-            Kind::TitleRule => {
-                Section::new(format!("{}-section-{project}", kind.id()), "Session titles")
-                    .sentence(
-                        "How this project's sessions are titled, in place of the global rule. An \
-                     agent reads it when it titles its session or launches one.",
-                    )
-                    .child(field)
-                    .into_any_element()
-            }
-            Kind::GlobalTitleRule => crate::all_settings::scoped(
-                Section::new(format!("{}-section", kind.id()), "Session titles"),
-                self.scope.get(),
-                cx,
-            )
-            .sentence(
-                "How sessions are titled, for every project unless it has its own rule. An agent \
-                 reads it when it titles its session or launches one; your own title always wins.",
-            )
-            .child(field)
-            .into_any_element(),
-            Kind::PullRequestTemplate => Section::new(
-                format!("{}-section-{project}", kind.id()),
-                "Pull request template",
-            )
-            .sentence(
-                "The description of a pull request an agent opens without one, in Markdown. \
-                 Agents are told it exists, so that they fill it rather than replace it.",
-            )
-            .child(field)
-            .into_any_element(),
-        }
     }
 }
 

@@ -1,16 +1,10 @@
 //! Agents, the long tool results: from how long they are kept aside, what is filtered.
 
-use gpui_design_system::{
-    Field, Section, Select, SelectOption, Switch, Toast, palette, space, toast,
-};
-use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
-    TestSupportExt as _, div,
-};
+use gpui_design_system::{Toast, toast};
+use gpui_kit::Context;
 
-use super::{SettingsPage, grouped};
+use super::SettingsPage;
 use crate::actions::Command;
-use crate::design::radius;
 use crate::sentences::say;
 
 /// The limits the Tool results select offers, in characters; Off comes after them. The daemon
@@ -160,110 +154,5 @@ impl SettingsPage {
             Err(_) => {}
         }
         cx.notify();
-    }
-
-    pub(super) fn tool_results_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let shown = self.tool_results_limit();
-        let mut limits: Vec<Option<usize>> = LIMITS.iter().map(|l| Some(*l)).collect();
-        if let Some(own) = shown
-            && !LIMITS.contains(&own)
-        {
-            limits.push(Some(own));
-            limits.sort();
-        }
-        limits.push(None);
-        let options = limits.iter().map(|limit| match limit {
-            Some(limit) => SelectOption::new(
-                SharedString::from(limit.to_string()),
-                SharedString::from(say!(
-                    "settings.tool_results.characters",
-                    count = grouped(*limit)
-                )),
-            ),
-            None => SelectOption::new("off", say!("common.is_off"))
-                .line(say!("settings.tool_results.whole")),
-        });
-        let chosen = limits.iter().position(|l| *l == shown).unwrap_or(0);
-        let this = cx.entity().downgrade();
-        let picked = limits.clone();
-        let select = Select::new("tool-results-limit", options, chosen)
-            .disabled(self.tool_results.is_none() || self.asked_tool_results())
-            .on_choose(move |index, _, cx| {
-                let limit = picked[index];
-                this.update(cx, |this, cx| this.choose_tool_results(limit, cx))
-                    .ok();
-            });
-        let p = palette(cx);
-        let unchanged = Switch::new(
-            "tool-results-unchanged-switch",
-            self.unchanged_pending.or(self.unchanged).unwrap_or(false),
-            say!("settings.tool_results.unchanged"),
-        )
-        .hint(say!("settings.tool_results.unchanged_hint"))
-        .disabled(self.unchanged.is_none() || self.asked_tool_results())
-        .on_click(cx.listener(|this, _, _, cx| this.choose_unchanged(cx)));
-        let unchanged_card = div()
-            .id("tool-results-unchanged")
-            .p(space::LG)
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(unchanged)
-            .test_support();
-        let filters = Switch::new(
-            "tool-results-filters-switch",
-            self.filters_pending.or(self.filters).unwrap_or(true),
-            say!("settings.tool_results.filters"),
-        )
-        .hint(say!("settings.tool_results.filters_hint"))
-        .disabled(self.filters.is_none() || self.asked_tool_results())
-        .on_click(cx.listener(|this, _, _, cx| this.choose_filters(cx)));
-        let filters_card = div()
-            .id("tool-results-filters")
-            .p(space::LG)
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(filters)
-            .test_support();
-        let outline = Switch::new(
-            "tool-results-outline-switch",
-            self.outline_pending.or(self.outline).unwrap_or(true),
-            say!("settings.tool_results.outline"),
-        )
-        .hint(say!("settings.tool_results.outline_hint"))
-        .disabled(self.outline.is_none() || self.asked_tool_results())
-        .on_click(cx.listener(|this, _, _, cx| this.choose_outline(cx)));
-        let outline_card = div()
-            .id("tool-results-outline")
-            .p(space::LG)
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(outline)
-            .test_support();
-        self.scoped(
-            Section::new("tool-results", say!("settings.tool_results.title")),
-            "tool-results",
-            cx,
-        )
-        .sentence(say!("settings.tool_results.sentence"))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(space::MD)
-                .child(Field::new(
-                    "tool-results-field",
-                    say!("settings.tool_results.cut_above"),
-                    select,
-                ))
-                .child(unchanged_card)
-                .child(outline_card)
-                .child(filters_card),
-        )
     }
 }

@@ -19,7 +19,7 @@ pub static SUBJECT: Subject<SettingsPage> = Subject::new(
 .shown(|page, cx| !page.is_of_all(cx))
 // The page opens on them again: they were left with it.
 .read(|page, cx| {
-    if page.subject == Some("services") {
+    if page.subject == "services" {
         page.services
             .update(cx, |services, cx| services.enter_settings(cx));
     }

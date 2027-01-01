@@ -5,8 +5,8 @@
 //! What moves: the section folds away while the memory is off on the machine and unfolds when it
 //! is on; the switch fades as the kit's do.
 
-use gpui_design_system::{Card, Section, Switch, Toast, presence, space, toast};
-use gpui_kit::{App, Context, IntoElement, ParentElement, Render, Styled, Window, div};
+use gpui_design_system::{Toast, toast};
+use gpui_kit::{App, Context};
 use serde_json::{Value, json};
 
 use crate::actions::Command;
@@ -140,32 +140,5 @@ impl ProjectMemory {
             cx,
         );
         cx.notify();
-    }
-}
-
-impl Render for ProjectMemory {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // Shown while the memory is on on this machine: off there, it is off everywhere.
-        let shown = self.is_on_everywhere();
-        let body = div().p(space::LG).flex().flex_col().child(
-            Switch::new(
-                "project-memory-on",
-                self.on(),
-                "Keep the memory of the work",
-            )
-            .hint(
-                "Off, this project records nothing, its agents note and recall nothing, \
-                         and its sessions start with none of it. Its entries stay.",
-            )
-            .disabled(self.said.is_none() || self.switching.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.flip(cx))),
-        );
-        presence(
-            "project-memory-block",
-            shown,
-            Section::new("project-memory", "Memory")
-                .sentence("What this project's sessions remember of its work.")
-                .child(Card::new().id("project-memory-card").child(body)),
-        )
     }
 }

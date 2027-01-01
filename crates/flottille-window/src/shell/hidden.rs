@@ -234,10 +234,7 @@ impl Shell {
         }
         let on = match &self.selected {
             Some(Selection::Project(name)) => name.clone(),
-            // Its settings stay, as a page: what hides it there shows it again.
-            Some(Selection::ProjectSettings(name)) if !crate::settings::frame::as_page(cx) => {
-                name.clone()
-            }
+            // Its settings stay: what hides it there shows it again.
             _ => return,
         };
         if self.is_hidden(&on) {
@@ -324,7 +321,6 @@ impl Shell {
             None => {
                 self.selected = None;
                 self.tell_window_presence(window);
-                self.behind = None;
                 self.project_settings = None;
                 self.under_page = None;
                 self.main.update(cx, |main, cx| {

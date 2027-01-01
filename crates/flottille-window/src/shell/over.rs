@@ -96,10 +96,7 @@ impl Shell {
 
     /// Shows `page` in the main area, a session of a bot's over its bot's page.
     pub(super) fn show_page(&mut self, page: Page, window: &mut Window, cx: &mut Context<Self>) {
-        // A modal leaves the pages under it as they are.
-        if !matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
-            self.keep_under(&page, window, cx);
-        }
+        self.keep_under(&page, window, cx);
         let forms = self.forms_for(&page, window, cx);
         let session = self.session_for(&page, window, cx);
         let settings = self.project_settings_for(&page, window, cx);

@@ -39,7 +39,7 @@ use crate::model::{Bot, Home, Snapshot, ago};
 use crate::project_settings::styled_input;
 use crate::settings::subject::{Subject, find_all, path_of};
 use crate::settings::subjects::{SUBJECTS, all_machines};
-use crate::settings::{Reveal, SettingsPage, frame, is_in_dialog};
+use crate::settings::{Reveal, SettingsPage};
 use crate::tree::{machine_mark, place_name};
 use crate::workspaces_folder::relative_to_home;
 
@@ -172,7 +172,7 @@ impl Do {
             Do::NewBot => shell.new_bot(window, cx),
             Do::BotSettings(id) => shell.open_bot_settings(id, window, cx),
             Do::Settings => shell.open(Selection::Settings, window, cx),
-            Do::Services => shell.open(Selection::Services, window, cx),
+            Do::Services => shell.open_settings_at(Reveal::Line("services", ""), window, cx),
             Do::WhatsNew => shell.open(Selection::WhatsNew, window, cx),
             &Do::Setting(subject, place) => {
                 shell.open_settings_at(Reveal::Line(subject, place), window, cx)
@@ -194,19 +194,12 @@ impl Do {
     }
 }
 
-/// The subjects of the settings that can be opened: while the settings are the dialog of before,
-/// those whose settings it has; once they are a page, those it lists.
-fn subjects(as_page: bool) -> Vec<&'static Subject<SettingsPage>> {
+/// The subjects of the settings that can be opened: those of a machine.
+fn subjects() -> Vec<&'static Subject<SettingsPage>> {
     SUBJECTS
         .iter()
         .copied()
-        .filter(|subject| match as_page {
-            true => subject.draw.is_some() && subject.key != all_machines::SUBJECT.key,
-            false => subject
-                .lines
-                .iter()
-                .any(|line| is_in_dialog(subject.key, line.place)),
-        })
+        .filter(|subject| subject.draw.is_some() && subject.key != all_machines::SUBJECT.key)
         .collect()
 }
 
@@ -833,7 +826,7 @@ impl Switcher {
 
     /// Looks for what is typed again, and marks the best match, whatever its group.
     fn search(&mut self, cx: &mut Context<Self>) {
-        self.entries = self.find(frame::as_page(cx));
+        self.entries = self.find();
         let mut best: Option<&Found> = None;
         for found in self.results() {
             if best.is_none_or(|best| found.score > best.score) {
@@ -946,7 +939,7 @@ impl Switcher {
         }
     }
 
-    fn find(&self, as_page: bool) -> Vec<Entry> {
+    fn find(&self) -> Vec<Entry> {
         let now = now_ms();
         let query = self.query.trim();
         // Scored first, the best kept, and only those built.
@@ -1012,7 +1005,7 @@ impl Switcher {
                 }
             }
         }
-        settings.extend(found_settings(query, as_page));
+        settings.extend(found_settings(query));
         // Equal ones keep the order they are listed in.
         settings.sort_by_key(|found| std::cmp::Reverse(found.score));
         actions.sort_by_key(|found| std::cmp::Reverse(found.score));
@@ -1340,8 +1333,8 @@ fn whole(pieces: &[(String, bool)]) -> u32 {
 
 /// The settings `query` finds, by the names their subjects hold: the subjects, all of them while
 /// nothing is typed, then their lines.
-fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
-    let subjects = subjects(as_page);
+fn found_settings(query: &str) -> Vec<Found> {
+    let subjects = subjects();
     let words = say!("switcher.settings.words");
     let named = |subject: &Subject<SettingsPage>, name: &str| (subject.name)() == name;
     let mut found: Vec<Found> = subjects
@@ -1373,10 +1366,7 @@ fn found_settings(query: &str, as_page: bool) -> Vec<Found> {
         })
         .collect();
     let lines = find_all(&subjects, query, words).into_iter();
-    let lines = lines.filter(|hit| {
-        let there = as_page || is_in_dialog(hit.subject.key, hit.line.place);
-        there && !named(hit.subject, (hit.line.name)())
-    });
+    let lines = lines.filter(|hit| !named(hit.subject, (hit.line.name)()));
     found.extend(lines.take(LINES).map(|hit| {
         let name = (hit.line.name)();
         Found {

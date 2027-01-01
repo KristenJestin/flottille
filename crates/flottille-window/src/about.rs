@@ -737,7 +737,7 @@ impl Render for AboutEditor {
             && self.hub
             && self.shown.as_ref().is_some_and(|shown| shown.all.is_some());
         let marks = KEYS.map(|key| self.mark_of(key, follows, cx));
-        if !self.on_all && crate::settings::frame::as_page(cx) {
+        if !self.on_all {
             return self.card(marks, cx);
         }
         let [name_mark, pronouns_mark, notes_mark] = marks;

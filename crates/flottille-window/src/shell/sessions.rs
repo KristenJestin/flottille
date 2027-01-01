@@ -111,11 +111,7 @@ impl Shell {
             status,
         } = page
         else {
-            // A modal over the page (Settings, a project's settings) leaves the page under it as
-            // it is, held here: its updates and answers are still its own (#2143).
-            if !matches!(page, Page::Settings | Page::ProjectSettings { .. }) {
-                self.session_page = None;
-            }
+            self.session_page = None;
             return None;
         };
         // A session of another machine is known here by its row: its id there is its page's.

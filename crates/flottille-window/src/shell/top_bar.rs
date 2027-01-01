@@ -173,7 +173,7 @@ pub(crate) fn places(shell: &WeakEntity<Shell>, older: usize) -> [Button; 3] {
             "services",
             glyphs::SERVICE,
             say!("list.services"),
-            |shell, window, cx| shell.open(Selection::Services, window, cx),
+            |shell, window, cx| shell.open_settings_at(Reveal::Line("services", ""), window, cx),
         ),
     ]
 }

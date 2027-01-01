@@ -13,9 +13,8 @@ use std::time::Duration;
 use gpui_design_system::drawer::Closed;
 use gpui_design_system::motion::HOVER;
 use gpui_design_system::{
-    Button, Confirm, Drawer, EmptyLine, Field, Icon, LabelledLine, ListCard, ListRow, Listing,
-    Menu, PageHeader, Palette, Placement, Section, Switch, Toast, enter, fade, icon, palette,
-    presence, presence_of, space, toast,
+    Button, Confirm, Drawer, Field, Icon, LabelledLine, ListRow, Listing, Menu, Palette, Placement,
+    Section, Switch, Toast, fade, palette, presence, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -30,7 +29,6 @@ use serde_json::{Value, json};
 use crate::actions::Command;
 use crate::commands::{
     boxed, boxed_short, line_field, menu_of, optional_line, perform_later, problem_line,
-    section_blocks, spaced, stack,
 };
 use crate::opening::{For, Opened, Unread, said_opening};
 use crate::runs::{CommandOutput, CommandPanel, Readied, address_link, ready_mark};
@@ -120,24 +118,6 @@ impl ServiceInfo {
     /// Whether the project's task runs now.
     pub fn task_runs(&self, project: &str, task: &str) -> bool {
         self.running.iter().any(|(p, t)| p == project && t == task)
-    }
-
-    /// The projects whose tasks need it, those that run marked: `app (api running, web)`.
-    pub fn needed_running_said(&self) -> String {
-        self.needed_by
-            .iter()
-            .map(|(project, tasks)| {
-                let tasks: Vec<String> = tasks
-                    .iter()
-                    .map(|task| match self.task_runs(project, task) {
-                        true => format!("{task} running"),
-                        false => task.clone(),
-                    })
-                    .collect();
-                format!("{project} ({})", tasks.join(", "))
-            })
-            .collect::<Vec<_>>()
-            .join("; ")
     }
 
     /// Whether Flottille runs it now: it can be stopped.
@@ -562,7 +542,6 @@ pub struct ServicesPage {
     /// Reads the open output again each second.
     ticker: Option<Task<()>>,
     narrow: bool,
-    scroll: ScrollHandle,
     /// Every tunnel this machine carries to the runs of other machines, once the daemon said.
     tunnels: Option<Vec<crate::tunnels::Tunnel>>,
     tunnel_rows: Listing<crate::tunnels::Tunnel>,
@@ -615,7 +594,6 @@ impl ServicesPage {
             watching: None,
             ticker: None,
             narrow: false,
-            scroll: ScrollHandle::new(),
             tunnels: None,
             tunnel_rows: Listing::default(),
             in_settings: false,
@@ -755,74 +733,6 @@ impl ServicesPage {
             }
         }
         cx.notify();
-    }
-
-    /// The Tunnels section: what this machine carries, by machine, each with Close.
-    fn tunnels_section(&self, cx: &mut Context<Self>) -> Section {
-        let p = palette(cx);
-        let drawn: Vec<(String, Placement, crate::tunnels::Tunnel)> = self
-            .tunnel_rows
-            .rows()
-            .map(|row| (row.key.to_owned(), row.placement, row.value.clone()))
-            .collect();
-        let mut machines: Vec<String> = Vec::new();
-        for (_, _, tunnel) in &drawn {
-            if !machines.contains(&tunnel.machine) {
-                machines.push(tunnel.machine.clone());
-            }
-        }
-        let mut groups = stack(space::MD);
-        for machine in machines {
-            let mut list = ListCard::new(format!("tunnels-list-{machine}"));
-            for (key, placement, tunnel) in drawn.iter().filter(|(_, _, t)| t.machine == machine) {
-                let (this, id) = (cx.entity().downgrade(), tunnel.id.clone());
-                let row = ListRow::new(
-                    ElementId::Name(format!("tunnels-row-{key}").into()),
-                    tunnel.said(),
-                )
-                .mono()
-                .leading(icon(glyphs::MACHINES).size(px(14.)).text_color(p.faint))
-                .line(format!("Run {}, port {}", tunnel.run, tunnel.port))
-                .trailing(
-                    Button::quiet(
-                        ElementId::Name(format!("tunnels-row-{key}-close").into()),
-                        "Close",
-                    )
-                    .on_click(move |_, _, cx| {
-                        cx.stop_propagation();
-                        this.update(cx, |this, cx| this.close_tunnel(&id, cx)).ok();
-                    }),
-                );
-                list = list.item(
-                    ElementId::Name(format!("tunnels-item-{key}").into()),
-                    *placement,
-                    row,
-                );
-            }
-            groups = groups.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(space::SM)
-                    .child(
-                        div()
-                            .id(ElementId::Name(format!("tunnels-machine-{machine}").into()))
-                            .text_detail()
-                            .text_color(p.mute)
-                            .reads(SharedString::from(machine.clone()))
-                            .child(SharedString::from(machine.clone()))
-                            .test_support(),
-                    )
-                    .child(list),
-            );
-        }
-        Section::new("tunnels", "Tunnels")
-            .count(self.tunnel_rows.len().to_string())
-            .sentence(
-                "What this machine carries to the runs of your other machines. Close one to free \
-                 its port.",
-            )
-            .child(groups)
     }
 
     /// Asks the daemon for the list.
@@ -1042,19 +952,6 @@ impl ServicesPage {
             .update(cx, |panel, cx| panel.restart_refused(run, cx));
     }
 
-    /// Opens a service's output in the drawer, followed live.
-    pub fn open_output(&mut self, name: &str, cx: &mut Context<Self>) {
-        let run = self
-            .listed
-            .iter()
-            .flatten()
-            .find(|s| s.name == name)
-            .and_then(|s| s.run.clone());
-        if let Some(run) = run {
-            self.open_run(&run, cx);
-        }
-    }
-
     pub fn open_run(&mut self, run: &str, cx: &mut Context<Self>) {
         self.watching = Some(run.to_owned());
         self.panel.update(cx, |panel, cx| panel.open(run, cx));
@@ -1129,13 +1026,10 @@ impl ServicesPage {
 
     fn menu(&mut self, name: &str, cx: &mut Context<Self>) -> Entity<Menu> {
         let this = cx.entity().downgrade();
-        let (change, takes_away) = match self.in_settings {
-            true => (
-                say!("common.change"),
-                say!("settings.subjects.services.remove"),
-            ),
-            false => ("Edit", "Remove…"),
-        };
+        let (change, takes_away) = (
+            say!("common.change"),
+            say!("settings.subjects.services.remove"),
+        );
         menu_of(&mut self.menus, "service", name, cx, move |name, menu| {
             let (edit, remove) = (this.clone(), this.clone());
             let (to_edit, to_remove) = (name.to_owned(), name.to_owned());
@@ -1261,223 +1155,6 @@ impl ServicesPage {
             .into_any_element()
     }
 
-    fn row(&mut self, info: &ServiceInfo, window: &mut Window, cx: &mut Context<Self>) -> ListRow {
-        let p = palette(cx);
-        let name = info.name.clone();
-        let menu = self.menu(&name, cx);
-        let mark = self.state_mark(info, window, cx);
-        let id = |part: &str| ElementId::Name(format!("service-{part}-{name}").into());
-        let folder = info.folder.clone().unwrap_or_else(|| "the home".into());
-        let mut lines: Vec<AnyElement> = vec![
-            LabelledLine::new(
-                id("folder"),
-                Icon::Folder,
-                "Folder",
-                SharedString::from(folder.clone()),
-            )
-            .child(SharedString::from(folder))
-            .into_any_element(),
-        ];
-        if !info.needs.is_empty() {
-            lines.push(needs_line(id("needs"), &info.needs).into_any_element());
-        }
-        if !info.needed_by.is_empty() {
-            let said = info.needed_running_said();
-            let value = self.needed_value(info, &p, window, cx);
-            lines.push(
-                LabelledLine::new(id("needed"), Icon::Folder, "Needed by", said)
-                    .child(value)
-                    .into_any_element(),
-            );
-        }
-        // What comes and goes with its state unfolds and folds away.
-        let link_id = id("link");
-        let address = info.address.as_ref().map(|url| {
-            let run = info.run.clone();
-            LabelledLine::new(
-                id("address"),
-                glyphs::GLOBE,
-                "Address",
-                SharedString::from(url.clone()),
-            )
-            .child(address_link(
-                link_id.clone(),
-                url,
-                gpui_design_system::TextStep::Code,
-                move |url, cx| crate::tunnels::open_address(run.as_deref(), url, cx),
-                window,
-                cx,
-            ))
-            .into_any_element()
-        });
-        lines.push(
-            presence(
-                id("address-line"),
-                address.is_some(),
-                address.unwrap_or_else(|| div().into_any_element()),
-            )
-            .into_any_element(),
-        );
-        let why = (info.state == "failed").then(|| info.why.clone().unwrap_or_default());
-        let why_id = id("why");
-        lines.push(
-            presence_of(id("why-line"), why.map(SharedString::from), move |why| {
-                LabelledLine::new(why_id.clone(), Icon::Warning, "Why", why.clone())
-                    .child(div().text_color(p.fail).child(why))
-                    .into_any_element()
-            })
-            .into_any_element(),
-        );
-        let outside = (info.state == "outside").then(|| {
-            format!(
-                "It answered before Flottille started it: Flottille did not start it and does \
-                 not stop it. Start runs {} once it no longer answers.",
-                info.line
-            )
-        });
-        let outside_id = id("outside");
-        lines.push(
-            presence_of(
-                id("outside-line"),
-                outside.map(SharedString::from),
-                move |said| {
-                    div()
-                        .id(outside_id.clone())
-                        .reads(said.clone())
-                        .pt(space::XS)
-                        .text_detail()
-                        .text_color(p.mute)
-                        .child(said)
-                        .test_support()
-                        .into_any_element()
-                },
-            )
-            .into_any_element(),
-        );
-        let stopped = (!info.needs_stopped.is_empty() && info.runs()).then(|| {
-            format!(
-                "What it needs is not running: {}.",
-                info.needs_stopped.join(", ")
-            )
-        });
-        let stopped_id = id("needs-stopped");
-        lines.push(
-            presence_of(
-                id("needs-stopped-line"),
-                stopped.map(SharedString::from),
-                move |said| {
-                    div()
-                        .id(stopped_id.clone())
-                        .reads(said.clone())
-                        .text_detail()
-                        .text_color(p.wait_ink())
-                        .child(said)
-                        .test_support()
-                        .into_any_element()
-                },
-            )
-            .into_any_element(),
-        );
-        let output = info.run.is_some().then(|| {
-            let name = info.name.clone();
-            Button::icon(
-                ElementId::Name(format!("service-output-{name}").into()),
-                Icon::Terminal,
-                "Output",
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.open_output(&name, cx);
-            }))
-        });
-        let trailing = div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .children(output)
-            .child(self.act_button(info, "Start", "Stop", window, cx));
-        let mut row = ListRow::new(
-            ElementId::Name(format!("service-{}", info.name).into()),
-            SharedString::from(info.name.clone()),
-        )
-        .mono()
-        .leading(mark)
-        .meta(SharedString::from(info.state_said().to_owned()))
-        .line(SharedString::from(info.line.clone()))
-        .mono_line()
-        .below(div().pt(space::XS).flex().flex_col().children(lines))
-        .trailing(trailing)
-        .more(menu);
-        if info.ask_before_running {
-            row = row.tag("asks");
-        }
-        let edit = info.name.clone();
-        let row = said_opening(row, self.unread.is_awaited(&info.name, cx));
-        row.on_click(cx.listener(move |this, _, window, cx| this.edit(Some(&edit), window, cx)))
-    }
-
-    /// The projects whose tasks need the service, a running mark fading in beside each task that
-    /// runs now and out once it ends.
-    fn needed_value(
-        &self,
-        info: &ServiceInfo,
-        p: &Palette,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let mut projects: Vec<AnyElement> = Vec::new();
-        for (at, (project, tasks)) in info.needed_by.iter().enumerate() {
-            let mut pieces: Vec<AnyElement> = Vec::new();
-            pieces.push(SharedString::from(format!("{project} (")).into_any_element());
-            for (n, task) in tasks.iter().enumerate() {
-                let key = format!("service-running-{}-{project}-{task}", info.name);
-                let t = fade(
-                    ElementId::Name(format!("{key}-fade").into()),
-                    info.task_runs(project, task),
-                    HOVER,
-                    window,
-                    cx,
-                );
-                pieces.push(SharedString::from(task.clone()).into_any_element());
-                if t > 0.0 {
-                    pieces.push(
-                        div()
-                            .id(ElementId::Name(key.into()))
-                            // It opens its place as it fades in, and closes it as it fades out.
-                            .ml(px(4. * t))
-                            .w(px(6. * t))
-                            .h(px(6.))
-                            .rounded_full()
-                            .bg(p.run)
-                            .opacity(t)
-                            .test_support()
-                            .into_any_element(),
-                    );
-                }
-                if n + 1 < tasks.len() {
-                    pieces.push(SharedString::from(", ").into_any_element());
-                }
-            }
-            pieces.push(SharedString::from(")").into_any_element());
-            if at + 1 < info.needed_by.len() {
-                pieces.push(SharedString::from(";").into_any_element());
-            }
-            projects.push(
-                div()
-                    .flex()
-                    .items_center()
-                    .children(pieces)
-                    .into_any_element(),
-            );
-        }
-        div()
-            .flex()
-            .items_center()
-            .gap(space::SM)
-            .children(projects)
-            .into_any_element()
-    }
-
     /// The rows as they are now, each with where it is in its motion.
     fn drawn(&mut self, cx: &mut Context<Self>) -> Vec<(String, Placement, ServiceInfo)> {
         if let Some(listed) = self.listed.clone() {
@@ -1494,48 +1171,6 @@ impl ServicesPage {
         self.marks
             .retain(|name, _| drawn.iter().any(|(key, ..)| key == name));
         drawn
-    }
-
-    /// The confirmation of a stop that something running needs: its sentence names the service,
-    /// and what goes on without it is said once, in the list under it.
-    fn confirm_stop(&self, cx: &mut Context<Self>) -> Confirm {
-        let p = palette(cx);
-        let (name, needed) = self.stop_asked.clone();
-        let said = format!("What runs and needs {name} goes on without it:");
-        let lines = needed.into_iter().enumerate().map(|(at, what)| {
-            let what = SharedString::from(what);
-            div()
-                .id(SharedString::from(format!("service-stopping-needed-{at}")))
-                .reads(what.clone())
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(div().size(px(6.)).rounded_full().bg(p.run))
-                .child(what)
-                .test_support()
-        });
-        crate::dialogs::confirm(
-            "service-stopping",
-            format!("Stop {name}?"),
-            self.stopping.is_some(),
-            cx,
-        )
-        .sentence(SharedString::from(said.clone()))
-        .action("Stop")
-        .child(
-            div()
-                .id("service-stopping-needed")
-                .reads(SharedString::from(said))
-                .flex()
-                .flex_col()
-                .gap(space::XS)
-                .text_detail()
-                .text_color(p.mute)
-                .children(lines)
-                .test_support(),
-        )
-        .on_confirm(self.on_stop(cx))
-        .on_cancel(self.on_kept(cx))
     }
 
     /// The asked stop, confirmed.
@@ -1578,24 +1213,6 @@ impl ServicesPage {
             .ok();
         }
     }
-
-    /// The confirmation of a removal: one that tasks or services need cannot be done, and says
-    /// which.
-    fn confirm(&self, cx: &mut Context<Self>) -> Confirm {
-        let name = self.asked.clone();
-        let refused = self.removal_refused().map(SharedString::from);
-        crate::dialogs::confirm(
-            "service-removal",
-            format!("Remove the service {name}?"),
-            self.confirming.is_some(),
-            cx,
-        )
-        .sentence("No task can need it any more, and it leaves services.toml.")
-        .action("Remove service")
-        .refused(refused)
-        .on_confirm(self.on_remove(cx))
-        .on_cancel(self.on_stays(cx))
-    }
 }
 
 fn capitalized(text: &str) -> String {
@@ -1608,100 +1225,6 @@ fn capitalized(text: &str) -> String {
 
 impl Render for ServicesPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        if self.in_settings {
-            return self.page(window, cx);
-        }
-        let drawn = self.drawn(cx);
-        let mut list = ListCard::new("service-list");
-        for (key, placement, info) in drawn {
-            let row = self.row(&info, window, cx);
-            list = list.item(
-                ElementId::Name(format!("service-item-{key}").into()),
-                placement,
-                row,
-            );
-        }
-        let count = self.rows.len();
-        let empty = self.listed.as_ref().is_some_and(Vec::is_empty);
-        let this = cx.entity().downgrade();
-        let header = PageHeader::new("services-header", "Services").action(
-            "add-service",
-            "New service",
-            Some(Icon::Plus),
-            move |window, cx| {
-                this.update(cx, |this, cx| this.edit(None, window, cx)).ok();
-            },
-        );
-        let section = Section::new("services", "On this machine")
-            .count(count.to_string())
-            .sentence(
-                "The programs every project shares: a database, a cache, an API. Each runs once \
-                 for the whole machine; a task that needs one starts it first.",
-            )
-            .child(section_blocks(
-                "services-blocks",
-                count > 0 || empty || self.problem.is_some(),
-                space::MD,
-                stack(space::MD)
-                    .child(presence("service-list-block", count > 0, list).space(space::MD))
-                    .child(
-                        presence(
-                            "no-services-block",
-                            empty,
-                            EmptyLine::new(
-                                "no-services",
-                                glyphs::SERVICE,
-                                "No service yet: add the programs your projects lean on (a \
-                                 database, a cache, an API), so that their tasks start them when \
-                                 they need them.",
-                            ),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(problem_line(
-                        "services-problem",
-                        self.problem.clone(),
-                        space::MD,
-                        cx,
-                    )),
-            ));
-        let pad = if self.narrow { space::LG } else { space::XXL };
-        let key = |part: &str| ElementId::Name(format!("enter-services-{part}").into());
-        let has_tunnels = !self.tunnel_rows.is_empty();
-        let tunnels = self.tunnels_section(cx);
-        let column = div()
-            .w_full()
-            .max_w(space::COLUMN)
-            .flex()
-            .flex_col()
-            .child(enter(key("header"), 0, header))
-            .child(spaced(space::XXL, enter(key("list"), 1, section)))
-            .child(presence("tunnels-section-block", has_tunnels, tunnels).space(space::XXL));
-        div()
-            .id("services-page-frame")
-            .relative()
-            .size_full()
-            .text_color(p.text)
-            .child(
-                div()
-                    .id("services-page")
-                    .track_scroll(&self.scroll)
-                    .size_full()
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .px(pad)
-                    .pt(space::XXL)
-                    .pb(space::XXXL)
-                    .child(column),
-            )
-            .child(self.form.clone())
-            .child(self.confirm(cx))
-            .child(self.confirm_stop(cx))
-            // A service's output slides in over the page, which keeps its scroll beneath it.
-            .child(self.drawer.clone())
-            .into_any_element()
+        self.page(window, cx)
     }
 }

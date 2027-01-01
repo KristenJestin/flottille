@@ -10,21 +10,20 @@
 //! dialog of the window's host, never on the page (#1145).
 
 use gpui_design_system::{
-    Button, Field, Modal, Section, Skeleton, Toast, awaiting, changing, follow_theme, palette,
-    presence, presence_of, space, toast,
+    Button, Field, Modal, Toast, follow_theme, palette, presence_of, space, toast,
 };
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
-    App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable as _,
-    InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled, Subscription,
-    TestSupportExt as _, Window, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, SharedString, Styled, Subscription, TestSupportExt as _, Window,
+    div,
 };
 use serde_json::Value;
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{boxed, perform_later};
-use crate::design::{self, Scale as _, radius};
+use crate::design::Scale as _;
 use crate::modals::Modals;
 use crate::opening::{For, Opened};
 
@@ -70,14 +69,11 @@ pub struct TravelledFolder {
     /// Why the last write was refused, under the field.
     problem: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl TravelledFolder {
     pub fn new(shell: crate::commands::ShellOf, modals: Entity<Modals>) -> Self {
         Self {
-            scope: Default::default(),
             shell,
             modals,
             form: Opened::default(),
@@ -308,152 +304,5 @@ impl TravelledFolder {
                     .disabled(!s.savable(cx))
                     .on_click(window.listener_for(this, |this, _, _, cx| this.save(cx))),
             )
-    }
-}
-
-impl Render for TravelledFolder {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        let id = |part: &str| ElementId::Name(format!("travelled-folder-{part}").into());
-        let known = self.shown.is_some();
-        let own = self.shown.as_ref().is_some_and(|shown| shown.own.is_some());
-        let folder = SharedString::from(
-            self.shown
-                .as_ref()
-                .map(|shown| shown.folder.clone())
-                .unwrap_or_default(),
-        );
-        // The folder kept, read only: its words fade back in when it changes.
-        let value = changing(id("value-change"), folder, move |folder| {
-            div()
-                .id("travelled-folder-value")
-                .reads(folder.clone())
-                .mono_code()
-                .text_color(p.text)
-                .overflow_hidden()
-                .text_ellipsis()
-                .whitespace_nowrap()
-                .child(folder)
-                .test_support()
-                .into_any_element()
-        });
-        let frame = div()
-            .id(id("box"))
-            .h(design::FIELD)
-            .px(space::MD)
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(p.line2)
-            .flex()
-            .items_center()
-            .child(div().min_w_0().child(value))
-            .test_support();
-        let change = Button::secondary(id("change"), "Change")
-            .disabled(!known || self.waiting.is_some())
-            .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx)));
-        // "Use the data folder" shows while a folder of the user's is kept. A presence is as
-        // wide as its parent: the button keeps its own width.
-        let default = Button::quiet(id("default"), "Use the data folder")
-            .disabled(self.waiting.is_some())
-            .on_click(cx.listener(|this, _, _, cx| this.use_default(cx)));
-        let default = div()
-            .flex_none()
-            .child(presence(id("default-block"), own, default));
-        let path = Field::new(
-            id("field"),
-            "Folder",
-            div()
-                .flex()
-                .items_center()
-                .gap(space::SM)
-                .child(div().flex_1().min_w_0().child(frame))
-                .child(div().flex_none().child(change))
-                .child(default),
-        );
-
-        let named = |part: &'static str| move || id(part);
-        let (error_id, change_id, made_id) = (named("error"), named("made-change"), named("made"));
-        let unread = presence_of(
-            id("error-block"),
-            self.shown
-                .as_ref()
-                .and_then(|shown| shown.error.clone())
-                .map(|error| {
-                    SharedString::from(format!(
-                        "travelled.toml cannot be followed, so the data folder is used: {error}."
-                    ))
-                }),
-            move |error| {
-                div()
-                    .id(error_id())
-                    .reads(error.clone())
-                    .text_detail()
-                    .text_color(p.fail)
-                    .child(error)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
-        // Where the next one is made, and that a change reaches only those: the line fades when
-        // the folder changes.
-        let made = self.shown.as_ref().map(|shown| {
-            SharedString::from(format!(
-                "The next one is made in {}/<project>. {REACH}",
-                shown.folder
-            ))
-        });
-        let made = presence_of(id("made-block"), made, move |line| {
-            changing(change_id(), line, move |line| {
-                div()
-                    .id(made_id())
-                    .reads(line.clone())
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(line)
-                    .test_support()
-                    .into_any_element()
-            })
-            .into_any_element()
-        })
-        .space(space::MD);
-        // A refusal of the first read has no dialog to be said in: it is said on the page.
-        let unknown = presence_of(
-            id("unknown-block"),
-            self.problem.clone().filter(|_| !known),
-            move |problem| {
-                div()
-                    .id("travelled-folder-unknown")
-                    .reads(problem.clone())
-                    .text_detail()
-                    .text_color(p.fail)
-                    .child(problem)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
-
-        crate::all_settings::scoped(
-            Section::new("travelled-folder", "Projects from other machines"),
-            self.scope.get(),
-            cx,
-        )
-        .sentence("Where this machine makes a project that comes with another machine's launch.")
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                // A skeleton stands for the folder until the daemon says it.
-                .child(awaiting(
-                    id("waiting"),
-                    !known && self.problem.is_none(),
-                    Skeleton::new(id("skeleton")).h(px(56.)),
-                    path,
-                ))
-                .child(unknown)
-                .child(unread)
-                .child(made),
-        )
     }
 }

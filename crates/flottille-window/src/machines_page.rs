@@ -1357,29 +1357,6 @@ impl MachinesSection {
     }
 }
 
-impl Render for MachinesSection {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        self.fields(window, cx);
-        let blocks = self.blocks(window, cx);
-        div()
-            .id("machines-blocks")
-            .flex()
-            .flex_col()
-            .children(blocks.into_iter().enumerate().map(|(n, (part, block))| {
-                // The settings under the switch hold their own space and enter section by section.
-                if part == "machines-rest" {
-                    return div().child(block);
-                }
-                div().when(n > 0, |d| d.mt(space::XXL)).child(enter(
-                    ElementId::Name(format!("enter-machines-{part}").into()),
-                    n,
-                    block,
-                ))
-            }))
-            .test_support()
-    }
-}
-
 /// The confirmation of a removal, drawn by the window's host of dialogs over any page: the toast
 /// of a new member asks it from wherever the user is.
 pub struct RemovalDialog {

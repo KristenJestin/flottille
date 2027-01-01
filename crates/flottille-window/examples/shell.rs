@@ -3,13 +3,13 @@
 //! compositor.
 //!
 //! ```text
-//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings | --settings-page <subject>] [--new-session <what to do>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--section <n>] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
+//! cargo run -p flottille-window --example shell [--features frames] -- [--project <name>] [--add-project <folder>] [--new-project <name> [--in <folder>]] [--session <id> [--agent <id>]] [--closed] [--panel <sessions|projects>] [--rail] [--settings] [--settings-page <subject>] [--new-session <what to do>] [--menu place] [--new-workspace] [--add-command] [--edit-command <name>] [--add-skill] [--edit-skill <name>] [--edit-task <name>] [--edit-setup <number>] [--run-task <name>] [--tickets] [--item <key>] [--open-step <workspace> <position>] [--card-menu <workspace>] [--remove <workspace>] [--slash <text>] [--attach <picture>] [--end] [--ended] [--open-run <text of its line>] [--details] [--remove-request] [--show-request] [--bot-rail] [--bot-listen <title>]… [--remove-listen <title>] [--new-bot <role>] [--bot-settings <name>] [--switcher <keys>] [--workspace-menu] [--project-settings <project> [--repository <path>] [--tracker] [--use-forge <path>] [--remove-repository <path>] [--remove-project]] [--size <w>x<h>]
 //! ```
 //!
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
 //! repositories detected in a folder, `--new-project` the same for one made from nothing, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
 //! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
-//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject (one of the project's with `--project-settings`), `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
+//! three columns), `--settings` the settings, `--settings-page` the same on a subject (one of the project's with `--project-settings`), `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
 //! `--edit-command`, `--add-skill` and `--edit-skill` the modals of the Commands and Skills
 //! sections, `--edit-task` and `--edit-setup` those of the Tasks and Setup sections, `--run-task`
@@ -24,7 +24,7 @@
 //! `--remove-listen` asks to remove it, `--new-bot` opens New bot on a face, its role written, and
 //! `--bot-settings` the settings of a bot, `--switcher` opens the quick switcher and presses the keys
 //! given (`"a t l down"`), `--workspace-menu` opens the
-//! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--section` chooses the n-th tab of the project's settings or of Settings, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
+//! rail's Workspace "⋯" menu, `--project-settings` a project's settings page (`--repository` and `--tracker` open its dialogs, `--use-forge` uses the forge offered for a repository, `--remove-repository` and `--remove-project` ask their confirmation), `--size` the window's size. The daemon is found on
 //! `$XDG_RUNTIME_DIR/flottille/daemon.sock`; it is not started.
 
 use flottille_system::socket::UnixStream;
@@ -36,7 +36,6 @@ use flottille_window::Shell;
 use flottille_window::add_project::Way;
 use flottille_window::composer::Menu;
 use flottille_window::glyphs::Assets;
-use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use flottille_window::tree::Part;
 use gpui_kit::{
@@ -64,7 +63,7 @@ fn main() {
     let (mut items_tab, mut item) = (false, None::<String>);
     let mut open_step = None::<(String, u32)>;
     let (mut card_menu, mut remove) = (None::<String>, None::<String>);
-    let (mut repository, mut tracker, mut section, mut use_forge) = (None, false, None, None);
+    let (mut repository, mut tracker, mut use_forge) = (None, false, None);
     let (mut remove_repository, mut remove_project) = (None, false);
     let mut subject = None::<String>;
     let mut dimensions = (1280., 800.);
@@ -115,14 +114,6 @@ fn main() {
             }
             "--repository" => repository = Some(args.next().expect("a repository's path")),
             "--tracker" => tracker = true,
-            "--section" => {
-                section = Some(
-                    args.next()
-                        .expect("a number")
-                        .parse::<usize>()
-                        .expect("a number"),
-                )
-            }
             "--use-forge" => use_forge = Some(args.next().expect("a repository's path")),
             "--remove-repository" => {
                 remove_repository = Some(args.next().expect("a repository's path"))
@@ -161,7 +152,6 @@ fn main() {
     let socket = paths.socket();
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         flottille_window::init(cx);
-        cx.set_global(SettingsAsPage(subject.is_some()));
         let bounds = Bounds::centered(None, size(px(dimensions.0), px(dimensions.1)), cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Maximized(bounds)),
@@ -225,8 +215,8 @@ fn main() {
                         }
                         if settings {
                             shell.open(Selection::Settings, window, cx);
-                            let frame = shell.main().read(cx).settings_frame().cloned();
-                            if let (Some(frame), Some(subject)) = (frame, &subject) {
+                            let frame = shell.main().read(cx).settings_frame().clone();
+                            if let Some(subject) = &subject {
                                 frame
                                     .update(cx, |frame, cx| frame.lead_to(subject, "", window, cx));
                             }
@@ -411,10 +401,9 @@ fn main() {
                     })
                     .ok();
             }
-            // The project's settings or Settings in one of their states, once they are read.
+            // The project's settings in one of their states, once they are read.
             if repository.is_some()
                 || tracker
-                || section.is_some()
                 || use_forge.is_some()
                 || remove_repository.is_some()
                 || remove_project
@@ -425,11 +414,6 @@ fn main() {
                 window
                     .update(cx, |_, window, cx| {
                         let main = shell.read(cx).main().clone();
-                        if let Some(page) = main.read(cx).settings_page().cloned()
-                            && let Some(entry) = section
-                        {
-                            page.update(cx, |page, cx| page.choose(entry, cx));
-                        }
                         let Some(page) = main.read(cx).project_settings_page().cloned() else {
                             return;
                         };
@@ -439,9 +423,6 @@ fn main() {
                             }
                             if tracker {
                                 page.open_tracker(window, cx);
-                            }
-                            if let Some(entry) = section {
-                                page.choose(entry, cx);
                             }
                             if let Some(path) = &use_forge {
                                 page.use_proposal(path, cx);

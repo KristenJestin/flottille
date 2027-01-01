@@ -4,7 +4,7 @@
 //! shown, and an empty list is one line that says what it is for.
 
 use gpui_design_system::{
-    Button, EmptyLine, Icon, ListCard, ListRow, Listing, Section, icon, palette, presence, space,
+    Button, Icon, ListCard, ListRow, Listing, icon, palette, presence, space,
 };
 use gpui_kit::{
     Context, ElementId, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
@@ -32,14 +32,11 @@ pub struct Hidden {
     bots: Vec<(String, String)>,
     /// The rows as drawn: one that is shown folds away before it is gone.
     rows: Listing<Row>,
-    /// What all machines have to do with its section, given by the Settings page that shows it.
-    pub(crate) scope: crate::all_settings::ScopeSlot,
 }
 
 impl Hidden {
     pub fn new(shell: ShellOf) -> Self {
         Self {
-            scope: Default::default(),
             shell,
             names: Vec::new(),
             bots: Vec::new(),
@@ -127,56 +124,26 @@ impl Render for Hidden {
                 .trailing(show);
             list = list.item(id("item"), placement, line);
         }
-        if crate::settings::frame::as_page(cx) {
-            let empty = self.rows.is_empty();
-            let none = div()
-                .id("hidden-projects-empty")
-                .reads(say!("settings.hidden.empty"))
-                .text_interface()
-                .text_color(p.mute)
-                .child(say!("settings.hidden.empty"))
-                .test_support();
-            let none = div()
-                .px(space::LG)
-                .py(space::MD)
-                .rounded(radius::CARD)
-                .bg(p.card)
-                .child(none);
-            let lines = div()
-                .flex()
-                .flex_col()
-                .child(presence("hidden-projects-list-block", !empty, list))
-                .child(presence("hidden-projects-empty-block", empty, none));
-            let title = Some(say!("settings.subjects.general.hidden"));
-            return headed("hidden-projects", title, None, None, lines, cx).into_any_element();
-        }
-        let count = self.names.len() + self.bots.len();
-        let section = crate::all_settings::scoped(
-            Section::new("hidden-projects", say!("settings.hidden.title")),
-            self.scope.get(),
-            cx,
-        )
-        .count(count.to_string())
-        .sentence(say!("settings.hidden.sentence"))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .child(presence(
-                    "hidden-projects-list-block",
-                    !self.rows.is_empty(),
-                    list,
-                ))
-                .child(presence(
-                    "hidden-projects-empty-block",
-                    self.rows.is_empty(),
-                    EmptyLine::new(
-                        "hidden-projects-empty",
-                        glyphs::SHOW,
-                        say!("settings.hidden.empty"),
-                    ),
-                )),
-        );
-        div().text_color(p.text).child(section).into_any_element()
+        let empty = self.rows.is_empty();
+        let none = div()
+            .id("hidden-projects-empty")
+            .reads(say!("settings.hidden.empty"))
+            .text_interface()
+            .text_color(p.mute)
+            .child(say!("settings.hidden.empty"))
+            .test_support();
+        let none = div()
+            .px(space::LG)
+            .py(space::MD)
+            .rounded(radius::CARD)
+            .bg(p.card)
+            .child(none);
+        let lines = div()
+            .flex()
+            .flex_col()
+            .child(presence("hidden-projects-list-block", !empty, list))
+            .child(presence("hidden-projects-empty-block", empty, none));
+        let title = Some(say!("settings.subjects.general.hidden"));
+        headed("hidden-projects", title, None, None, lines, cx)
     }
 }

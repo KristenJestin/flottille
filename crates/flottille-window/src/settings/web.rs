@@ -1,15 +1,9 @@
 //! Features, Web search: its key and what it says.
 
-use gpui_design_system::{Button, Field, enter, palette, presence, space};
-use gpui_kit::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    SharedString, Styled, TestSupportExt as _, Window, div,
-};
+use gpui_kit::{AppContext as _, Context, Entity, Window};
 
 use super::SettingsPage;
-use crate::a11y::Told as _;
 use crate::actions::{Command, KeyTyped};
-use crate::design::{Scale as _, radius};
 use crate::sentences::say;
 
 /// The feature whose key is the web search's (`docs/vault.md`, "Feature keys").
@@ -18,7 +12,6 @@ pub const WEB_KEY: &str = "web:brave";
 /// The row of Features that is the web tool's (`docs/tools.md`, "The web"), after Connections:
 /// where the web search's key is set.
 pub const WEB: &str = "web";
-pub(super) const WEB_ORDER: u64 = 7;
 
 /// What the web's page says under its title.
 pub fn web_sentence() -> &'static str {
@@ -108,86 +101,5 @@ impl SettingsPage {
                 field
             }
         }
-    }
-
-    /// The web's page of Features: what it does, then the Brave Search key, masked, with its
-    /// state under it (`docs/vault.md`, "Feature keys").
-    pub(super) fn web_page(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
-        let field = self.web_field(window, cx);
-        let state = self.web_key_state(cx);
-        let mut said = div().flex().flex_col();
-        for (name, text, ink) in [
-            ("set", say!("settings.web.key.set"), p.ok),
-            ("missing", say!("settings.web.key.missing"), p.mute),
-            ("refused", say!("settings.web.key.refused"), p.fail),
-        ] {
-            said = said.child(presence(
-                SharedString::from(format!("web-key-state-{name}")),
-                state == name,
-                div()
-                    .id(SharedString::from(format!("web-key-{name}")))
-                    .reads(text)
-                    .text_detail()
-                    .text_color(ink)
-                    .child(text)
-                    .test_support(),
-            ));
-        }
-        let hint = match state {
-            "missing" => say!("settings.web.key_hint_missing"),
-            _ => say!("settings.web.key_hint"),
-        };
-        let card = div()
-            .id("web")
-            .p(space::LG)
-            .flex()
-            .flex_col()
-            .gap(space::SM)
-            .rounded(radius::CARD)
-            .bg(p.card)
-            .border_1()
-            .border_color(p.card)
-            .child(
-                div()
-                    .id("web-sentence")
-                    .reads(web_sentence())
-                    .text_detail()
-                    .text_color(p.mute)
-                    .child(web_sentence())
-                    .test_support(),
-            )
-            .child(
-                Field::new(
-                    "web-key-field",
-                    say!("settings.web.key_label"),
-                    crate::commands::boxed(
-                        "web-key",
-                        gpui_kit::base::input::Input::new(&field),
-                        cx,
-                    ),
-                )
-                .hint(hint),
-            )
-            .child(said)
-            .child(crate::commands::problem_line(
-                "web-key-error",
-                self.web_refused.clone().map(SharedString::from),
-                space::SM,
-                cx,
-            ))
-            .child(
-                div().flex().child(
-                    Button::primary("web-key-save", say!("common.save"))
-                        .disabled(self.web_saving)
-                        .on_click(cx.listener(|this, _, window, cx| this.save_web_key(window, cx))),
-                ),
-            )
-            .test_support();
-        div()
-            .flex()
-            .flex_col()
-            .child(enter("web-page-enter", 0, card))
-            .into_any_element()
     }
 }

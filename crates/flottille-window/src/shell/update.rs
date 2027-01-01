@@ -27,15 +27,27 @@ impl Shell {
     /// Opens the page the window was started again on once it can be shown: kept until then (a
     /// bot's page waits for the bots' first read), and dropped once the user opens another.
     pub(super) fn reopen_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((page, tab)) = self.reopen.clone()
+        if let Some((page, subject)) = self.reopen.clone()
             && (page == Selection::WhatsNew || self.page_of(&page, cx) != Page::Empty)
         {
             self.reopen = None;
             self.open(page, window, cx);
-            if let Some(tab) = tab {
-                self.settings.update(cx, |page, cx| page.choose(tab, cx));
+            if let Some(subject) = subject {
+                self.stand_on_subject(&subject, window, cx);
             }
         }
+    }
+
+    /// The settings just opened, a machine's or a project's, show `subject`.
+    fn stand_on_subject(&mut self, subject: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let main = self.main.read(cx);
+        if self.selected == Some(Selection::Settings) {
+            let frame = main.settings_frame().clone();
+            frame.update(cx, |frame, cx| frame.lead_to(subject, "", window, cx));
+        } else if let Some(frame) = main.project_frame().cloned() {
+            frame.update(cx, |frame, cx| frame.lead_to(subject, "", window, cx));
+        }
+        self.note_subject(cx);
     }
 
     /// The page to open once the daemon's first read is in, as [`Shell::page_name`] names it.
