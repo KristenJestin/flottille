@@ -1952,6 +1952,7 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 40] = [
         CLICKED,
     ),
     ("run_params.rs", "run", "self.close(cx);", CLICKED),
+    ("rules.rs", "leave", "self.editing = false;", CLICKED),
     (
         "session/removal.rs",
         "confirm_removal",

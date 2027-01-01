@@ -521,6 +521,8 @@ impl RulesEditor {
             Ok(shown) => {
                 self.problem = None;
                 let keep = (!written || added) && self.is_edited(cx);
+                // What was saved is read again. No field was given since it was sent: until the
+                // answer the field stays, its buttons waiting.
                 self.editing &= !written || added;
                 if !keep && let Some(field) = self.field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
