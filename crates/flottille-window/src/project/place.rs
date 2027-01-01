@@ -1320,7 +1320,7 @@ impl PlaceBlock {
         let runs = self.runs.clone();
         self.run_rows
             .sync(runs.into_iter().map(|r| (r.run.clone(), r)), at, reduce);
-        self.tunnels.sync(cx);
+        self.tunnels.sync(crate::machines::shown_machine(cx), cx);
         let drawn: Vec<(CommandRow, Placement)> = self
             .run_rows
             .rows()

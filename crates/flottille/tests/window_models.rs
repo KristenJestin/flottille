@@ -99,6 +99,7 @@ fn the_composer_offers_the_models_before_any_session(cx: &mut TestAppContext) {
                 .is_some_and(|page| page.read(cx).name() == "atlas")
         })
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
     settle(cx);
     // No session ever opened: the daemon read the models, and the window shows them as they
     // come (the existing live update), in the one picker.
@@ -157,7 +158,7 @@ fn efforts_user(large: serde_json::Value, more: serde_json::Value) -> User {
     user
 }
 
-/// The window on the project's page, its composer drawn.
+/// The window on the project's page, the dialog of a new session open over it.
 fn atlas<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
@@ -174,6 +175,7 @@ fn atlas<'a>(
                 .is_some_and(|page| page.read(cx).name() == "atlas")
         })
     });
+    shell.update_in(cx, |s, window, cx| s.new_session_in("atlas", window, cx));
     (shell, cx)
 }
 

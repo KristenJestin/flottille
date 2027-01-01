@@ -39,6 +39,13 @@ pub(super) struct Pages {
     read: bool,
 }
 
+impl Pages {
+    /// How a page of this machine follows it, and its providers.
+    pub(super) fn ways(&self) -> (Follow, Providers) {
+        (self.follow.clone(), self.providers.clone())
+    }
+}
+
 /// What was read of another machine for its projects' pages, by a link of its own.
 pub(super) struct Copied {
     pub(super) seen: Arc<Seen>,
@@ -172,7 +179,6 @@ impl Shell {
                 .reach_with(connect);
         }
         self.say_held(cx);
-        self.say_build(cx);
         let settings = self.settings.clone();
         self.main
             .update(cx, |main, cx| main.set_settings(settings, cx));
@@ -252,7 +258,7 @@ impl Shell {
 
     /// The page shown and those kept, drawn again: each asks again what it waits for.
     pub(super) fn draw_pages_again(&self, cx: &mut Context<Self>) {
-        let pages: Vec<_> = (self.session_page.iter())
+        let pages: Vec<_> = (self.open_pages())
             .chain(self.kept_pages.values())
             .cloned()
             .collect();
@@ -381,6 +387,8 @@ impl Shell {
         }
         if self.front.as_deref() == Some(machine.as_str()) {
             self.reshow(window, cx);
+        } else if self.composed_on(cx).as_deref() == Some(machine.as_str()) {
+            self.feed_new_session(cx);
         }
     }
 
@@ -391,14 +399,42 @@ impl Shell {
 
     /// What the pages read: this machine's, or what was read of the machine in front.
     pub(super) fn pages(&self) -> &Snapshot {
-        match &self.front {
+        self.read_of(self.front.as_deref())
+    }
+
+    /// What was read of `machine` (`None`: this one) for its projects.
+    pub(super) fn read_of(&self, machine: Option<&str>) -> &Snapshot {
+        match machine {
             None => &self.snapshot,
-            Some(front) => self
+            Some(machine) => self
                 .copies
-                .get(front)
+                .get(machine)
                 .and_then(|copy| copy.read.as_ref())
                 .unwrap_or(&self.nothing),
         }
+    }
+
+    /// The composer and the form of the project `project` of `machine`, once they were made.
+    pub(super) fn forms_on(&self, machine: Option<&str>, project: &str) -> Option<Forms> {
+        let forms = match machine == self.pages_machine().as_deref() {
+            true => &self.forms,
+            false => &self.sides.get(&machine.map(str::to_owned))?.forms,
+        };
+        forms.get(project).cloned()
+    }
+
+    /// The providers of `machine`, as it last listed them.
+    pub(super) fn providers_on(&self, machine: Option<&str>) -> &Providers {
+        let aside = self.sides.get(&machine.map(str::to_owned));
+        aside.map_or(&self.providers, |pages| &pages.providers)
+    }
+
+    /// Whether `outcome` is for the form of a workspace the dialog that starts a session is on,
+    /// of a machine whose pages are not in front.
+    pub(super) fn for_the_dialog(&self, outcome: &Outcome, cx: &gpui_kit::App) -> bool {
+        matches!(outcome, Outcome::TicketPreview { .. })
+            && self.composed(cx).is_some()
+            && self.composed_on(cx) == self.answering
     }
 
     /// The machine of the page shown said something: it answers.
@@ -442,7 +478,7 @@ impl Shell {
             self.apply(update, window, cx);
         }
         // Nothing turns the clock between two polls: what an agent wrote does not wait for a tick.
-        for page in self.session_page.iter().chain(self.kept_pages.values()) {
+        for page in self.open_pages().chain(self.kept_pages.values()) {
             page.update(cx, |page, cx| page.take_pieces(cx));
         }
     }

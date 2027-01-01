@@ -101,7 +101,7 @@ class LookTest {
                 machines = listOf(
                     Machine("server", MachineState.Online, now),
                     Machine("laptop", MachineState.Offline, now),
-                    Machine("tower", MachineState.NeedsUpdate, now, "It runs an older Flottille."),
+                    Machine("tower", MachineState.NeedsUpdate, now, "It runs an older Flottille.", version = "0.6.2", toUpdate = true),
                 ),
                 members = listOf(
                     Member("server", "runner", "server", "teal", you = false, addedBy = "the hub"),

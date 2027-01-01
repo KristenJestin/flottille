@@ -75,6 +75,16 @@ impl NeedsUpdate {
     pub fn state(&self) -> PeerState {
         PeerState::NeedsUpdate
     }
+
+    /// The build the other side said it runs.
+    pub fn build(&self) -> String {
+        crate::serial::shown(&self.theirs.flottille, 32)
+    }
+
+    /// Whether the other side speaks the older protocol: it is the one to update.
+    pub fn theirs_is_older(&self) -> bool {
+        self.theirs.newest() < self.ours.newest()
+    }
 }
 
 impl fmt::Display for NeedsUpdate {

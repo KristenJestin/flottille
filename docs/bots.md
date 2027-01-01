@@ -244,9 +244,21 @@ session starts"), each time: the project's base branch, fetched, a branch it nam
 main checkout `"as it is"`, since it has no place of its own; one that does not say it is refused
 with the choices, and with what that checkout is on and how far behind its base. A session it
 launches is a root of its project, listed in the bot's page and not in the list at the left (#2679),
-the user's to talk to, with the same page as any session; it runs on the bot's session model, on the provider its settings
+the user's to talk to, with the same page as any session, which opens over the bot's (#2685,
+below); it runs on the bot's session model, on the provider its settings
 name with it (the bot's own when they name none), unless the launch names a model or a provider; once
 its user gave it a list of models, on one of those ("The models it may use").
+
+**It opens over its bot's page** (#2685), whatever leads to it: its row, a card of the talk, a
+notification, the switcher, `flottille open`. It is in a panel of 720 px at the right, which slides
+in; the bot's page stays there and alive, and the user writes in either. On a page of 1280 px or more the
+panel stands beside the bot's, whose work gives its room first; on a smaller one it is over it
+(`docs/reference/gpui.md`, "Two pages at once"). Its header says its bot before its title; Escape,
+the mouse's back button, Alt+Left and its cross close it, and the focus goes back where it was. Escape in a
+field whose agent works interrupts that agent first, as anywhere. Another
+session of the bot takes its place; what the session launched opens there too, one step further. Both
+are in front of the user: neither rings, and what each says is read. A session
+of the user's own opens alone. It is the same for a bot, or a session, of another machine.
 
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
   after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the

@@ -6,8 +6,19 @@ import kotlinx.coroutines.flow.Flow
 /** A machine's state, which the screens say in words: a machine that needs an update is not offline. */
 enum class MachineState { Online, Offline, NeedsUpdate }
 
-/** A runner of the user's. [since] is when it came to be in [state] (milliseconds since the epoch). */
-data class Machine(val name: String, val state: MachineState, val since: Long, val why: String = "")
+/**
+ * A runner of the user's. [since] is when it came to be in [state] (milliseconds since the epoch).
+ * [version] is its number while a newer one is ready for it or it speaks an older protocol, empty
+ * otherwise; [toUpdate] when something is to be done there.
+ */
+data class Machine(
+    val name: String,
+    val state: MachineState,
+    val since: Long,
+    val why: String = "",
+    val version: String = "",
+    val toUpdate: Boolean = false,
+)
 
 /**
  * A session of a machine, tagged with it; [waiting] when it needs the user (a request or a question

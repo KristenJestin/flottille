@@ -543,6 +543,8 @@ them; what the window draws itself takes the same ones by their name:
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
 | where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
+| a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once") |
+| what stands on a raised ground (that panel's) | `design::on_raised(palette)`: a card there is the page's colour |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
 | the quick switcher | `design::switcher`: its field, a bot's line, the seat, the faces and the picture its lines lead with |
@@ -554,6 +556,32 @@ GPUI chooses a file by its weight and does not move a variable one. A followed d
 its own colours: a control is painted with roles (`Paints`), never with a colour.
 **[test]** `design.rs`'s own (every ink at 4.5:1 on each surface, the figures of one width), and
 `a_new_size_or_colour_written_by_hand_is_refused` (`window_rules.rs`).
+
+### Two pages at once
+
+A session a bot launched opens over its bot's page (#2685), and both are live: two `SessionPage` of
+the same code, drawn by the main area, `session-panel` and `session-under`. What gives way, in order
+(`Panel::of`, `WorkPlace::of`, `session/column.rs`), by the sheet:
+
+1. **The bot's work, first.** The bot's page is given what the panel leaves, as its own sheet: with
+   less than 1080 px left its work goes over the talk when it is 1180 px high, else in its bubble.
+2. **The bot's talk**, down to a page of 560 px, where it still has its face and its field: the sheet is
+   1280 px wide or more, and the panel stands beside the page.
+3. **The page itself.** On a smaller sheet the panel is over it, with a shadow, and the page under it
+   keeps all its room, its work where it was. The panel takes 92 % of the sheet at most.
+
+- **Nothing is one per window that belongs to a page.** The shell holds the page shown and the one
+  under it (`Shell::open_pages`): an update, an answer, a tick goes to both or to the one it is of
+  (`open_page(id)`), never to "the page". What a page needs of its machine it is given (`Home`,
+  `of_machine`), never `machines::shown_machine`, which is the machine of the session in front: the bot
+  may be on another.
+- **An id is in both pages.** What a page's element keeps between frames is its own, as its path has the
+  page's view; a test looks in one of them (`window.within("session-panel")`).
+- **The session is the place shown**, the bot's page comes with it, and is the place just before it in
+  the history: Back, Escape and the cross all lead there (`shell/over.rs`). The panel takes the focus as
+  it opens, and gives it back to what had it.
+
+**[test]** `window_session_over_bot.rs`.
 
 ## The sentences
 

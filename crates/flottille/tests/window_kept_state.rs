@@ -494,6 +494,8 @@ fn the_first_message_of_a_new_session_survives_the_window(
 
     let (shell, cx) = window(&user, first);
     open_project("app", &shell, cx);
+    shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
+    settle(cx);
     cx.update(|window, cx| window.click("composer-field", cx));
     cx.simulate_input("fix the login page");
     close(&shell, cx);

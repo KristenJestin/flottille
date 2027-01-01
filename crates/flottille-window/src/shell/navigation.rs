@@ -153,6 +153,13 @@ impl Shell {
     /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_panels(window, cx);
+        // The dialog that starts a session would cover them: closed, it keeps what is written.
+        if matches!(
+            selection,
+            Selection::Settings | Selection::ProjectSettings(_)
+        ) {
+            self.new_session.update(cx, |form, cx| form.close(cx));
+        }
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -199,7 +206,7 @@ impl Shell {
 
     /// Says that none of the machines of the row `row` can start its project: each with its
     /// state. Nothing else starts it.
-    fn say_nowhere(&self, row: &str, machines: &[String], cx: &mut Context<Self>) {
+    pub(super) fn say_nowhere(&self, row: &str, machines: &[String], cx: &mut Context<Self>) {
         let read = self.machines.read(cx).machines();
         let states: Vec<String> = machines
             .iter()
@@ -224,11 +231,17 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         // A modal is no place of the history: Back goes to the pages under it.
-        if !self.is_modal(&selection, cx) {
+        let modal = self.is_modal(&selection, cx);
+        if !modal {
+            self.stand_on_bot(&selection);
             self.history.open(selection.clone(), self.front.clone());
         }
+        let before = self.under_id(cx);
         self.show_selection(selection, window, cx);
         self.note_subject(cx);
+        if !modal {
+            self.focus_panel(before, window, cx);
+        }
     }
 
     /// The mouse's back and forward buttons, Alt+Left and Alt+Right: the nearest page that way
@@ -244,6 +257,14 @@ impl Shell {
         let Some(at) = self.history.find(way, exists) else {
             return;
         };
+        // The bot's page under the panel: it is there, whether its machine can be reached or not.
+        let back = &self.history.visit(at).selection;
+        if let (Selection::Bot(id), Some(under)) = (back, self.under_id(cx))
+            && *id == under
+        {
+            self.close_panel_to(at, window, cx);
+            return;
+        }
         // The page of the machine it was a page of; the history moves there once it is reached.
         let machine = self.history.visit(at).machine.clone();
         self.reach_then(machine, window, cx, move |shell, window, cx| {
@@ -276,12 +297,13 @@ impl Shell {
     }
 
     /// Shows the page of `visit`, its machine's pages in front.
-    fn show_visit(
+    pub(super) fn show_visit(
         &mut self,
         visit: crate::history::Visit,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let before = self.under_id(cx);
         self.show_selection(visit.selection.clone(), window, cx);
         if let (Selection::Session(id), Some(page)) = (&visit.selection, self.session_page.clone())
         {
@@ -317,6 +339,7 @@ impl Shell {
         self.leave_panels(window, cx);
         // The page that held the focus is gone.
         window.focus(&self.focus, cx);
+        self.focus_panel(before, window, cx);
     }
 
     /// The history stands on the subject the settings show, when they are the page open.
@@ -334,13 +357,16 @@ impl Shell {
         let Some(Selection::Session(id)) = self.selected_under(cx) else {
             return None;
         };
-        let launcher = self
-            .snapshot
+        Some(self.launcher_of(id).unwrap_or_else(|| id.clone()))
+    }
+
+    /// The row of what launched the session of the row `id`, when an agent did.
+    pub(super) fn launcher_of(&self, id: &str) -> Option<String> {
+        self.snapshot
             .session(id)
             .or_else(|| self.snapshot.elsewhere(id))
             .filter(|session| self.snapshot.launched(session))
-            .and_then(|session| self.snapshot.launcher_row(session));
-        Some(launcher.unwrap_or_else(|| id.clone()))
+            .and_then(|session| self.snapshot.launcher_row(session))
     }
 
     /// The page open, the one under it while a modal is over it: its row keeps its state.
@@ -375,7 +401,7 @@ impl Shell {
             }
         }
         // A bot's row as soon as its page opens, not at the next read of the bots.
-        let bot = self.selected_bot(cx);
+        let bot = self.selected_bot();
         self.bots_section
             .update(cx, |section, cx| section.set_selected(bot, cx));
     }
@@ -415,6 +441,10 @@ impl Shell {
             self.read_session(id);
             if self.news.remove(id).is_some() {
                 self.ring(cx);
+            }
+            // Its bot's page is in front under it.
+            if let Some(bot) = self.bot_over(id).and_then(|bot| self.bot_session(&bot)) {
+                self.read_session(&bot);
             }
         }
         // So are a bot's, whose page is its conversation, on whichever machine it runs.
@@ -477,10 +507,12 @@ impl Shell {
                 selection,
                 Selection::Project(_) | Selection::ProjectSettings(_)
             );
-        let front = self.front.clone();
+        let (front, composed) = (self.front.clone(), self.composed_on(cx));
         if !modal {
-            self.copies
-                .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+            self.copies.retain(|machine, _| {
+                let it = Some(machine.as_str());
+                (of_a_project && front.as_deref() == it) || composed.as_deref() == it
+            });
         }
         // Left, the services page stops reading the output it shows: nothing is in sight.
         if self.selected == Some(Selection::Services) && selection != Selection::Services && !modal
@@ -510,13 +542,7 @@ impl Shell {
         self.highlight(cx);
         let tab = self.settings.read(cx).tab();
         self.selected_on = Some((self.front.clone(), tab));
-        let forms = self.forms_for(&page, window, cx);
-        let session = self.session_for(&page, window, cx);
-        let project_settings = self.project_settings_for(&page, window, cx);
-        self.main.update(cx, |main, cx| {
-            main.show(page, forms, session, project_settings, cx)
-        });
-        self.hold_shown_page(cx);
+        self.show_page(page, window, cx);
         self.say_reading(cx);
         self.refresh_project(cx);
     }

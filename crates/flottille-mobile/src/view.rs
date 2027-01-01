@@ -94,6 +94,12 @@ pub struct MachineView {
     /// Whether its link goes through the hub (#1167): every link does since 2026-11-21, so it is
     /// whether it is online; kept for the app.
     pub through_hub: bool,
+    /// Its version, when a newer one is ready for it or it speaks an older protocol; empty
+    /// otherwise. It stays while the machine is off.
+    pub version: String,
+    /// Whether something is to be done there to update it: false while it is off, and once it
+    /// waits to restart by itself.
+    pub to_update: bool,
 }
 
 /// A member of the user's list.
@@ -1210,6 +1216,8 @@ impl View {
                     since: now_millis(),
                     why: "not linked yet".to_owned(),
                     through_hub: false,
+                    version: String::new(),
+                    to_update: false,
                 },
             })
             .collect();
@@ -1250,6 +1258,25 @@ impl View {
             view.online = view.state == PeerState::Online.to_string();
             view.through_hub = view.online && through_hub;
             why.clone_into(&mut view.why);
+            // Of a machine that is off, its number alone is said.
+            view.to_update &= view.state != PeerState::Offline.to_string();
+        }
+    }
+
+    /// `machine` said what its update is at (`update.show`, `update.changed`).
+    pub(crate) fn update_shown(&mut self, machine: &str, shown: &Value) {
+        let ready = ["latest", "staged", "installed"]
+            .iter()
+            .any(|key| shown[key].is_string());
+        let version = shown["version"].as_str().filter(|_| ready);
+        self.set_to_update(machine, version, ready && shown["restart"] != "idle");
+    }
+
+    /// `machine`, of the version `version`, has something to be done there to update it.
+    pub(crate) fn set_to_update(&mut self, machine: &str, version: Option<&str>, to_update: bool) {
+        if let Some(view) = self.machines.iter_mut().find(|view| view.name == machine) {
+            view.version = version.unwrap_or_default().to_owned();
+            view.to_update = to_update;
         }
     }
 
@@ -3931,6 +3958,8 @@ mod tests {
             since: 0,
             why: String::new(),
             through_hub: true,
+            version: String::new(),
+            to_update: false,
         };
         view.machines = vec![server(true)];
         view.bots(
@@ -5356,6 +5385,18 @@ mod tests {
         assert_eq!(asks, [3]);
     }
 
+    /// #2790: nothing is to be done on a machine that is off; its number stays.
+    #[test]
+    fn a_machine_to_update_that_goes_off_keeps_its_number_alone() {
+        let mut view = linked_to(&["server"]);
+        let shown = serde_json::json!({"version": "0.7.9", "latest": "0.8.0", "restart": null});
+        view.update_shown("server", &shown);
+        let says = |view: &View| (view.machines[0].version.clone(), view.machines[0].to_update);
+        assert_eq!(says(&view), ("0.7.9".to_owned(), true));
+        view.online("server", PeerState::Offline, false, "its link ended");
+        assert_eq!(says(&view), ("0.7.9".to_owned(), false));
+    }
+
     /// A view linked to `server` and `laptop`, as the members and the links say them.
     fn linked_to(names: &[&str]) -> View {
         let mut view = View::default();
@@ -5368,6 +5409,8 @@ mod tests {
                 since: 0,
                 why: String::new(),
                 through_hub: true,
+                version: String::new(),
+                to_update: false,
             });
         }
         view

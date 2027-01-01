@@ -290,6 +290,8 @@ internal fun ViewState.toPhoneView(): PhoneView {
                 },
                 since = it.since.toLong(),
                 why = it.why,
+                version = it.version,
+                toUpdate = it.toUpdate,
             )
         },
         projects = projects.map { project ->

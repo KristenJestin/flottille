@@ -1757,6 +1757,7 @@ fn needing_in_the_trees(
 
 /// Follows the notification centre of the machine `connect` reaches, for the bell (#1280): read
 /// at each connection and whenever a notification comes, is read or is answered there. Its
+/// update is read too, again once it changed, for its row among the machines (#2790). Its
 /// settings and its providers follow too while its pages are shown (#1476, #1483): its events say
 /// what changed, and the providers are read again, off this link ([`ProviderReads`]), so that a
 /// daemon slow to list them never holds its notices. Connects again with a backoff, which starts
@@ -1819,9 +1820,11 @@ fn follow_bell(
     let about = |event: &Event| event.name.starts_with("notifications.");
     let mut stale = Some(Instant::now());
     let mut providers: Option<Instant> = None;
+    // Read, not taken of its event: one kept from before a restart is sent again after it.
+    let mut update = Some(Instant::now());
     let mut heard = Instant::now();
     loop {
-        let since = [stale, providers].into_iter().flatten().min();
+        let since = [stale, providers, update].into_iter().flatten().min();
         let wait = quiet_wait(since).unwrap_or_else(|| PING.saturating_sub(heard.elapsed()));
         match conn.next_event(Some(wait))? {
             Some(event) => {
@@ -1833,6 +1836,9 @@ fn follow_bell(
                 }
                 if providers_of(&event) {
                     providers.get_or_insert_with(Instant::now);
+                }
+                if event.name == "update.changed" {
+                    update.get_or_insert_with(Instant::now);
                 }
                 if let Some(changed) = settings_changed(&event)
                     && updates.unbounded_send(changed).is_err()
@@ -1859,6 +1865,12 @@ fn follow_bell(
                     }
                     *retry = FIRST_RETRY;
                 }
+                if update.take().is_some()
+                    && let Ok(shown) = conn.ask_within("update.show", json!({}), NOT_ANSWERING)?
+                    && updates.unbounded_send(Update::UpdateShown(shown)).is_err()
+                {
+                    return Ok(());
+                }
                 if providers.take().is_some() {
                     // On a thread of its own, one at a time: a daemon slow to list them never
                     // holds the notices of this link.
@@ -1873,6 +1885,9 @@ fn follow_bell(
                     }
                     if providers_of(&event) {
                         providers.get_or_insert_with(Instant::now);
+                    }
+                    if event.name == "update.changed" {
+                        update.get_or_insert_with(Instant::now);
                     }
                     if let Some(changed) = settings_changed(&event) {
                         let _ = updates.unbounded_send(changed);

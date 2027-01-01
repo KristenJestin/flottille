@@ -61,6 +61,16 @@ const NOT_CONTROLS: &[(&str, &str, &str)] = &[
         ".on_mouse_down( MouseButton::Navigate(NavigationDirection::Forward),",
         "the mouse's forward button: no pointer to show",
     ),
+    (
+        "src/page.rs",
+        ".on_mouse_down( MouseButton::Navigate(NavigationDirection::Back),",
+        "the mouse's back button over a session's panel: no pointer to show",
+    ),
+    (
+        "src/page.rs",
+        ".on_mouse_down( MouseButton::Navigate(NavigationDirection::Forward),",
+        "the mouse's forward button over a session's panel: no pointer to show",
+    ),
 ];
 
 /// A source line without its trailing comment.

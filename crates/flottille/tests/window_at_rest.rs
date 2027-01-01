@@ -1071,7 +1071,7 @@ fn the_window_draws_no_frame_at_rest_on_add_a_project_with_its_folder_detected(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached(
+fn the_window_draws_no_frame_at_rest_on_a_new_session_with_a_picture_attached(
     cx: &mut TestAppContext,
 ) {
     let user = User::with_fake_agent();
@@ -1091,6 +1091,10 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     let composer = shell
         .read_with(cx, |s, _| s.composer_of("app").cloned())
         .expect("the page has a composer");
+    // The dialog gives the caret to its field: only a window in front is told when it leaves it.
+    cx.update(|window, _| window.activate_window());
+    cx.run_until_parked();
+    shell.update_in(cx, |s, window, cx| s.new_session_in("app", window, cx));
     let mut picture = std::io::Cursor::new(Vec::new());
     image::RgbImage::from_pixel(8, 8, image::Rgb([200, 80, 40]))
         .write_to(&mut picture, image::ImageFormat::Png)
@@ -1104,6 +1108,9 @@ fn the_window_draws_no_frame_at_rest_on_the_project_page_with_a_picture_attached
     until(&shell, cx, "the thumbnail is there", |cx| {
         cx.update(|window, _| window.try_find("attachment-0").is_some())
     });
+    settle(&shell, cx);
+    // The caret blinks in a field that has the focus: the dialog at rest has none.
+    cx.update(|window, cx| window.blur(cx));
     settle(&shell, cx);
 
     assert_eq!(
@@ -4377,15 +4384,13 @@ fn face_bot(user: &User, default: bool) -> String {
         .to_owned()
 }
 
-/// How many times the shell and the session page shown were rendered.
+/// How many times the shell and the pages shown, a session's and its bot's under it, were rendered.
 fn shell_and_page_renders(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> (usize, usize) {
     shell.read_with(cx, |shell, cx| {
-        let page = shell
-            .main()
-            .read(cx)
-            .session_page()
-            .map_or(0, |page| page.read(cx).renders());
-        (shell.renders(), page)
+        let main = shell.main().read(cx);
+        let pages = main.session_page().into_iter().chain(main.under_page());
+        let pages = pages.map(|page| page.read(cx).renders()).sum();
+        (shell.renders(), pages)
     })
 }
 
@@ -4459,7 +4464,7 @@ fn only_the_faces_frames(shell: &Entity<Shell>, faces: &[String], cx: &mut Visua
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_on_a_face_bots_session_once_its_bot_rests(cx: &mut TestAppContext) {
+fn a_face_bot_s_session_at_rest_is_drawn_for_the_face_under_it_alone(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     let bot = face_bot(&user, false);
@@ -4533,13 +4538,9 @@ fn the_window_draws_no_frame_on_a_face_bots_session_once_its_bot_rests(cx: &mut 
     cx.update(|window, _| window.activate_window());
     the_page_comes(&shell, false, cx);
 
-    // Its face in the sidebar's Bots is a picture (#2681); the session's page shows its
-    // conversation.
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
+    // Its face in the sidebar's Bots is a picture (#2681); the one beside its field lives, under the
+    // session's panel (#2685).
+    only_the_faces_frames(&shell, &[format!("bot-page-face-{bot}")], cx);
 }
 
 #[gpui_kit::test]
@@ -4714,4 +4715,62 @@ fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestA
             "(frames drawn, frames asked) {place}"
         );
     }
+}
+
+/// Two pages at once (#2685), beside each other then one over the other.
+#[gpui_kit::test]
+fn a_session_over_its_bot_s_page_at_rest_asks_for_no_frame(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    let made = json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
+        "default": true});
+    let bot = user.call("bot.create", made).unwrap()["bot"]["id"].clone();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": bot, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let mcp = Mcp::initialize(&url, &authorization);
+    let added = mcp.call("bot_task", json!({"action": "add", "title": "Login"}));
+    assert!(!added.error, "{}", added.text);
+    let session = led_by_bot(&user, &mcp, "Login");
+    eventually("both at rest", || {
+        [bot.as_str().unwrap(), &session].iter().all(|agent| {
+            let shown = user.call("agent.show", json!({"agent": agent})).unwrap();
+            shown["agent"]["state"] == "idle"
+        })
+    });
+    let (shell, cx) = window(&user, cx);
+    until(&shell, cx, "the bot's page", |cx| {
+        let known = shell.read_with(cx, |shell, _| shell.session(&session).is_some());
+        known && cx.update(|window, _| window.try_find("bot-header").is_some())
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        shell.show_session(&session, window, cx)
+    });
+    for (place, wide) in [("beside", 1920.), ("over", 1440.)] {
+        cx.simulate_resize(size(px(wide), px(900.)));
+        settle(&shell, cx);
+        let (panel, under) = cx
+            .update(|window, _| {
+                ["session-panel", "session-under"].map(|id| window.find(id).bounds())
+            })
+            .into();
+        assert_eq!(panel.left() < under.right(), place == "over", "{place}");
+        assert_eq!(
+            frames_at_rest(&shell, cx),
+            (0, 0),
+            "(frames drawn, frames asked) {place}"
+        );
+    }
+}
+
+/// The session `title` a bot launches for its first task: its id.
+fn led_by_bot(user: &User, mcp: &Mcp, title: &str) -> String {
+    let asked = json!({"kind": "led", "task": 1, "title": title, "brief": "Say it."});
+    let answer = mcp.call("agent_launch", asked);
+    assert!(!answer.error, "{}", answer.text);
+    let listed = user.call("agent.list", json!({})).unwrap();
+    let agents = listed["agents"].as_array().unwrap();
+    let found = agents.iter().find(|agent| agent["title"] == title).unwrap();
+    found["id"].as_str().unwrap().to_owned()
 }

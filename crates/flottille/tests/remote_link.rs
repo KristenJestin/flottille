@@ -58,6 +58,9 @@ fn no_common_protocol_refuses_the_link_saying_which_to_update() {
     );
     assert_eq!(seen(&pc, "laptop")["reason"], sentence);
     assert!(pc.log().contains(&sentence), "{}", pc.log());
+    // Its version is known though it is not linked (#2790).
+    assert_eq!(seen(&pc, "laptop")["version"], "0.9.0");
+    assert!(seen(&pc, "laptop")["behind"].is_boolean());
     // Refused on the other side too, with its own point of view.
     laptop.wait_for("pc", "needs an update");
     let sentence = format!(

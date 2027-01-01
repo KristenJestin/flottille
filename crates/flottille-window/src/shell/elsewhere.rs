@@ -27,7 +27,6 @@ impl Shell {
         self.machines
             .update(cx, |section, cx| section.news(news, window, cx));
         self.say_held(cx);
-        self.say_build(cx);
         self.forget_gone_machines(window, cx);
         // A key a page could not read (a locked keyring) is read again at each news of the
         // machines, as the bells' is: its pages ask again (#1981).
@@ -119,6 +118,7 @@ impl Shell {
                 self.bring(None, window, cx);
                 self.selected = None;
                 self.session_page = None;
+                self.under_page = None;
                 self.project_settings = None;
                 // The first of this machine's projects, never a page that says there is none.
                 self.show_next(self.first_shown(), window, cx);
@@ -157,9 +157,14 @@ impl Shell {
             self.started_there.retain(|(of, _)| *of != machine);
             // What a page showed of it is let go: its link stops reaching for it.
             self.reaches.remove(&Some(machine.clone()));
+            // Its bot's page goes from under a session of another machine.
+            if (self.under_page.as_ref())
+                .is_some_and(|page| page.read(cx).machine() == Some(machine.as_str()))
+            {
+                self.under_page = None;
+            }
             let pages: Vec<_> = self
-                .session_page
-                .iter()
+                .open_pages()
                 .chain(self.kept_pages.values())
                 .cloned()
                 .collect();
@@ -306,18 +311,6 @@ impl Shell {
         }
     }
 
-    /// The line over the pages of the machine in front when it runs another build than this one
-    /// (`docs/remote.md`, "The version"): what this window reads of it may be missing or hidden.
-    pub(super) fn say_build(&mut self, cx: &mut Context<Self>) {
-        let said = self.front.as_deref().and_then(|front| {
-            let read = self.machines.read(cx).machines()?;
-            read.machine(front)?
-                .build_line(read.this_version.as_deref()?)
-        });
-        self.main
-            .update(cx, |main, cx| main.set_machine_build(said, cx));
-    }
-
     /// The online machine among the homes of the row `row`, while this machine has no such
     /// project (#1439): a project of that name on a machine the row does not mark is another
     /// project, and is never reached from it.
@@ -382,25 +375,15 @@ impl Shell {
             .unwrap_or_default()
     }
 
-    /// Tells the composer of the open project's page the machines that have its project: it
-    /// draws them from what it is told, reading neither the shell nor the machines (#2006).
+    /// Tells the composer of the open project's page, and the dialog that starts a session, the
+    /// machines that have its project and whether they can take one: they draw them from what they
+    /// are told, reading neither the shell nor the machines (#2006).
     pub(super) fn share_composer_machines(&self, cx: &mut Context<Self>) {
-        let Some(page) = self.main.read(cx).project_page() else {
-            return;
-        };
-        let name = page.read(cx).name().to_owned();
-        let Some(composer) = self.composer_of(&name).cloned() else {
-            return;
-        };
-        let shown = crate::machines::shown_machine(cx);
-        let homes = self.project_homes(&name);
-        let choices = self
-            .machines
-            .read(cx)
-            .machines()
-            .map(|read| crate::machines::project_choices(read, &homes, shown.as_deref()))
-            .unwrap_or_default();
-        composer.update(cx, |composer, cx| composer.set_machines(choices, cx));
+        if let Some(page) = self.main.read(cx).project_page() {
+            let name = page.read(cx).name().to_owned();
+            self.feed_composer(self.front.as_deref(), &name, cx);
+        }
+        self.feed_new_session(cx);
     }
 
     /// The machine of the page shown, when it is not this one.
@@ -436,33 +419,6 @@ impl Shell {
             Some(selected) => selected.clone(),
         };
         self.reach(name, selection, window, cx);
-    }
-
-    /// Shows the page of `project` of the machine `name` (`None`: this one): the composer's
-    /// picker chose where the session starts, and that machine's page of the project is where it
-    /// starts. One that is off is said so and not shown, as `choose_machine` does.
-    pub fn choose_machine_for(
-        &mut self,
-        name: Option<String>,
-        project: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        // The choice is the project's from now on: its page opens there, and asks no more.
-        let this = self
-            .machines
-            .read(cx)
-            .machines()
-            .and_then(|read| read.this.clone());
-        let row = self.row_of(self.front.as_deref(), project);
-        if let Some(chosen) = name.clone().or(this) {
-            self.starts.insert(row.clone(), chosen);
-            self.sidebar_changed(cx);
-        }
-        let there = self
-            .name_on(&row, name.as_deref())
-            .unwrap_or_else(|| project.to_owned());
-        self.reach(name, Selection::Project(there), window, cx);
     }
 
     /// Where a session of `project` starts (#1266): on this machine when it has the project and

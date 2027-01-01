@@ -6,6 +6,7 @@ mod answers;
 mod asked;
 mod bell;
 mod bots;
+mod composing;
 mod elsewhere;
 mod folds;
 mod forms;
@@ -13,6 +14,7 @@ mod groups;
 mod hidden;
 mod navigation;
 mod opener;
+mod over;
 mod pages;
 mod project;
 mod rows;
@@ -341,6 +343,12 @@ pub struct Shell {
     follow: Follow,
     /// The open session's page; it follows its session while it is open.
     session_page: Option<Entity<SessionPage>>,
+    /// The page of the bot that launched it, under it (`shell/over.rs`).
+    under_page: Option<Entity<SessionPage>>,
+    /// What had the focus as the session opened over it: it has it again once the panel closes.
+    panel_from: Option<FocusHandle>,
+    /// What tells the daemon that the bot's page is in front too, once one was under a session.
+    under_presence: Option<crate::presence::Presence>,
     /// The agent the user chooses in the open session's page, for the history.
     _chose: Option<Subscription>,
     /// Each session's composer, made when its page first opens: a draft and a send belong to
@@ -387,6 +395,8 @@ pub struct Shell {
     reveal_asked: Option<(String, crate::project_settings::Reveal)>,
     /// The form that adds a project, one for the window's life.
     add_project: Entity<AddProject>,
+    /// The dialog that starts a session.
+    new_session: Entity<crate::new_session::NewSession>,
     /// The dialog that renames a session.
     rename: Entity<RenameSession>,
     /// The dialog that asks the values of a task's parameters before it runs.
@@ -517,9 +527,8 @@ pub struct Shell {
     /// The daemon's last read as it gave it, before the sessions on other machines are added
     /// under their pilots.
     read: Option<Snapshot>,
-    /// A project made for a new session, its machine, and what was written for that session: its
-    /// page takes it once there is one, which waits for the project to be read.
-    awaited: Option<(Option<String>, String, crate::kept::Draft)>,
+    /// A project made for a new session and its machine: the dialog goes to it once it is read.
+    awaited: Option<crate::new_session::On>,
     /// The machine chosen while its key is read.
     choosing: Option<Task<()>>,
     /// The machine whose answer is being taken (`None`: this one's): what it answered goes to its
@@ -833,6 +842,12 @@ impl Shell {
             }
         })
         .detach();
+        // The dot of the machines, in the list.
+        cx.observe(&machines, |shell, machines, cx| {
+            let older = machines.read(cx).to_update();
+            (shell.sidebar).update(cx, |sidebar, cx| sidebar.set_older(older, cx));
+        })
+        .detach();
         let new_bot = {
             let this = this.clone();
             cx.new(|cx| crate::bots::NewBot::new(this, window, cx))
@@ -841,6 +856,7 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| crate::bots::BotSettings::new(this, window, cx))
         };
+        let new_session = cx.new(|_| crate::new_session::NewSession::default());
         let focus = cx.focus_handle();
         modals.update(cx, |modals, _| {
             modals.fallback(focus.clone(), window.window_handle())
@@ -853,6 +869,12 @@ impl Shell {
         let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
         let bot_done = cx.new(|_| crate::done::BotDone::default());
         modals.update(cx, |modals, cx| {
+            modals.add_view(
+                crate::new_session::NEW_SESSION,
+                &new_session,
+                crate::new_session::NewSession::is_open,
+                cx,
+            );
             modals.add_view("add-project-modal", &add_project, AddProject::is_open, cx);
             modals.add_view(crate::rename::RENAME, &rename, RenameSession::is_open, cx);
             modals.add_view(
@@ -1003,6 +1025,9 @@ impl Shell {
             log,
             heard_there: HashMap::new(),
             session_page: None,
+            under_page: None,
+            panel_from: None,
+            under_presence: None,
             _chose: None,
             replies: HashMap::new(),
             docks: HashMap::new(),
@@ -1029,6 +1054,7 @@ impl Shell {
             project_settings: None,
             reveal_asked: None,
             add_project,
+            new_session,
             rename,
             run_params,
             group_form,
@@ -1148,12 +1174,7 @@ impl Shell {
         if let Some(selection) = self.selected.clone() {
             let page = self.page_of(&selection, cx);
             if self.main.read(cx).page() != &page {
-                let forms = self.forms_for(&page, window, cx);
-                let session = self.session_for(&page, window, cx);
-                let settings = self.project_settings_for(&page, window, cx);
-                self.main
-                    .update(cx, |main, cx| main.show(page, forms, session, settings, cx));
-                self.hold_shown_page(cx);
+                self.show_page(page, window, cx);
             }
         }
     }
@@ -1329,7 +1350,7 @@ impl Shell {
         if let Some(done) = self.bot_done.read(cx).tab() {
             done.update(cx, |done, cx| done.tick(now, cx));
         }
-        if let Some(page) = self.main.read(cx).session_page() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             let conversation = page.read(cx).conversation().clone();
             let listens = page.read(cx).bot_listen_list().clone();
             let tasks = page.read(cx).bot_task_list().clone();
@@ -1369,7 +1390,7 @@ impl Shell {
         if self.snapshot.bots.iter().any(|bot| bot.quota.is_some()) {
             self.mark_bots(cx);
         }
-        if let Some(page) = self.main.read(cx).session_page().cloned() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             page.update(cx, |page, cx| page.new_day(cx));
         }
     }
@@ -1471,7 +1492,7 @@ impl Render for Shell {
                 if event.keystroke.key == "q"
                     && event.keystroke.modifiers == QUOTE_KEYS
                     && !keys_held(cx)
-                    && let Some(page) = this.session_page.clone()
+                    && let Some(page) = this.page_selected_in(cx)
                 {
                     cx.stop_propagation();
                     page.update(cx, |page, cx| page.quote_selection(window, cx));
@@ -1494,6 +1515,16 @@ impl Render for Shell {
                 {
                     cx.stop_propagation();
                     this.close_modal(window, cx);
+                    return;
+                }
+                // A session open over its bot's page: Escape closes its panel, wherever the focus
+                // is. A field whose agent works took it first, to interrupt it.
+                if event.keystroke.key == "escape"
+                    && event.keystroke.modifiers == Modifiers::default()
+                    && this.under_page.is_some()
+                {
+                    cx.stop_propagation();
+                    this.close_panel(window, cx);
                     return;
                 }
                 let way = match event.keystroke.key.as_str() {

@@ -1067,6 +1067,12 @@ fn shown(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<String> {
     shell.read_with(cx, |s, _| s.machine_shown())
 }
 
+/// The dialog of a new session of `project`, open over its page.
+fn ask_session(shell: &Entity<Shell>, project: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |s, window, cx| s.new_session_in(project, window, cx));
+    settle(shell, cx);
+}
+
 #[gpui_kit::test]
 fn the_composer_picks_the_machine_among_those_that_have_the_project(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server();
@@ -1075,10 +1081,12 @@ fn the_composer_picks_the_machine_among_those_that_have_the_project(cx: &mut Tes
 
     // A project on one machine has no picker.
     open_project(&shell, "solo", cx);
+    ask_session(&shell, "solo", cx);
     assert!(!present(cx, "machine-picker"), "one machine: no picker");
 
     // On two, the picker says the machine in front and lists the machines that have the project.
     open_project(&shell, "app", cx);
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "the machine picker", |cx| {
         present(cx, "machine-picker")
     });
@@ -1137,6 +1145,7 @@ fn an_offline_machine_is_disabled_in_the_picker_and_says_since_when(cx: &mut Tes
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     open_project(&shell, "app", cx);
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "the machine picker", |cx| {
         present(cx, "machine-picker")
     });
@@ -1158,6 +1167,7 @@ fn a_chosen_machine_that_goes_off_says_to_pick_another_or_wait(cx: &mut TestAppC
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     open_project(&shell, "app", cx);
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "the machine picker", |cx| {
         present(cx, "machine-picker")
     });
@@ -1169,7 +1179,7 @@ fn a_chosen_machine_that_goes_off_says_to_pick_another_or_wait(cx: &mut TestAppC
 
     assert!(server.user.run(&["daemon", "stop"]).status.success());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the notice under the composer", |cx| {
+    until(&shell, cx, "the notice under the fields", |cx| {
         label(cx, "composer-machine-off").is_some_and(|said| {
             said.starts_with("server is offline since ") && said.contains("pick another")
         })
@@ -1191,26 +1201,27 @@ fn the_composer_machine_picker_folds_away_when_the_project_is_on_one_machine_onl
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     open_project(&shell, "app", cx);
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "the machine picker", |cx| {
         present(cx, "machine-picker")
     });
     settle(&shell, cx);
 
     // At rest it is drawn whole, not clipped.
-    let whole = width_of(cx, "machine-picker-fold").expect("the picker is drawn");
-    let picker = width_of(cx, "machine-picker").expect("its button");
+    let whole = height_of(cx, "machine-picker-fold").expect("the picker is drawn");
+    let picker = height_of(cx, "machine-picker").expect("its button");
     assert!(whole >= picker && whole > 40., "{whole} {picker}");
 
-    // The server drops the project: the picker narrows and fades while it goes, then is gone.
+    // The server drops the project: the picker folds and fades while it goes, then is gone.
     server
         .user
         .call("project.remove", json!({"name": "app"}))
         .unwrap();
     let drawn = std::cell::RefCell::new(Vec::new());
     until(&shell, cx, "the picker is gone", |cx| {
-        match width_of(cx, "machine-picker-fold") {
-            Some(width) => {
-                drawn.borrow_mut().push(width);
+        match height_of(cx, "machine-picker-fold") {
+            Some(height) => {
+                drawn.borrow_mut().push(height);
                 false
             }
             None => true,
@@ -1218,12 +1229,14 @@ fn the_composer_machine_picker_folds_away_when_the_project_is_on_one_machine_onl
     });
     let drawn = drawn.into_inner();
     assert!(
-        drawn.iter().any(|width| *width > 1. && *width < whole - 1.),
-        "it narrows before it is gone: {drawn:?}"
+        drawn
+            .iter()
+            .any(|height| *height > 1. && *height < whole - 1.),
+        "it folds before it is gone: {drawn:?}"
     );
     assert!(
         drawn.windows(2).all(|pair| pair[1] <= pair[0] + 0.5),
-        "and never widens again: {drawn:?}"
+        "and never unfolds again: {drawn:?}"
     );
     assert!(!present(cx, "machine-picker"));
     settle(&shell, cx);
@@ -1235,6 +1248,7 @@ fn leaving_an_off_machine_brings_this_machine_s_own_page_of_the_project(cx: &mut
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
     open_project(&shell, "app", cx);
+    ask_session(&shell, "app", cx);
     until(&shell, cx, "the machine picker", |cx| {
         present(cx, "machine-picker")
     });
@@ -1243,7 +1257,7 @@ fn leaving_an_off_machine_brings_this_machine_s_own_page_of_the_project(cx: &mut
     server_page_of_app(&shell, cx);
     assert!(server.user.run(&["daemon", "stop"]).status.success());
     pc.wait_for("server", "offline");
-    until(&shell, cx, "the notice under the composer", |cx| {
+    until(&shell, cx, "the notice under the fields", |cx| {
         present(cx, "composer-machine-off")
     });
     settle(&shell, cx);

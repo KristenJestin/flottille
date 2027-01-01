@@ -144,7 +144,7 @@ impl Shell {
             section.set_view(hidden, homes, grouped, cx)
         });
         // The open page's header marks the machine as the rows do, its state with them.
-        if let Some(page) = self.session_page.clone() {
+        for page in self.open_pages().cloned().collect::<Vec<_>>() {
             let id = page.read(cx).id().to_owned();
             if let Some(bot) = self.snapshot.bot(&id).cloned() {
                 let home = self.bots_section.read(cx).home_of(&bot);
@@ -322,8 +322,10 @@ impl Shell {
                 self.tell_window_presence(window);
                 self.behind = None;
                 self.project_settings = None;
-                self.main
-                    .update(cx, |main, cx| main.show(Page::Empty, None, None, None, cx));
+                self.under_page = None;
+                self.main.update(cx, |main, cx| {
+                    main.show(Page::Empty, None, None, None, None, cx)
+                });
             }
         }
     }

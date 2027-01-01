@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::future::Future;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -285,6 +285,11 @@ pub(crate) enum Note {
         machine: String,
         agent: String,
         line: Value,
+    },
+    /// What the runner says of its update, read at each link.
+    Update {
+        machine: String,
+        shown: Value,
     },
     Changed,
 }
@@ -1649,10 +1654,16 @@ impl Inner {
         let Ok(mut answers) = self.ask(machine, link, "events.watch", params).await else {
             return;
         };
+        let reading = Arc::new(AtomicBool::new(false));
+        self.read_update(machine, link, &reading, Duration::ZERO);
         while let Some(Ok(frame)) = answers.next().await {
             if let Some(event) = frame.get("event") {
                 if event["seq"].as_u64().is_none() {
                     continue;
+                }
+                // Read again, not taken of the event: one kept from before a restart is sent too.
+                if event["name"] == "update.changed" {
+                    self.read_update(machine, link, &reading, UPDATE_WAIT);
                 }
                 self.note(Note::Event {
                     machine: machine.to_owned(),
@@ -1752,6 +1763,30 @@ impl Inner {
                 }
             }
         }
+    }
+
+    /// Reads what the update of `machine` is at, once `wait` has passed: once for all that is asked
+    /// meanwhile (`reading`).
+    fn read_update(
+        self: &Arc<Self>,
+        machine: &str,
+        link: &Link,
+        reading: &Arc<AtomicBool>,
+        wait: Duration,
+    ) {
+        if reading.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (inner, link, machine) = (self.clone(), link.clone(), machine.to_owned());
+        let reading = reading.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(wait).await;
+            reading.store(false, Ordering::SeqCst);
+            let shown = inner.call_on(&machine, &link, "update.show", json!({}));
+            if let Ok(shown) = shown.await {
+                inner.note(Note::Update { machine, shown });
+            }
+        });
     }
 
     /// The link to the runner `machine`, whose machine key is `key`, up or down. A task the list
@@ -2206,6 +2241,10 @@ async fn control(inner: &Arc<Inner>, mut session: Session) -> String {
     session.ended()
 }
 
+/// How long what changed of a machine's update is waited for, before it is read once: a download
+/// says how far it is each second.
+const UPDATE_WAIT: Duration = Duration::from_millis(300);
+
 /// A watch that lasted this long held: the runner is dialled again at once after it.
 const HELD: std::time::Duration = std::time::Duration::from_secs(10);
 
@@ -2246,7 +2285,16 @@ async fn keep_linked(inner: Arc<Inner>, name: String, machine: PublicKey) {
                 }
                 inner.online(&name, machine, None, PeerState::Offline, "its link ended");
             }
-            Err(error) => inner.online(&name, machine, None, error.state(), &error.to_string()),
+            Err(error) => {
+                if let LinkError::NeedsUpdate(refusal) = &error
+                    && refusal.theirs_is_older()
+                {
+                    let build = refusal.build();
+                    let number = build.split_whitespace().next();
+                    inner.state().view.set_to_update(&name, number, true);
+                }
+                inner.online(&name, machine, None, error.state(), &error.to_string())
+            }
         }
         let still = Inner::runners(&inner.state())
             .iter()
@@ -2365,6 +2413,7 @@ async fn pump(
                         agent,
                         line,
                     } => state.view.limit_read(&machine, &agent, &line),
+                    Note::Update { machine, shown } => state.view.update_shown(&machine, &shown),
                     Note::Changed => {}
                 }
             }

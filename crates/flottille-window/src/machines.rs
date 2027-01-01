@@ -116,7 +116,7 @@ pub struct Machine {
     /// The projects it offered over its link, by name; `None` once the link ended or before it
     /// offered: what it keeps for a project is then its light list of sessions.
     pub projects: Option<Vec<String>>,
-    /// Its build, while it is linked.
+    /// Its build, as it last said it.
     pub version: Option<String>,
     /// Whether its build is older than this machine's (`false`: newer); `None` for the same.
     pub behind: Option<bool>,
@@ -138,21 +138,6 @@ impl Machine {
         }
     }
 
-    /// What its pages say while it runs another build than this machine, `this` (`docs/remote.md`,
-    /// "The version"): what this window reads of it may be missing or hidden, and which to update.
-    pub fn build_line(&self, this: &str) -> Option<String> {
-        let (version, behind) = (self.version.as_deref()?, self.behind?);
-        let name = &self.name;
-        let update = match behind {
-            true => format!("Update it: flottille update on {name}."),
-            false => "Update this machine: flottille update.".to_owned(),
-        };
-        Some(format!(
-            "{name} runs Flottille {version}, this machine {this}: what its pages show here may be \
-             missing or hidden. {update}"
-        ))
-    }
-
     /// Whether it runs agents, as far as this machine knows: a machine whose role is not known
     /// yet is shown, one that only controls or views is not.
     pub fn runs(&self) -> bool {
@@ -161,6 +146,23 @@ impl Machine {
 
     pub fn online(&self) -> bool {
         self.state == "online"
+    }
+
+    /// Whether it speaks another protocol, and is not linked.
+    pub(crate) fn is_apart(&self) -> bool {
+        self.state == "needs an update"
+    }
+
+    /// Its state in words, with its build when it is another than this machine's.
+    pub(crate) fn build_words(&self) -> String {
+        let state = self.state_words();
+        match (self.behind, &self.version) {
+            (Some(behind), Some(version)) if self.online() => {
+                let build = if behind { "older" } else { "newer" };
+                format!("{state} · {build} build {version}")
+            }
+            _ => state,
+        }
     }
 
     /// How it is reached, in words: through the hub, whichever side dialled, or how it failed.
@@ -176,16 +178,11 @@ impl Machine {
 
     /// Its state in words: `online`, `offline since 22:14`, `needs an update`.
     pub fn state_words(&self) -> String {
-        match (self.state.as_str(), self.since, self.behind) {
-            ("offline", Some(since), _) => {
+        match (self.state.as_str(), self.since) {
+            ("offline", Some(since)) => {
                 format!("offline since {}", crate::session::clock(since))
             }
-            ("online", _, Some(behind)) => format!(
-                "online · {} build {}",
-                if behind { "older" } else { "newer" },
-                self.version.as_deref().unwrap_or_default()
-            ),
-            (state, ..) => state.to_owned(),
+            (state, _) => state.to_owned(),
         }
     }
 }
@@ -635,6 +632,12 @@ pub enum Ask {
         new_name: Option<String>,
         look: Option<(String, String)>,
     },
+    /// A step of the update of the machine `name`, run there as its own window asks it.
+    Update {
+        name: String,
+        method: &'static str,
+        params: Value,
+    },
 }
 
 impl Ask {
@@ -649,6 +652,7 @@ impl Ask {
             Ask::Card { name, new_name, .. } => {
                 Asked::Card(new_name.as_ref().unwrap_or(name).clone())
             }
+            Ask::Update { name, .. } => Asked::Update(name.clone()),
         }
     }
 }
@@ -663,6 +667,7 @@ pub enum Asked {
     Notify,
     Look(String),
     Card(String),
+    Update(String),
 }
 
 /// What the machines' worker tells the window.
@@ -916,7 +921,32 @@ impl Remote {
             .key()
     }
 
+    /// Asks `method` of the machine `name`, signed with the device key. Its restart may cut the
+    /// link before it answers, or be its own, asked before: what it says next tells.
+    fn updating(&self, name: String, method: &str, params: Value) -> Result<()> {
+        let aim = Aim::default();
+        aim.set(Some((name, Arc::new(self.key()?))));
+        let asked = aim.connect(self.local.clone())()
+            .map_err(|error| error.to_string())
+            .and_then(|stream| Conn::new(stream).map_err(|error| error.to_string()))
+            .and_then(|mut conn| conn.ask_within_coded(method, params, BOUND));
+        let went = |code: &str| ["unavailable", "nothing-staged"].contains(&code);
+        match asked {
+            _ if method != "update.restart" => asked?.map_err(|error| error.message).map(drop),
+            Ok(Err(error)) if !went(&error.code) => Err(error.message),
+            _ => Ok(()),
+        }
+    }
+
     fn perform(&self, ask: Ask) -> std::result::Result<(), String> {
+        if let Ask::Update {
+            name,
+            method,
+            params,
+        } = ask
+        {
+            return self.updating(name, method, params);
+        }
         let stream = (self.local)().map_err(|error| format!("cannot reach Flottille: {error}"))?;
         let mut conn = Conn::new(stream).map_err(|error| error.to_string())?;
         let mut request = |method: &str, params: Value| -> Result<Value> {
@@ -1036,6 +1066,8 @@ impl Remote {
                 }
                 Ok(())
             }
+            // Asked above, of the machine itself.
+            Ask::Update { .. } => Ok(()),
         }
     }
 }
@@ -2006,30 +2038,11 @@ mod tests {
     }
 
     #[test]
-    fn a_machine_of_another_build_says_which_to_update() {
+    fn a_machine_of_another_build_is_online_and_nothing_more() {
         let mut read = machines("online", "runner");
-        assert_eq!(read.machines[0].build_line("0.7.0"), None, "the same build");
-        assert_eq!(read.machines[0].state_words(), "online");
         read.machines[0].version = Some("0.6.2".to_owned());
         read.machines[0].behind = Some(true);
-        assert_eq!(
-            read.machines[0].build_line("0.7.0").as_deref(),
-            Some(
-                "server runs Flottille 0.6.2, this machine 0.7.0: what its pages show here may \
-                 be missing or hidden. Update it: flottille update on server."
-            )
-        );
-        assert_eq!(read.machines[0].state_words(), "online · older build 0.6.2");
-        read.machines[0].version = Some("0.8.0".to_owned());
-        read.machines[0].behind = Some(false);
-        assert_eq!(
-            read.machines[0].build_line("0.7.0").as_deref(),
-            Some(
-                "server runs Flottille 0.8.0, this machine 0.7.0: what its pages show here may \
-                 be missing or hidden. Update this machine: flottille update."
-            )
-        );
-        assert_eq!(read.machines[0].state_words(), "online · newer build 0.8.0");
+        assert_eq!(read.machines[0].state_words(), "online");
     }
 
     #[test]

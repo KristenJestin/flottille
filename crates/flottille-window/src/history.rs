@@ -128,6 +128,15 @@ impl History {
         }
     }
 
+    /// Where the history last stood on `under` before what is shown now, when nothing but places
+    /// `over` it was shown since.
+    pub fn under(&self, under: &Selection, over: impl Fn(&Selection) -> bool) -> Option<usize> {
+        let back = self.visits.iter().enumerate().take(self.at + 1).rev();
+        back.take_while(|(_, visit)| visit.selection == *under || over(&visit.selection))
+            .find(|(_, visit)| visit.selection == *under)
+            .map(|(at, _)| at)
+    }
+
     fn push(&mut self, visit: Visit) {
         self.visits
             .truncate(self.at + usize::from(!self.visits.is_empty()));

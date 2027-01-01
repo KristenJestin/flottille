@@ -1924,9 +1924,10 @@ was removed on 2026-11-21).
 - `remote.machines` answers `{"this": {"name", "key", "fingerprint", "version"}, "machines":
   [{"name", "key", "fingerprint", "state", "since", "reason", "reached", "version", "behind"}]}`:
   this machine's member name (`null` until it is set up), its public key and its build; then each
-  machine it trusts, its build while it is linked (`version`, as its link said it, else `null`) and
+  machine it trusts, its build as it last said it (`version`: linked, off since, or refused for
+  its protocol; `null` when it said none since this daemon started) and
   `behind`, `true` when that build is older than this machine's, `false` when newer, `null` for the
-  same or while it is not linked (`docs/remote.md`, "The version"), its
+  same or an unknown one (`docs/remote.md`, "The version"), its
   `state` `online`, `offline` or `needs an update`, `since` when it is so (milliseconds since the
   Unix epoch), `reason` why it is not online (`server refused the link: …`, the sentence of
   `docs/remote.md`, "The version"), or `null`, and `reached` its live link (`{"address",
@@ -4306,7 +4307,8 @@ of this machine (`local`).
 user is in, and the session its page shows (its root agent's id, `<id>@<machine>` for one of another
 machine, which this daemon tells that machine; none for another page). Answers `{}`. The presence
 belongs to **the connection that tells it** and goes with it: a window that closes, or dies, is no
-longer there, and the daemon counts the user as away. The window says it again on any change, and
+longer there, and the daemon counts the user as away. A window that shows two
+pages, a session over its bot's, tells the second on a connection of its own. The window says it again on any change, and
 every 30 seconds, so that a daemon that started again is told; a focus not said again for 75 seconds
 (a window that hangs) counts as away. A client says it is focused once it follows the events
 (`events.watch`), which is how it hears of what to draw. Only a client of this machine (`local`). With a focused window

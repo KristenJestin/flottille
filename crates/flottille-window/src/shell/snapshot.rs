@@ -100,8 +100,7 @@ impl Shell {
             Outcome::Answered { .. } | Outcome::Allowing { .. } | Outcome::RequestShown { .. }
         );
         let Some(page) = self
-            .session_page
-            .iter()
+            .open_pages()
             .chain(self.kept_pages.values())
             .find(|page| {
                 let page = page.read(cx);
@@ -214,6 +213,9 @@ impl Shell {
             Update::Snapshot(read, _) => self.copied(machine, read, window, cx),
             Update::Bell(read) => self.bell_read(machine, read, cx),
             Update::EndedThere(read) => self.ended_read(machine, read, window, cx),
+            Update::UpdateShown(shown) => self.machines.update(cx, |section, cx| {
+                section.update_told(&machine, &shown, cx);
+            }),
             Update::BotChanged(id) => self.bot_changed(&id, cx),
             Update::NotReadThere(ids) => {
                 for id in ids {
@@ -237,7 +239,11 @@ impl Shell {
         match update {
             // What a page of a machine no longer in front asked: its page is gone. A project's
             // settings are made again with that machine, since they missed this answer.
-            Update::Done(outcome) if !self.pages_shown() && of_a_page(&outcome) => {
+            Update::Done(outcome)
+                if !self.pages_shown()
+                    && of_a_page(&outcome)
+                    && !self.for_the_dialog(&outcome, cx) =>
+            {
                 self.project_settings = None;
                 if let Some((_, said, why)) = refused_save(&outcome) {
                     toast(Toast::failure(said).detail(why), cx);
@@ -322,8 +328,7 @@ impl Shell {
                 self.kept = folds;
                 self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
-                let page = self.main.read(cx).session_page().cloned();
-                if let Some(page) = page {
+                for page in self.open_pages().cloned().collect::<Vec<_>>() {
                     let rail = page.read(cx).rail().clone();
                     rail.update(cx, |_, cx| cx.notify());
                 }
@@ -509,8 +514,7 @@ impl Shell {
             // what an older one sends is dropped.
             Update::Session { token, update } => {
                 let page = self
-                    .session_page
-                    .iter()
+                    .open_pages()
                     .chain(self.kept_pages.values())
                     .find(|page| page.read(cx).takes(token))
                     .cloned();
@@ -895,6 +899,8 @@ impl Shell {
     /// What was open is shown as it is now; the first project opens when nothing is.
     pub(super) fn reshow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.say_no_bot(cx);
+        self.leave_a_project_gone(window, cx);
+        self.show_awaited(window, cx);
         match self.selected.clone() {
             None => {
                 if let Some(first) = self.first_shown() {
@@ -909,19 +915,13 @@ impl Shell {
                 {
                     return self.land(to, window, cx);
                 }
-                if self.main.read(cx).page() != &page {
-                    let forms = self.forms_for(&page, window, cx);
-                    let session = self.session_for(&page, window, cx);
-                    let settings = self.project_settings_for(&page, window, cx);
-                    self.main
-                        .update(cx, |main, cx| main.show(page, forms, session, settings, cx));
-                    self.hold_shown_page(cx);
+                if self.main.read(cx).page() != &page || self.under_changed(&page, cx) {
+                    self.show_page(page, window, cx);
                 }
                 self.say_reading(cx);
                 self.refresh_project(cx);
             }
         }
-        self.show_awaited(window, cx);
     }
 
     /// While a project's page of another machine waits for that machine's first read, its pane

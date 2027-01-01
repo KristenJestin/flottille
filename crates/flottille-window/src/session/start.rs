@@ -81,13 +81,14 @@ impl SessionPage {
         }
     }
 
-    /// "Edit message": the project's page, whose composer kept the message.
+    /// "Edit message": the dialog it was asked in, whose composer kept the message.
     pub fn edit_start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (shell, project) = (self.shell.clone(), self.opened.project.clone());
+        let machine = self.machine().map(str::to_owned);
         window.defer(cx, move |window, cx| {
             shell
                 .update(cx, |shell, cx| {
-                    shell.open(crate::shell::Selection::Project(project), window, cx)
+                    shell.compose_again(machine, project, window, cx)
                 })
                 .ok();
         });
