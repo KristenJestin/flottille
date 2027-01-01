@@ -166,6 +166,13 @@ impl Shell {
     /// closes it, first: what opens takes the focus.
     pub fn open(&mut self, selection: Selection, window: &mut Window, cx: &mut Context<Self>) {
         self.leave_panels(window, cx);
+        // The dialog that starts a session would cover them: closed, it keeps what is written.
+        if matches!(
+            selection,
+            Selection::Settings | Selection::ProjectSettings(_)
+        ) {
+            self.new_session.update(cx, |form, cx| form.close(cx));
+        }
         // Another page: an item its project's lists waited to open is no longer asked for.
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             page.read(cx)
@@ -212,7 +219,7 @@ impl Shell {
 
     /// Says that none of the machines of the row `row` can start its project: each with its
     /// state. Nothing else starts it.
-    fn say_nowhere(&self, row: &str, machines: &[String], cx: &mut Context<Self>) {
+    pub(super) fn say_nowhere(&self, row: &str, machines: &[String], cx: &mut Context<Self>) {
         let read = self.machines.read(cx).machines();
         let states: Vec<String> = machines
             .iter()
@@ -515,10 +522,12 @@ impl Shell {
                 selection,
                 Selection::Project(_) | Selection::ProjectSettings(_)
             );
-        let front = self.front.clone();
+        let (front, composed) = (self.front.clone(), self.composed_on(cx));
         if !modal {
-            self.copies
-                .retain(|machine, _| of_a_project && front.as_deref() == Some(machine.as_str()));
+            self.copies.retain(|machine, _| {
+                let it = Some(machine.as_str());
+                (of_a_project && front.as_deref() == it) || composed.as_deref() == it
+            });
         }
         // Left, the services page stops reading the output it shows: nothing is in sight.
         if self.selected == Some(Selection::Services) && selection != Selection::Services && !modal

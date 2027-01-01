@@ -268,7 +268,10 @@ fn the_session_being_typed_in_is_not_marked(cx: &mut TestAppContext) {
     assert!(!marked(&b, cx));
 
     // A page that is none of the sessions' counts as having left it.
-    cx.update(|window, cx| window.click("new-session", cx));
+    shell.update_in(cx, |s, window, cx| {
+        let app = flottille_window::shell::Selection::Project("app".into());
+        s.open(app, window, cx)
+    });
     settle(cx);
     assert!(marked(&a, cx), "left for a project's page");
 }
