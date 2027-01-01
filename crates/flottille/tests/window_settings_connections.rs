@@ -623,6 +623,14 @@ fn a_service_is_given_a_key_of_the_vault_or_a_new_one(cx: &mut TestAppContext) {
         label(cx, "connection-key").as_deref(),
         Some("It needs none")
     );
+    // The vault is read as the form opens.
+    until(&shell, cx, "its key is offered", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let vault = s.vault(cx);
+            let entries = vault.read(cx).entries().unwrap_or_default();
+            entries.iter().any(|entry| entry.name == "notes-key")
+        })
+    });
     choose(&shell, "connection-key", "entry-notes-key", cx);
     assert!(present(cx, "connection-key-variable"));
     choose(&shell, "connection-key", "none", cx);

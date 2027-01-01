@@ -225,6 +225,12 @@ impl ConnectionsSection {
             Reach::Url => say!("settings.subjects.connections.form.signs_in"),
             Reach::Command => say!("settings.subjects.connections.form.no_key"),
         };
+        // Once the vault is read: a new one is told from those there were.
+        let read = s.vault.read(cx).entries().is_some();
+        let new = read.then(|| {
+            let said = say!("settings.subjects.connections.form.new_key");
+            SelectOption::new("new", said)
+        });
         let options = [SelectOption::new("none", none)]
             .into_iter()
             .chain(entries.iter().map(|entry| {
@@ -233,10 +239,7 @@ impl ConnectionsSection {
                     SharedString::from(entry.clone()),
                 )
             }))
-            .chain([SelectOption::new(
-                "new",
-                say!("settings.subjects.connections.form.new_key"),
-            )]);
+            .chain(new);
         let select = Select::new("connection-key", options, chosen.map_or(0, |at| at + 1))
             .fit()
             .track_focus(&fields.key);
