@@ -2751,6 +2751,348 @@ fn a_local_url_connection_is_reached_with_its_vault_headers() {
     );
 }
 
+// ── A key changed in the vault ───────────────────────────────────────────────────────────────
+
+/// The key put in place of `SECRET`.
+const RIGHT: &str = "r1ght-almanac-k3y";
+
+fn save(user: &User, entry: Value) {
+    user.call("vault.set", entry).unwrap();
+}
+
+/// The connection `jotter` on the server of `port`, given the vault entry `jotter-key` as `more`
+/// says.
+fn jotter(user: &User, port: &str, more: Value) {
+    turn_on(user);
+    let mut params = json!({"name": "jotter", "about": "A notes server.",
+        "url": format!("http://127.0.0.1:{port}/mcp")});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        params[key] = value.clone();
+    }
+    user.call("connection.add", params).unwrap();
+}
+
+fn in_a_header() -> Value {
+    json!({"headers": {"X-Jotter-Key": {"vault": "jotter-key"}}})
+}
+
+/// The connection `name` reviewed and accepted, `search` passing.
+fn passing(user: &User, name: &str) {
+    user.call_within(
+        "connection.review",
+        json!({"name": name}),
+        Duration::from_secs(40),
+    )
+    .unwrap();
+    user.call(
+        "connection.accept",
+        json!({"name": name, "actions": {"search": "passes"}}),
+    )
+    .unwrap();
+}
+
+fn search(mcp: &Mcp, name: &str) -> Answer {
+    mcp.call(
+        &format!("conn_{name}"),
+        json!({"action": "search", "arguments": {"query": "a"}}),
+    )
+}
+
+/// The program `name`, given the vault entry `<name>-key` in `ALMANAC_TOKEN`, which `search`
+/// answers; `search` passing.
+fn given_a_key(user: &User, name: &str, more: Value) {
+    save(
+        user,
+        json!({"name": format!("{name}-key"), "secret": SECRET}),
+    );
+    let mut script = almanac();
+    script["answers"]["search"] = json!({"env": "ALMANAC_TOKEN"});
+    for (key, value) in more.as_object().into_iter().flatten() {
+        script["answers"]["search"][key] = value.clone();
+    }
+    turn_on(user);
+    declare(
+        user,
+        name,
+        &script,
+        json!({"env": {"ALMANAC_TOKEN": {"vault": format!("{name}-key")}}}),
+    );
+    passing(user, name);
+}
+
+/// The key the last call of the program `name` found in its variable.
+fn last_key(user: &User, name: &str) -> Value {
+    logged(user, name, "call").pop().unwrap()["answered"].clone()
+}
+
+#[test]
+fn a_connection_by_address_carries_a_key_changed_in_the_vault_at_its_next_call() {
+    let user = user();
+    project(&user, "app");
+    let mut script = almanac();
+    script["answers"]["search"]["needs"] = json!({"x-jotter-key": RIGHT});
+    write_script(&user, "jotter", &script);
+    let (server, port) = http_server(&user, "jotter");
+    save(&user, json!({"name": "jotter-key", "secret": SECRET}));
+    jotter(&user, &port, in_a_header());
+    passing(&user, "jotter");
+    let (_, mcp) = session(&user, "app");
+    let wrong = refused(search(&mcp, "jotter"));
+    assert!(wrong.contains("the key is refused"), "{wrong}");
+    let watch = user.watch(&[]);
+    save(&user, json!({"name": "jotter-key", "secret": RIGHT}));
+    let right = done(search(&mcp, "jotter"));
+    let events = watch.until(|event| event["name"] == "agent.tool_served");
+    stopped(server);
+    assert!(right.contains("found: the login decision"), "{right}");
+    let events = json!(events).to_string();
+    assert!(
+        !events.contains(SECRET) && !events.contains(RIGHT),
+        "{events}"
+    );
+}
+
+#[test]
+fn a_program_is_given_a_key_changed_in_the_vault_at_its_next_call() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({}));
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "almanac"));
+    assert_eq!(last_key(&user, "almanac"), SECRET);
+    save(&user, json!({"name": "almanac-key", "secret": RIGHT}));
+    done(search(&mcp, "almanac"));
+    assert_eq!(last_key(&user, "almanac"), RIGHT);
+}
+
+#[test]
+fn a_call_under_way_while_its_key_changes_ends_well() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({"sleep_ms": 1_500}));
+    let (_, mcp) = session(&user, "app");
+    let answer = std::thread::scope(|scope| {
+        let call = scope.spawn(|| search(&mcp, "almanac"));
+        eventually("the server received the search call", || {
+            logged(&user, "almanac", "received")
+                .iter()
+                .any(|line| line["tool"] == "search")
+        });
+        save(&user, json!({"name": "almanac-key", "secret": RIGHT}));
+        assert!(
+            logged(&user, "almanac", "call").is_empty(),
+            "the call ended before the key changed"
+        );
+        call.join().unwrap()
+    });
+    done(answer);
+    assert_eq!(last_key(&user, "almanac"), SECRET);
+    done(search(&mcp, "almanac"));
+    assert_eq!(last_key(&user, "almanac"), RIGHT);
+}
+
+#[test]
+fn the_description_of_an_entry_changed_starts_no_server_again() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({}));
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "almanac"));
+    let starts = logged(&user, "almanac", "start").len();
+    save(
+        &user,
+        json!({"name": "almanac-key", "description": "The key of the almanac.",
+            "username": "sam", "group": "notes"}),
+    );
+    // The same secret typed again is no other secret.
+    save(&user, json!({"name": "almanac-key", "secret": SECRET}));
+    // Past the daemon's look at a server at rest, which would stop it.
+    std::thread::sleep(Duration::from_millis(1_500));
+    assert_eq!(connection(&user, "almanac")["running"], true);
+    done(search(&mcp, "almanac"));
+    assert_eq!(logged(&user, "almanac", "start").len(), starts);
+}
+
+#[test]
+fn a_key_changed_starts_no_connection_with_another_key_again() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({}));
+    given_a_key(&user, "atlas", json!({}));
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "almanac"));
+    done(search(&mcp, "atlas"));
+    let starts = logged(&user, "atlas", "start").len();
+    save(&user, json!({"name": "almanac-key", "secret": RIGHT}));
+    eventually("the server of the key stops", || {
+        connection(&user, "almanac")["running"] == false
+    });
+    assert_eq!(connection(&user, "atlas")["running"], true);
+    done(search(&mcp, "atlas"));
+    done(search(&mcp, "almanac"));
+    assert_eq!(logged(&user, "atlas", "start").len(), starts);
+    assert_eq!(last_key(&user, "almanac"), RIGHT);
+}
+
+#[test]
+fn the_username_of_basic_authentication_changed_is_carried_at_the_next_call() {
+    use base64::Engine;
+    let user = user();
+    project(&user, "app");
+    write_script(&user, "jotter", &almanac());
+    let (server, port) = http_server(&user, "jotter");
+    save(
+        &user,
+        json!({"name": "jotter-key", "secret": SECRET, "username": "sam"}),
+    );
+    jotter(
+        &user,
+        &port,
+        json!({"secrets": [{"in": "basic", "entry": "jotter-key"}]}),
+    );
+    passing(&user, "jotter");
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "jotter"));
+    save(&user, json!({"name": "jotter-key", "username": "alex"}));
+    done(search(&mcp, "jotter"));
+    stopped(server);
+    let pair = base64::engine::general_purpose::STANDARD.encode(format!("alex:{SECRET}"));
+    // The former server's goodbye (a DELETE) may come last.
+    let last = logged(&user, "jotter", "http")
+        .into_iter()
+        .rfind(|request| request["method"] == "POST")
+        .unwrap();
+    assert_eq!(last["headers"]["authorization"], format!("Basic {pair}"));
+}
+
+#[test]
+fn a_connection_refused_for_its_key_says_so_no_more_once_it_changed() {
+    let user = user();
+    project(&user, "app");
+    write_script(&user, "jotter", &almanac());
+    let (server, port) = http_server(&user, "jotter");
+    save(&user, json!({"name": "jotter-key", "secret": SECRET}));
+    jotter(&user, &port, in_a_header());
+    passing(&user, "jotter");
+    let (_, mcp) = session(&user, "app");
+    let mut script = almanac();
+    script["needs"] = json!({"x-jotter-key": RIGHT});
+    write_script(&user, "jotter", &script);
+    // The first finds its server refusing it, the second starts it again.
+    refused(search(&mcp, "jotter"));
+    refused(search(&mcp, "jotter"));
+    let failing = connection(&user, "jotter")["failing"].clone();
+    assert!(
+        failing
+            .as_str()
+            .is_some_and(|why| why.contains("the vault entry jotter-key")),
+        "{failing}"
+    );
+    save(&user, json!({"name": "jotter-key", "secret": RIGHT}));
+    assert!(connection(&user, "jotter")["failing"].is_null());
+    done(search(&mcp, "jotter"));
+    stopped(server);
+}
+
+#[test]
+fn a_connection_added_with_a_wrong_key_is_given_once_the_key_is_right() {
+    let user = user();
+    project(&user, "app");
+    let mut script = almanac();
+    script["needs"] = json!({"x-jotter-key": RIGHT});
+    write_script(&user, "jotter", &script);
+    let (server, port) = http_server(&user, "jotter");
+    save(&user, json!({"name": "jotter-key", "secret": SECRET}));
+    jotter(&user, &port, in_a_header());
+    assert_eq!(connection(&user, "jotter")["state"], "awaiting review");
+    save(&user, json!({"name": "jotter-key", "secret": RIGHT}));
+    eventually("it is given to agents", || {
+        connection(&user, "jotter")["state"] == "ready"
+    });
+    assert!(connection(&user, "jotter")["failing"].is_null());
+    stopped(server);
+}
+
+#[test]
+fn a_connection_signed_out_is_tried_again_once_its_key_changed() {
+    let user = user();
+    project(&user, "app");
+    let (server, url) = protected_server(&user, json!({"expires_in": 30}));
+    save(&user, json!({"name": "notes-key", "secret": SECRET}));
+    signed_in(&user, &url);
+    user.call(
+        "connection.edit",
+        json!({"name": "notes", "headers": {"X-Notes-Key": {"vault": "notes-key"}}}),
+    )
+    .unwrap();
+    reviewed(&user);
+    let (_, mcp) = session(&user, "app");
+    change_oauth(&user, |oauth| oauth["refresh"] = json!("refused"));
+    refused(search(&mcp, "notes"));
+    assert_eq!(connection(&user, "notes")["state"], "signed out");
+    save(&user, json!({"name": "notes-key", "secret": RIGHT}));
+    assert_eq!(connection(&user, "notes")["state"], "ready");
+    assert!(has(&mcp, "conn_notes"));
+    // Its server still asks for a sign-in: the call says so.
+    let failed = refused(search(&mcp, "notes"));
+    stopped(server);
+    assert!(!failed.contains("there is no connection"), "{failed}");
+    let requests = logged(&user, "notes", "http");
+    assert!(
+        requests
+            .iter()
+            .any(|request| request["headers"]["x-notes-key"] == RIGHT),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn an_entry_no_longer_given_is_refused_at_the_next_call() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({}));
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "almanac"));
+    save(&user, json!({"name": "almanac-key", "project": "app"}));
+    let own = refused(search(&mcp, "almanac"));
+    assert!(own.contains("is one project's alone"), "{own}");
+    save(&user, json!({"name": "almanac-key"}));
+    done(search(&mcp, "almanac"));
+    user.call(
+        "vault.remove",
+        json!({"name": "almanac-key", "confirmed": true}),
+    )
+    .unwrap();
+    let removed = refused(search(&mcp, "almanac"));
+    assert!(
+        removed.contains("the vault has no entry almanac-key"),
+        "{removed}"
+    );
+}
+
+#[test]
+fn a_key_renamed_or_merged_is_carried_at_the_next_call() {
+    let user = user();
+    project(&user, "app");
+    given_a_key(&user, "almanac", json!({}));
+    let (_, mcp) = session(&user, "app");
+    done(search(&mcp, "almanac"));
+    save(
+        &user,
+        json!({"name": "almanac-key", "rename": "almanac-new", "secret": RIGHT}),
+    );
+    done(search(&mcp, "almanac"));
+    assert_eq!(last_key(&user, "almanac"), RIGHT);
+    save(&user, json!({"name": "almanac-kept", "secret": SECRET}));
+    user.call(
+        "vault.merge",
+        json!({"keep": "almanac-kept", "remove": "almanac-new"}),
+    )
+    .unwrap();
+    done(search(&mcp, "almanac"));
+    assert_eq!(last_key(&user, "almanac"), SECRET);
+}
+
 // ── The server's life ────────────────────────────────────────────────────────────────────────
 
 #[test]

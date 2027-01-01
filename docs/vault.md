@@ -462,7 +462,8 @@ HTTP Basic when it has a username, else as a bearer token, and only on the origi
 (its scheme, host and port), `https` or `http` on this machine; an entry without a `url`, of another project or bound to
 another use is refused before anything is sent, and a missing one offers `vault ask`), and
 Connections (`docs/extensions.md`, "Connections"): a connection's `env` and `secrets` name entries
-of every project, read when its server starts and put in its environment or on its requests,
+of every project, read when its server starts and put in its environment or on its requests (an
+entry changed is read again before the next call),
 never shown to an agent; an entry tied to one project, or bound to another use, is refused for
 it. A connection an agent proposes (`docs/extensions.md`, "Connections") puts an entry in its requests
 only when the entry's `url` has the connection's host: the `url` is where the secret may go, and
