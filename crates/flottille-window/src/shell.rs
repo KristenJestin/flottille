@@ -5,6 +5,7 @@
 mod answers;
 mod asked;
 mod bell;
+mod bot_sessions;
 mod bots;
 mod composing;
 mod elsewhere;
@@ -154,6 +155,8 @@ pub enum Selection {
     Session(String),
     /// A bot's page, its conversation (`docs/bots.md`).
     Bot(String),
+    /// All the sessions of a bot, in the panel over its page (#2689).
+    BotSessions(String),
     Settings,
     /// A project's own settings.
     ProjectSettings(String),
@@ -419,6 +422,10 @@ pub struct Shell {
     bot_row_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
     /// The sessions each bot launched, as its page lists them.
     bot_sessions: HashMap<String, Entity<crate::bots::BotSessions>>,
+    /// All the sessions of the bot whose list was opened last: one led back to is as it was left.
+    all_sessions: Option<Entity<crate::bots::all_sessions::AllSessions>>,
+    /// The sessions of other machines one opened that no list of theirs says any more, by machine.
+    wanted_there: HashMap<String, std::collections::BTreeSet<String>>,
     /// The projects of each bot's routines, as its machine listed them: their count is its
     /// menus' (#2042).
     bot_routines: HashMap<String, Vec<String>>,
@@ -1072,6 +1079,8 @@ impl Shell {
             bot_menus: HashMap::new(),
             bot_row_menus: HashMap::new(),
             bot_sessions: HashMap::new(),
+            all_sessions: None,
+            wanted_there: HashMap::new(),
             bot_routines: HashMap::new(),
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
@@ -1521,11 +1530,11 @@ impl Render for Shell {
                     this.close_modal(window, cx);
                     return;
                 }
-                // A session open over its bot's page: Escape closes its panel, wherever the focus
-                // is. A field whose agent works took it first, to interrupt it.
+                // A session open over its bot's page, or all of them: Escape closes its panel,
+                // wherever the focus is. A field whose agent works took it first, to interrupt it.
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
-                    && this.under_page.is_some()
+                    && this.panel_bot(cx).is_some()
                 {
                     cx.stop_propagation();
                     this.close_panel(window, cx);

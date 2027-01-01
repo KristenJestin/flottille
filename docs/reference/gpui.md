@@ -542,7 +542,7 @@ them; what the window draws itself takes the same ones by their name:
 | a button's or a field's height | `design::BUTTON` (32), `design::FIELD` (36) |
 | a page's header, the column of a talk | `design::HEADER` (64), `design::TALK` (720) |
 | where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
-| a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once") |
+| a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once"); a line of a list there, `design::PANEL_LINE` (56) |
 | what stands on a raised ground (that panel's) | `design::on_raised(palette)`: a card there is the page's colour |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
@@ -580,7 +580,12 @@ the same code, drawn by the main area, `session-panel` and `session-under`. What
   the history: Back, Escape and the cross all lead there (`shell/over.rs`). The panel takes the focus as
   it opens, and gives it back to what had it.
 
-**[test]** `window_session_over_bot.rs`.
+- **All the sessions of a bot open in that panel too** (#2689): a place of their own
+  (`Selection::BotSessions`), between the bot's page and the session chosen there, whose header leads back
+  to them (`shell/bot_sessions.rs`). `MainArea::in_panel` says what the panel holds; what is added to it
+  goes there, never in another panel.
+
+**[test]** `window_session_over_bot.rs`, `window_bot_sessions_all.rs`.
 
 ## The sentences
 

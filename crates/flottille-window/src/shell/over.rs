@@ -1,5 +1,6 @@
 //! A session a bot launched, open over its bot's page (#2685): which bot's page is under it, both
-//! pages held at once, and the way back.
+//! pages held at once, and the way back. All the sessions of the bot open there too (#2689), and the
+//! one chosen takes their place.
 //!
 //! The session is what is selected, as one of the user's is; its bot's page comes with it, whatever
 //! led there (a notification, the switcher, a card of the talk, `flottille open`), and is a place of
@@ -8,6 +9,7 @@
 use gpui_kit::{App, Context, Entity, Window};
 
 use super::{Selection, Shell};
+use crate::history::Way;
 use crate::page::Page;
 use crate::providers::Providers;
 use crate::session::{Follow, SessionPage};
@@ -34,7 +36,16 @@ impl Shell {
     fn bot_under(&self, page: &Page) -> Option<String> {
         match page {
             Page::Session { id, .. } => self.bot_over(id),
+            Page::BotSessions { bot, .. } => Some(bot.clone()),
             _ => None,
+        }
+    }
+
+    /// The bot whose page the panel open is over.
+    pub(super) fn panel_bot(&self, cx: &App) -> Option<String> {
+        match &self.selected {
+            Some(Selection::BotSessions(bot)) => Some(bot.clone()),
+            _ => self.under_id(cx),
         }
     }
 
@@ -92,6 +103,19 @@ impl Shell {
             main.show(page, forms, session, under, settings, cx)
         });
         self.hold_shown_page(cx);
+        self.say_way_back(cx);
+    }
+
+    /// The session in the panel leads back to the list it was chosen in, while that one is the place
+    /// before it.
+    fn say_way_back(&self, cx: &mut Context<Self>) {
+        let (Some(page), Some(bot)) = (self.session_page.clone(), self.under_id(cx)) else {
+            return;
+        };
+        let before = self.history.find(Way::Back, |_| true);
+        let before = before.map(|at| &self.history.visit(at).selection);
+        let back = before == Some(&Selection::BotSessions(bot));
+        page.update(cx, |page, cx| page.set_way_back(back, cx));
     }
 
     /// Holds the page of the bot `page` opens over: the one under it already, or the one that was
@@ -141,20 +165,26 @@ impl Shell {
         }
     }
 
-    /// A session of a bot's is about to be shown: the history stands on its bot's page, so that going
-    /// back from the session leads there. One that the session shown launched comes after it.
+    /// A session of a bot's, or all of them, is about to be shown: the history stands on the bot's
+    /// page, so that going back leads there. A session chosen in the list shown comes after it, as one
+    /// that the session shown launched.
     pub(super) fn stand_on_bot(&mut self, selection: &Selection) {
-        let Selection::Session(row) = selection else {
-            return;
+        let (bot, launcher) = match selection {
+            Selection::Session(row) => (
+                self.bot_over(row),
+                self.launcher_of(row).map(Selection::Session),
+            ),
+            Selection::BotSessions(bot) => (Some(bot.clone()), None),
+            _ => return,
         };
         let (Some(bot), Some(now)) = (
-            self.bot_over(row),
+            bot,
             self.history.current().map(|visit| visit.selection.clone()),
         ) else {
             return;
         };
-        let launcher = self.launcher_of(row).map(Selection::Session);
-        if now == *selection || launcher == Some(now) {
+        let list = Selection::BotSessions(bot.clone());
+        if now == *selection || now == list || launcher == Some(now) {
             return;
         }
         let under = Selection::Bot(bot);
@@ -180,6 +210,7 @@ impl Shell {
         };
         self.history.under(under, |over| match over {
             Selection::Session(row) => self.bot_over(row).as_ref() == Some(bot),
+            Selection::BotSessions(of) => of == bot,
             _ => false,
         })
     }
@@ -194,7 +225,7 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         let under = self.under_id(cx);
-        if under.is_none() {
+        if self.panel_bot(cx).is_none() {
             self.panel_from = None;
             return;
         }
@@ -207,9 +238,11 @@ impl Shell {
 
     /// Closes the panel: Escape, its cross. The bot's page, there all along, is shown alone.
     pub fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bot) = self.under_id(cx).map(Selection::Bot) else {
+        let Some(bot) = self.panel_bot(cx).map(Selection::Bot) else {
             return;
         };
+        // One chosen in the list and still awaited is no longer asked for.
+        self.reopen = None;
         match self.place_under(&bot) {
             Some(at) => self.close_panel_to(at, window, cx),
             None => self.open(bot, window, cx),

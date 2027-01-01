@@ -1927,8 +1927,9 @@ pub fn read_there(connect: Connect, params: Value, ids: Vec<u64>, updates: Updat
 pub const ENDED_THERE: usize = 50;
 
 /// The sessions that ended on the machine `connect` reaches, the latest [`ENDED_THERE`], each
-/// titled as its own window titles it (#1280), by a connection of their own.
-pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
+/// titled as its own window titles it (#1280), by a connection of their own; and those of `wanted`,
+/// which one opened from a longer list, however long ago they ended.
+pub fn read_ended(connect: &Connect, wanted: &[String], bound: Duration) -> Result<Snapshot> {
     let stream = connect().map_err(|error| format!("cannot reach it: {error}"))?;
     let mut conn = Conn::new(stream).map_err(|e| e.to_string())?;
     let mut list = |params: Value| {
@@ -1958,6 +1959,23 @@ pub fn read_ended(connect: &Connect, bound: Duration) -> Result<Snapshot> {
         .collect();
     ended.sort_by_key(|agent| std::cmp::Reverse(agent["ended_at"].as_u64().unwrap_or(0)));
     ended.truncate(ENDED_THERE);
+    for id in wanted {
+        if ended.iter().any(|root| root["id"] == id.as_str()) {
+            continue;
+        }
+        // One that is gone since is left out.
+        let Ok(tree) = conn.ask_within("agent.tree", json!({"agent": id}), bound)? else {
+            continue;
+        };
+        let agents = tree["agents"].as_array().into_iter().flatten();
+        let root = agents
+            .map(|entry| &entry["agent"])
+            .find(|agent| agent["id"] == id.as_str());
+        ended.extend(
+            root.filter(|root| matches!(root["state"].as_str(), Some("ended" | "failed")))
+                .cloned(),
+        );
+    }
     let mut briefs = HashMap::new();
     for root in ended.iter().filter(|root| !says_its_title(root)) {
         let Some(id) = root["id"].as_str() else {

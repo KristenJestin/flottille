@@ -54,6 +54,7 @@ pub use menu::{
     COMPACT, DETACH, NOT_COMPACTED, NOT_RELOADED, OLDER_TOOLS, PIN_ENTRY, PINNED, RELOAD_COMMAND,
     RELOAD_COMMAND_LINE, RELOAD_TOOLS, RELOADED, RELOADS_AFTER_TURN, older_tools,
 };
+pub(crate) use over::before_title;
 pub use quoting::{QUOTE, QUOTE_ID, QUOTED_GONE, SHOW_QUOTED};
 pub(crate) use rail::RAIL_ROW;
 pub use rail::tie::second_line;
@@ -326,6 +327,8 @@ pub struct SessionPage {
     bot: Option<BotHead>,
     /// The bot whose page it is over, when it is in the panel there (#2685).
     over: Option<SharedString>,
+    /// It was chosen in the list of that bot's sessions, which its header leads back to (#2689).
+    way_back: bool,
     /// The room the page has, as it was last laid out.
     sheet: Option<Size<Pixels>>,
     /// A bot's: where it works, and its work when it stands in a bubble, each under its button.
@@ -535,6 +538,7 @@ impl SessionPage {
             asking_reply: false,
             bot: None,
             over: None,
+            way_back: false,
             sheet: None,
             bot_works: None,
             bot_work: None,
@@ -1015,6 +1019,7 @@ impl Render for SessionPage {
             .gap(space::MD)
             // In its panel no rule is under it, as under a bot's.
             .when(self.over.is_none(), |d| d.border_b_1().border_color(p.line))
+            .children(self.way_back(window, cx))
             .children(self.over_bot(cx))
             .child(self.header_title(window, cx))
             .children(machine.map(|machine| {
