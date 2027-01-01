@@ -132,7 +132,7 @@ pub enum Block {
         moved: bool,
     },
     /// The agent asked the user for a vault entry (`vault.asked`): the conversation records it in
-    /// one line and the card, with its buttons, is in the rail's "Waiting for you". `outcome`
+    /// one line and the card, with its buttons, is above the field. `outcome`
     /// once the daemon says it was answered (`vault.ask_answered`).
     VaultAsk(Box<VaultAsk>),
     /// A connection waits for the user's review of the new actions the agent's accepted request
@@ -188,6 +188,8 @@ pub enum Block {
 pub struct VaultAsk {
     /// The number of its `vault.asked` event: the request's number.
     pub seq: u64,
+    /// When it was asked, as the daemon lists it.
+    pub at: u64,
     /// The agent that asked.
     pub agent: String,
     pub name: String,
@@ -297,6 +299,7 @@ impl VaultAsk {
             .unwrap_or_else(|| option("url").into_iter().collect());
         VaultAsk {
             seq,
+            at: data["at"].as_u64().unwrap_or_default(),
             agent: text("agent"),
             name: text("name"),
             project: text("project"),

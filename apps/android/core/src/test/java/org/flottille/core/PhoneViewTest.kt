@@ -99,7 +99,7 @@ class PhoneViewTest {
                 org.flottille.core.ffi.NoticeView(
                     machine = "server", notification = 12uL, kind = "request", session = "a1",
                     title = "Request #7 waits for you", excerpt = "Run make", request = 7uL, words = "w1",
-                    allows = true, denies = true, choices = listOf("main"), written = "Answer", placeholder = "Your answer", question = 9uL,
+                    allows = true, denies = true, choices = listOf("main"), written = "Answer", placeholder = "Your answer", question = 9uL, button = "Run it",
                 ),
             ),
             dismissed = listOf(org.flottille.core.ffi.DismissedView(machine = "server", notification = 11uL)),
@@ -108,7 +108,7 @@ class PhoneViewTest {
             listOf(
                 Notice(
                     "server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1",
-                    allows = true, denies = true, choices = listOf("main"), written = "Answer", placeholder = "Your answer", question = 9,
+                    allows = true, denies = true, choices = listOf("main"), written = "Answer", placeholder = "Your answer", question = 9, button = "Run it",
                 ),
             ),
             view.notices,

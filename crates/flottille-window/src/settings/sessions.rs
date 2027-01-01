@@ -44,7 +44,7 @@ impl SettingsPage {
         self.sessions_pending.or(self.sessions).flatten()
     }
 
-    fn choose_sessions(&mut self, days: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn choose_sessions(&mut self, days: Option<u64>, cx: &mut Context<Self>) {
         if self.sessions_pending.is_some() || self.sessions.is_none() {
             return;
         }
@@ -97,7 +97,7 @@ impl SettingsPage {
         self.resume
     }
 
-    fn choose_resume(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_resume(&mut self, cx: &mut Context<Self>) {
         let Some(resume) = self.resume else {
             return;
         };
@@ -122,7 +122,7 @@ impl SettingsPage {
         self.remind_pending.or(self.remind).flatten()
     }
 
-    fn choose_remind(&mut self, minutes: Option<u64>, cx: &mut Context<Self>) {
+    pub(super) fn choose_remind(&mut self, minutes: Option<u64>, cx: &mut Context<Self>) {
         if self.remind_pending.is_some() || self.remind.is_none() {
             return;
         }

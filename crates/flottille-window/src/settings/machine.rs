@@ -73,6 +73,27 @@ impl SettingsPage {
         crate::all_settings::scoped(section, self.scope(part, cx).as_ref(), cx)
     }
 
+    /// `block`, a card of the page, under where its values come from when all machines share some: the
+    /// block `part` of the dialog of before.
+    pub(super) fn marked(&self, part: &'static str, block: AnyElement, cx: &App) -> AnyElement {
+        crate::all_settings::around(
+            &self.all_settings,
+            part,
+            self.has_hub(cx),
+            self.of.as_deref(),
+            block,
+            cx,
+        )
+    }
+
+    /// Whether changes are reviewed; none until the daemon said it.
+    pub(super) fn reviews(&self, cx: &App) -> Option<bool> {
+        let registry = self.registry(cx)?;
+        let registry = registry.read(cx);
+        registry.listed("review")?;
+        Some(registry.switch_on("review", None))
+    }
+
     /// Whether this machine has a hub, the member of a list with another machine: the picker
     /// offers All machines, and a machine's own blocks say so.
     pub(super) fn has_hub(&self, cx: &gpui_kit::App) -> bool {

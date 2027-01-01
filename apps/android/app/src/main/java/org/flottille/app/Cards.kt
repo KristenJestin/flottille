@@ -161,7 +161,7 @@ fun RequestCard(
                 if (request.loses) {
                     FButton("Remove…", onRemove, kind = ButtonKind.Secondary, enabled = !answering && off == null, modifier = Modifier.testTag("remove:${request.number}"))
                 }
-                FButton("Deny", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering && off == null, modifier = Modifier.testTag("deny:${request.number}"))
+                FButton("No", { onAnswer(false) }, kind = ButtonKind.Secondary, enabled = !answering && off == null, modifier = Modifier.testTag("deny:${request.number}"))
                 if (!request.proposesAConnection && !request.loses) {
                     // The action, never "Allow" but for a machine of before, which names none.
                     FButton(request.button.ifEmpty { "Allow" }, { onAnswer(true) }, kind = ButtonKind.Primary, enabled = !answering && off == null, modifier = Modifier.testTag("allow:${request.number}"))

@@ -278,7 +278,8 @@ the wrong code first).
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
    on or off; a segmented control only for two to four short words that switch a mode, a view or
    a level at once (Ask | Auto) or choose between the ways of one dialog, at its top, what is under it
-   being the way's (New project: A folder | From nothing), sized to its words, never among the fields of a form; radio choices for two to four kinds
+   being the way's (New project: A folder | From nothing), or under the name of what the dialog makes
+   (Add a service: An address | A program here), sized to its words, never among the fields of a form; radio choices for two to four kinds
    in a form that each need a line; a select for a list that may grow, more than four options or
    long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
    dialog, but for the ways named in it (`WAYS`). A switch's label names what it turns on, with a verb or a name ("Review changes",
@@ -520,6 +521,16 @@ added there while the dialog lasts, which `settings/tests.rs` holds).
 **[test]** `window_settings_page.rs`, and `settings/tests.rs`, whose `BEFORE` holds the names the
 search must still find.
 
+General, Notifications, Bots, Sessions, Reviews and Approvals are drawn so too (#2700). A control with
+a state of its own (the models, the mode of a new session) is one function that the dialog's section
+and the page's card both call; the rest of a card is the page's. Each text the user writes (what every
+bot, every session, every reviewer and the judge are told, what a summary keeps) is the one
+`RulesEditor`, whose title and sentence on the page are `page_words`'s: there it is read, and "Edit"
+unfolds its field. A model is the control of its line, as any other (`card::model_line`). What rings has one list a kind
+(`Shown::heard_as` says what a kind does in one word, `Shown::hears` what choosing another asks of the
+daemon, the other kinds left as they are). **[test]** `window_settings_notifications.rs`,
+`window_settings_crew.rs`.
+
 Three of them are a view that today's dialog, or the page of the services, draws too: the view asks
 `frame::as_page` (the services, whether the settings show them) and draws itself for the subject in
 a file of its own (`vault/page.rs`, `memory/settings/page.rs`, `services/page.rs`), with the same
@@ -544,6 +555,7 @@ them; what the window draws itself takes the same ones by their name:
 | the sheet of a page | `design::sheet`: 8 px from the edges of the window and from the lines of the list, its corners at 18, a line of 1 px outside it, on the ground the list has too. The window's frame draws it (`on_sheet`, `shell.rs`), for every page: none draws a sheet, a ground or a line at its left of its own. Its corners are hidden under the ground, not clipped: what is drawn in a page may go to its corners. **[test]** `window_sheet.rs` |
 | where a part of a page stands | the size of the sheet, the page's own room, which the main area measures (`SessionPage::set_sheet`), never the window's: a bot's work (`session/column.rs`) |
 | a session over its bot's page | `design::PANEL` (720), 92 % of the sheet at most ("Two pages at once") |
+| the card of what waits for the user, above the field | `design::asked`: the seat of its icon, its insets, its rule |
 | what stands on a raised ground (that panel's) | `design::on_raised(palette)`: a card there is the page's colour |
 | a shadow | `design::shadow(Afloat::Menu, &p)`: only what floats has one |
 | the list at the left | `design::list`: its widths, open and closed (`slide.rs` says where it is between the two: a part of the list reads `Slide::at` as it is drawn, and asks for no frame of its own), the height of each line, and `BETWEEN`, the 2 px between two lines one can touch, which `tree::lines` and the gap of each `Item` take |
@@ -580,6 +592,9 @@ the same code, drawn by the main area, `session-panel` and `session-under`. What
 - **The session is the place shown**, the bot's page comes with it, and is the place just before it in
   the history: Back, Escape and the cross all lead there (`shell/over.rs`). The panel takes the focus as
   it opens, and gives it back to what had it.
+- **What a session asks is above both fields**: its own, and its bot's, which names it, as everything a
+  bot's tree asks is there (`waiting.rs`). Answered in one, it leaves both. Its name on the bot's card
+  opens the panel, on the agent that asks.
 
 **[test]** `window_session_over_bot.rs`.
 

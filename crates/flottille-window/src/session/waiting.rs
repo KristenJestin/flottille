@@ -6,12 +6,10 @@ use std::sync::Arc;
 use gpui_kit::{App, Context, ElementId, Entity, SharedString, Window};
 
 use super::SessionPage;
-use super::column::WorkPlace;
 use super::words::clock;
 use crate::actions::{Answer, AttachedFile, Command, Pasted};
 use crate::conversation::Block;
 use crate::session_link::{Request, TreeAgent};
-use crate::shell::Layout;
 
 /// Where a request was asked: on the machine of the page, or on another one (`None`: this one),
 /// whose numbers are its own.
@@ -22,7 +20,7 @@ pub enum Origin {
     Machine(Option<String>),
 }
 
-/// A request as the page and its rail tell it from any other: its machine and its number there.
+/// A request as the page tells it from any other: its machine and its number there.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct RequestKey {
     pub origin: Origin,
@@ -121,7 +119,7 @@ impl SessionPage {
         }
     }
 
-    /// The user answers a request from its card in the rail: Allow or Deny. The daemon's answer
+    /// The user answers a request from its card: what it does, or No. The daemon's answer
     /// comes back to [`SessionPage::answered`].
     /// `steps`: for a workspace's removal, the teardown steps the user left checked, and for its
     /// creation, the setup steps; those the request checked when none.
@@ -199,7 +197,7 @@ impl SessionPage {
         why: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let waiting = self.waiting(cx);
+        let waiting = self.waiting.clone();
         waiting.update(cx, |waiting, cx| waiting.allowing(key, at, step, why, cx));
     }
 
@@ -211,7 +209,7 @@ impl SessionPage {
         refused: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let waiting = self.waiting(cx);
+        let waiting = self.waiting.clone();
         if decision.as_deref() == Some("once")
             && let Some(files) = waiting.read(cx).shared(&key)
         {
@@ -251,68 +249,47 @@ impl SessionPage {
             .ok();
     }
 
-    /// The conversation's line about a request was clicked: the rail shows its card, at its top.
+    /// The conversation's line about a request was clicked: its card is brought in sight, lit.
     pub fn reveal_waiting(&mut self, number: u64, cx: &mut Context<Self>) {
-        self.open_rail(cx);
         let key = self.shown_key(number);
-        self.rail.update(cx, |rail, cx| rail.reveal(key, cx));
+        self.waiting
+            .update(cx, |waiting, cx| waiting.point_at(key, cx));
     }
 
-    /// Opens the rail for what waits in it: the drawer of a narrower window, or a bot's work,
-    /// which the user may have closed (a session's column never is).
-    fn open_rail(&self, cx: &mut Context<Self>) {
-        if self.bot.is_some() && self.work_place() == Some(WorkPlace::Bubble) {
-            return self.open_bubble(cx);
-        }
-        if self.bot.is_none() && self.layout != Layout::Wide {
-            crate::timings::opened("panel", cx);
-            self.drawer.update(cx, |drawer, cx| drawer.open(cx));
-            return;
-        }
-        let Some(bot) = self.bot_id().map(str::to_owned) else {
-            return;
-        };
-        // The shell keeps the choice for the bot, and may be what asks for this: once it is free.
-        let (shell, page) = (self.shell.clone(), cx.entity().downgrade());
-        cx.defer(move |cx| {
-            shell
-                .update(cx, |shell, cx| shell.set_bot_rail(&bot, true, cx))
-                .ok();
-            page.update(cx, |_, cx| cx.notify()).ok();
-        });
-    }
-
-    /// Brings the first card that waits in sight, now or once it is read. A question docked above
-    /// the composer is in sight already: with no card yet, it is what the user came for.
+    /// Brings the first card that waits in sight, now or once it is read: with no request held, a
+    /// question or a vault entry asked, in sight already, is what the user came for.
     pub fn seek_waiting(&self, cx: &mut Context<Self>) {
         self.seeking.set(true);
         self.sight_waiting(cx);
-        self.sight_asks(cx);
         if self.ask_dock.read(cx).shown().is_some() {
             self.seeking.set(false);
         }
     }
 
-    /// With no request held, a vault entry asked is what the user came for: the rail opens on it.
-    pub(super) fn sight_asks(&self, cx: &mut Context<Self>) {
-        let waiting = self.waiting(cx);
-        if self.seeking.get() && waiting.read(cx).asks().next().is_some() {
-            self.seeking.set(false);
-            self.open_rail(cx);
-            waiting.update(cx, |waiting, cx| waiting.unfold(cx));
+    pub(super) fn sight_waiting(&self, cx: &mut Context<Self>) {
+        if !self.seeking.get() || !self.waiting.read(cx).waits() {
+            return;
+        }
+        self.seeking.set(false);
+        let first = self.waiting.read(cx).cards().first().cloned();
+        if let Some(card) = first {
+            self.waiting
+                .update(cx, |waiting, cx| waiting.point_at(card.key, cx));
         }
     }
 
-    pub(super) fn sight_waiting(&self, cx: &mut Context<Self>) {
-        if !self.seeking.get() {
-            return;
-        }
-        let first = self.waiting(cx).read(cx).cards().first().cloned();
-        if let Some(card) = first {
-            self.seeking.set(false);
-            self.open_rail(cx);
-            self.rail.update(cx, |rail, cx| rail.reveal(card.key, cx));
-        }
+    /// `machine` (`None`: this one) when it is off: what waits there is answered once it is back.
+    pub(crate) fn off(&self, machine: Option<String>, cx: &App) -> Option<String> {
+        let machine = machine?;
+        let bot = self.bot.as_ref().is_some_and(|head| {
+            head.bot.state == "offline" && head.bot.machine.as_ref() == Some(&machine)
+        });
+        let listed = || {
+            let shell = self.shell.upgrade()?;
+            let machines = shell.read(cx).machines().read(cx).machines()?;
+            Some(!machines.machine(&machine)?.online())
+        };
+        (bot || listed().unwrap_or(false)).then_some(machine)
     }
 
     /// Show all on a card that is cut: the request is read whole on its machine.
@@ -343,7 +320,7 @@ impl SessionPage {
                     .update(cx, |viewer, cx| viewer.show_fitting(&name, &text, cx));
             }
             Err(why) => {
-                let waiting = self.waiting(cx);
+                let waiting = self.waiting.clone();
                 waiting.update(cx, |waiting, cx| waiting.unshown(key, why, cx));
             }
         }
@@ -386,11 +363,12 @@ impl SessionPage {
                     // conversation already, and the agent reads them again.
                     && !(answers.is_some() && view.model.took_answers(*seq))
                 {
-                    waiting.push(crate::ask_dock::Waiting {
+                    waiting.push(crate::ask_dock::Asking {
                         at,
                         seq: *seq,
                         questions: questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
+                        asked: view.model.at(at).unwrap_or_default(),
                         answers: answers.clone(),
                         taken_back: crate::question_card::sent_as(&self.opened.id, *seq, cx)
                             .is_some_and(|sent| view.model.withdrew(&sent)),
@@ -417,11 +395,12 @@ impl SessionPage {
                             matches!(block, Block::Asked { text, .. } if *text == asked.text)
                         })
                         .unwrap_or(blocks.len() - 1);
-                    waiting.push(crate::ask_dock::Waiting {
+                    waiting.push(crate::ask_dock::Asking {
                         at,
                         seq: asked.seq,
                         questions: asked.questions.clone(),
                         when: SharedString::from(view.model.at(at).map(clock).unwrap_or_default()),
+                        asked: asked.at,
                         answers: None,
                         taken_back: false,
                         routine: asked.routine.clone(),
@@ -450,6 +429,10 @@ impl SessionPage {
             session: self.opened.id.clone(),
             title: self.opened.title.clone(),
             read: self.read,
+            machine: match own {
+                true => self.machine_there(),
+                false => self.machine.clone(),
+            },
         }
     }
 

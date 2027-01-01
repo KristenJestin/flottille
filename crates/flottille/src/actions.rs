@@ -3873,6 +3873,7 @@ fn rules_text(project: &Project, paths: &flottille_core::paths::Paths) -> String
         crate::rules::Source::Global => "the user's rules for all projects",
         crate::rules::Source::All => "the user's rules for all projects, on all their machines",
         crate::rules::Source::Default => "Flottille's default rules",
+        crate::rules::Source::Bots => "the user's rules for their bots",
     };
     let has_own = !rules.own.trim().is_empty();
     let gets = match (rules.alone, has_own) {

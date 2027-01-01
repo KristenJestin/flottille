@@ -8,8 +8,9 @@
 mod does;
 mod form;
 mod services;
+mod words;
 
-pub(crate) use services::titled;
+pub(crate) use services::{rule, titled};
 
 use std::cell::{Ref, RefCell, RefMut};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -159,6 +160,10 @@ const GROUPS: [(&str, &str, &str); 4] = [
     ("judged", "Judged", "The judge decides in Auto, you in Ask."),
 ];
 
+/// The header most services take a key in, and what is before it there.
+const KEY_HEADER: &str = "Authorization";
+const KEY_PREFIX: &str = "Bearer ";
+
 /// Where a secret goes in a URL's requests: the words of `secrets = [{in, ..}]`, with the labels
 /// the form's select says them in.
 const PLACES: [(&str, &str); 4] = [
@@ -212,6 +217,8 @@ pub struct Server {
     /// query parameter, a cookie, basic authentication.
     pub secrets: Vec<ServerSecret>,
     pub only: BTreeMap<String, Vec<String>>,
+    /// The projects whose agents do not get it.
+    pub except: Vec<String>,
     /// The OAuth client id registered with the authorization server of its URL.
     pub client_id: Option<String>,
     /// How long each of its browsers is kept with no call, in minutes, when it is set.
@@ -220,6 +227,8 @@ pub struct Server {
     pub state: String,
     /// What changed when it was cut off.
     pub cut_off: Option<String>,
+    /// When that was seen, in milliseconds.
+    pub cut_off_at: Option<u64>,
     /// Why its server did not start.
     pub failing: Option<String>,
     /// Why its URL is not reached: the URL it was served is a cleaned one, never saved back.
@@ -278,10 +287,17 @@ impl Server {
                     (argument.clone(), values)
                 })
                 .collect(),
+            except: value["except"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(text)
+                .collect(),
             client_id: value["client_id"].as_str().map(str::to_owned),
             idle_minutes: value["idle_minutes"].as_u64(),
             state: text(&value["state"]),
             cut_off: value["cut_off"].as_str().map(str::to_owned),
+            cut_off_at: value["cut_off_at"].as_u64(),
             failing: value["failing"].as_str().map(str::to_owned),
             url_fault: value["url_fault"].as_str().map(str::to_owned),
             signed_out: value["signed_out"].as_str().map(str::to_owned),
@@ -507,6 +523,8 @@ pub struct LimitCover {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ActionDiff {
     pub name: String,
+    /// Its name in words, for one that has some of its own among the others.
+    words: Option<String>,
     /// `added`, `removed`, `changed` or `unchanged`.
     pub change: String,
     pub pinned: Option<String>,
@@ -552,6 +570,12 @@ impl Diff {
             })
         };
         let text = |value: &Value| value.as_str().map(str::to_owned);
+        let names: Vec<&str> = value["actions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|action| action["name"].as_str())
+            .collect();
         Self {
             first: value["first"] == true,
             declaration_changed: value["declaration_changed"] == true,
@@ -564,7 +588,9 @@ impl Diff {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .map(|action| ActionDiff {
+                .zip(words::of_all(&names))
+                .map(|(action, words)| ActionDiff {
+                    words,
                     name: action["name"].as_str().unwrap_or_default().to_owned(),
                     change: action["change"].as_str().unwrap_or_default().to_owned(),
                     pinned: action["pinned"]
@@ -740,6 +766,9 @@ pub struct FormFields {
     pub client_id: Entity<InputState>,
     /// How long each of its browsers is kept with no call, in minutes, for a program.
     pub idle_minutes: Entity<InputState>,
+    /// The choice of its key, and of who may use it.
+    key: FocusHandle,
+    who: FocusHandle,
 }
 
 /// The fields of the form that only someone who knows the server fills.
@@ -1032,6 +1061,14 @@ pub struct ConnectionsSection {
     secret_rows: RefCell<Listing<String>>,
     limits: Vec<Limit>,
     limit_rows: RefCell<Listing<String>>,
+    /// The projects it was declared to leave out, and those the user chose since that may use it:
+    /// every project when they chose none of them.
+    except: Vec<String>,
+    who: Option<Vec<String>>,
+    /// The entries there were as a new key was asked for: the one that comes is its key.
+    new_key: Option<BTreeSet<String>>,
+    /// The name of the variable of a program's one key, still drawn while its field folds away.
+    key_variable: RefCell<Option<Entity<InputState>>>,
     made: u64,
     form_error: Option<SharedString>,
     /// Why the URL of the connection edited is not reached: under its field, left empty, until
@@ -1105,6 +1142,10 @@ impl ConnectionsSection {
             secret_rows: RefCell::default(),
             limits: Vec::new(),
             limit_rows: RefCell::default(),
+            except: Vec::new(),
+            who: None,
+            new_key: None,
+            key_variable: RefCell::default(),
             made: 0,
             form_error: None,
             url_fault: None,
@@ -1791,14 +1832,31 @@ impl ConnectionsSection {
 
     fn fields(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FormFields {
         if self.fields.is_none() {
+            let examples = match as_page(cx) {
+                true => form::examples(),
+                false => [
+                    "almanac",
+                    "The notes and decisions I keep",
+                    "almanac mcp",
+                    "https://notes.example.com/mcp",
+                ],
+            };
+            let [name, about, command, url] = examples;
             let fields = FormFields {
-                name: line_field("almanac", window, cx),
-                about: line_field("The notes and decisions I keep", window, cx),
-                command: line_field("almanac mcp", window, cx),
-                url: line_field("https://notes.example.com/mcp", window, cx),
+                name: line_field(name, window, cx),
+                about: line_field(about, window, cx),
+                command: line_field(command, window, cx),
+                url: line_field(url, window, cx),
                 client_id: line_field("the id the server gave you", window, cx),
                 idle_minutes: line_field("10", window, cx),
+                key: cx.focus_handle(),
+                who: cx.focus_handle(),
             };
+            let vault = self.vault.clone();
+            self._subscriptions
+                .push(cx.observe_in(&vault, window, |this, _, window, cx| {
+                    this.key_made(window, cx)
+                }));
             for input in [
                 &fields.name,
                 &fields.about,
@@ -1821,12 +1879,12 @@ impl ConnectionsSection {
         self.fields.clone().expect("made above")
     }
 
-    /// Typing clears what a refusal said.
+    /// Typing clears what a refusal said, and may make the form ready.
     fn watch(&mut self, input: &Entity<InputState>, cx: &mut Context<Self>) {
         self._subscriptions
             .push(cx.subscribe(input, |this, _, event, cx| {
                 if matches!(event, InputEvent::Change)
-                    && (this.form_error.take().is_some() || this.url_fault.is_some())
+                    && (this.form_error.take().is_some() || this.url_fault.is_some() || as_page(cx))
                 {
                     cx.notify();
                 }
@@ -1926,6 +1984,9 @@ impl ConnectionsSection {
             .and_then(|s| s.url_fault.clone())
             .map(SharedString::from);
         self.request = None;
+        self.new_key = None;
+        self.except = server.map(|s| s.except.clone()).unwrap_or_default();
+        self.who = None;
         // What a server has there is seen; a new one is asked its address first.
         self.form_details = server.is_some_and(|s| {
             let named = s.env.len() + s.headers.len() + s.secrets.len() + s.only.len();
@@ -2012,8 +2073,8 @@ impl ConnectionsSection {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = line_field("Authorization", window, cx);
-        let prefix = line_field("Bearer ", window, cx);
+        let name = line_field(KEY_HEADER, window, cx);
+        let prefix = line_field(KEY_PREFIX, window, cx);
         let given = given.unwrap_or_else(|| ServerSecret {
             place: "header".into(),
             name: String::new(),
@@ -2201,6 +2262,9 @@ impl ConnectionsSection {
             }
         }
         params["only"] = Value::Object(only);
+        if as_page(cx) {
+            self.left_out(editing, &mut params, cx);
+        }
         if !editing {
             for key in ["env", "headers", "only"] {
                 if params[key].as_object().is_some_and(Map::is_empty) {

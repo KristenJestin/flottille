@@ -50,7 +50,7 @@ class NotificationsOnThePhoneTest {
     private lateinit var phone: PlayedPhone
     private val application get() = context.applicationContext as FlottilleApplication
 
-    private val request = Notice("server", 12, "request", "a1", "Request #7 waits for you", "Run make", 7, "w1", allows = true, denies = true)
+    private val request = Notice("server", 12, "request", "a1", "Run a command Flottille does not know?", "make", 7, "w1", allows = true, denies = true, button = "Run it")
     private val question = Notice("server", 13, "question", "a1", "Asks you a question", "Which branch?", 0)
 
     @Before
@@ -111,11 +111,11 @@ class NotificationsOnThePhoneTest {
     private fun Notification.titles(): List<String> = actions.orEmpty().map { it.title.toString() }
 
     @Test
-    fun a_request_push_draws_a_notification_with_allow_and_deny() {
+    fun a_request_push_draws_a_notification_with_the_words_of_its_card() {
         val drawn = told(request)
-        assertEquals(listOf("Allow", "Deny"), drawn.titles())
-        assertEquals("Request #7 waits for you", drawn.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
-        assertEquals("server · Run make", drawn.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
+        assertEquals(listOf("Run it", "No"), drawn.titles())
+        assertEquals("Run a command Flottille does not know?", drawn.extras.getCharSequence(Notification.EXTRA_TITLE).toString())
+        assertEquals("server · make", drawn.extras.getCharSequence(Notification.EXTRA_TEXT).toString())
         assertEquals(HubService.CHANNEL_NEEDS_YOU, drawn.channelId)
         // The connection is held for the service, which says so in its own notification.
         assertTrue(serviceRuns())
@@ -172,7 +172,7 @@ class NotificationsOnThePhoneTest {
         // Nothing of the app runs any more: no screen, no service, no connection held.
         context.stopService(android.content.Intent(context, HubService::class.java))
         until("the service to end") { !serviceRuns() && phone.holds == 0 }
-        drawn.actions.single { it.title.toString() == "Allow" }.actionIntent.send()
+        drawn.actions.single { it.title.toString() == "Run it" }.actionIntent.send()
         until("the request answered") { phone.answers.isNotEmpty() }
         val answered = phone.answers.single()
         assertEquals(Answered("server", 7, true, answered.holds, "w1"), answered)
@@ -197,7 +197,7 @@ class NotificationsOnThePhoneTest {
         manager.cancel(request.machine, request.notification.toInt())
         until("the notification gone") { drawn(request) == null }
         // The same notice, said again with other words: it does not ring a second time.
-        phone.state.value = phone.state.value.copy(notices = listOf(request.copy(excerpt = "Run make test")))
+        phone.state.value = phone.state.value.copy(notices = listOf(request.copy(excerpt = "make test")))
         Thread.sleep(2_000)
         assertEquals(null, drawn(request))
     }
@@ -205,7 +205,7 @@ class NotificationsOnThePhoneTest {
     @Test
     fun allow_and_deny_need_the_phone_unlocked_and_the_lock_screen_hides_the_excerpt() {
         val drawn = told(request)
-        assertEquals(listOf("Allow", "Deny"), drawn.titles())
+        assertEquals(listOf("Run it", "No"), drawn.titles())
         assertTrue(drawn.actions.all { it.isAuthenticationRequired })
         assertEquals(Notification.VISIBILITY_PRIVATE, drawn.visibility)
         val public = drawn.publicVersion
@@ -215,7 +215,7 @@ class NotificationsOnThePhoneTest {
             public.extras.getCharSequence(Notification.EXTRA_TITLE),
             public.extras.getCharSequence(Notification.EXTRA_TEXT),
         ).joinToString(" ")
-        assertTrue(shown, "Run make" !in shown)
+        assertTrue(shown, "make" !in shown && "command" !in shown)
     }
 
     private val choices = question.copy(choices = listOf("main", "dev"), written = "Answer", placeholder = "Your answer", question = 3)

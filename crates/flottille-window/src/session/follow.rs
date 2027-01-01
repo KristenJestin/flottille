@@ -453,7 +453,7 @@ impl SessionPage {
             SessionUpdate::VaultAsks(asks) => {
                 self.vault_asks = asks;
                 self.refresh_conversation(cx);
-                self.sight_asks(cx);
+                self.sight_waiting(cx);
                 // None waits any more: a later one is not what the user came for.
                 self.seeking.set(false);
             }

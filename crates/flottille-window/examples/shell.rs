@@ -18,7 +18,7 @@
 //! workspace's setup (its position as `workspace.show` gives it) in the same drawer, `--card-menu` opens a workspace card's "⋯" menu and `--remove` its removal confirmation, `--slash` types a text in the open session's composer (its `/` list), `--attach` attaches a picture file to it, `--end` opens the open
 //! session's "End the session?" confirmation, `--ended` unfolds the "Ended" group at the bottom of the
 //! left tree, `--open-run` opens the detail of the open session's first run whose line holds the text, in its drawer,
-//! `--details` unfolds the details of the first request waiting in the rail, `--remove-request` opens
+//! `--details` unfolds the details of the first request waiting above the field, `--remove-request` opens
 //! the confirmation of the removal it asks and `--show-request` reads it whole, `--bot-rail` unfolds the
 //! first task with a session in a bot's rail, `--bot-listen` what it listens to under that title and
 //! `--remove-listen` asks to remove it, `--new-bot` opens New bot on a face, its role written, and
@@ -567,7 +567,7 @@ fn main() {
                     .update(cx, |_, window, cx| {
                         let page = shell.read(cx).main().read(cx).session_page().cloned();
                         if let Some(page) = &page {
-                            let waiting = page.read(cx).waiting(cx);
+                            let waiting = page.read(cx).waiting().clone();
                             let first = waiting.read(cx).cards().first().map(|c| c.key.clone());
                             if let (true, Some(key)) = (remove_request, first.clone()) {
                                 page.update(cx, |page, cx| page.ask_removal(key, cx));

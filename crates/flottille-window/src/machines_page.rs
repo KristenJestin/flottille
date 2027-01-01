@@ -501,7 +501,7 @@ impl MachinesSection {
     }
 
     /// When the phone is told, as chosen or as the daemon last said.
-    fn notify(&self) -> &str {
+    pub(crate) fn notify(&self) -> &str {
         match (&self.notify_chosen, &self.read) {
             (Some(chosen), _) => chosen,
             (None, Some(read)) if read.notify == "always" => "always",

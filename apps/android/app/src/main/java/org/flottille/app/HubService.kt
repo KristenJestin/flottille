@@ -254,14 +254,13 @@ class Notices(private val context: Context) {
     }
 
     private fun build(notice: Notice, view: PhoneView, said: String?, written: String = ""): Notification {
-        val title = notice.title.ifEmpty {
-            when (notice.kind) {
-                "request" -> "A request waits for you"
-                "question" -> "Asks you a question"
-                "report" -> "Reported"
-                else -> "Failed"
-            }
+        val kind = when (notice.kind) {
+            "request" -> "A request waits for you"
+            "question" -> "Asks you a question"
+            "report" -> "Reported"
+            else -> "Failed"
         }
+        val title = notice.title.ifEmpty { kind }
         val text = said ?: listOf(notice.machine, notice.excerpt).filter { it.isNotEmpty() }.joinToString(" · ")
         val channel = ChannelSounds(context).channel
         val builder = noticeBuilder(context, channel)
@@ -274,7 +273,8 @@ class Notices(private val context: Context) {
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setPublicVersion(
                 noticeBuilder(context, channel)
-                    .setContentTitle(title)
+                    // What a request does names files and hosts: a locked screen does not say it.
+                    .setContentTitle(if (notice.kind == "request") kind else title)
                     .setContentText(notice.machine)
                     .build(),
             )
@@ -301,8 +301,8 @@ class Notices(private val context: Context) {
         // From a runner of before, which offers Allow on it too: a proposal to write a connection is
         // read on a computer before it is allowed, as in the window.
         val proposal = view.requests.any { it.machine == notice.machine && it.number == notice.request && it.proposesAConnection }
-        if (notice.allows && !proposal) add(unlocked("Allow", AnswerReceiver.pending(context, notice, "allow")).build())
-        if (notice.denies) add(unlocked("Deny", AnswerReceiver.pending(context, notice, "deny")).build())
+        if (notice.allows && !proposal) add(unlocked(notice.button.ifEmpty { "Allow" }, AnswerReceiver.pending(context, notice, "allow")).build())
+        if (notice.denies) add(unlocked("No", AnswerReceiver.pending(context, notice, "deny")).build())
         if (notice.choices.size > SHOWN) return@buildList
         notice.choices.forEachIndexed { at, choice ->
             add(unlocked(choice, AnswerReceiver.pending(context, notice, "choice-$at", choice)).build())

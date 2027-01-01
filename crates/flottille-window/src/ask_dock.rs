@@ -1,36 +1,50 @@
-//! The dock of a session's asks (`docs/design.md` §10, the session's page): while an ask waits
-//! for the user, its card stands above the composer, a little narrower than it, never scrolled
-//! away with the conversation. Several waiting, the oldest shows, `1 of 2 asks` above it; the
-//! next slides in once it is answered, and the dock folds away with the last.
+//! The stack of what waits for the user (`docs/design.md` §10, the session's page), above the
+//! composer and as wide as it, never scrolled away with the conversation: the requests held for them
+//! and the vault entries asked (`waiting.rs`), and the root's oldest ask (`question_card.rs`), the
+//! oldest first, with their count over them once there are two. The next ask slides in once the one
+//! shown is answered, and the stack folds away with the last. It takes what the conversation leaves
+//! it, and scrolls past that.
 //!
 //! The asks are the root's, and the dock is the session's, not its page's (the shell keeps one
 //! per session, as it keeps the composer): what the user chose and wrote stays while a
 //! sub-agent's conversation is shown, and when the page is left and opened again.
 
+use std::collections::BTreeSet;
+use std::sync::Arc;
+
 use flottille_core::question::Question;
 use gpui_design_system::motion::{Motion, PANEL};
-use gpui_design_system::{Button, changing, fade, palette, presence_of, sliding, space};
+use gpui_design_system::{
+    Button, Item, Toast, changing, fade, palette, presence_of, sliding, space, toast,
+};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, Entity, Focusable as _, Hsla,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, Focusable as _, Hsla,
     InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    Styled as _, TestSupportExt as _, WeakEntity, Window, div, px,
+    StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, WeakEntity,
+    Window, div, px,
 };
 
 use crate::a11y::Told as _;
-use crate::design::Scale as _;
+use crate::design::{Scale as _, step};
 use crate::dock_layout::{Dock, Fitted, Room, Stage};
 use crate::loading::SessionStarting;
+use crate::machines_page::MachinesSection;
 use crate::question_card::QuestionCard;
+use crate::sentences::{say, say_count};
 use crate::session::{Column, ConversationView, SessionPage};
+use crate::waiting::{Waiting, off_line};
 
 /// An ask that waits, as the conversation holds it.
-pub struct Waiting {
+pub struct Asking {
     /// Its row in the conversation.
     pub at: usize,
     pub seq: u64,
     pub questions: Vec<Question>,
     /// When it was asked, as the card says it.
     pub when: SharedString,
+    /// The same, for its place among what waits.
+    pub asked: u64,
     /// The answers given from its card, which the agent has not taken yet: the card is out of the
     /// dock, kept as it was for when they are taken back.
     pub answers: Option<Vec<flottille_core::question::Answer>>,
@@ -44,7 +58,7 @@ pub struct Waiting {
 pub struct Asks {
     /// The asks that wait, oldest first; `None` while the page cannot say them (a sub-agent's
     /// conversation is shown, or the root's is not read yet).
-    pub waiting: Option<Vec<Waiting>>,
+    pub waiting: Option<Vec<Asking>>,
     /// The numbers of the asks the daemon's tree says wait, once the tree is read.
     pub asking: Option<Vec<u64>>,
     pub session: String,
@@ -54,6 +68,8 @@ pub struct Asks {
     pub title: String,
     /// The conversation was read: what waits now waited when the page was opened.
     pub read: bool,
+    /// The machine the asks are of (`None`: this one).
+    pub machine: Option<String>,
 }
 
 pub struct AskDock {
@@ -76,6 +92,14 @@ pub struct AskDock {
     beside: Pixels,
     /// What waits changed since the page last said it.
     stale: bool,
+    /// The requests and the vault entries that wait, and what draws the stack again with them.
+    held: Option<(Entity<Waiting>, Subscription)>,
+    /// When the ask shown was asked, and the machine it is of.
+    asked: u64,
+    machine: Option<String>,
+    /// The machines that are off, as last read, and what reads them again.
+    off: BTreeSet<String>,
+    _machines: Option<Subscription>,
     renders: usize,
 }
 
@@ -98,14 +122,32 @@ impl AskDock {
             room: Room::default(),
             beside: px(0.),
             stale: false,
+            held: None,
+            asked: 0,
+            machine: None,
+            off: BTreeSet::new(),
+            _machines: None,
             renders: 0,
         }
     }
 
-    /// A page of the session opens on the dock: the cards answer through it, and an ask that
-    /// waits takes the focus once more.
-    pub fn attach(&mut self, page: WeakEntity<SessionPage>, cx: &mut Context<Self>) {
+    /// A page of the session opens on the dock: the cards answer through it, `held` being what
+    /// waits on it beside the asks, and an ask that waits takes the focus once more.
+    pub fn attach(
+        &mut self,
+        page: WeakEntity<SessionPage>,
+        held: Entity<Waiting>,
+        cx: &mut Context<Self>,
+    ) {
         self.page = page.clone();
+        // The stack draws the cards: what changes in one is drawn by it.
+        let drawn = cx.observe(&held, |_, _, cx| cx.notify());
+        self.held = Some((held, drawn));
+        // What waited beside the asks is read again by this page: nothing of it folds away meanwhile.
+        if self.cards.is_empty() {
+            self.open = Motion::settled(0.);
+            self.last = None;
+        }
         self.opening = true;
         for card in self.cards.iter().chain(&self.given) {
             card.update(cx, |card, _| card.attach(page.clone()));
@@ -157,6 +199,10 @@ impl AskDock {
     ) {
         self.beside = beside;
         self.stale = false;
+        self.machine = asks.machine;
+        if let Some(oldest) = (asks.waiting.iter().flatten()).find(|ask| ask.answers.is_none()) {
+            self.asked = oldest.asked;
+        }
         let before = self.cards.first().cloned();
         // The card shown held the focus as it left: the next one takes it, the user answers on.
         let held = before
@@ -249,18 +295,33 @@ impl AskDock {
             None if asks.read => self.opening = false,
             None => {}
         }
-        let to = if self.cards.is_empty() { 0. } else { 1. };
+        let to = if self.waits(cx) { 1. } else { 0. };
         if self.open.target() != to {
             let now = cx.background_executor().now();
+            // It rises with what it opens on, whole.
+            if to == 1.
+                && self.open.value(now) == 0.
+                && let Some((held, _)) = &self.held
+            {
+                held.update(cx, |held, _| held.at_rest());
+            }
             self.open.animate(to, PANEL, now, cx.reduce_motion());
         }
     }
 
-    /// `1 of 2 asks`, above the steps.
+    /// Whether anything waits.
+    fn waits(&self, cx: &App) -> bool {
+        !self.cards.is_empty()
+            || (self.held.as_ref()).is_some_and(|(held, _)| held.read(cx).waits())
+    }
+
+    /// `3 wait for you`, over them all, once there are two.
     fn count(&self, cx: &App) -> AnyElement {
         let p = palette(cx);
-        let count = (self.cards.len() > 1)
-            .then(|| SharedString::from(format!("1 of {} asks", self.cards.len())));
+        let held = (self.held.as_ref()).map_or(0, |(held, _)| held.read(cx).count());
+        let count = self.cards.len() + held;
+        let count =
+            (count > 1).then(|| SharedString::from(say_count!("waiting.waiting", count as u64)));
         div()
             .w_full()
             .flex()
@@ -270,18 +331,79 @@ impl AskDock {
                     .id("ask-dock-count")
                     .pb(space::SM)
                     .text_detail()
-                    .text_color(p.faint)
+                    .text_color(p.mute)
                     .reads(said.clone())
-                    .child(said)
+                    .child(changing("ask-dock-count-said", said, |said| {
+                        div().child(said).into_any_element()
+                    }))
                     .test_support()
                     .into_any_element()
             }))
             .into_any_element()
     }
+
+    /// Follows which machines are off: what waits on one says so, and once it is back a toast says
+    /// who still waits there.
+    fn follow_machines(&mut self, cx: &mut Context<Self>) {
+        if self._machines.is_some() {
+            return;
+        }
+        let Some(machines) = self
+            .page
+            .upgrade()
+            .and_then(|page| page.read(cx).shell().upgrade())
+            .map(|shell| shell.read(cx).machines().clone())
+        else {
+            return;
+        };
+        self.off = off_of(&machines, cx);
+        self._machines = Some(cx.observe(&machines, |this, machines, cx| {
+            let off = off_of(&machines, cx);
+            if this.off == off {
+                return;
+            }
+            let back: Vec<String> = this.off.difference(&off).cloned().collect();
+            this.off = off;
+            for machine in back {
+                this.came_back(&machine, cx);
+            }
+            cx.notify();
+        }));
+    }
+
+    /// `machine` is on again: who still waits for an answer there, if anything does.
+    fn came_back(&self, machine: &str, cx: &mut Context<Self>) {
+        let asks = !self.cards.is_empty() && self.machine.as_deref() == Some(machine);
+        let held =
+            (self.held.as_ref()).is_some_and(|(held, _)| held.read(cx).waits_on(Some(machine), cx));
+        let Some(page) = self.page.upgrade().filter(|_| asks || held) else {
+            return;
+        };
+        let name = {
+            let page = page.read(cx);
+            page.bot_name().unwrap_or(page.title()).to_owned()
+        };
+        toast(
+            Toast::success(say!("waiting.back", machine = machine))
+                .detail(say!("waiting.back_waits", name = name))
+                .keyed(format!("waits-on-{machine}")),
+            cx,
+        );
+    }
+}
+
+/// The machines of the user's that are off.
+fn off_of(machines: &Entity<MachinesSection>, cx: &App) -> BTreeSet<String> {
+    let machines = machines.read(cx).machines();
+    let machines = machines.iter().flat_map(|read| &read.machines);
+    machines
+        .filter(|machine| !machine.online())
+        .map(|machine| machine.name.clone())
+        .collect()
 }
 
 impl AskDock {
-    /// The steps of the card shown (Previous, `2 of 4` and its dots, Next), above the part that
+    /// The steps of the ask shown (Previous, `2 of 4` and its dots, Next), above the part that
     /// scrolls, so that they stay in sight, how far they are unfolded, and how much of their
     /// height is theirs whether the card is folded or not.
     fn steps(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<(AnyElement, f32, f32)> {
@@ -308,7 +430,7 @@ impl AskDock {
     /// Whether a card shows, one on its way in or out included.
     fn is_open(&self, cx: &App) -> bool {
         let now = cx.background_executor().now();
-        !self.cards.is_empty() || (self.last.is_some() && self.open.is_running(now))
+        self.waits(cx) || self.open.is_running(now)
     }
 
     /// The room the page has for it, as it was last laid out.
@@ -352,16 +474,85 @@ impl Render for AskDock {
             .flex()
             .flex_col()
             .px(beside);
-        let dock = self.last.clone().map(|shown| {
+        self.follow_machines(cx);
+        let leaving = !self.waits(cx);
+        let question = (!self.cards.is_empty()).then_some(self.asked);
+        let held = self.held.as_ref().map(|(held, _)| held.clone());
+        let dock = held.map(|held| {
+            let scroll = held.read(cx).scroll().clone();
+            let rows = held.update(cx, |held, cx| held.rows(question, leaving, window, cx));
             let above = self.count(cx);
-            let steps = self.steps(window, cx);
-            let seq = shown.read(cx).seq();
-            let sheet = shown.update(cx, |card, cx| card.sheet(window, cx));
+            // The ask alone keeps its steps and its own way to fit the room; beside others, the
+            // stack is what scrolls, and the steps go with their card.
+            let alone = rows.iter().all(|row| row.card.is_none());
+            let shown = (self.last.clone()).filter(|_| rows.iter().any(|row| row.card.is_none()));
+            let steps = shown.as_ref().and_then(|_| self.steps(window, cx));
+            let (steps, own) = match alone {
+                true => (steps, None),
+                false => (None, steps),
+            };
+            let mut question = shown.map(|shown| {
+                let off = self.page.upgrade().and_then(|page| {
+                    let machine = self.machine.clone();
+                    page.read(cx).off(machine, cx)
+                });
+                let seq = shown.read(cx).seq();
+                let sheet = shown.update(cx, |card, cx| {
+                    card.set_off(off.is_some());
+                    card.sheet(window, cx)
+                });
+                let line = off_line(
+                    format!("ask-{seq}-off").into(),
+                    off.as_deref(),
+                    self.page.clone(),
+                    palette(cx),
+                    window,
+                    cx,
+                );
+                move |room: Room| {
+                    div()
+                        .w_full()
+                        .children(own.map(|(steps, ..)| steps))
+                        .child(sliding("ask-dock-page", seq as usize, sheet(room)))
+                        .child(line)
+                }
+            });
+            // The space between two of them comes and goes with the one before.
+            let rows: Vec<_> = (rows.into_iter().enumerate())
+                .map(|(at, row)| {
+                    let apart = ElementId::NamedChild(Arc::new(row.id.clone()), "apart".into());
+                    let apart = fade(apart, at > 0, PANEL, window, cx);
+                    (row, step::SNUG * apart)
+                })
+                .collect();
             let card: Fitted = Box::new(move |room| {
+                // The conversation keeps its room, as with an ask alone; on a page too low for
+                // that, they share it.
+                let most = room.height.max(room.whole / 2.);
+                let most = Room {
+                    height: most,
+                    ..room
+                };
                 div()
+                    .id("ask-dock-stack")
                     .w_full()
                     .opacity(open)
-                    .child(sliding("ask-dock-page", seq as usize, sheet(room)))
+                    .flex()
+                    .flex_col()
+                    .overflow_y_scroll()
+                    .track_scroll(&scroll)
+                    .when(!alone, |d| d.max_h(most.height))
+                    .children(rows.into_iter().map(|(row, apart)| {
+                        let held = div().w_full().pt(apart);
+                        let held = match row.card {
+                            Some(card) => held.child(card),
+                            None => held.children(question.take().map(|question| {
+                                question(if alone { room } else { most.less(apart) })
+                            })),
+                        };
+                        Item::new(row.id, row.placement, held)
+                    }))
+                    .test_support()
                     .into_any_element()
             });
             div()

@@ -10,7 +10,7 @@ use gpui_design_system::color::mix;
 use gpui_design_system::motion::{Motion, PANEL};
 use gpui_design_system::popover::Toggle;
 use gpui_design_system::{
-    Badge, Popover, changing, enter, fade, icon, palette, presence, selectable, space, tipped,
+    Popover, changing, enter, fade, icon, palette, presence, selectable, space, tipped,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -596,13 +596,10 @@ fn work_button(
     let shown = shown.read(cx);
     let bubble = shown.work_place() == Some(WorkPlace::Bubble);
     let open = bubble_open || shown.work_shown(cx);
-    let waits = shown.rail_waits && !open;
     let counts = SharedString::from(flottille_protocol::words::rail_counts(
         shown.bot_tasks.read(cx).tasks().open.len(),
         shown.rail.read(cx).bot_agents(cx).len(),
     ));
-    // While it is closed, the mark of a session's button says that something waits in it.
-    let waits = fade("bot-rail-waits", waits, PANEL, window, cx);
     let page = page.clone();
     let focus = toggle.focus().clone();
     let button = div()
@@ -619,24 +616,10 @@ fn work_button(
         .aria_label(say!("bot_page.work"))
         .aria_expanded(open)
         .child(
-            div()
-                .relative()
+            icon(crate::glyphs::WORK)
+                .size(px(18.))
                 .flex_none()
-                .child(icon(crate::glyphs::WORK).size(px(18.)).text_color(p.mute))
-                // Where the kit's icon button has its badge, from its icon.
-                .when(waits > 0., |d| {
-                    d.child(
-                        div()
-                            .id(crate::bots::rail_toggle_waiting_id())
-                            .absolute()
-                            .top(px(-5.5))
-                            .right(px(-6.5))
-                            .opacity(waits)
-                            .reads(say!("bot_page.waits"))
-                            .child(Badge::alert())
-                            .test_support(),
-                    )
-                }),
+                .text_color(p.mute),
         )
         .child(
             div()

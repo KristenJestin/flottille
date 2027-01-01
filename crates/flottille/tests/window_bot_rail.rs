@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 const TOLD: &str = "Here is where things stand.";
 const WORK: &str = "Told the user where things stand.";
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     user.fake_script(json!({"turns": [
         {"when": "status", "do": [
@@ -61,7 +61,7 @@ fn user() -> User {
     user
 }
 
-fn eventually(what: &str, check: impl Fn() -> bool) {
+pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     let deadline = Instant::now() + Duration::from_secs(20);
     while !check() {
         assert!(Instant::now() < deadline, "{what} never happened");
@@ -71,7 +71,7 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
 
 /// The bot Ada, the default one, in Full, once it told the user where things stand: its id and
 /// its MCP session.
-fn bot(user: &User) -> (String, Mcp) {
+pub(crate) fn bot(user: &User) -> (String, Mcp) {
     let made = user
         .call(
             "bot.create",
@@ -103,7 +103,7 @@ fn bot(user: &User) -> (String, Mcp) {
 }
 
 /// The bot's task `title`: its id.
-fn add(mcp: &Mcp, title: &str) -> u64 {
+pub(crate) fn add(mcp: &Mcp, title: &str) -> u64 {
     let added = mcp.call("bot_task", json!({"action": "add", "title": title}));
     assert!(!added.error, "{}", added.text);
     added.text["Task ".len()..]
@@ -124,7 +124,7 @@ fn update(mcp: &Mcp, task: u64, change: Value) {
 }
 
 /// The session "Login" the bot launches for `task`, its first turn ended: its id.
-fn launched(user: &User, mcp: &Mcp, task: u64) -> String {
+pub(crate) fn launched(user: &User, mcp: &Mcp, task: u64) -> String {
     let answer = mcp.call(
         "agent_launch",
         json!({"kind": "led", "task": task, "title": "Login", "brief": "Fix the login."}),
@@ -145,7 +145,7 @@ fn launched(user: &User, mcp: &Mcp, task: u64) -> String {
     id
 }
 
-fn window<'a>(
+pub(crate) fn window<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
@@ -160,7 +160,7 @@ fn window<'a>(
     (shell, cx)
 }
 
-fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
     cx.executor().advance_clock(Duration::from_millis(16));
     cx.run_until_parked();
@@ -168,7 +168,7 @@ fn step(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-fn until(
+pub(crate) fn until(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
     what: &str,
@@ -185,18 +185,18 @@ fn until(
     }
 }
 
-fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+pub(crate) fn settle(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     for _ in 0..40 {
         step(shell, cx);
     }
 }
 
-fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
+pub(crate) fn present(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> bool {
     let id = id.into();
     cx.update(|window, _| window.try_find(id).is_some())
 }
 
-fn height(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+pub(crate) fn height(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -214,12 +214,12 @@ fn width(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     })
 }
 
-fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
+pub(crate) fn top(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     let id = id.into();
     cx.update(|window, _| f32::from(window.find(id).bounds().origin.y))
 }
 
-fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
+pub(crate) fn label(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<String> {
     let id = id.into();
     cx.update(|window, _| {
         window
@@ -233,14 +233,14 @@ fn expanded(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> Option<bool
     cx.update(|window, _| window.try_find(id).and_then(|found| found.expanded()))
 }
 
-fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
+pub(crate) fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<ElementId>) {
     let id = id.into();
     cx.update(|window, cx| window.click(id, cx));
     settle(shell, cx);
 }
 
 /// The bot's page, open at start as the default one.
-fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
+pub(crate) fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
     shell
@@ -348,7 +348,6 @@ fn the_sections_are_open_and_their_elements_folded(cx: &mut TestAppContext) {
         "rail-workspace-heading",
         "rail-runs-heading",
         "rail-subscriptions-heading",
-        "rail-waiting-heading",
     ] {
         assert!(!present(cx, heading), "{heading}");
     }
@@ -1185,7 +1184,7 @@ fn left(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
     cx.update(|window, _| f32::from(window.find(id).bounds().origin.x))
 }
 
-fn bounds_of(
+pub(crate) fn bounds_of(
     cx: &mut VisualTestContext,
     id: impl Into<ElementId>,
 ) -> gpui_kit::Bounds<gpui_kit::Pixels> {
@@ -1743,48 +1742,33 @@ fn away_once_it_waits(shell: &Entity<Shell>, cx: &mut VisualTestContext, said: &
 }
 
 #[gpui_kit::test]
-fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
+fn a_bot_s_requests_rise_above_its_field_and_fold_away_with_the_last(cx: &mut TestAppContext) {
     let user = user();
     let (id, mcp) = bot(&user);
     add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
     let page = its_page(&shell, cx);
     counted(&shell, cx, "1", "");
-    assert!(!present(cx, "rail-waiting"), "nothing waits");
+    assert!(!present(cx, "ask-dock"), "nothing waits");
 
-    // It unfolds over frames as the first comes.
+    // It rises over frames as the first comes.
     holds(&user, &id, 1, ".env");
     page.update(cx, |page, cx| page.read_again(cx));
-    until(&shell, cx, "the section", |cx| {
-        height(cx, "rail-waiting-presence") > 0.
-    });
+    until(&shell, cx, "the stack", |cx| height(cx, "ask-dock") > 0.);
     let mut heights = Vec::new();
     for _ in 0..40 {
-        heights.push(height(cx, "rail-waiting-presence"));
+        heights.push(height(cx, "ask-dock"));
         step(&shell, cx);
     }
-    let full = height(cx, "rail-waiting-presence");
+    let full = height(cx, "ask-dock");
     assert!(
         heights.iter().any(|h| *h > 0. && *h < full),
         "it unfolds: {heights:?}"
     );
-    // The session's section, its card and its buttons, under its tasks, at the rail's bottom.
-    assert_eq!(
-        label(cx, "rail-waiting-heading-title").as_deref(),
-        Some("Waiting for you")
-    );
-    for part in ["rail-waiting", "deny-1", "allow-1"] {
-        in_the_rail(cx, part);
-    }
-    assert!(top(cx, "rail-waiting") > top(cx, TASKS_HEADING));
-    let rail = bounds_of(cx, "session-rail");
-    let under = f32::from(rail.bottom() - bounds_of(cx, "rail-waiting").bottom());
-    assert!((0. ..=24.).contains(&under), "{under} under it");
-    // None above the composer.
-    assert!(!present(cx, "bot-waiting"));
-    assert!(bounds_of(cx, "session-column").right() <= bounds_of(cx, "rail-waiting").left());
+    above_the_field(cx, "allow-1");
+    above_the_field(cx, "deny-1");
 
-    // A second one, in a low window: every heading stays in sight, what waits scrolls.
+    // A second one, in a low window: the work keeps its headings, what waits scrolls.
     holds(&user, &id, 2, "secrets.toml");
     page.update(cx, |page, cx| page.read_again(cx));
     until(&shell, cx, "the second card", |cx| present(cx, "allow-2"));
@@ -1792,35 +1776,52 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     for tall in [480., 720.] {
         cx.simulate_resize(size(px(1400.), px(tall)));
         settle(&shell, cx);
-        for part in [TASKS_HEADING, "rail-waiting-heading", "rail-waiting"] {
-            in_the_rail(cx, part);
-        }
-        assert!(
-            bounds_of(cx, TASKS_HEADING).bottom() <= bounds_of(cx, "rail-waiting").top(),
-            "{tall}"
-        );
+        in_the_rail(cx, TASKS_HEADING);
+        above_the_field(cx, "ask-dock");
     }
     cx.simulate_resize(size(px(1400.), px(1600.)));
     settle(&shell, cx);
 
-    // Answered there, each folds away, and the section with the last.
+    // Answered there, each folds away, and the stack with the last.
     for number in [1, 2] {
         click(&shell, cx, format!("deny-{number}"));
         until(&shell, cx, "the card gone", |cx| {
             !present(cx, format!("deny-{number}"))
         });
     }
-    until(&shell, cx, "the section folded away", |cx| {
-        !present(cx, "rail-waiting")
+    until(&shell, cx, "the stack folded away", |cx| {
+        !present(cx, "ask-dock")
     });
     let listed = user.call("approval.list", json!({})).unwrap();
     assert_eq!(listed["requests"], json!([]), "{listed}");
 }
 
+/// `id` is drawn above the field of the page, beside its work.
+fn above_the_field(cx: &mut VisualTestContext, id: &str) {
+    let (at, field) = (bounds_of(cx, id.to_owned()), bounds_of(cx, "reply"));
+    assert!(
+        at.bottom() <= field.top() && at.right() <= bounds_of(cx, "session-column").right(),
+        "{id} {at:?} over {field:?}"
+    );
+}
+
+/// A bot with nothing but what it asks keeps its work closed (#2683).
+#[gpui_kit::test]
+fn what_waits_alone_does_not_open_a_bot_s_work(cx: &mut TestAppContext) {
+    let user = user();
+    let (id, _mcp) = bot(&user);
+    holds(&user, &id, 1, ".env");
+    let (shell, cx) = window(&user, cx);
+    its_page(&shell, cx);
+    until(&shell, cx, "its card", |cx| present(cx, "allow-1"));
+    settle(&shell, cx);
+    assert_eq!(width(cx, "session-rail"), 0.);
+}
+
 /// #2767: what a run of the bot's routine asks leave for is on the bot's page, whatever the bot
 /// does, naming the routine; the run has no line of the sidebar.
 #[gpui_kit::test]
-fn what_a_run_asks_is_in_its_bot_s_rail_naming_its_routine(cx: &mut TestAppContext) {
+fn what_a_run_asks_is_above_its_bot_s_field_naming_its_routine(cx: &mut TestAppContext) {
     let user = user();
     std::fs::write(user.path("work/app/.env"), "KEY=1\n").unwrap();
     let (id, mcp) = bot(&user);
@@ -1852,7 +1853,7 @@ fn what_a_run_asks_is_in_its_bot_s_rail_naming_its_routine(cx: &mut TestAppConte
         label(cx, format!("approval-routine-{number}")).as_deref(),
         Some("For its routine “The key”")
     );
-    in_the_rail(cx, &format!("approval-routine-{number}"));
+    above_the_field(cx, &format!("approval-routine-{number}"));
     until(&shell, cx, "the run known to need the user", |cx| {
         shell.read_with(cx, |shell, _| {
             shell
@@ -1892,51 +1893,7 @@ fn what_a_run_asks_is_in_its_bot_s_rail_naming_its_routine(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_closed_rail_says_that_something_waits(cx: &mut TestAppContext) {
-    use flottille_window::bots::rail_toggle_waiting_id as mark;
-    let user = user();
-    let (id, mcp) = bot(&user);
-    add(&mcp, "Fix the login");
-    let (shell, cx) = window(&user, cx);
-    let page = its_page(&shell, cx);
-    opened(&shell, cx, TASKS_HEADING);
-    click(&shell, cx, rail_toggle_id());
-    assert!(!present(cx, mark()), "nothing waits");
-
-    holds(&user, &id, 1, ".env");
-    page.update(cx, |page, cx| page.read_again(cx));
-    until(&shell, cx, "the mark of the closed rail", |cx| {
-        present(cx, mark())
-    });
-    settle(&shell, cx);
-    assert_eq!(label(cx, mark()).as_deref(), Some("Waiting for you"));
-    assert_eq!(width(cx, "session-rail"), 0., "it stays closed");
-
-    // Open, the section says it, once.
-    click(&shell, cx, rail_toggle_id());
-    assert!(!present(cx, mark()));
-    in_the_rail(cx, "allow-1");
-
-    // In the bubble of a narrower page: the same.
-    cx.simulate_resize(size(px(1000.), px(1000.)));
-    settle(&shell, cx);
-    assert!(present(cx, mark()));
-    assert!(!present(cx, "allow-1"));
-    click(&shell, cx, rail_toggle_id());
-    assert!(present(cx, "bot-work-menu"));
-    assert!(!present(cx, mark()));
-    assert!(present(cx, "allow-1"));
-    click(&shell, cx, "deny-1");
-    until(&shell, cx, "nothing waits", |cx| {
-        !present(cx, "rail-waiting")
-    });
-    cx.simulate_keystrokes("escape");
-    settle(&shell, cx);
-    assert!(!present(cx, "bot-work-menu") && !present(cx, mark()));
-}
-
-#[gpui_kit::test]
-fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext) {
+fn the_row_s_click_lights_the_card_and_leaves_the_work_closed(cx: &mut TestAppContext) {
     let user = user();
     let (id, mcp) = bot(&user);
     add(&mcp, "Fix the login");
@@ -1954,29 +1911,25 @@ fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext)
     let lit = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
         let page = shell.read_with(cx, |s, cx| s.main().read(cx).session_page().cloned());
         page.is_some_and(|page| {
-            let waiting = page.read_with(cx, |page, cx| page.waiting(cx));
+            let waiting = page.read_with(cx, |page, _| page.waiting().clone());
             waiting.read_with(cx, |waiting, _| waiting.pointed() == Some(1))
         })
     };
     cx.update(|window, cx| window.click(row.clone(), cx));
     until(&shell, cx, "its card, lit", |cx| lit(&shell, cx));
     settle(&shell, cx);
-    in_the_rail(cx, "allow-1");
-    // The rail is open for the bot, as if the user had opened it.
-    eventually("the rail kept open", || {
-        user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == true
-    });
+    above_the_field(cx, "allow-1");
+    assert_eq!(width(cx, "session-rail"), 0., "the work stays closed");
 
-    // On a narrower page, its bubble opens.
+    // On a narrower page too.
     cx.simulate_resize(size(px(1000.), px(1000.)));
     settle(&shell, cx);
-    assert!(!present(cx, "allow-1"));
-    cx.update(|window, cx| window.click(row.clone(), cx));
-    until(&shell, cx, "the bubble", |cx| present(cx, "allow-1"));
+    above_the_field(cx, "allow-1");
+    assert!(!present(cx, "bot-work-menu"));
 }
 
 #[gpui_kit::test]
-fn the_row_s_click_opens_the_rail_on_a_vault_entry_asked(cx: &mut TestAppContext) {
+fn the_row_s_click_leads_to_a_vault_entry_asked_above_the_field(cx: &mut TestAppContext) {
     let user = user();
     // An entry its project sees gives it the `vault` tool.
     user.call(
@@ -2000,10 +1953,8 @@ fn the_row_s_click_opens_the_rail_on_a_vault_entry_asked(cx: &mut TestAppContext
     away_once_it_waits(&shell, cx, "vault entry");
 
     cx.update(|window, cx| window.click(flottille_window::bots::bot_row_id(&id), cx));
-    until(&shell, cx, "the entry asked, in the rail", |cx| {
-        width(cx, "session-rail") > 200. && present(cx, "rail-waiting")
-    });
+    until(&shell, cx, "the entry asked", |cx| present(cx, "ask-dock"));
     settle(&shell, cx);
-    in_the_rail(cx, "rail-waiting");
-    assert_eq!(expanded(cx, "rail-waiting-heading"), Some(true));
+    above_the_field(cx, "ask-dock");
+    assert_eq!(width(cx, "session-rail"), 0., "the work stays closed");
 }

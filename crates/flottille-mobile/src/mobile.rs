@@ -2098,6 +2098,8 @@ impl Inner {
             Some("told") => state.view.bot_name(&machine, &session),
             _ => None,
         }
+        // A request by what it does, as its card is.
+        .or_else(|| row["deed"]["title"].as_str().map(str::to_owned))
         .unwrap_or_else(|| said("title"));
         // The row's own request, fixed now: Allow answers it or nothing, never another request
         // that waits later in the same session.
@@ -2120,12 +2122,16 @@ impl Inner {
             title,
             excerpt: match row["whole"].as_str() {
                 Some(whole) => whole.to_owned(),
-                None => said("excerpt"),
+                None => match row["deed"]["does"].as_str() {
+                    Some(does) => does.to_owned(),
+                    None => said("excerpt"),
+                },
             },
             request,
             words: said("words"),
             allows: offers.allow,
             denies: offers.deny,
+            button: offers.button.unwrap_or_default(),
             choices: offers.choices,
             written: written.label,
             placeholder: written.placeholder,

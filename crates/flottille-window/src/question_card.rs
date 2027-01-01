@@ -100,6 +100,8 @@ pub struct QuestionCard {
     /// "+ Add a note" was clicked.
     noting: Vec<bool>,
     sending: bool,
+    /// Its machine is off: it is answered once that one is back.
+    off: bool,
     /// What takes `Ctrl+Enter` when no field has the focus: a card of options alone has none
     /// open, and a click on a row puts the focus here.
     focus: FocusHandle,
@@ -199,6 +201,7 @@ impl QuestionCard {
             fields,
             notes,
             sending: false,
+            off: false,
             focus: cx.focus_handle(),
             note_focus: cx.focus_handle().tab_stop(true),
             send_focus: cx.focus_handle().tab_stop(true),
@@ -222,6 +225,11 @@ impl QuestionCard {
             self.when = when;
             cx.notify();
         }
+    }
+
+    /// Its machine is off, or back: the dock says so as it draws the card.
+    pub(crate) fn set_off(&mut self, off: bool) {
+        self.off = off;
     }
 
     /// The routine it is asked for: once known it stays, the answered card saying it still.
@@ -570,7 +578,7 @@ impl QuestionCard {
     /// Closes the ask with no answer, from its cross: the agent is told so, as the answer of each
     /// question.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.sending || self.is_sent(cx) {
+        if self.sending || self.off || self.is_sent(cx) {
             return;
         }
         self.sending = true;
@@ -587,7 +595,7 @@ impl QuestionCard {
 
     /// Sends the answers to the root, once every question has one.
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        if !self.is_ready(cx) || self.sending || self.is_sent(cx) {
+        if !self.is_ready(cx) || self.sending || self.off || self.is_sent(cx) {
             return;
         }
         self.sending = true;
@@ -905,7 +913,7 @@ impl QuestionCard {
         // As tall as the header's line, as the fold beside it.
         div().flex_none().h(px(20.)).flex().items_center().child(
             Button::icon(id, Icon::Close, "Close without an answer")
-                .disabled(sent || self.sending)
+                .disabled(sent || self.sending || self.off)
                 .on_click(cx.listener(|this, _, _, cx| {
                     // The header around it folds on a click.
                     cx.stop_propagation();
@@ -1060,7 +1068,7 @@ impl QuestionCard {
                     .into_any_element()
             }
         });
-        let unsendable = !ready || sent || self.sending;
+        let unsendable = !ready || sent || self.sending || self.off;
         let send = div()
             .flex()
             .items_center()

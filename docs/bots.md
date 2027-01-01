@@ -863,7 +863,9 @@ wakes it, and it reads the rest with the program's own command line.
 ## Its instructions
 
 Flottille's base, then the bot role's fixed part (`crates/flottille/roles/bot.md`), the cache
-boundary, then where it works and the user's role text. The role starts **empty**: no template, no
+boundary, then where it works and the user's role text. What every bot is told (`bot-rules.md`,
+`rules.set {bots}`, Settings, Bots) takes the place of the rules for every project, which are the
+sessions'. While the user wrote none, the bots follow the sessions' text, as they always did. The role starts **empty**: no template, no
 preset; an empty role adds nothing. Its name, its look and its picture are never in them.
 
 **What it sends its sessions is its own instruction** (#2049). The work is the bot's, and the
@@ -1219,6 +1221,15 @@ for one that is not made yet (#2797). One to three, by one rule for Claude, Code
   (`without`). When it is the bot's own, nothing is proposed: another is never put in its place as the usual one.
 - **It proposes, and writes nothing.** What the user chose is never changed later.
 - **A bot of another machine** has what that machine proposes, by the same method.
+
+### What a new bot starts with
+
+The user says once, in Settings, Bots, what the bots to come start with: a model of their own, and the
+lists of their sessions and of their helpers, in the form above, proposed by the same rule. A bot
+made with a choice of its own keeps that choice, part by part; one made keeps what it was made with,
+whatever is chosen later. While nothing is chosen, a bot starts as the providers say. A model that
+cannot run any more when a bot is made is left out. (`bot.starts`, `bot.set_starts`, `new-bot.toml`,
+**[test]** `bot_starts.rs`.)
 
 ## Its provider
 
@@ -1749,13 +1760,10 @@ what waits for it waits there; it comes back by itself with its machine.
   (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
   another machine too, and another bot has its own. What is unfolded inside a section is kept while
   the page lives. The bubble and the phone's sheet follow the same rule, the phone keeping its own
-  folds. Under them, pinned at the rail's bottom, **"Waiting for you"** is a session's own section
-  (`docs/design.md` §10, #2327): each request held for the user and each vault entry asked is a card
-  there, with its buttons, unfolding as it comes and folding away with the last; nothing of it is
-  above the composer, where the bot's questions alone stand. In a low window its cards scroll within
-  half the window's height under the page's header, so that the headings above stay in sight. A click on the row of a bot
-  that needs the user, or on the line of a request in the conversation, brings the card in sight: a
-  closed rail opens for it (and stays open for the bot), its bubble too. The
+  folds. What the bot asks is above its field, never in its work (`docs/design.md` §10, #2683): the requests
+  held for the user, the vault entries asked and its questions, in one stack. A bot with nothing else keeps its work
+  closed. A click on the row of a bot that needs the user, on the line of a request in the conversation, or on its
+  notification lights the card there. The
   sections:
   - **Tasks**: the open tasks in four groups (#2622), each a heading with its count that a click
     folds, the oldest first in each: **Waiting for you**, **Waiting for someone**, **In progress**,

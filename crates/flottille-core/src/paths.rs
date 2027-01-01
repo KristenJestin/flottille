@@ -145,6 +145,17 @@ impl Paths {
         self.config.join("rules.md")
     }
 
+    /// How the user wants their bots to work, in place of `rules`; absent while the bots follow those.
+    pub fn bot_rules(&self) -> PathBuf {
+        self.config.join("bot-rules.md")
+    }
+
+    /// The models a new bot starts with (`docs/bots.md`, "What a new bot starts with"); absent while
+    /// the user chose none.
+    pub fn new_bot(&self) -> PathBuf {
+        self.config.join("new-bot.toml")
+    }
+
     /// What the user added to the rules for every project from the memory, kept apart from
     /// `rules.md` so that adding never replaces the rules that apply.
     pub fn rules_added(&self) -> PathBuf {

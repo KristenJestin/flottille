@@ -175,10 +175,14 @@ mod window_services;
 mod window_settings;
 #[path = "../window_settings_connections.rs"]
 mod window_settings_connections;
+#[path = "../window_settings_crew.rs"]
+mod window_settings_crew;
 #[path = "../window_settings_drawn_again.rs"]
 mod window_settings_drawn_again;
 #[path = "../window_settings_machines.rs"]
 mod window_settings_machines;
+#[path = "../window_settings_notifications.rs"]
+mod window_settings_notifications;
 #[path = "../window_settings_page.rs"]
 mod window_settings_page;
 #[path = "../window_settings_programs.rs"]
