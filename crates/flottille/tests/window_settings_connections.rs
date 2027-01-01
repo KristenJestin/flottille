@@ -15,7 +15,7 @@ use flottille_window::settings::Reveal;
 use flottille_window::settings::frame::SettingsAsPage;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
-use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
+use gpui_kit::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
 fn fake_mcp() -> PathBuf {
@@ -318,18 +318,25 @@ fn a_service_that_changed_is_paused_and_its_new_action_follows_the_rule_of_today
         present(cx, "service-groups")
     });
     settle(&shell, cx);
+    assert_eq!(
+        label(cx, "service-changed").as_deref(),
+        Some(
+            "It changed: 1 new, 1 changed, 1 gone. Your bots and sessions do not use it until you \
+             accept."
+        )
+    );
     // What moved is in sight, with what happened to it; the others wait behind one button.
     assert_eq!(
         label(cx, "service-action-change-list_people").as_deref(),
-        Some("New")
+        Some("new")
     );
     assert_eq!(
         label(cx, "service-action-change-read_page").as_deref(),
-        Some("No longer there")
+        Some("no longer there")
     );
     assert_eq!(
         label(cx, "service-action-change-write_page").as_deref(),
-        Some("Changed")
+        Some("changed")
     );
     assert!(!present(cx, "service-action-search"));
     click(&shell, "service-others-reads", cx);
@@ -456,6 +463,260 @@ fn a_service_just_added_shows_what_it_may_do(cx: &mut TestAppContext) {
     accept(&shell, cx);
     assert_eq!(connection(&user, "notes")["state"], "ready");
     assert_eq!(setting(&user, "frobnicate"), "judged");
+}
+
+/// A project of the user's, with nothing in it.
+fn project(user: &User, name: &str) {
+    let folder = user.path(&format!("work/{name}"));
+    user.git_init(&folder);
+    user.call("project.add", json!({"folder": folder, "name": name}))
+        .unwrap();
+}
+
+/// The Tab key: the platform goes to the next stop.
+fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    cx.simulate_keystrokes("tab");
+    cx.update(|window, cx| window.focus_next(cx));
+    settle(shell, cx);
+}
+
+/// Presses Tab until the keyboard is on `id`.
+fn tab_to(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    let ring = format!("{id}-focus-ring");
+    let reached = (0..12).any(|_| {
+        tab(shell, cx);
+        gpui_design_system::seen::seen(ring.clone()).is_some_and(|shown| shown > 0.)
+    });
+    assert!(reached, "{id} is a stop of the Tab key");
+}
+
+#[gpui_kit::test]
+fn a_service_is_added_by_keyboard_with_who_may_use_it(cx: &mut TestAppContext) {
+    let user = user();
+    write_script(&user, "notes", &notes());
+    for name in ["atlas", "garden"] {
+        project(&user, name);
+    }
+    let (shell, cx) = page(&user, cx);
+    assert_eq!(
+        label(cx, "new-connection").as_deref(),
+        Some("Add a service")
+    );
+    click(&shell, "new-connection", cx);
+
+    // With nothing in it, Add does nothing.
+    click(&shell, "save-connection", cx);
+    let is_open = |cx: &mut VisualTestContext| {
+        shell.read_with(cx, |s, cx| s.connections(cx).read(cx).form_is_open())
+    };
+    assert!(is_open(cx));
+    assert!(!present(cx, "connection-error"), "nothing was asked");
+
+    // Its name has the keyboard, then each field in the order they are read.
+    cx.simulate_input("notes");
+    tab_to(&shell, "connection-reach", cx);
+    cx.simulate_keystrokes("right");
+    settle(&shell, cx);
+    assert!(present(cx, "connection-command"));
+    tab(&shell, cx);
+    cx.simulate_input(&command(&user, "notes").join(" "));
+    tab(&shell, cx);
+    click(&shell, "save-connection", cx);
+    assert!(is_open(cx), "what it is for is still missing");
+    cx.simulate_input("The user's pages.");
+    tab_to(&shell, "connection-who", cx);
+    assert_eq!(
+        label(cx, "connection-who").as_deref(),
+        Some("Every project")
+    );
+    for key in ["down", "down", "space", "escape"] {
+        cx.simulate_keystrokes(key);
+        settle(&shell, cx);
+    }
+    assert!(is_open(cx), "Escape closes the list alone");
+    let chosen = label(cx, "connection-who").unwrap();
+    let other = match chosen.as_str() {
+        "atlas" => "garden",
+        "garden" => "atlas",
+        other => panic!("{other} is no project"),
+    };
+    tab_to(&shell, "save-connection", cx);
+    cx.simulate_keystrokes("enter");
+    cx.simulate_event(KeyUpEvent {
+        keystroke: Keystroke::parse("enter").unwrap(),
+    });
+    until(&shell, cx, "its actions are read", |cx| {
+        present(cx, "service-groups")
+    });
+    assert_eq!(connection(&user, "notes")["except"], json!([other]));
+}
+
+#[gpui_kit::test]
+fn who_may_use_a_service_stays_until_it_is_chosen_again(cx: &mut TestAppContext) {
+    let user = user();
+    for name in ["atlas", "garden"] {
+        project(&user, name);
+    }
+    connect(&user, json!({}));
+    // One of them is of no project of this window: it was left out all the same.
+    user.call(
+        "connection.edit",
+        json!({"name": "notes", "except": ["atlas", "harbour"]}),
+    )
+    .unwrap();
+    let (shell, cx) = page(&user, cx);
+    let change = |cx: &mut VisualTestContext| {
+        click(&shell, "connection-more-notes", cx);
+        click(&shell, "edit-connection-notes", cx);
+        // Once what was saved is read again.
+        until(&shell, cx, "its form opens", |cx| {
+            present(cx, "connection-who")
+        });
+        settle(&shell, cx);
+    };
+    let save = |cx: &mut VisualTestContext| {
+        click(&shell, "save-connection", cx);
+        until(&shell, cx, "the form closes", |cx| {
+            shell.read_with(cx, |s, cx| !s.connections(cx).read(cx).form_is_open())
+        });
+        settle(&shell, cx);
+    };
+    change(cx);
+    assert_eq!(label(cx, "connection-who").as_deref(), Some("garden"));
+    save(cx);
+    assert_eq!(
+        connection(&user, "notes")["except"],
+        json!(["atlas", "harbour"])
+    );
+
+    change(cx);
+    click(&shell, "connection-who", cx);
+    click(&shell, "connection-who-all", cx);
+    assert_eq!(
+        label(cx, "connection-who").as_deref(),
+        Some("Every project")
+    );
+    cx.simulate_keystrokes("escape");
+    settle(&shell, cx);
+    save(cx);
+    let left = connection(&user, "notes")["except"].clone();
+    assert!(left.as_array().is_none_or(Vec::is_empty), "{left}");
+}
+
+#[gpui_kit::test]
+fn a_service_is_given_a_key_of_the_vault_or_a_new_one(cx: &mut TestAppContext) {
+    let user = user();
+    write_script(&user, "notes", &notes());
+    user.call(
+        "vault.set",
+        json!({"name": "notes-key", "secret": "a-key-of-notes"}),
+    )
+    .unwrap();
+    let (shell, cx) = page(&user, cx);
+    click(&shell, "new-connection", cx);
+    assert_eq!(
+        label(cx, "connection-key").as_deref(),
+        Some("It signs in by itself")
+    );
+    click(&shell, "connection-reach-command", cx);
+    assert_eq!(
+        label(cx, "connection-key").as_deref(),
+        Some("It needs none")
+    );
+    choose(&shell, "connection-key", "entry-notes-key", cx);
+    assert!(present(cx, "connection-key-variable"));
+    choose(&shell, "connection-key", "none", cx);
+    assert!(!present(cx, "connection-key-variable"));
+
+    // A new one is typed in the vault's own form, and is its key once it is kept.
+    choose(&shell, "connection-key", "new", cx);
+    let vault = shell.read_with(cx, |s, cx| s.vault(cx));
+    let (name, secret) = vault.read_with(cx, |vault, _| {
+        let fields = (vault.name_field(), vault.secret_field());
+        (fields.0.unwrap().clone(), fields.1.unwrap().clone())
+    });
+    cx.update(|window, cx| {
+        for (field, value) in [(&name, "fresh-key"), (&secret, "a-fresh-key")] {
+            field.update(cx, |field, cx| field.set_value(value, window, cx));
+        }
+    });
+    click(&shell, "save-vault-entry", cx);
+    until(&shell, cx, "it is its key", |cx| {
+        label(cx, "connection-key").as_deref() == Some("fresh-key")
+    });
+    settle(&shell, cx);
+
+    let fields = shell.read_with(cx, |s, cx| {
+        s.connections(cx).read(cx).form_fields().unwrap()
+    });
+    cx.update(|window, cx| {
+        for (field, value) in [
+            (&fields.name, "notes".to_owned()),
+            (&fields.about, "The user's pages.".to_owned()),
+            (&fields.command, command(&user, "notes").join(" ")),
+        ] {
+            field.update(cx, |field, cx| field.set_value(value, window, cx));
+        }
+    });
+    settle(&shell, cx);
+    // In the variable its program reads.
+    click(&shell, "connection-key-variable", cx);
+    cx.simulate_input("NOTES_TOKEN");
+    settle(&shell, cx);
+    click(&shell, "save-connection", cx);
+    until(&shell, cx, "its actions are read", |cx| {
+        present(cx, "service-groups")
+    });
+    assert_eq!(
+        connection(&user, "notes")["env"],
+        json!({"NOTES_TOKEN": {"vault": "fresh-key"}})
+    );
+}
+
+#[gpui_kit::test]
+fn an_action_is_said_in_words_or_by_its_code_name(cx: &mut TestAppContext) {
+    let user = user();
+    let mut said = notes();
+    let tools = said["tools"].as_array_mut().unwrap();
+    tools.push(tool("get_q7", "Nobody knows.", json!({})));
+    write_script(&user, "notes", &said);
+    declare(&user, "notes");
+    user.call("connection.accept", json!({"name": "notes"}))
+        .unwrap();
+    let (shell, cx) = page(&user, cx);
+    may_do(&shell, cx);
+    click(&shell, "service-group-reads", cx);
+    assert_eq!(
+        label(cx, "service-action-name-read_page").as_deref(),
+        Some("Read page")
+    );
+    click(&shell, "service-action-read_page", cx);
+    assert_eq!(
+        label(cx, "service-action-code-read_page").as_deref(),
+        Some("The service calls it read_page.")
+    );
+    assert_eq!(
+        label(cx, "service-action-name-get_q7").as_deref(),
+        Some("get_q7")
+    );
+    click(&shell, "service-action-get_q7", cx);
+    assert!(!present(cx, "service-action-code-get_q7"), "said already");
+
+    // What it is set to is what its name says, and the choices make a column.
+    choose(&shell, "service-action-answer-read_page", "passes", cx);
+    let sides = |id: &str, cx: &mut VisualTestContext| {
+        let id = id.to_owned();
+        let bounds = cx.update(|window, _| window.find(id).bounds());
+        (bounds.left(), bounds.size.width, bounds.size.height)
+    };
+    let group = sides("service-group-answer-reads", cx);
+    assert_eq!((group.1, group.2), (px(166.), px(34.)));
+    for action in ["read_page", "get_q7"] {
+        let answer = sides(&format!("service-action-answer-{action}"), cx);
+        assert_eq!(answer, group, "{action}");
+    }
+    accept(&shell, cx);
+    assert_eq!(setting(&user, "read_page"), "passes");
 }
 
 #[gpui_kit::test]

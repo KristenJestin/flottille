@@ -1228,8 +1228,8 @@ and the prefix fold away under a place that does not take them, and are emptied)
 header lines among them as header lines with no prefix; a save sends `headers` (the lines with no
 prefix, as they always were) and `secrets` (the others, in the form's order), so that one that
 changes nothing leaves the declaration and its digest as they were, and its limits (an argument and its values,
-separated by commas). The projects a connection excepts are not in the form yet: the command line
-sets them. **Review** opens the diff in a wide dialog (640 px, `Modal::wide`), its server and its
+separated by commas). The projects a connection excepts are in the form of the page of the settings
+alone: here the command line sets them. **Review** opens the diff in a wide dialog (640 px, `Modal::wide`), its server and its
 version (`almanac 1.0.0 → 2.0.0`), a search field and filter chips under the title, a bar and the
 count of each setting above its buttons, so that a server with dozens of actions is read without
 scrolling a page of cards (#850). The actions are **triaged by setting**: one compact row each
@@ -1322,11 +1322,21 @@ that changed, or one that no longer answers). **What it may do** is one window, 
 just added, changed or is only looked at: its actions in the three groups, each with who decides
 (**Never**, **Asks you**, **By its mode**, **Always**: `off`, `asked`, `judged`, `passes`). A group is
 set at once, the locked actions left as they are; a line says how many that changed, and its Undo gives
-each back what it was. A group unfolds into its actions, an action into all that is said of it. When
-the service changed, what moved is marked New, Changed or No longer there and shown first, the others
+each back what it was. A group unfolds into its actions, an action into all that is said of it. **An
+action is shown by the words of its name** (`search_documents`: Search documents), every one of them
+in its order; its name in the code stays what is allowed and what a bot calls, and is told under it.
+One whose name is no words, or that would be said as another is, is shown by that name. When
+the service changed, the window says what moved and when it was seen (`cut_off_at`); each thing that
+moved is marked new, changed or no longer there and shown first, the others
 behind one button, and Accept puts it back on. Past twelve actions they can be searched. A service
-just added opens it at once. The form asks a name, what it is for and an address (or a program); keys
-and limits are under Details.
+just added opens it at once. The form asks a name, how it is reached, its address (or its command),
+what it is for, its key and **who may use it**; the other keys and the limits are under Details, and
+Add is dim until there is enough to add. Its key is one of the vault's, or a new one typed in the
+vault's own form: an address is sent it as `Authorization: Bearer`, a program is given it in the
+variable the user names; anything else is under Details. Who may use it is every project, or those
+that are ticked: the others are the declaration's `except`, which is written only when the choice was
+touched. As `except` has it, the bots, which are of no project, keep the service, and so does a
+project added later: the form says it.
 
 **What it does not protect.** The server has the user's rights, and what an agent reads from one
 connection may go to another place ("Open questions", 3). Flottille sees the name, the

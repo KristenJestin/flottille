@@ -278,7 +278,8 @@ the wrong code first).
    `Switch` draws its label and its hint. Which control for which choice: a switch for one thing
    on or off; a segmented control only for two to four short words that switch a mode, a view or
    a level at once (Ask | Auto) or choose between the ways of one dialog, at its top, what is under it
-   being the way's (New project: A folder | From nothing), sized to its words, never among the fields of a form; radio choices for two to four kinds
+   being the way's (New project: A folder | From nothing), or under the name of what the dialog makes
+   (Add a service: An address | A program here), sized to its words, never among the fields of a form; radio choices for two to four kinds
    in a form that each need a line; a select for a list that may grow, more than four options or
    long labels. **[test]** `Segmented` takes at most four choices and a scan refuses it in a
    dialog, but for the ways named in it (`WAYS`). A switch's label names what it turns on, with a verb or a name ("Review changes",
