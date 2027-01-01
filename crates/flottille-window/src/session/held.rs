@@ -30,6 +30,19 @@ impl SessionPage {
         );
     }
 
+    /// The user gives a date the page's agent keeps another hour (`at`, on the clocks of its machine),
+    /// other words (`why`) or both: the list follows its event.
+    pub fn change_wake(
+        &mut self,
+        wake: &str,
+        at: Option<String>,
+        why: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let wake = wake.to_owned();
+        self.perform(Command::ChangeWake { wake, at, why }, cx);
+    }
+
     /// The user pauses, resumes or removes what the bot listens to, on the bot's machine: the list
     /// follows its event.
     pub fn act_on_listen(&mut self, listen: u64, act: ListenAct, cx: &mut Context<Self>) {

@@ -6,6 +6,7 @@
 
 use flottille_core::routine::Routine;
 use flottille_core::store::now_ms;
+use flottille_core::store::past::Asked;
 use flottille_link::{ComingList, ComingRun, MOST_SESSIONS};
 use jiff::Timestamp;
 use jiff::tz::TimeZone;
@@ -19,7 +20,7 @@ pub(crate) fn of(daemon: &Daemon, bot: &str) -> Value {
     let wakes: Vec<Value> = subscriptions::wakes_of(daemon, bot)
         .into_iter()
         .map(|wake| {
-            json!({"wake": wake.id, "number": subscriptions::number_of(&wake),
+            json!({"wake": wake.id, "first": subscriptions::first_of(&wake), "number": subscriptions::number_of(&wake),
                 "at": wake.expires_at, "why": wake.target["why"]})
         })
         .collect();
@@ -54,8 +55,32 @@ pub(crate) fn of(daemon: &Daemon, bot: &str) -> Value {
     // The hours are those of this machine's clocks, which a client elsewhere has not.
     let zone = TimeZone::system();
     let offset = zone.to_offset(Timestamp::now()).seconds();
-    json!({"bot": bot, "wakes": wakes, "routines": routines,
+    json!({"bot": bot, "late": late(daemon, bot), "wakes": wakes, "routines": routines,
         "zone": {"name": zone.iana_name(), "offset": offset}})
+}
+
+/// The wakes the bot is at now that came late, its machine being off at their hour: those its last
+/// delivery of dates told, while the turn it went into runs.
+fn late(daemon: &Daemon, bot: &str) -> Vec<Value> {
+    let asked = Asked {
+        bot: Some(bot.to_owned()),
+        kind: Some("date".into()),
+        until: u64::MAX,
+        ..Asked::default()
+    };
+    let told = daemon.read(|store| store.past(&asked, 1)).ok();
+    let Some(told) = told.and_then(|told| told.into_iter().next()) else {
+        return Vec::new();
+    };
+    let turn = crate::bot_past::turn_of(daemon, bot, told.turn).unwrap_or_default();
+    if turn.is_null() || !turn["ended_at"].is_null() {
+        return Vec::new();
+    }
+    told.came
+        .iter()
+        .filter(|came| told.at.saturating_sub(came.at) >= subscriptions::LATE_MS)
+        .map(|came| json!({"wake": came.source.what, "at": came.at, "why": came.line}))
+        .collect()
 }
 
 fn run(routine: &str, name: &str, schedule: &str, at: u64, machine: Option<&str>) -> Value {

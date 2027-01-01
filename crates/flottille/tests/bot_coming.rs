@@ -306,6 +306,97 @@ fn what_the_user_sets_is_held_to_the_limits_of_the_tool() {
 }
 
 #[test]
+fn a_date_the_bot_sets_is_in_its_conversation_under_an_id_it_keeps_once_moved() {
+    let user = user();
+    let (id, mcp) = ada(&user);
+    let start = now(&user);
+    let set = || -> Vec<Value> {
+        let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+        let events = shown["events"].as_array().unwrap();
+        let set = events
+            .iter()
+            .filter(|event| event["name"] == "bot.date_set");
+        set.map(|event| event["data"].clone()).collect()
+    };
+    // Some minutes it leaves something are no date the user gave it.
+    passed(&mcp, "wake", json!({"minutes": 20, "why": "the checks"}));
+    assert!(set().is_empty());
+    passed(
+        &mcp,
+        "wake",
+        json!({"at": clock(start + 2 * DAY), "why": "Call Maya. Her number is in notes.md."}),
+    );
+    let said = set();
+    assert_eq!(said.len(), 1, "{said:#?}");
+    let wake = coming(&user, &id, "wakes")[1].clone();
+    assert_eq!(wake["first"], wake["wake"]);
+    assert_eq!(said[0]["wake"], wake["wake"]);
+    assert_eq!(said[0]["at"], wake["at"]);
+    assert_eq!(said[0]["why"], "Call Maya. Her number is in notes.md.");
+
+    // The user moves it: another id, the same first one, and nothing more is said.
+    user.call(
+        "wake.change",
+        json!({"wake": wake["wake"], "at": clock(start + 3 * DAY)}),
+    )
+    .unwrap();
+    let moved = coming(&user, &id, "wakes")[1].clone();
+    assert_ne!(moved["wake"], wake["wake"]);
+    assert_eq!(moved["first"], wake["wake"]);
+    assert_eq!(set().len(), 1);
+    // The bot moves it: said where it did.
+    passed(
+        &mcp,
+        "wake",
+        json!({"number": wake["number"], "at": clock(start + 4 * DAY)}),
+    );
+    let said = set();
+    assert_eq!(said.len(), 2, "{said:#?}");
+    assert_eq!(said[1]["wake"], wake["wake"]);
+}
+
+#[test]
+fn a_date_that_came_late_is_said_while_the_bot_is_at_it() {
+    let user = user();
+    let tell = |text: &str| json!({"mcp": {"tool": "tell", "arguments": {"text": text}}});
+    user.fake_script(json!({"turns": [
+        {"when": "Woken by the timer", "do": [{"hold": "release"}, tell("Called.")]},
+        {"when": "", "do": [tell("Noted.")]}
+    ]}));
+    let (id, mcp) = ada(&user);
+    let at = now(&user) + DAY;
+    passed(
+        &mcp,
+        "wake",
+        json!({"at": clock(at), "why": "Call Maya. Her number is in notes.md."}),
+    );
+    let due = coming(&user, &id, "wakes")[0]["at"].clone();
+    assert!(coming(&user, &id, "late").is_empty());
+    // Nothing could wake it at its hour.
+    user.call("test.advance", json!({"ms": 2 * DAY})).unwrap();
+    eventually("the wake", || holds(&user, "Woken by the timer: Call Maya"));
+    eventually("the late date", || !coming(&user, &id, "late").is_empty());
+    let late = coming(&user, &id, "late");
+    assert_eq!(late.len(), 1, "{late:#?}");
+    assert_eq!(late[0]["at"], due);
+    assert!(late[0]["why"].as_str().unwrap().starts_with("Call Maya."));
+    assert!(coming(&user, &id, "wakes").is_empty());
+
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+    eventually("it is done", || coming(&user, &id, "late").is_empty());
+
+    // One that came at its hour is not late.
+    std::fs::remove_file(user.path("fake").join("release")).unwrap();
+    passed(&mcp, "wake", json!({"minutes": 1, "why": "the checks"}));
+    user.call("test.advance", json!({"ms": 61_000})).unwrap();
+    eventually("the wake", || {
+        holds(&user, "Woken by the timer: the checks")
+    });
+    assert!(coming(&user, &id, "late").is_empty());
+    std::fs::write(user.path("fake").join("release"), "").unwrap();
+}
+
+#[test]
 fn its_task_ends_and_the_wake_stays() {
     let user = user();
     let (id, mcp) = ada(&user);

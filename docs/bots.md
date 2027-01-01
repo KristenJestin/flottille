@@ -729,9 +729,17 @@ sees it.
 - **The user sees it** in the section **Coming up** of its page ("Its rail"), and with `flottille bot
   coming <bot>`. A wake is theirs too: they set one, change its words or its hour, and remove it, held to
   the bot's own limits (`wake.add`, `wake.change`, `wake.remove`). The command line does the three, the
-  window the removal, its form coming with the redesign. A removal asks first, naming it and its date.
+  window changes and removes one. A removal asks first, naming it and its date.
   The bot reads what the user did with its next turn (`wake-changed`), and nobody is woken for it. A
   routine is changed where routines are.
+- **A wake has no name**: the window calls it by the first sentence of its `why`, and shows the rest once
+  it is opened.
+- **In the talk** (#2682), a date the bot sets, or moves, with an hour (`at`, not `minutes`) is a card where
+  it did (`bot.date_set`): the date in full (`Monday 11 January, 08:30`), what for, **Remove…** and
+  **Change**. It is drawn from the date as it is now, whoever changed it, and folds away once the date came
+  or was removed: a talk opened later shows none of those.
+- **What came late** (its machine off at that hour) is first while the turn it woke the bot for runs, `late`
+  of `bot.coming`: `Doing it now: This PC was off at 14:00`, with the name of its machine when it is another.
 - **Machines are one**: a routine the bot made on another machine is in the list, with that machine's
   name. That machine says the next runs of what it holds for others' bots (`coming`, `docs/remote.md`,
   "What a machine may send"), kept while it is off; one whose time passed meanwhile is not said until it
@@ -1705,21 +1713,26 @@ what waits for it waits there; it comes back by itself with its machine.
 - **Its rail** (#2124), **its work**: the session's rail, a sheet on the phone. **Where it stands is
   chosen by the size of the sheet** (#2681), the page's own room and never the window's: at the
   right of the talk, 340 px, from 1080 px wide; else over the talk, as wide as the page, its tasks,
-  its agents and the rest beside each other, from 1180 px high; else in a bubble under its button,
+  what it did lately and the rest beside each other, from 1180 px high; else in a bubble under its button,
   as on any page of 560 px or less. Its header's button (**Its work**), filled while it is in
-  sight, says what it holds (`2 tasks · 1 agent`), closes and opens it, its room easing to nothing
+  sight, says what it holds (`2 tasks · 1 helper`), closes and opens it, its room easing to nothing
   and back, what it holds fading with it. While something
   waits for the user in it and it is closed, the button has the mark of a session's too, the amber
   "!", which fades in and out (#2327). Closed, nothing of it is drawn. The choice is kept for the bot by the window's state, under a key of its own
   (`window.set`, `rail:<bot>`) that no other window's write erases, asked again when a write
-  fails, open by default; until the window read it, nothing of it is drawn. The bubble is closed until it is
-  asked, and Escape or a click elsewhere closes it. Two sections, and one more while it launched a session, while something is coming and while it listens to something, **open at first, what they
-  hold folded** (#2251), each heading saying its count, folded or not. **All are in sight at once**,
+  fails; untouched, the work is open while the bot has some, and closed while it has nothing at all
+  (#2682), opening by itself with the first. Until the window read the choice, and the first time whether
+  the bot has work, nothing of it is drawn. The bubble is closed until it is
+  asked, and Escape or a click elsewhere closes it. Its tasks, and one more section each while
+  it did something lately, has a helper, has something coming, launched a session and listens to
+  something, **open at first, what they
+  hold folded** (#2251), the heading of its tasks, its helpers, its sessions and what it listens to saying
+  its count, folded or not. **All are in sight at once**,
   whatever they hold and however low the window is: a section scrolls inside past its share of the
   rail, fading at an edge that hides something, a shorter one takes its own height and leaves the
   rest to the others, and alone in having something, one may take the whole rail. The heights follow
-  what the sections hold and the window in one movement, in the same frame (`rail_layout.rs`). An
-  empty section says so in one quiet line. A click on a heading folds its section or gives it back,
+  what the sections hold and the window in one movement, in the same frame (`rail_layout.rs`). A
+  bot with nothing at all says so in one line (`Nothing yet. What Ada works on shows here.`). A click on a heading folds its section or gives it back,
   **kept for the bot** in the window's state, beside the rail's own open or closed
   (`rail-section:<bot>:tasks`, a key for each section, gone with the bot): it holds after Flottille starts again, for a bot of
   another machine too, and another bot has its own. What is unfolded inside a section is kept while
@@ -1741,9 +1754,10 @@ what waits for it waits there; it comes back by itself with its machine.
     silhouette while it waits for someone else, a filled dot when it does not move, a hollow one to
     do), its title, whole, on as many lines as it takes, without the key of a ticket it holds at its
     head (`SHOP-12 – `), how long ago it changed (`3h`), and a chevron. Under the title, on one line
-    that wraps when it must: whom it waits for (`Maya · review of #12`, what for cut in the rail's width,
-    since when in a tooltip), `Stuck 3 days`, its tickets and pull requests (`ABC-12, #409`). Its
-    state is its group's to say. Every mark is in one box, so that every title
+    that wraps when it must: the sentence of what it is doing, as its machine says it ("What it is
+    doing"; whom it waits for whole, what for cut in the rail's width), `Stuck 3 days`, its tickets and
+    pull requests (`ABC-12, #409`). Its state is its group's to say, and a sentence that says the same
+    (`Waits for you`) is left out. Every mark is in one box, so that every title
     starts on one line. A ticket or a pull request is a link: its page when
     known, else its detail in its project's lists, whatever their filters and search hide (a
     colleague's merged pull request); one not read yet opens once its list is, unless the user
@@ -1755,22 +1769,26 @@ what waits for it waits there; it comes back by itself with its machine.
     what it watches, an eye and its words, each a row that opens what it follows in its project's
     lists. A task done or dropped leaves the rail, folding away: its card in the conversation is
     its history. `No open task.` when none.
-  - **Agents**: its own agents (#2125), those it started on another machine included, never a
+  - **Done lately** (#2682): the tasks done in the last seven days, the latest first, a line each with
+    when (`16:12` today, `Mon`). Nothing to press: a task's card in the conversation is its history.
+  - **Helpers**: its own agents (#2125), those it started on another machine included, never a
     child session of it nor what is under one: each by the short name the bot gave it, wrapped whole,
     then what it runs on and does, and its "⋯" (Open its conversation, Stop) on a right click and
     as a button at the row's right end on hover and while it is open, whose click is its own; one
     that ends leaves the list, folding away. **Machines are one**: one of another machine has the
     same row (its machine's mark, `laptop · running`), its Stop sent to that machine as the page
-    sends one of this machine's. `No agent running.` while none runs. The same list gives the
+    sends one of this machine's. The section goes with the last. The same list gives the
     count and the toggle's words.
   - **Sessions** (#2679): there while it launched one, on any machine, with a task or without: the
     rows of the list at the left (the title, the place, the state, the menu of a right click), the
     one that moved last first, then **Ended**, folded, from which one is taken up again.
-  - **Coming up** (#2752, "What is coming"): there while something is: the dates it keeps, the
-    next one first, then under **Comes back**, there while it has some, its routines. A row says what
-    for, whole in its tooltip, then when (`Monday 08:30`; `every day, next on Tuesday 07:00, on server`).
-    A date has its **Remove**, which asks first, naming it and its date; its row folds away, and the
-    section with the last one.
+  - **Coming up** (#2752, #2682, "What is coming"): there while something is: the next three of its
+    dates and its routines together, by their hour (all of them up to four), each its name and when, in a
+    few letters (`today 18:00`, `Mon 08:30`, `11 Jan 08:30`), then `5 more`. A click on a line, or on that
+    one, opens them all over the page: its dates, each of which opens on the rest of its text,
+    **Change** (its text, its day, its hour) and **Remove…**, which asks first, naming it and its date;
+    then, under **Comes back**, its routines, each with its rhythm (`every day, next on Tuesday 07:00, on
+    server`).
   - **Listens to** (#2549, "What it listens to"): what it listens to, a row each, the oldest first;
     the section unfolds with the first and folds away with the last. A row says its title and its
     last sign: when it last heard something (`2 h ago`, `Now, held back by its condition`), `Nothing
@@ -1784,7 +1802,7 @@ what waits for it waits there; it comes back by itself with its machine.
     says that it hears no program itself. Of a bot of another machine, the same, done there.
 
   A task's line unfolds and fades in, its title, its tickets and its state cross-fade, its sessions
-  fold and unfold under it, it slides to its group as its state changes, a
+  fold and unfold under it, it folds away in its group and unfolds in the other as its state changes, a
   group folds, unfolds, comes and goes with its tasks, a task done folds away.
 - **Its tasks' cards**: the task's card in the
   conversation says its title (wrapped on words at the card's width), its state, or under the title,

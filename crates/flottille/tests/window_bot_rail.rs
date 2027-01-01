@@ -248,21 +248,24 @@ fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Session
         .unwrap()
 }
 
-/// A section is unfolded, as each is at first, what it holds at its place.
+/// A section is unfolded, as each is at first, what it holds at its place, once it is there: its work
+/// is drawn once the window knows that the bot has some (#2682).
 fn opened(shell: &Entity<Shell>, cx: &mut VisualTestContext, heading: &str) {
+    until(shell, cx, "the section", |cx| {
+        present(cx, heading.to_owned())
+    });
     settle(shell, cx);
     assert_eq!(expanded(cx, heading.to_owned()), Some(true), "{heading}");
 }
 
-/// The Agents section says that no agent runs, once the bot's tree is read: until then its heading
-/// stands alone, since nothing says yet that none does.
-fn no_agent_said(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    until(shell, cx, "the line that says no agent runs", |cx| {
-        present(cx, "rail-agents-none")
+/// No agent of the bot's runs: its Helpers are not there (#2682).
+fn no_helper(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the helpers gone", |cx| {
+        !present(cx, AGENTS_HEADING)
     });
 }
 
-/// A click on the heading of a section, and the heights of the areas of Tasks and of Agents over
+/// A click on the heading of a section, and the heights of the areas of Tasks and of Helpers over
 /// the frames that follow.
 fn toggled(
     shell: &Entity<Shell>,
@@ -291,11 +294,11 @@ fn agents(mcp: &Mcp, count: usize) {
     }
 }
 
-/// Both sections say how many they hold.
+/// Both sections say how many they hold; Helpers is not there while there is none.
 fn counted(shell: &Entity<Shell>, cx: &mut VisualTestContext, tasks: &str, agents: &str) {
     until(shell, cx, "the tasks and the agents counted", |cx| {
         label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some(tasks)
-            && label(cx, format!("{AGENTS_HEADING}-count")).as_deref() == Some(agents)
+            && label(cx, format!("{AGENTS_HEADING}-count")).unwrap_or_default() == agents
     });
     settle(shell, cx);
 }
@@ -321,28 +324,22 @@ fn the_sections_are_open_and_their_elements_folded(cx: &mut TestAppContext) {
     its_page(&shell, cx);
 
     // The session's column, on the bot's page.
-    assert!(present(cx, "session-rail"));
     counted(&shell, cx, "2", "");
+    assert!(present(cx, "session-rail"));
     assert_eq!(
         label(cx, format!("{TASKS_HEADING}-title")).as_deref(),
         Some("Tasks")
     );
-    assert_eq!(
-        label(cx, format!("{AGENTS_HEADING}-title")).as_deref(),
-        Some("Agents")
-    );
-    // Tasks first, then Agents, both unfolded with no click.
-    assert!(top(cx, TASKS_HEADING) < top(cx, AGENTS_HEADING));
+    // Unfolded with no click.
     assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
-    assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
     let line = label(cx, task_line_id(first)).unwrap();
     assert!(line.starts_with("Fix the login · "), "{line}");
     assert_eq!(
         label(cx, task_line_id(second)).as_deref(),
         Some("Ship the export · To do")
     );
-    // An empty section says so in one line.
-    no_agent_said(&shell, cx);
+    // One that holds nothing is not there.
+    no_helper(&shell, cx);
     // Each task is folded: its line alone.
     assert_eq!(expanded(cx, task_line_id(first)), Some(false));
     assert!(!present(cx, task_session_id(first, &session)));
@@ -503,7 +500,6 @@ fn a_section_folded_stays_so_for_its_bot_after_a_restart(
     settle(&shell, cx);
     assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
     assert!(!present(cx, TASKS_AREA));
-    assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
 
     // Unfolded, it is given back.
     toggled(&shell, cx, TASKS_HEADING);
@@ -521,10 +517,13 @@ fn two_windows_that_fold_a_section_each_keep_both(
     let user = user();
     let (id, mcp) = bot(&user);
     add(&mcp, "Fix the login");
+    agents(&mcp, 1);
     let (one, cx_one) = window(&user, first);
     its_page(&one, cx_one);
+    counted(&one, cx_one, "1", "1");
     let (two, cx_two) = window(&user, second);
     its_page(&two, cx_two);
+    counted(&two, cx_two, "1", "1");
     // Neither knows of the other's fold.
     toggled(&one, cx_one, TASKS_HEADING);
     eventually("the first's fold kept", || {
@@ -534,6 +533,7 @@ fn two_windows_that_fold_a_section_each_keep_both(
     eventually("both kept", || {
         kept_sections(&user, &id) == json!([false, false])
     });
+    std::fs::write(user.path("fake/release"), "").unwrap();
 
     // The bot removed takes them with it.
     user.call("bot.remove", json!({"bot": id})).unwrap();
@@ -567,7 +567,6 @@ fn a_bubble_opened_at_once_never_shows_a_folded_section_unfolded(cx: &mut TestAp
     settle(&shell, cx);
     assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
     assert!(!present(cx, TASKS_AREA));
-    assert!(height(cx, AGENTS_AREA) > 0.);
 }
 
 #[gpui_kit::test]
@@ -621,13 +620,7 @@ fn another_bot_keeps_its_own(cx: &mut TestAppContext) {
     its_page(&shell, cx);
     counted(&shell, cx, "1", "");
     toggled(&shell, cx, TASKS_HEADING);
-    let folds = |cx: &mut VisualTestContext| {
-        (
-            expanded(cx, TASKS_HEADING).unwrap(),
-            expanded(cx, AGENTS_HEADING).unwrap(),
-        )
-    };
-    assert_eq!(folds(cx), (false, true));
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
 
     let show = |cx: &mut VisualTestContext, id: &str| {
         click(&shell, cx, flottille_window::bots::bot_row_id(id));
@@ -636,16 +629,19 @@ fn another_bot_keeps_its_own(cx: &mut TestAppContext) {
         });
         settle(&shell, cx);
     };
+    // Bo has nothing: its work is closed until it is asked, its sections as at first.
     show(cx, &bo);
-    assert_eq!(folds(cx), (true, true));
-    toggled(&shell, cx, AGENTS_HEADING);
-    assert_eq!(folds(cx), (true, false));
+    assert_eq!(expanded(cx, TASKS_HEADING), None);
+    click(&shell, cx, rail_toggle_id());
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
+    toggled(&shell, cx, TASKS_HEADING);
+    toggled(&shell, cx, TASKS_HEADING);
     show(cx, &ada);
-    assert_eq!(folds(cx), (false, true));
+    assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
     // A key each: no write of one erases the other.
     eventually("both kept", || {
         kept_sections(&user, &ada) == json!([false, null])
-            && kept_sections(&user, &bo) == json!([null, false])
+            && kept_sections(&user, &bo) == json!([true, null])
     });
 }
 
@@ -803,7 +799,7 @@ fn what_is_to_do_is_folded_at_first_and_a_fold_is_kept_for_the_bot(cx: &mut Test
 }
 
 #[gpui_kit::test]
-fn a_task_that_changes_state_slides_to_its_group(cx: &mut TestAppContext) {
+fn a_task_that_changes_state_goes_to_its_group(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
     let first = add(&mcp, "Ship the export");
@@ -813,20 +809,14 @@ fn a_task_that_changes_state_slides_to_its_group(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
     counted(&shell, cx, "3", "");
-    let from = top(cx, task_line_id(moves));
     update(&mcp, moves, json!({"state": "in_progress"}));
-    let mut tops = Vec::new();
     until(&shell, cx, "its group", |cx| {
         label(cx, format!("{}-count", group_heading(2))).as_deref() == Some("2")
     });
-    for _ in 0..40 {
-        tops.push(top(cx, task_line_id(moves)));
-        step(&shell, cx);
-    }
-    let to = *tops.last().unwrap();
-    assert!(to < from, "{tops:?} from {from}");
-    assert!(tops.iter().any(|t| *t > to + 0.5), "it slides: {tops:?}");
-    assert!(to < top(cx, group_heading(3)));
+    settle(&shell, cx);
+    // How it goes there is in `window_bot_work.rs`.
+    let to = top(cx, task_line_id(moves));
+    assert!(to > top(cx, task_line_id(first)) && to < top(cx, group_heading(3)));
     assert!(top(cx, task_line_id(stays)) > top(cx, group_heading(3)));
 }
 
@@ -880,7 +870,8 @@ fn a_task_that_waits_for_someone_says_whom_and_not_in_progress(cx: &mut TestAppC
     opened(&shell, cx, TASKS_HEADING);
     let said = |id: u64| format!("bot-task-{id}-waits");
     until(&shell, cx, "whom it waits for", |cx| {
-        label(cx, said(waits)).as_deref() == Some("Waits for Maya · review of #12")
+        label(cx, said(waits))
+            .is_some_and(|said| said.starts_with("Waits for Maya · review of #12, since "))
     });
     settle(&shell, cx);
     assert!(!present(cx, task_state_id(waits)), "no state beside it");
@@ -895,22 +886,12 @@ fn a_task_that_waits_for_someone_says_whom_and_not_in_progress(cx: &mut TestAppC
     let tops = [waits, in_progress, to_do].map(|id| top(cx, task_line_id(id)));
     assert!(tops[0] < tops[1] && tops[1] < tops[2], "{tops:?}");
 
-    // It goes on: the line folds away.
-    let under = format!("bot-task-{waits}-under-shown");
-    let full = height(cx, under.clone());
+    // It goes on, in another group: nothing is said of whom it waited for.
     update(&mcp, waits, json!({"state": "in_progress"}));
     until(&shell, cx, "its state", |cx| {
         label(cx, task_line_id(waits)).as_deref() == Some("Ship the export · In progress")
     });
-    let mut heights = Vec::new();
-    for _ in 0..40 {
-        heights.push(height(cx, under.clone()));
-        step(&shell, cx);
-    }
-    assert!(
-        heights.iter().any(|h| *h > 0. && *h < full),
-        "it folds away: {heights:?}"
-    );
+    settle(&shell, cx);
     assert!(!present(cx, said(waits)));
 
     // It waits for the user too: they come first.
@@ -1077,12 +1058,15 @@ fn the_rail_closes_and_opens_and_is_remembered_for_the_bot(cx: &mut TestAppConte
         user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == false
     });
 
-    // Another bot's rail is open; this one's is still closed when its page comes back.
+    // Another bot's rail is its own, opened by the user as it has nothing (#2682); this one's is still
+    // closed when its page comes back.
     click(&shell, cx, flottille_window::bots::bot_row_id(&other));
     until(&shell, cx, "the other bot's page", |cx| {
         present(cx, flottille_window::bots::bot_page_avatar_id(&other))
     });
     settle(&shell, cx);
+    assert_eq!(width(cx, "session-rail"), 0.);
+    click(&shell, cx, rail_toggle_id());
     assert_eq!(width(cx, "session-rail"), open);
     click(&shell, cx, flottille_window::bots::bot_row_id(&id));
     until(&shell, cx, "the bot's page again", |cx| {
@@ -1117,21 +1101,21 @@ fn a_narrower_page_has_the_rail_in_a_bubble(cx: &mut TestAppContext) {
         label(cx, format!("{TASKS_HEADING}-count")).as_deref() == Some("1")
     });
     settle(&shell, cx);
-    // The same rule there: both unfolded, inside the bubble.
+    // The same rule there: unfolded, inside the bubble, and no section that holds nothing.
     assert_eq!(expanded(cx, TASKS_HEADING), Some(true));
-    assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
     assert!(height(cx, TASKS_AREA) > 0.);
-    no_agent_said(&shell, cx);
+    no_helper(&shell, cx);
 }
 
 #[gpui_kit::test]
 fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut TestAppContext) {
     let user = user();
     let (id, mcp) = bot(&user);
+    add(&mcp, "Ship the export");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
-    opened(&shell, cx, AGENTS_HEADING);
-    no_agent_said(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
+    no_helper(&shell, cx);
 
     let asked = mcp.call(
         "agent_launch",
@@ -1154,6 +1138,12 @@ fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut T
         Some("Find the CSV writer")
     );
     assert_eq!(
+        label(cx, format!("{AGENTS_HEADING}-title")).as_deref(),
+        Some("Helpers")
+    );
+    assert!(top(cx, TASKS_HEADING) < top(cx, AGENTS_HEADING));
+    assert_eq!(expanded(cx, AGENTS_HEADING), Some(true));
+    assert_eq!(
         label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
         Some("1")
     );
@@ -1168,7 +1158,7 @@ fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut T
     click(&shell, cx, more);
     assert_eq!(page.read_with(cx, |p, _| p.shown().to_owned()), id);
 
-    // It ends: its row folds away and the count follows.
+    // It ends: its row folds away, and Helpers with the last.
     std::fs::write(user.path("fake/release"), "").unwrap();
     let item = format!("rail-agent-item-{child}");
     let full = height(cx, item.clone());
@@ -1185,10 +1175,7 @@ fn the_bot_s_agent_is_in_its_rail_by_its_name_and_leaves_when_it_ends(cx: &mut T
         "it folds away: {heights:?}"
     );
     assert!(!present(cx, row));
-    assert_eq!(
-        label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
-        Some("")
-    );
+    no_helper(&shell, cx);
 }
 
 fn left(cx: &mut VisualTestContext, id: impl Into<ElementId>) -> f32 {
@@ -1234,9 +1221,11 @@ fn a_rail_kept_closed_is_never_drawn_open_at_the_start(cx: &mut TestAppContext) 
 #[gpui_kit::test]
 fn another_window_s_write_never_erases_the_bot_s_rail(cx: &mut TestAppContext) {
     let user = user();
-    let (id, _) = bot(&user);
+    let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
     click(&shell, cx, rail_toggle_id());
     eventually("the rail kept closed", || {
         user.call("window.get", json!({})).unwrap()["state"][format!("rail:{id}")] == false
@@ -1277,13 +1266,9 @@ fn a_session_the_bot_leads_and_its_agent_are_none_of_the_bot_s_agents(cx: &mut T
     let _ = id;
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
-    opened(&shell, cx, AGENTS_HEADING);
+    opened(&shell, cx, TASKS_HEADING);
     settle(&shell, cx);
-    no_agent_said(&shell, cx);
-    assert_eq!(
-        label(cx, format!("{AGENTS_HEADING}-count")).as_deref(),
-        Some("")
-    );
+    no_helper(&shell, cx);
     // Once its tasks are read: the toggle counts the same.
     until(&shell, cx, "the toggle counting its task alone", |cx| {
         label(cx, rail_toggle_counts_id()).as_deref() == Some("1 task")
@@ -1576,11 +1561,13 @@ fn what_a_task_s_line_says_under_its_title_starts_at_the_title_s_edge(cx: &mut T
     for said in [whom, left(cx, task_refs_id(held))] {
         assert!((said - edge).abs() < 0.5, "{said} vs {edge}");
     }
-    // One line under the title: whom it waits for, then its ticket.
+    // Under the title, the sentence whole, as its machine says it; then its ticket, under it when it
+    // has no room beside.
     let names = bounds_of(cx, format!("bot-task-{waits}-waits"));
     let ticket = bounds_of(cx, task_refs_id(waits));
-    assert!(ticket.left() >= names.right(), "{names:?} {ticket:?}");
-    assert!(ticket.top() < names.bottom(), "{names:?} {ticket:?}");
+    let beside = ticket.left() >= names.right();
+    let under = ticket.left() == names.left() && ticket.top() >= names.bottom();
+    assert!(beside || under, "{names:?} {ticket:?}");
 }
 
 #[gpui_kit::test]
@@ -1662,6 +1649,7 @@ fn a_task_shown_from_its_card_is_scrolled_into_sight_once_its_fold_ended(cx: &mu
     let card = flottille_window::bot_tasks::card_rail_id(last);
     until(&shell, cx, "its card", |cx| present(cx, card.clone()));
     settle(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
     // Tasks folded: the click unfolds them, then they scroll to the task.
     click(&shell, cx, TASKS_HEADING);
     assert_eq!(expanded(cx, TASKS_HEADING), Some(false));
@@ -1778,7 +1766,7 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
         heights.iter().any(|h| *h > 0. && *h < full),
         "it unfolds: {heights:?}"
     );
-    // The session's section, its card and its buttons, under Tasks and Agents, at the rail's bottom.
+    // The session's section, its card and its buttons, under its tasks, at the rail's bottom.
     assert_eq!(
         label(cx, "rail-waiting-heading-title").as_deref(),
         Some("Waiting for you")
@@ -1786,7 +1774,7 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     for part in ["rail-waiting", "deny-1", "allow-1"] {
         in_the_rail(cx, part);
     }
-    assert!(top(cx, "rail-waiting") > top(cx, AGENTS_HEADING));
+    assert!(top(cx, "rail-waiting") > top(cx, TASKS_HEADING));
     let rail = bounds_of(cx, "session-rail");
     let under = f32::from(rail.bottom() - bounds_of(cx, "rail-waiting").bottom());
     assert!((0. ..=24.).contains(&under), "{under} under it");
@@ -1802,16 +1790,11 @@ fn a_bot_s_requests_wait_in_its_rail(cx: &mut TestAppContext) {
     for tall in [480., 720.] {
         cx.simulate_resize(size(px(1400.), px(tall)));
         settle(&shell, cx);
-        for part in [
-            TASKS_HEADING,
-            AGENTS_HEADING,
-            "rail-waiting-heading",
-            "rail-waiting",
-        ] {
+        for part in [TASKS_HEADING, "rail-waiting-heading", "rail-waiting"] {
             in_the_rail(cx, part);
         }
         assert!(
-            bounds_of(cx, AGENTS_HEADING).bottom() <= bounds_of(cx, "rail-waiting").top(),
+            bounds_of(cx, TASKS_HEADING).bottom() <= bounds_of(cx, "rail-waiting").top(),
             "{tall}"
         );
     }
@@ -1914,6 +1897,7 @@ fn a_closed_rail_says_that_something_waits(cx: &mut TestAppContext) {
     add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
     let page = its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
     click(&shell, cx, rail_toggle_id());
     assert!(!present(cx, mark()), "nothing waits");
 
@@ -1958,6 +1942,7 @@ fn the_row_s_click_brings_the_card_in_sight_in_the_rail(cx: &mut TestAppContext)
     holds(&user, &id, 1, ".env");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
     // Its rail closed by the user, another page in front.
     click(&shell, cx, rail_toggle_id());
     assert_eq!(width(cx, "session-rail"), 0.);
@@ -1998,8 +1983,10 @@ fn the_row_s_click_opens_the_rail_on_a_vault_entry_asked(cx: &mut TestAppContext
     )
     .unwrap();
     let (id, mcp) = bot(&user);
+    add(&mcp, "Fix the login");
     let (shell, cx) = window(&user, cx);
     its_page(&shell, cx);
+    opened(&shell, cx, TASKS_HEADING);
     click(&shell, cx, rail_toggle_id());
     assert_eq!(width(cx, "session-rail"), 0.);
     let asked = mcp.call(

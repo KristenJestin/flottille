@@ -709,16 +709,16 @@ impl Shell {
         self.open_item_of(project, kind, key, window, cx);
     }
 
-    /// Whether the rail of the bot `id`'s page is open, as the user left it (#2124); `None` until
-    /// the window read what the daemon keeps, so that a rail left closed is never drawn open.
-    pub fn bot_rail_open(&self, id: &str) -> Option<bool> {
-        self.kept_read
-            .then(|| self.rails.get(id).copied().unwrap_or(true))
+    /// Whether the user left the rail of the bot `id`'s page open or closed (#2124), `Some(None)` when
+    /// they touched neither; `None` until the window read what the daemon keeps, so that a rail left
+    /// closed is never drawn open.
+    pub fn bot_rail_kept(&self, id: &str) -> Option<Option<bool>> {
+        self.kept_read.then(|| self.rails.get(id).copied())
     }
 
     /// Opens or closes the rail of the bot `id`'s page: the daemon keeps it for the bot.
     pub fn set_bot_rail(&mut self, id: &str, open: bool, cx: &mut Context<Self>) {
-        if self.rails.get(id).copied().unwrap_or(true) == open {
+        if self.rails.get(id) == Some(&open) {
             return;
         }
         self.rails.insert(id.to_owned(), open);

@@ -66,13 +66,16 @@ pub const WHY_CHARS: usize = 600;
 const LISTED_WHY: usize = 80;
 pub use flottille_core::subscription::NEAR_MS;
 /// Past this, a wake says how late it is.
-const LATE_MS: u64 = 5 * 60_000;
+pub(crate) const LATE_MS: u64 = 5 * 60_000;
 /// The kind of the delivery that says the user set, changed or removed a wake: read with what wakes
 /// the agent next.
 pub const WAKE_CHANGED: &str = "wake-changed";
 /// What the ids of the deliveries that tell of wakes start with, due or [`WAKE_CHANGED`]: a bot
 /// whose agent failed reads them once it is back (`tree::end`).
 pub const WAKES_TOLD: &str = "wake-";
+/// The event of a bot's conversation that holds the card of a date it set (`docs/bots.md`, "What is
+/// coming").
+pub const DATE_SET: &str = "bot.date_set";
 /// Held while the wakes of an agent are read, then written: their numbers and their count.
 static WAKING: crate::locks::Lock<()> = crate::locks::Lock::named("WAKING", ());
 
@@ -1987,6 +1990,12 @@ pub(crate) fn number_of(wake: &Subscription) -> u64 {
     wake.target["number"].as_u64().unwrap_or(1)
 }
 
+/// The id a wake was first set under, which it keeps as it is moved, its own changing each time: what
+/// the card of a date in the conversation knows it by.
+pub(crate) fn first_of(wake: &Subscription) -> &str {
+    wake.target["first"].as_str().unwrap_or(&wake.id)
+}
+
 /// `2, Monday 2027-01-11 08:30: the demo, read notes/demo.md`: a wake as its agent reads it.
 pub(crate) fn wake_line(wake: &Subscription) -> String {
     let why = why_of(wake)
@@ -2142,13 +2151,23 @@ pub fn wake(daemon: &Daemon, agent: &str, args: Value) -> Outcome {
     if named.is_none() && asked.minutes.is_none() && asked.at.is_none() && asked.why.is_none() {
         return Outcome::Done(still_set(&set));
     }
-    let (_, hour) = match set_wake(daemon, agent, &set, named, &asked, None) {
+    let (set_now, hour) = match set_wake(daemon, agent, &set, named, &asked, None) {
         Ok(done) => done,
         Err(why) if set.len() >= MOST_WAKES && named.is_none() => {
             return refused(format!("{why}. {}", still_set(&set)));
         }
         Err(why) => return refused(why),
     };
+    // A date and an hour, not some minutes the bot leaves something: the user reads it in the talk.
+    if asked.at.is_some() && crate::bots::is_bot(daemon, agent) {
+        crate::agents::record(
+            daemon,
+            agent,
+            DATE_SET,
+            json!({"wake": first_of(&set_now), "at": set_now.expires_at, "why": why_of(&set_now)}),
+            false,
+        );
+    }
     let what = match (named.map(number_of), hour) {
         (Some(number), Some(hour)) => format!("Moved: your wake {number} wakes you {}.", hour.said),
         (Some(number), None) => format!("Changed: your wake {number} has its new why."),
@@ -2218,6 +2237,9 @@ fn set_wake(
     }
     if let Some(by) = by {
         target["by"] = json!(by);
+    }
+    if let Some(old) = old {
+        target["first"] = json!(first_of(old));
     }
     let wake = Subscription {
         id: new_subscription_id(),

@@ -204,8 +204,8 @@ fn the_default_bot_opens_at_start(cx: &mut TestAppContext) {
         label(cx, "bot-title").as_deref() == Some("Ada")
     });
     assert!(present(cx, "bot-header"));
-    // The session's rail, its tasks and its agents (#2124).
-    assert!(present(cx, "session-rail"));
+    // The button of its work (#2124), closed while it has nothing (#2682).
+    assert!(present(cx, flottille_window::bots::rail_toggle_id()));
 }
 
 #[gpui_kit::test]

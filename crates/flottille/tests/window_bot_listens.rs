@@ -15,7 +15,7 @@ use common::User;
 use common::desktop::Bus;
 use common::mcp::{Mcp, server_of};
 use flottille_window::Shell;
-use flottille_window::bot_tasks::AGENTS_HEADING;
+use flottille_window::bot_tasks::TASKS_HEADING;
 use flottille_window::listens::{AREA, HEADING, Listens, REMOVAL, part_id};
 use flottille_window::session::SessionPage;
 use flottille_window::session_link::SessionUpdate;
@@ -55,6 +55,15 @@ pub(crate) fn bot(user: &User) -> (String, Mcp) {
         user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
     });
     (id, Mcp::initialize(&url, &authorization))
+}
+
+/// A task of the bot's: its work stays open on its page, whatever else it holds.
+pub(crate) fn task(mcp: &Mcp) {
+    let added = mcp.call(
+        "bot_task",
+        json!({"action": "add", "title": "Ship the export"}),
+    );
+    assert!(!added.error, "{}", added.text);
 }
 
 fn listen(mcp: &Mcp, asked: Value) {
@@ -251,9 +260,10 @@ fn announce(bus: &Bus, name: &str, data: Value) {
 fn the_bot_s_page_lists_what_it_listens_to_each_one_folded(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
+    task(&mcp);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the bot's rail", |cx| {
-        present(cx, AGENTS_HEADING)
+        present(cx, TASKS_HEADING)
     });
     settle(&shell, cx);
     assert!(!present(cx, HEADING), "it listens to nothing: no section");
@@ -269,7 +279,7 @@ fn the_bot_s_page_lists_what_it_listens_to_each_one_folded(cx: &mut TestAppConte
         label(cx, format!("{HEADING}-title")).as_deref(),
         Some("Listens to")
     );
-    assert!(top(cx, HEADING) > top(cx, AGENTS_HEADING));
+    assert!(top(cx, HEADING) > top(cx, TASKS_HEADING));
     assert_eq!(expanded(cx, HEADING), Some(true));
 
     // Each is folded, its title and its last sign on it.
@@ -322,6 +332,7 @@ fn the_bot_s_page_lists_what_it_listens_to_each_one_folded(cx: &mut TestAppConte
 fn the_bot_s_page_pauses_and_removes_a_subscription(cx: &mut TestAppContext) {
     let user = user();
     let (_, mcp) = bot(&user);
+    task(&mcp);
     practice(&mcp);
     let id = number(&user, "Practice under 60");
     let (shell, cx) = window(&user, cx);
@@ -354,7 +365,7 @@ fn the_bot_s_page_pauses_and_removes_a_subscription(cx: &mut TestAppContext) {
     cx.update(|window, cx| window.click(format!("{REMOVAL}-action"), cx));
     until(&shell, cx, "the section gone", |cx| !present(cx, HEADING));
     assert!(listens(&user).is_empty());
-    assert!(present(cx, AGENTS_HEADING), "the others stay");
+    assert!(present(cx, TASKS_HEADING), "the others stay");
 }
 
 #[gpui_kit::test]

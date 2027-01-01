@@ -191,6 +191,9 @@ no_bot:
 
 bot_page:
   sessions: "Sessions"
+  lately: "Done lately"
+  helpers: "Helpers"
+  nothing: "Nothing yet. What %{bot} works on shows here."
   work: "Its work"
   waits: "Waiting for you"
   where:
@@ -210,8 +213,28 @@ coming:
   comes_back: "Comes back"
   next: "%{often}, next on %{at}"
   next_there: "%{often}, next on %{at}, on %{machine}"
+  more:
+    one: "%{count} more"
+    other: "%{count} more"
+  all: "What %{bot} will do, and when."
+  none: "Nothing is planned."
+  nothing_more: "Nothing more was said."
+  now: "now"
+  late: "Doing it now: This PC was off at %{at}"
+  late_there: "Doing it now: %{machine} was off at %{at}"
   remove: "Remove"
+  remove_asks: "Remove…"
   not_removed: "Not removed"
+  change:
+    open: "Change"
+    title: "Change it"
+    what: "What it does"
+    day: "Which day"
+    hour: "At"
+    write_day: "Write the day like 2027-01-11"
+    write_hour: "Write the time like 8:30"
+    past: "This time is already past"
+    refused: "Not changed"
   days:
     every: "every day"
     weekdays: "weekdays"

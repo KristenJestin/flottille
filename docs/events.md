@@ -728,6 +728,13 @@ task's card, posted once when work on it starts, which the window draws from the
 now; and `bot.task_dropped` `{"task", "title", "reason", "line"}`, the line that says it was
 dropped.
 
+### `bot.date_set`
+
+`{"agent", "wake", "at", "why"}`, in the bot's conversation: the bot set a date, or moved one (`wake` with
+`at`, `docs/tools.md`, "Waking later"; one asked in `minutes` says nothing). `wake` is the id it was first
+set under (`bot.coming`'s `first`), `at` its hour in milliseconds, `why` its text. The window draws it as a
+card, from the date as it is now, while it is still to come (`docs/bots.md`, "What is coming").
+
 ### `bot.task_proof`
 
 `{"agent", "kind": "file", "name", "shown"}`, in the bot's conversation: the file kept of a task's

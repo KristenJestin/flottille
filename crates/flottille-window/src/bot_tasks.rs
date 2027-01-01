@@ -4,6 +4,7 @@
 //! its tasks. The user reads them and never manages one.
 
 use std::collections::{HashMap, HashSet};
+use std::fmt::Display;
 
 use flottille_protocol::refs::Ref;
 use flottille_protocol::words;
@@ -24,6 +25,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::design::{Scale as _, radius, step};
 use crate::model::{Blocked, ago};
+use crate::sentences::say;
 use crate::shell::Shell;
 use crate::state::{AgentState, Pill, StateIcon, Status};
 
@@ -75,10 +77,29 @@ pub struct Task {
     pub stuck_days: Option<u64>,
     /// Whom it waits for, other than the user (#2614); a daemon of before says none.
     pub waits_for: Option<Blocked>,
+    /// What it is doing, when its machine knows it for sure (#2678).
+    pub doing: Option<Doing>,
     /// What the last session its bot stopped left it (#2077).
     pub handoff: Option<Handoff>,
     /// When it last changed, in milliseconds.
     pub updated_at: u64,
+}
+
+/// What a task is doing, as its machine says it in a sentence (`docs/protocol.md`, "What the daemon
+/// says in a sentence").
+#[derive(Clone, Debug, PartialEq)]
+pub struct Doing {
+    pub code: String,
+    pub says: String,
+}
+
+impl Doing {
+    fn of(value: &Value) -> Option<Doing> {
+        Some(Doing {
+            code: text_of(&value["code"])?,
+            says: text_of(&value["says"])?,
+        })
+    }
 }
 
 /// A watch of a task: a subscription of its bot's that belongs to it, and what it follows.
@@ -198,6 +219,7 @@ impl Task {
             reason: text_of(&value["reason"]),
             stuck_days: value["stuck_days"].as_u64(),
             waits_for: Blocked::of(&value["waits_for"]),
+            doing: Doing::of(&value["doing"]),
             handoff: Handoff::of(&value["handoff"]),
             updated_at: value["updated_at"].as_u64().unwrap_or_default(),
         }
@@ -213,6 +235,13 @@ impl Task {
         self.stuck_days
             .filter(|_| self.group() > WAITS)
             .map(|days| words::task_rail_state(&self.state, Some(days)))
+    }
+
+    /// The sentence of what it is doing, said under its title as it is given; not that it waits for
+    /// the user among those that do, which its group says.
+    fn doing_said(&self) -> Option<&str> {
+        let doing = self.doing.as_ref()?;
+        (doing.code != "you" || self.group() > 0).then_some(doing.says.as_str())
     }
 
     /// Its title without the key of a ticket it holds at its head, which its line says under it.
@@ -319,14 +348,14 @@ pub fn list_id() -> ElementId {
 pub fn no_task_id() -> ElementId {
     ElementId::Name("bot-tasks-none".into())
 }
-pub fn task_line_id(task: u64) -> ElementId {
+pub fn task_line_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}").into())
 }
 /// How long a task has not moved, on its line (`Stuck 3 days`): its group says its state.
-pub fn task_state_id(task: u64) -> ElementId {
+pub fn task_state_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-state").into())
 }
-pub fn task_session_id(task: u64, session: &str) -> ElementId {
+pub fn task_session_id(task: impl Display, session: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-session-{session}").into())
 }
 pub fn card_id(task: u64) -> ElementId {
@@ -379,7 +408,7 @@ pub fn card_proof_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-proof-said").into())
 }
 /// What proves an open task, under its line in the rail.
-pub fn task_proof_id(task: u64) -> ElementId {
+pub fn task_proof_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-proof-said").into())
 }
 /// What the card says of where its task is: `in the rail`; a click on the card shows it there.
@@ -395,11 +424,11 @@ pub fn card_launched_by_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-launched-by").into())
 }
 /// The fades of a line's or a card's words that change: what a test reads the cross-fade by.
-pub fn task_title_fade_id(task: u64) -> ElementId {
+pub fn task_title_fade_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title-fade").into())
 }
 /// Whom a task waits for, on its line in the rail, and what for: `Maya · review of #12`, its two parts `<id>-names`, never cut, and `<id>-why`.
-pub fn task_waits_id(task: u64) -> ElementId {
+pub fn task_waits_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-waits").into())
 }
 /// The same on its card, under its title.
@@ -407,35 +436,40 @@ pub fn card_waits_id(task: u64) -> ElementId {
     ElementId::Name(format!("task-card-{task}-waits").into())
 }
 /// The tickets and pull requests a task's line says under its title.
-pub fn task_refs_id(task: u64) -> ElementId {
+pub fn task_refs_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-refs").into())
 }
 /// A watch of a task, under its sessions in the rail: `Watching ticket #5: commented`.
-pub fn task_watch_id(task: u64, watch: &str) -> ElementId {
+pub fn task_watch_id(task: impl Display, watch: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-watch-{watch}").into())
 }
 /// The box every task's mark is drawn in, whatever the state: the titles start on one line.
 const MARK_BOX: f32 = 14.;
 
 /// A task's title on its line in the rail.
-pub fn task_title_id(task: u64) -> ElementId {
+pub fn task_title_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-title").into())
 }
 /// One of the tickets and pull requests a task's line names, a link when its page is known.
-pub fn task_ref_id(task: u64, said: &str) -> ElementId {
+pub fn task_ref_id(task: impl Display, said: &str) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-ref-{said}").into())
 }
+/// The row of a task, which unfolds as it comes and folds away as it leaves: two of them while it
+/// goes from one group to another.
+pub fn task_item_id(task: u64) -> ElementId {
+    ElementId::Name(format!("bot-task-{task}-item").into())
+}
 /// How long ago a task changed, at the right of its line.
-pub fn task_changed_id(task: u64) -> ElementId {
+pub fn task_changed_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-changed").into())
 }
 /// What is under a task's line once it is unfolded: its sessions and what it watches.
-pub fn task_body_id(task: u64) -> ElementId {
+pub fn task_body_id(task: impl Display) -> ElementId {
     ElementId::Name(format!("bot-task-{task}-body").into())
 }
 
 /// The fade of what a task's line says under its title.
-pub fn task_state_fade_id(task: u64) -> ElementId {
+pub fn task_state_fade_id(task: impl Display) -> ElementId {
     ElementId::NamedChild(std::sync::Arc::new(task_state_id(task)), "fade".into())
 }
 pub fn card_title_fade_id(task: u64) -> ElementId {
@@ -790,34 +824,27 @@ fn proof_link(
 /// The proof of `task` in one row, its word then what it opens: it unfolds and fades in as it
 /// comes, cross-fades as it changes and folds away. `row` is the row's own frame.
 fn proof_row(
-    key: &'static str,
+    (key, name): (&str, &str),
     id: ElementId,
     task: &Task,
     shell: WeakEntity<Shell>,
     p: Palette,
     row: impl FnOnce() -> gpui_kit::Div + 'static,
 ) -> gpui_design_system::PresenceOf {
-    let number = task.id;
+    let part = |part: &str| ElementId::Name(format!("task-{name}-{key}{part}").into());
+    let fade = part("-fade");
     let task = task.clone();
     let proof = task.proof.clone().map(SharedString::from);
-    presence_of(
-        ElementId::Name(format!("task-{number}-{key}").into()),
-        proof,
-        move |said| {
-            let shown = said.clone();
-            changing(
-                ElementId::Name(format!("task-{number}-{key}-fade").into()),
-                said,
-                move |_| {
-                    row()
-                        .child(div().flex_none().child(words::TASK_PROOF))
-                        .child(proof_link(id, &task, shown, shell, p))
-                        .into_any_element()
-                },
-            )
-            .into_any_element()
-        },
-    )
+    presence_of(part(""), proof, move |said| {
+        let shown = said.clone();
+        changing(fade, said, move |_| {
+            row()
+                .child(div().flex_none().child(words::TASK_PROOF))
+                .child(proof_link(id, &task, shown, shell, p))
+                .into_any_element()
+        })
+        .into_any_element()
+    })
 }
 
 /// The height of the line that says whom a task waits for, its tooltip's anchor.
@@ -1039,21 +1066,23 @@ pub struct TaskList {
     tasks: Tasks,
     /// The tasks were read: until then the list does not say that there is none.
     read: bool,
-    /// The headings of the groups and the tasks under the unfolded ones, in one list: a task that
-    /// changes group slides there.
+    /// The headings of the groups and the tasks under the unfolded ones, in one list, a task under its
+    /// group's name: one that changes group folds away in the one and unfolds in the other.
     listing: Listing<Row>,
-    /// The bot whose tasks they are, whom the folds of the groups are kept for.
-    bot: Option<String>,
+    /// The bot whose tasks they are, whom the folds of the groups are kept for: its id and its name.
+    bot: Option<(String, String)>,
+    /// Its page has nothing else to show either: the line that says so says it for the whole.
+    pub(crate) idle: bool,
     /// What each task last said under its title, still drawn while it folds away.
-    under: HashMap<u64, Under>,
+    under: HashMap<String, Under>,
     /// The instant the times ago are said at: it moves on only when one of them changes.
     now: u64,
     /// The tasks whose sessions are unfolded.
     unfolded: HashSet<u64>,
     /// The sessions under each task, as they come and go.
-    sessions: HashMap<u64, Listing<TaskSession>>,
+    sessions: HashMap<String, Listing<TaskSession>>,
     /// What each task watches, as it comes and goes.
-    watches: HashMap<u64, Listing<Watch>>,
+    watches: HashMap<String, Listing<Watch>>,
     /// The mark of each task (`task:<id>`) and of each of its sessions (`session:<id>:<session>`),
     /// which moves as its state changes.
     marks: HashMap<String, (Entity<Status>, Entity<StateIcon>)>,
@@ -1075,6 +1104,7 @@ impl TaskList {
             read: false,
             listing: Listing::default(),
             bot: None,
+            idle: false,
             under: HashMap::new(),
             now: crate::shell::now_ms(),
             unfolded: HashSet::new(),
@@ -1088,8 +1118,9 @@ impl TaskList {
         }
     }
 
-    /// The bot whose tasks they are, and the machine it runs on, `None` for this one.
-    pub fn set_bot(&mut self, bot: Option<String>, machine: Option<String>) {
+    /// The bot whose tasks they are, its id and its name, and the machine it runs on, `None` for this
+    /// one.
+    pub fn set_bot(&mut self, bot: Option<(String, String)>, machine: Option<String>) {
         self.bot = bot;
         self.machine = machine;
     }
@@ -1098,7 +1129,11 @@ impl TaskList {
     pub fn tick(&mut self, now: u64, cx: &mut Context<Self>) {
         let then = self.now;
         let mut open = self.tasks.open.iter();
-        if open.any(|task| ago(now, task.updated_at) != ago(then, task.updated_at)) {
+        // What was done lately says its day.
+        let day = crate::message_times::day;
+        if day(now) != day(then)
+            || open.any(|task| ago(now, task.updated_at) != ago(then, task.updated_at))
+        {
             self.now = now;
             cx.notify();
         }
@@ -1109,8 +1144,8 @@ impl TaskList {
         let kept = self
             .shell
             .upgrade()
-            .zip(self.bot.as_deref())
-            .and_then(|(shell, bot)| shell.read(cx).bot_section_open(bot, GROUPS[group]));
+            .zip(self.bot.as_ref())
+            .and_then(|(shell, (bot, _))| shell.read(cx).bot_section_open(bot, GROUPS[group]));
         kept.unwrap_or(crate::kept::section_at_first(GROUPS[group]))
     }
 
@@ -1120,7 +1155,7 @@ impl TaskList {
         Group::new(group_heading(group), words::TASK_GROUPS[group], count)
             .open(self.group_open(group, cx))
             .on_toggle(move |open, _, cx| {
-                if let Some(bot) = &bot {
+                if let Some((bot, _)) = &bot {
                     shell
                         .update(cx, |shell, cx| {
                             shell.set_bot_section(bot, GROUPS[group], open, cx)
@@ -1133,6 +1168,23 @@ impl TaskList {
 
     pub fn tasks(&self) -> &Tasks {
         &self.tasks
+    }
+
+    /// Whether they were read.
+    pub fn is_read(&self) -> bool {
+        self.read
+    }
+
+    /// The tasks done in the last days, the latest first.
+    pub fn lately(&self) -> Vec<&Task> {
+        let since = self.now.saturating_sub(LATELY_MS);
+        let done = self.tasks.history.iter().filter(|t| t.state == "done");
+        done.filter(|task| task.updated_at >= since).collect()
+    }
+
+    /// When the task `task` was done, as the list of those done lately says it: `16:12`, `Mon`.
+    pub(crate) fn done_said(&self, task: &Task) -> String {
+        crate::message_times::brief(task.updated_at, self.now)
     }
 
     pub fn set(&mut self, tasks: Tasks, cx: &mut Context<Self>) {
@@ -1236,6 +1288,9 @@ impl TaskList {
     }
 }
 
+/// How long a task done stays in what its bot did lately: seven days.
+const LATELY_MS: u64 = 7 * 24 * 60 * 60 * 1000;
+
 /// A row of the rail's tasks: the heading of a group and how many it holds, or a task.
 #[derive(Clone, PartialEq)]
 enum Row {
@@ -1243,11 +1298,16 @@ enum Row {
     Task(Box<Task>),
 }
 
+/// The key of the task `id` among the rows, in the group `group`.
+fn row_key(group: usize, id: u64) -> String {
+    format!("{}:{id}", GROUPS[group])
+}
+
 /// What a task's line says under its title.
 #[derive(Clone, Default)]
 struct Under {
-    /// Whom it waits for and what for (`Maya · review of #12`).
-    waits: Option<SharedString>,
+    /// What it is doing (`Waits for Maya · review of #12, since 29 December`).
+    doing: Option<SharedString>,
     stuck: Option<SharedString>,
     refs: Vec<Ref>,
 }
@@ -1255,7 +1315,7 @@ struct Under {
 impl Under {
     fn of(task: &Task) -> Under {
         Under {
-            waits: task.waits_said().map(SharedString::from),
+            doing: task.doing_said().map(|said| said.to_owned().into()),
             stuck: task.stuck_said().map(SharedString::from),
             refs: task.refs.clone(),
         }
@@ -1264,7 +1324,7 @@ impl Under {
     /// All of it in words, `None` when there is nothing to say.
     fn said(&self) -> Option<SharedString> {
         let refs = refs_said(&self.refs);
-        let parts = [self.waits.as_deref(), self.stuck.as_deref(), Some(&refs)];
+        let parts = [self.doing.as_deref(), self.stuck.as_deref(), Some(&refs)];
         let parts: Vec<&str> = parts
             .into_iter()
             .flatten()
@@ -1479,21 +1539,41 @@ impl Render for TaskList {
             rows.push(((*name).to_owned(), Row::Group(group, held.len())));
             if self.group_open(group, cx) {
                 let tasks = held.into_iter();
-                rows.extend(tasks.map(|t| (t.id.to_string(), Row::Task(Box::new(t.clone())))));
+                rows.extend(tasks.map(|t| (row_key(group, t.id), Row::Task(Box::new(t.clone())))));
             }
         }
         // Where a line of a folded group was says nothing of where it is once unfolded.
         self.drawn.borrow_mut().retain(|id, _| {
-            let key = id.to_string();
-            rows.iter().any(|(row, _)| *row == key)
+            let mut tasks = rows.iter().map(|(_, row)| row);
+            tasks.any(|row| matches!(row, Row::Task(task) if task.id == *id))
         });
         self.listing.sync(rows, now, reduce);
-        self.under
-            .retain(|id, _| open.iter().any(|task| task.id == *id));
-        self.sessions
-            .retain(|id, _| open.iter().any(|task| task.id == *id));
-        self.watches
-            .retain(|id, _| open.iter().any(|task| task.id == *id));
+        // Each row and the name its parts are known by: the task's number, but in the group a task
+        // left for another, where it folds away beside itself.
+        let rows: Vec<(Row, String, gpui_design_system::listing::Placement)> = self
+            .listing
+            .rows()
+            .map(|row| {
+                let name = match row.value {
+                    Row::Task(task) => {
+                        let now = open.iter().find(|open| open.id == task.id);
+                        match now.is_some_and(|now| now.group() != task.group()) {
+                            true => format!("{}-left-{}", task.id, task.group()),
+                            false => task.id.to_string(),
+                        }
+                    }
+                    Row::Group(group, _) => GROUPS[*group].to_owned(),
+                };
+                (row.value.clone(), name, row.placement)
+            })
+            .collect();
+        let shown = |name: &str| {
+            open.iter().any(|task| task.id.to_string() == name)
+                || rows.iter().any(|(_, row, _)| row == name)
+        };
+        self.under.retain(|name, _| shown(name));
+        self.sessions.retain(|name, _| shown(name));
+        self.watches.retain(|name, _| shown(name));
         // A ring ends, and goes with a task that left.
         self.rings.retain(|id, at| {
             open.iter().any(|task| task.id == *id) && now.saturating_duration_since(*at) < RING
@@ -1503,23 +1583,23 @@ impl Render for TaskList {
         }
         // The marks of what left the rail go with it.
         self.marks.retain(|key, _| {
-            open.iter().any(|task| {
-                *key == format!("task:{}", task.id)
+            let known = open.iter().map(|task| (task.id.to_string(), task));
+            let drawn = rows.iter().filter_map(|(row, name, _)| match row {
+                Row::Task(task) => Some((name.clone(), &**task)),
+                Row::Group(..) => None,
+            });
+            known.chain(drawn).any(|(name, task)| {
+                *key == format!("task:{name}")
                     || task
                         .sessions
                         .iter()
-                        .any(|session| *key == format!("session:{}:{}", task.id, session.id))
+                        .any(|session| *key == format!("session:{name}:{}", session.id))
             })
         });
         let shell = self.shell.clone();
         let machine = self.machine.clone();
-        let rows: Vec<(Row, gpui_design_system::listing::Placement)> = self
-            .listing
-            .rows()
-            .map(|row| (row.value.clone(), row.placement))
-            .collect();
         let mut items: Vec<AnyElement> = Vec::new();
-        for (row, placement) in rows {
+        for (row, name, placement) in rows {
             let task = match row {
                 Row::Task(task) => *task,
                 Row::Group(group, count) => {
@@ -1530,9 +1610,17 @@ impl Render for TaskList {
                 }
             };
             let id = task.id;
+            // Folding away in the group it left: its parts have names of their own.
+            let left = name != id.to_string();
             let unfolded = self.unfolded.contains(&id);
-            let turn = turning(task_line_id(id), unfolded, window, cx);
-            let listing = self.sessions.entry(id).or_default();
+            let turn = turning(task_line_id(&name), unfolded, window, cx);
+            let listing = self
+                .sessions
+                .entry(name.clone())
+                .or_insert_with(|| match left {
+                    true => Listing::default().at_rest(),
+                    false => Listing::default(),
+                });
             listing.sync(
                 task.sessions
                     .iter()
@@ -1548,13 +1636,13 @@ impl Render for TaskList {
                 .into_iter()
                 .map(|(session, placement)| {
                     let state = session_state(&session);
-                    let mark = self.mark(format!("session:{id}:{}", session.id), state, cx);
+                    let mark = self.mark(format!("session:{name}:{}", session.id), state, cx);
                     let working = state != AgentState::Idle;
                     Item::new(
-                        ElementId::Name(format!("bot-task-{id}-item-{}", session.id).into()),
+                        ElementId::Name(format!("bot-task-{name}-item-{}", session.id).into()),
                         placement,
                         rail_session_row(
-                            task_session_id(id, &session.id),
+                            task_session_id(&name, &session.id),
                             &session,
                             mark,
                             working,
@@ -1566,7 +1654,13 @@ impl Render for TaskList {
                     .into_any_element()
                 })
                 .collect();
-            let watching = self.watches.entry(id).or_default();
+            let watching = self
+                .watches
+                .entry(name.clone())
+                .or_insert_with(|| match left {
+                    true => Listing::default().at_rest(),
+                    false => Listing::default(),
+                });
             watching.sync(
                 task.watches
                     .iter()
@@ -1588,7 +1682,7 @@ impl Render for TaskList {
                         _ => None,
                     };
                     let element = div()
-                        .id(task_watch_id(id, row.key))
+                        .id(task_watch_id(&name, row.key))
                         .flex()
                         .items_start()
                         .gap(space::SM)
@@ -1631,7 +1725,7 @@ impl Render for TaskList {
                             .into_any_element(),
                     };
                     Item::new(
-                        ElementId::Name(format!("bot-task-{id}-watch-item-{}", row.key).into()),
+                        ElementId::Name(format!("bot-task-{name}-watch-item-{}", row.key).into()),
                         row.placement,
                         shown,
                     )
@@ -1645,12 +1739,12 @@ impl Render for TaskList {
             };
             let label = SharedString::from(format!("{} · {state}", task.title));
             let title = SharedString::from(task.short_title().to_owned());
-            // What it says under its title, on one line that wraps when it must: whom it waits for,
+            // What it says under its title, on one line that wraps when it must: what it is doing,
             // how long it has not moved, its tickets and its pull requests. It unfolds and folds
             // away with its words, and cross-fades as they change.
             let said = Under::of(&task);
             let whole = said.said();
-            let under = self.under.entry(id).or_default();
+            let under = self.under.entry(name.clone()).or_default();
             if whole.is_some() {
                 *under = said;
             }
@@ -1670,7 +1764,7 @@ impl Render for TaskList {
                         .clone()
                         .map(|project| (project, kind.to_owned(), one.key));
                     let linked = item_link(
-                        task_ref_id(id, &one.said),
+                        task_ref_id(&name, &one.said),
                         SharedString::from(one.said),
                         one.url,
                         item,
@@ -1691,26 +1785,29 @@ impl Render for TaskList {
                 .as_ref()
                 .map(|wait| crate::session::blocked_line(wait, true))
                 .unwrap_or_default();
-            let waits = under.waits.map(|said| {
-                // The group says that it waits.
-                let short = said.strip_prefix("Waits for ").unwrap_or(&said);
-                let words = waits_words(task_waits_id(id), short, p)
-                    .noted(said.clone())
-                    .test_support();
-                let tipped = tipped(
-                    div()
-                        .id(ElementId::Name(format!("bot-task-{id}-waits-tip").into()))
-                        .child(words),
-                    tip,
-                    WAITS_LINE,
-                    window,
-                    cx,
-                );
-                div().max_w_full().child(tipped)
+            let doing = under.doing.map(|said| {
+                let id = task_waits_id(&name);
+                let words = match said.contains(" · ") {
+                    true => waits_words(id, &said, p),
+                    false => div()
+                        .id(id)
+                        .text_small()
+                        .text_color(p.faint)
+                        .child(said.clone()),
+                };
+                let words = words.noted(said).test_support();
+                let line = div()
+                    .id(ElementId::Name(format!("bot-task-{name}-waits-tip").into()))
+                    .child(words);
+                let line = match tip.is_empty() {
+                    true => line.into_any_element(),
+                    false => tipped(line, tip, WAITS_LINE, window, cx).into_any_element(),
+                };
+                div().max_w_full().child(line)
             });
             let stuck = under.stuck.map(|said| {
                 div()
-                    .id(task_state_id(id))
+                    .id(task_state_id(&name))
                     .flex_none()
                     .mono_code()
                     .text_color(p.fail)
@@ -1720,7 +1817,7 @@ impl Render for TaskList {
             });
             let refs = (count > 0).then(|| {
                 div()
-                    .id(task_refs_id(id))
+                    .id(task_refs_id(&name))
                     .flex()
                     .mono_code()
                     .flex_wrap()
@@ -1730,8 +1827,8 @@ impl Render for TaskList {
                     .children(ref_links)
                     .test_support()
             });
-            let words_id = |part: &str| ElementId::Name(format!("bot-task-{id}-{part}").into());
-            let (grows, fades) = (words_id("under"), task_state_fade_id(id));
+            let words_id = |part: &str| ElementId::Name(format!("bot-task-{name}-{part}").into());
+            let (grows, fades) = (words_id("under"), task_state_fade_id(&name));
             let under = presence_of(words_id("under-shown"), whole, move |whole| {
                 let line = changing(fades, whole, move |_| {
                     div()
@@ -1741,7 +1838,7 @@ impl Render for TaskList {
                         .items_center()
                         .gap_x(space::SM)
                         .text_color(p.faint)
-                        .children(waits)
+                        .children(doing)
                         .children(stuck)
                         .children(refs)
                         .into_any_element()
@@ -1753,10 +1850,10 @@ impl Render for TaskList {
             // for the user, three dots while it waits for someone else, else a dot, filled when it
             // does not move, hollow when it is to do; it fades back in as its state changes.
             let state_icon =
-                rail_mark(&task).map(|state| self.mark(format!("task:{id}"), state, cx));
+                rail_mark(&task).map(|state| self.mark(format!("task:{name}"), state, cx));
             let stands = task.stuck_days.is_some();
             let mark = changing(
-                ElementId::Name(format!("bot-task-{id}-mark").into()),
+                ElementId::Name(format!("bot-task-{name}-mark").into()),
                 SharedString::from(state),
                 // Every mark in one box: the titles start on one line, whatever the state.
                 move |_| {
@@ -1783,22 +1880,26 @@ impl Render for TaskList {
             // Whole, on as many lines as it takes.
             let title = growing(
                 words_id("title-lines"),
-                changing(task_title_fade_id(id), title, move |title| {
-                    div()
-                        .id(task_title_id(id))
-                        .text_interface()
-                        .noted(title.clone())
-                        .child(title)
-                        .test_support()
-                        .into_any_element()
+                changing(task_title_fade_id(&name), title, {
+                    let id = task_title_id(&name);
+                    move |title| {
+                        div()
+                            .id(id)
+                            .text_interface()
+                            .noted(title.clone())
+                            .child(title)
+                            .test_support()
+                            .into_any_element()
+                    }
                 }),
             );
+            let changed_id = task_changed_id(&name);
             let changed = changing(
                 words_id("changed-fade"),
                 SharedString::from(ago(self.now, task.updated_at)),
                 move |said| {
                     div()
-                        .id(task_changed_id(id))
+                        .id(changed_id)
                         .flex_none()
                         .mt(step::HAIR)
                         .mono_small()
@@ -1811,7 +1912,7 @@ impl Render for TaskList {
                 },
             );
             let line = div()
-                .id(task_line_id(id))
+                .id(task_line_id(&name))
                 .aria_expanded(unfolded)
                 .aria_label(label)
                 .flex()
@@ -1852,8 +1953,8 @@ impl Render for TaskList {
             let empty = task.sessions.is_empty() && task.watches.is_empty() && task.proof.is_none();
             // What proves it, given before it is done: the row of a watch, its mark a check.
             let proof = proof_row(
-                "rail-proof",
-                task_proof_id(id),
+                ("rail-proof", &name),
+                task_proof_id(&name),
                 &task,
                 shell.clone(),
                 p,
@@ -1876,7 +1977,7 @@ impl Render for TaskList {
                 },
             );
             let body = div()
-                .id(task_body_id(id))
+                .id(task_body_id(&name))
                 .ml(space::MD)
                 .mb(space::SM)
                 .pl(space::SM)
@@ -1885,7 +1986,7 @@ impl Render for TaskList {
                 .flex()
                 .flex_col()
                 .child(presence(
-                    ElementId::Name(format!("bot-task-{id}-no-session").into()),
+                    ElementId::Name(format!("bot-task-{name}-no-session").into()),
                     empty,
                     div()
                         .px(space::SM)
@@ -1898,21 +1999,23 @@ impl Render for TaskList {
                 .children(watches)
                 .child(proof)
                 .test_support();
-            let ring = self.rings.get(&id).map_or(0.0, |at| {
+            let ring = self.rings.get(&id).filter(|_| !left).map_or(0.0, |at| {
                 ring_at(now.saturating_duration_since(*at).as_secs_f32() / RING.as_secs_f32())
             });
             // Where it is drawn, for the rail to scroll to it.
             let drawn = self.drawn.clone();
             let measure = gpui_kit::canvas(
                 move |bounds, _, _| {
-                    drawn.borrow_mut().insert(id, bounds);
+                    if !left {
+                        drawn.borrow_mut().insert(id, bounds);
+                    }
                 },
                 |_, _, _, _| {},
             )
             .absolute()
             .size_full();
             let content = div()
-                .id(ElementId::Name(format!("bot-task-{id}-ring").into()))
+                .id(ElementId::Name(format!("bot-task-{name}-ring").into()))
                 .relative()
                 .child(measure)
                 .flex()
@@ -1922,19 +2025,24 @@ impl Render for TaskList {
                 .border_color(p.ring_ink().opacity(ring))
                 .child(line)
                 .child(presence(
-                    ElementId::Name(format!("bot-task-{id}-sessions").into()),
+                    ElementId::Name(format!("bot-task-{name}-sessions").into()),
                     unfolded,
                     body,
                 ));
+            // Under its group's name, so that it unfolds anew where it comes.
+            let group = GROUPS[task.group()];
+            let item = Item::new(task_item_id(id), placement, content);
             items.push(
-                Item::new(
-                    ElementId::Name(format!("bot-task-{id}-item").into()),
-                    placement,
-                    content,
-                )
-                .into_any_element(),
+                div()
+                    .id(ElementId::Name(format!("rail-{group}-{id}").into()))
+                    .child(item)
+                    .into_any_element(),
             );
         }
+        let none = SharedString::from(match &self.bot {
+            Some((_, name)) if self.idle => say!("bot_page.nothing", bot = name),
+            _ => words::NO_OPEN_TASK.to_owned(),
+        });
         div()
             .id(list_id())
             .w_full()
@@ -1943,14 +2051,18 @@ impl Render for TaskList {
             .child(presence(
                 "bot-tasks-none-shown",
                 self.read && open.is_empty(),
-                div()
-                    .id(no_task_id())
-                    .px(space::SM)
-                    .py(space::XS)
-                    .text_detail()
-                    .text_color(p.faint)
-                    .child(words::NO_OPEN_TASK)
-                    .test_support(),
+                changing("bot-tasks-none-fade", none, move |none| {
+                    div()
+                        .id(no_task_id())
+                        .px(space::SM)
+                        .py(space::XS)
+                        .text_detail()
+                        .text_color(p.faint)
+                        .reads(none.clone())
+                        .child(none)
+                        .test_support()
+                        .into_any_element()
+                }),
             ))
             .children(items)
             .test_support()
@@ -1997,6 +2109,7 @@ pub fn card(
         reason: None,
         stuck_days: None,
         waits_for: None,
+        doing: None,
         handoff: None,
         updated_at: 0,
     });
@@ -2058,7 +2171,7 @@ pub fn card(
         },
     );
     let proof = proof_row(
-        "card-proof",
+        ("card-proof", &id.to_string()),
         card_proof_id(id),
         &task,
         shell.clone(),

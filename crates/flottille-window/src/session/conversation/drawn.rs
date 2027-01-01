@@ -649,7 +649,10 @@ impl ConversationView {
                     let block = self.model.blocks().get(at);
                     matches!(block, Some(Block::MessageWaits { .. }))
                 };
+                // The card of a date takes its space with it as it comes and goes.
+                let dated = matches!(self.model.blocks().get(at), Some(Block::DateSet { .. }));
                 let gap = match (waits(at + 1), waits(at)) {
+                    _ if dated => px(0.),
                     (true, _) => space::XS,
                     (_, true) if self.model.is_bot() => px(0.),
                     (_, true) => row_gap() - space::XS,

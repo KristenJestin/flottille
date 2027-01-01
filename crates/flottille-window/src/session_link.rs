@@ -622,7 +622,7 @@ pub enum SessionUpdate {
     BotTasks(crate::bot_tasks::Tasks),
     /// A bot's page: what is coming for it (`bot.coming`), read again as its wakes and its
     /// routines change.
-    BotComing(Vec<crate::coming::ComingRow>),
+    BotComing(crate::coming::Coming),
     /// A bot's page: what it listens to (`bot.listens`), read again as it changes and as
     /// something of it is heard.
     BotListens(crate::listens::Listens),
@@ -1444,6 +1444,14 @@ impl Link {
         if self.requests_only {
             self.read_browsers(&mut conn)?;
         }
+        // What is coming for a bot before its conversation: the card of a date still to come is there
+        // with it, and those of dates gone never show.
+        let mut late = false;
+        let coming_read =
+            self.bot.load(Ordering::SeqCst) && !self.requests_only && !self.conversation_only;
+        if coming_read {
+            late = self.read_coming(&mut conn)?;
+        }
         if !resume.read && !self.requests_only {
             let (events, earlier) = self.history(&mut conn, after)?;
             self.log.info(format!(
@@ -1472,9 +1480,12 @@ impl Link {
         let mut tasks_read = false;
         let mut attached: HashSet<String> = HashSet::new();
         if self.bot.load(Ordering::SeqCst) {
-            attached = self.read_tasks(&mut conn)?;
+            if !coming_read {
+                late = self.read_coming(&mut conn)?;
+            }
             self.read_listens(&mut conn)?;
-            self.read_coming(&mut conn)?;
+            // The last of what its work holds: whether it has some is known then.
+            attached = self.read_tasks(&mut conn)?;
             tasks_read = true;
         }
         let mut next_commands = Instant::now() + COMMANDS_EVERY;
@@ -1535,7 +1546,7 @@ impl Link {
                     self.read_listens(&mut conn)?;
                 }
                 if stale.coming || bot_now {
-                    self.read_coming(&mut conn)?;
+                    late |= self.read_coming(&mut conn)?;
                 }
                 if stale.tasks || bot_now {
                     attached = self.read_tasks(&mut conn)?;
@@ -1634,6 +1645,19 @@ impl Link {
             {
                 stale.coming = true;
                 stale.since.get_or_insert_with(Instant::now);
+            }
+            // A date that came is listed while the turn it woke the bot for runs, when it came late.
+            if tasks_read && agent == self.root {
+                let of_a_turn = matches!(
+                    name,
+                    "agent.prompted" | "agent.turn_ended" | "agent.released" | "agent.failed"
+                );
+                if late && of_a_turn {
+                    stale.coming = true;
+                    stale.since.get_or_insert_with(Instant::now);
+                    late = name == "agent.prompted";
+                }
+                late |= name == "subscription.ended" && data["why"] == "delivered";
             }
             // A following that pauses or resumes is the follower's subscription.
             let following = name.starts_with("session.following_");
@@ -2260,13 +2284,16 @@ impl Link {
         Ok(())
     }
 
-    /// What is coming for a bot, sent. A machine of before knows none of it, as above.
-    fn read_coming(&self, conn: &mut Conn) -> Result<(), String> {
-        if let Ok(answer) = conn.ask("bot.coming", json!({"bot": self.root}))? {
-            let rows = crate::coming::ComingRow::all_of(&answer);
-            self.send(SessionUpdate::BotComing(rows));
-        }
-        Ok(())
+    /// What is coming for a bot, sent; whether some of it came late, which it is at now. A machine of
+    /// before knows none of it, as above.
+    fn read_coming(&self, conn: &mut Conn) -> Result<bool, String> {
+        let Ok(answer) = conn.ask("bot.coming", json!({"bot": self.root}))? else {
+            return Ok(false);
+        };
+        let coming = crate::coming::Coming::of(&answer);
+        let late = coming.rows.iter().any(|row| row.late);
+        self.send(SessionUpdate::BotComing(coming));
+        Ok(late)
     }
 
     fn read_browsers(&self, conn: &mut Conn) -> Result<(), String> {

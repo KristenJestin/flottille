@@ -478,7 +478,7 @@ impl SessionPage {
             SessionUpdate::Subscriptions(rows) => {
                 // A bot's are read with its routines (`BotComing`).
                 if !self.coming.read(cx).is_bot() {
-                    let wakes = crate::coming::ComingRow::wakes_of(&rows);
+                    let wakes = crate::coming::Coming::wakes_of(&rows);
                     self.coming.update(cx, |list, cx| list.set(wakes, cx));
                 }
                 let list = self.subscriptions(cx);
@@ -504,12 +504,18 @@ impl SessionPage {
                 let options = self.reply.read(cx).options.clone();
                 options.update(cx, |options, cx| options.refused(reason, cx));
             }
-            SessionUpdate::BotComing(rows) => {
-                self.coming.update(cx, |list, cx| list.set(rows, cx));
+            // The rail lists it, and the card of each date in the conversation is drawn from it.
+            SessionUpdate::BotComing(coming) => {
+                let list = self.coming.clone();
+                list.update(cx, |list, cx| list.set(coming, cx));
+                self.conversation
+                    .update(cx, |conversation, cx| conversation.dates_changed(&list, cx));
+                self.note_work(cx);
             }
             SessionUpdate::BotListens(listens) => {
                 self.bot_listens
                     .update(cx, |list, cx| list.set(listens, cx));
+                self.note_work(cx);
             }
             // The list at the top reads them, and each task's card in the conversation.
             SessionUpdate::BotTasks(tasks) => {
@@ -517,6 +523,7 @@ impl SessionPage {
                 list.update(cx, |list, cx| list.set(tasks, cx));
                 self.conversation
                     .update(cx, |conversation, cx| conversation.tasks_changed(&list, cx));
+                self.note_work(cx);
             }
         }
     }

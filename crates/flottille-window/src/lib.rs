@@ -11,6 +11,7 @@ pub mod all_settings;
 pub mod arrange;
 pub mod ask_dock;
 pub mod attachments;
+pub mod bot_lately;
 pub mod bot_tasks;
 pub mod bots;
 pub mod brands;

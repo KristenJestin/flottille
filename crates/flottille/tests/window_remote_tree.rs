@@ -3197,9 +3197,12 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
         present(cx, toggle.clone())
     });
     settle(&shell, cx);
-    // The rail closed: its count still follows the server's news.
-    cx.update(|window, cx| window.click(toggle.clone(), cx));
-    settle(&shell, cx);
+    // The rail closed, as it is with nothing in it, and left so by the user: its count still follows
+    // the server's news.
+    for _ in 0..2 {
+        cx.update(|window, cx| window.click(toggle.clone(), cx));
+        settle(&shell, cx);
+    }
     let answer = mcp.call(
         "agent_launch",
         json!({"kind": "child", "machine": "server", "project": "app",
@@ -3207,7 +3210,7 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
     );
     assert!(!answer.error, "{}", answer.text);
     until(&shell, cx, "its agent counted, the rail closed", |cx| {
-        label(cx, counts.clone()).as_deref() == Some("No task · 1 agent")
+        label(cx, counts.clone()).as_deref() == Some("No task · 1 helper")
     });
     // Open, its row is in the bot's own list, the row of one of this machine: its whole title,
     // its "⋯" (#2124). Machines are one.
@@ -3248,7 +3251,9 @@ fn a_bot_s_agent_on_another_machine_is_in_its_rail(cx: &mut TestAppContext) {
         label(cx, counts.clone()).as_deref() == Some("No task")
     });
     settle(&shell, cx);
-    assert!(present(cx, "rail-agents-none".into()));
+    until(&shell, cx, "the helpers gone", |cx| {
+        !present(cx, "rail-agents-heading".into())
+    });
 }
 
 #[gpui_kit::test]

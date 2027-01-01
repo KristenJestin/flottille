@@ -1841,6 +1841,21 @@ impl Row {
                     .test_support()
                     .into_any_element()
             }
+            // A date its bot set: in full, what for, and what one does with it while it is to come. It
+            // unfolds as it is set, and folds away once it came or was removed.
+            Block::DateSet { .. } => {
+                if self.date.is_some() {
+                    self.date_was = self.date.clone();
+                }
+                let card = self
+                    .date_was
+                    .clone()
+                    .map(|date| crate::coming::card(&id, &date, self.page.clone(), p));
+                let card = div()
+                    .pb(crate::session::conversation::row_gap())
+                    .children(card);
+                presence(id("date-shown"), self.date.is_some(), card).into_any_element()
+            }
             // One line; a click opens the output in the panel the rail opens.
             Block::Command(result) => {
                 let (page, run) = (self.page.clone(), result.run.clone());

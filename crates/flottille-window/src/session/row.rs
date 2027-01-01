@@ -32,6 +32,7 @@ use super::reply::{Reply, SENDING};
 use super::sending::{NOT_SENT_LINE, RETRY};
 use super::timer::{ThinkingTimer, timed};
 use super::waiting::{Pending, RequestKey, pending_part};
+use crate::coming::ComingRow;
 use crate::conversation::{Block, Call, CallState, DiffLine, MEMORY_KIND, USER};
 use crate::inline_pictures::Pictures;
 use crate::links_card::LinksCard;
@@ -294,6 +295,10 @@ pub struct Row {
     /// change: a row that read the page to draw would be drawn again each time the page is.
     pub(super) bot: Option<Rc<OfBot>>,
     pub(super) task: Option<crate::bot_tasks::Task>,
+    /// The date of the card of one its bot set, as the page last read it, while it is to come; and
+    /// what the card last said, drawn while it folds away.
+    pub(super) date: Option<ComingRow>,
+    pub(super) date_was: Option<ComingRow>,
     pub(super) work: Option<bool>,
     /// Put it back of a dropped task's line was pressed: its button is dimmed while the message
     /// goes, until the task is read again.
@@ -395,6 +400,8 @@ impl Row {
                 task_card: crate::bot_tasks::CardParts::default(),
                 bot: None,
                 task: None,
+                date: None,
+                date_was: None,
                 work: None,
                 putting: false,
                 timed: false,

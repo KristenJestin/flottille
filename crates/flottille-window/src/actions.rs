@@ -1047,6 +1047,13 @@ pub enum Command {
     RemoveWake {
         wake: String,
     },
+    /// Gives a wake of the page's agent another hour (`at`, on its machine's clocks), other words or
+    /// both; it is told at its next turn.
+    ChangeWake {
+        wake: String,
+        at: Option<String>,
+        why: Option<String>,
+    },
     /// Pauses, resumes or removes the subscription `listen` of a bot.
     Listen {
         listen: u64,
@@ -2151,6 +2158,10 @@ pub enum Outcome {
     },
     /// A wake was removed as asked, or the daemon refused with why.
     WakeRemoved {
+        refused: Option<String>,
+    },
+    /// A wake was changed as asked, or the daemon refused with why.
+    WakeChanged {
         refused: Option<String>,
     },
     /// A subscription of a bot was paused, resumed or removed as asked, or the daemon refused with
@@ -5674,6 +5685,19 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::WakeRemoved { refused }
+        }
+        Command::ChangeWake { wake, at, why } => {
+            let mut asked = json!({"wake": wake});
+            for (key, value) in [("at", at), ("why", why)] {
+                if let Some(value) = value {
+                    asked[key] = json!(value);
+                }
+            }
+            let refused = match ask_alone(connect, "wake.change", asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::WakeChanged { refused }
         }
         Command::Listen { listen, act } => {
             let asked = json!({"listen": listen});

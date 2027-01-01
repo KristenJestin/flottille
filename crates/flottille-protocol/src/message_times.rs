@@ -65,6 +65,28 @@ pub fn brief(at: Moment, now: Moment, twelve: bool) -> String {
     }
 }
 
+/// When something is due, read at `now`, in the few letters a line of a list has room for: `today
+/// 18:00`, `tomorrow 09:00`, `Mon 08:30` within the week, `11 Jan 08:30` beyond.
+pub fn due(at: Moment, now: Moment, twelve: bool) -> String {
+    let time = clock(at, twelve);
+    match at.day() - now.day() {
+        ..=0 => format!("today {time}"),
+        1 => format!("tomorrow {time}"),
+        2..=6 => format!("{} {time}", &weekday(at.day())[..3]),
+        _ => {
+            let (day, month) = day_and_month(at.day());
+            format!("{day} {} {time}", &month[..3])
+        }
+    }
+}
+
+/// A date in full: `Monday 11 January, 08:30`.
+pub fn in_full(at: Moment, twelve: bool) -> String {
+    let (day, month) = day_and_month(at.day());
+    let time = clock(at, twelve);
+    format!("{} {day} {month}, {time}", weekday(at.day()))
+}
+
 /// The time of day of `at`, on a clock of twelve hours or of twenty-four: `16:12`, `4:12 PM`.
 pub fn clock(at: Moment, twelve: bool) -> String {
     let minutes = at.local().rem_euclid(86_400) / 60;
@@ -185,6 +207,20 @@ mod tests {
         assert_eq!(ago(7), "16 Dec");
         // Said by a machine whose clock is ahead.
         assert_eq!(brief(moment(TODAY + DAY), moment(TODAY), false), "00:00");
+    }
+
+    #[test]
+    fn a_date_to_come_is_said_short_on_a_line_and_in_full_on_its_card() {
+        let moment = |ms| Moment { ms, offset: 0 };
+        let ahead = |days: u64| moment(TODAY + days * DAY + 8 * HOUR + 30 * MINUTE);
+        let short = |days| due(ahead(days), moment(TODAY), false);
+        assert_eq!(short(0), "today 08:30");
+        assert_eq!(short(1), "tomorrow 08:30");
+        assert_eq!(short(2), "Fri 08:30");
+        assert_eq!(short(6), "Tue 08:30");
+        assert_eq!(short(7), "30 Dec 08:30");
+        assert_eq!(in_full(ahead(19), false), "Monday 11 January, 08:30");
+        assert_eq!(in_full(ahead(19), true), "Monday 11 January, 8:30 AM");
     }
 
     #[test]
