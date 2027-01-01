@@ -277,6 +277,11 @@ const SAID: &[(&str, usize, &str)] = &[
     ),
     ("shell/groups.rs", 1, "undone"),
     (
+        "shell/pieces.rs",
+        1,
+        "a ticket is handed to a bot in its talk, on another page",
+    ),
+    (
         "shell/snapshot.rs",
         4,
         "an agent of another session shares it",
@@ -1793,7 +1798,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 40] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
     (
         "services/page.rs",
         "leave_settings",
@@ -1978,6 +1983,12 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 40] = [
         "go",
         "self.close_modal(window, cx);",
         "the user goes to another page",
+    ),
+    (
+        "shell/navigation.rs",
+        "open",
+        "return self.close_piece(window, cx);",
+        "the user asks for the page under the piece, which is no form",
     ),
     ("shell/switcher.rs", "toggle", "self.close(cx);", CLICKED),
     ("shell/switcher.rs", "choose", "self.close(cx);", CLICKED),

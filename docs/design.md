@@ -1860,6 +1860,11 @@ English. Screens of the milestone "The window":
   session (the confirmation of the session page, counting the agents that end) and, on an ended
   session whose agent can resume, Resume, with no need to open the session first. A session is
   started in a place from the project page (each place's "New session here");
+- a project's page as its work (#2711, [`projects.md`](projects.md), "Its work"): its picture, its name and
+  its folder, New session and its settings; then what waits for the user, what is under way, what is to do
+  (the first five) and what was done lately, a piece a line, and at the side who works here and what comes.
+  A piece opens in the panel a session opens in over its bot's page, with the card of what waits for an
+  answer. It reaches the user with everything it leads to (#2712); until then a project's page is this:
 - a project page: a header with its name, its folder (relative to `~`), Settings and New workspace
   (its two buttons), and a chip per repository with the branch its checkout is on (none for a
   project of one repository); under it **New session**, which opens **the dialog that starts a

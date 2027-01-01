@@ -107,6 +107,7 @@ impl Shell {
                 page.update(cx, |page, cx| page.set_bot(Some(head), cx));
             }
         }
+        self.say_crew(cx);
         self.say_no_bot(cx);
         if let Some(made) = self.bot_to_open.clone()
             && bots.iter().any(|bot| bot.id == made)
@@ -1265,6 +1266,7 @@ impl Shell {
                         .update(cx, |settings, cx| settings.set_routines(&listed, cx));
                 }
             }
+            crate::bots::Then::Given { key, name } => self.given(&name, &key, refused, cx),
             crate::bots::Then::Owned(id) => {
                 // The projects of the routines it owns, in the order listed: its menus count them.
                 if let Ok(listed) = answer

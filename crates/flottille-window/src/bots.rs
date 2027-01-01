@@ -259,4 +259,6 @@ pub enum Then {
     /// `routine.list` of the bot's machine, read for how many routines it owns, which its menus
     /// say (#2042).
     Owned(String),
+    /// `bot.send` of the ticket `key` handed to the bot `name`.
+    Given { key: String, name: String },
 }

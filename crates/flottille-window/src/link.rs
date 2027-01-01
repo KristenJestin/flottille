@@ -206,6 +206,8 @@ pub enum Update {
     /// A routine of the project changed, a run of it ended, or a result of it was opened: the
     /// Routines tab reads them again.
     Routines { project: String },
+    /// A piece of the project's work changed: its page reads it again.
+    Work { project: String },
     /// An event of the memory (`memory.*`): its name, the project it is of (none for a global
     /// entry and for this machine's settings), and what it says.
     Memory {
@@ -948,6 +950,12 @@ fn follow(
         }
         if let Some(project) = routines_of(event) {
             let _ = updates.unbounded_send(Update::Routines { project });
+        }
+        if event.name == "project.work_changed"
+            && let Some(project) = event.data["project"].as_str()
+        {
+            let project = project.to_owned();
+            let _ = updates.unbounded_send(Update::Work { project });
         }
         if event.name.starts_with("memory.") {
             let _ = updates.unbounded_send(Update::Memory {

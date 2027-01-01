@@ -581,6 +581,53 @@ sign_in:
     waits: "It goes on by itself once you are signed in."
     not_yet: "You are not signed in yet. Is the terminal done?"
 
+project_work:
+  settings: "Settings of %{project}"
+  waits: "Waits for you"
+  progress: "In progress"
+  to_do: "To do"
+  done: "Done lately"
+  nothing: "Nothing runs here."
+  not_read: "The work of this project could not be read: %{why}"
+  again: "Try again"
+  answer: "Answer"
+  give: "Give to…"
+  hands: "Give to"
+  new_session: "A new session"
+  given: "%{bot} is asked to take %{key}"
+  not_given: "%{bot} could not be asked to take %{key}"
+  crew: "Who works here"
+  no_bot: "No bot yet."
+  open:
+    one: "%{count} open"
+    other: "%{count} open"
+  lead:
+    session: "A session of yours"
+    pull: "A pull request"
+    ticket: "A ticket"
+  checks:
+    passed: "Every check passed"
+    failed: "%{failing} of %{of} checks failed"
+    run: "%{ended} of %{of} checks ended"
+  piece:
+    close: "Close this piece of work"
+    by: "By %{bot}"
+    yours: "Yours"
+    ticket: "Ticket %{key}"
+    pull: "Pull request %{key}"
+    nothing_written: "Nothing more is written on this ticket."
+    not_read: "It could not be read: %{why}"
+    checks: "Checks"
+    checks_of: "Checks of %{key}"
+    passed:
+      one: "%{count} check passed"
+      other: "%{count} checks passed"
+    changes: "Changes"
+    sessions: "Sessions"
+    talk: "Talk to %{bot}"
+    open_pull: "Open the pull request"
+    open_ticket: "Open the ticket"
+
 new_session:
   title: "New session"
   start: "Start"

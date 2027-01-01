@@ -350,9 +350,11 @@ impl Shell {
             repositories: project.repositories.clone(),
             places,
             tracked: project.tracked,
+            row: row.clone(),
             machines: self.machine_sessions(&row, cx),
         };
         page.update(cx, |page, cx| page.set(data, cx));
+        self.say_crew(cx);
         self.feed_composer(self.front.as_deref(), &name, cx);
         if self
             .details_of
