@@ -260,6 +260,20 @@ session of the bot takes its place; what the session launched opens there too, o
 are in front of the user: neither rings, and what each says is read. A session
 of the user's own opens alone. It is the same for a bot, or a session, of another machine.
 
+### All its sessions
+
+**All of them are in one list** (#2689), which **All its sessions**, first in its page's "⋯" and its row's
+menu, opens in that same panel: those that wait for the user, at work, at rest and done, each part with
+its count and folded by its heading, the last first. A line says its title, the task it is for when that
+is not the same words (`For “Make the export test reliable”`), its machine when it is not the bot's, and,
+at rest or done, when (`16:12`, `Mon`, `12 Dec`). One of no task is there as any. What is listed and in
+what order is the daemon's to say (`bot.sessions`, `docs/protocol.md`), ended ones however old; it is
+read again at each thing that happens. A field at the top finds one by its title. A click opens it in the
+panel's place, its header's arrow, the mouse's Back button and Alt+Left leading back to the list as it
+was left; the cross and Escape close the panel. One that ended is taken up again from its page
+(**Resume**), as any. A run of its routines is its routine's, and is not there until it waits for the user.
+A bot of a machine of before 0.8 has those this window knows of, with no task.
+
 - **It wakes the bot only when its work ends**: its `report` (at the end of its turn, or
   after a minute when it goes on: `docs/tools.md`, "Following a session"), its `ask` (the question goes to the
   bot, which answers it with `session_send` or asks the user), its end, and its failure (a turn
@@ -1733,7 +1747,7 @@ what waits for it waits there; it comes back by itself with its machine.
   machine goes off and folds away once it is back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
-- **Its "⋯"** (and its row's menu): Settings… (name, role, mode, models, after how many days a task
+- **Its "⋯"** (and its row's menu): All its sessions ("The sessions it launches"), Settings… (name, role, mode, models, after how many days a task
   counts as not moving, whether it talks with the other bots, scope, look, and the machine it
   runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
   nothing of it is on its page), `Routines (n)` (how many

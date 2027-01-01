@@ -4774,6 +4774,20 @@ fn a_session_over_its_bot_s_page_at_rest_asks_for_no_frame(cx: &mut TestAppConte
             "(frames drawn, frames asked) {place}"
         );
     }
+    // All its sessions, in the same place (#2689).
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_sessions(bot.as_str().unwrap(), window, cx)
+    });
+    let line = flottille_window::bots::all_sessions::line_id(&session);
+    until(&shell, cx, "all its sessions", |cx| {
+        cx.update(|window, _| window.try_find(line.clone()).is_some())
+    });
+    settle(&shell, cx);
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked) all its sessions"
+    );
 }
 
 /// The session `title` a bot launches for its first task: its id.

@@ -242,6 +242,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     click(&shell, cx, flottille_window::bots::bot_menu_id());
 
     let entries: Vec<Option<String>> = [
+        "bot-menu-sessions-label",
         "bot-menu-settings-label",
         "bot-menu-notebook-label",
         "bot-menu-routines-label",
@@ -256,6 +257,7 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     assert_eq!(
         entries,
         [
+            Some("All its sessions".to_owned()),
             Some("Settings…".to_owned()),
             Some("Notebook".to_owned()),
             Some("Routines (0)".to_owned()),

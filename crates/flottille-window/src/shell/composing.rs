@@ -61,7 +61,11 @@ impl Shell {
             }
             // A bot has no project: the first shown is the dialog's.
             Some(
-                Selection::Bot(_) | Selection::Settings | Selection::Services | Selection::WhatsNew,
+                Selection::Bot(_)
+                | Selection::BotSessions(_)
+                | Selection::Settings
+                | Selection::Services
+                | Selection::WhatsNew,
             )
             | None => None,
         }

@@ -4,6 +4,7 @@
 //! settings of a bot, from its page's "⋯" or its row's menu: role, mode, models,
 //! scope, look and Remove bot…. There is no Stop and no Start: a bot is always on.
 
+pub mod all_sessions;
 mod avatar;
 mod form;
 mod header;
@@ -138,6 +139,10 @@ const BOT_MENU: &str = "bot-menu";
 pub fn bot_settings_entry_id() -> ElementId {
     "bot-menu-settings".into()
 }
+/// All its sessions, in a bot's page's "⋯" (#2689).
+pub fn bot_sessions_entry_id() -> ElementId {
+    "bot-menu-sessions".into()
+}
 pub fn bot_notebook_entry_id() -> ElementId {
     "bot-menu-notebook".into()
 }
@@ -243,6 +248,8 @@ pub enum Then {
     /// `project.list` of the bot's machine, the projects its settings offer; the bot as it was
     /// read.
     Projects(Box<Bot>),
+    /// `bot.sessions` of this bot on its machine, read for the list of all of them.
+    Sessions(String),
     /// `bot.notebook` of this bot on its machine, read to show it.
     Notebook(String),
     /// `provider.list` of this machine, read for the dialog of a bot of it.

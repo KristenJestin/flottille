@@ -24,6 +24,8 @@ pub(super) struct Bell {
     read: Option<Snapshot>,
     /// Whether its ended sessions are being read: one read at a time.
     ending: bool,
+    /// The sessions of [`Shell::want_ended`] that read was asked with.
+    with: Vec<String>,
 }
 
 impl Shell {
@@ -174,6 +176,7 @@ impl Shell {
                     _end: end,
                     read: None,
                     ending: false,
+                    with: Vec::new(),
                 },
             );
         }
@@ -222,12 +225,27 @@ impl Shell {
         }
     }
 
+    /// Asks `machine` for its ended session `id` too, from now on: one that ended before those its
+    /// list says. False while that machine is not followed.
+    pub(super) fn want_ended(&mut self, machine: &str, id: &str) -> bool {
+        if !self.bells.contains_key(machine) {
+            return false;
+        }
+        let wanted = self.wanted_there.entry(machine.to_owned()).or_default();
+        wanted.insert(id.to_owned());
+        self.ask_ended_of(machine);
+        true
+    }
+
     /// Asks `machine` for its ended sessions, off the UI thread, on its bell link's connection.
     fn ask_ended_of(&mut self, machine: &str) {
         let Some(bell) = self.bells.get_mut(machine).filter(|bell| !bell.ending) else {
             return;
         };
         bell.ending = true;
+        let wanted = self.wanted_there.get(machine);
+        let wanted: Vec<String> = wanted.into_iter().flatten().cloned().collect();
+        bell.with.clone_from(&wanted);
         self.asked_there.entry(machine.to_owned()).or_default().1 += 1;
         let (connect, updates) = (
             bell.connect.clone(),
@@ -236,7 +254,7 @@ impl Shell {
         let spawned = std::thread::Builder::new()
             .name("flottille-ended".into())
             .spawn(move || {
-                let read = link::read_ended(&connect, link::NOT_ANSWERING);
+                let read = link::read_ended(&connect, &wanted, link::NOT_ANSWERING);
                 let _ = updates.unbounded_send(Update::EndedThere(read));
             });
         if let Err(error) = spawned {
@@ -256,6 +274,7 @@ impl Shell {
             return;
         };
         bell.ending = false;
+        let with = std::mem::take(&mut bell.with);
         match read {
             Ok(read) => {
                 let look = self
@@ -290,11 +309,18 @@ impl Shell {
                     Some(state) => off_words(&machine, &state),
                     None => format!("{machine}'s ended sessions are not listed: {why}"),
                 };
+                self.not_read_there(&machine, &said, cx);
                 self.unlisted.insert(machine.clone(), said);
             }
         }
         self.say_unlisted(cx);
         self.show_merged(window, cx);
+        // One opened meanwhile was not asked for with them.
+        let wanted = self.wanted_there.get(&machine);
+        if wanted.is_some_and(|wanted| wanted.iter().any(|id| !with.contains(id))) {
+            self.ask_ended_of(&machine);
+        }
+        self.reopen_now(window, cx);
         self.ring(cx);
     }
 
@@ -415,7 +441,7 @@ impl Shell {
         // A bot's page is its conversation in sight: its requests ring no toast over its rail.
         let session = match &self.selected {
             Some(Selection::Session(id)) => Some(id.clone()),
-            Some(Selection::Bot(id)) => self.bot_session(id),
+            Some(Selection::Bot(id) | Selection::BotSessions(id)) => self.bot_session(id),
             _ => None,
         };
         let focused = self.following && window.is_window_active();
@@ -558,16 +584,17 @@ impl Shell {
                 shell
                     .update(cx, |shell, cx| {
                         let Some((session, name)) = routine.clone() else {
-                            return shell.open(opens.clone(), window, cx);
+                            shell.open(opens.clone(), window, cx);
+                            if let Some(sought) = &sought {
+                                shell.seek_waiting(sought, cx);
+                            }
+                            return;
                         };
                         // Its session may be read after the toast came, even after the click.
                         shell.run_to_open = Some((session.clone(), name));
                         shell.open_run_read(window, cx);
                         if shell.run_to_open.is_some() {
                             shell.seen.want(&session);
-                        }
-                        if let Some(sought) = &sought {
-                            shell.seek_waiting(sought, cx);
                         }
                     })
                     .ok();

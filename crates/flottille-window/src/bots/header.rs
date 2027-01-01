@@ -30,8 +30,8 @@ use crate::settings::Reveal;
 use crate::shell::{Selection, Shell};
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
-/// true), the same entries from this one code: its settings, its notebook (read only), its
-/// routines (`routines` of them, which open the Routines showing its own), its
+/// true), the same entries from this one code: all its sessions, its settings, its notebook (read
+/// only), its routines (`routines` of them, which open the Routines showing its own), its
 /// memory, what was done in its scope, Show its work (`show_work`), and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
@@ -50,6 +50,7 @@ pub fn menu(
     let entry = |key: &str| ElementId::Name(format!("{prefix}-{key}").into());
     let (work, w) = (shell.clone(), bot.to_owned());
     let (done, d) = (shell.clone(), bot.to_owned());
+    let (sessions, s) = (shell.clone(), bot.to_owned());
     let (settings, notebook, owned, memory, hide, remove) = (
         shell.clone(),
         shell.clone(),
@@ -67,6 +68,16 @@ pub fn menu(
             false => menu,
         };
         menu.entry(
+            entry("sessions"),
+            say!("bot_sessions.entry"),
+            Some(crate::glyphs::SESSION),
+            move |window, cx| {
+                sessions
+                    .update(cx, |shell, cx| shell.open_bot_sessions(&s, window, cx))
+                    .ok();
+            },
+        )
+        .entry(
             entry("settings"),
             SETTINGS_ENTRY,
             Some(crate::glyphs::SLIDERS),

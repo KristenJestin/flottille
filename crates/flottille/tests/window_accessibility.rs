@@ -415,7 +415,8 @@ fn through_the_pages(client: &Client, bot: String, seen: impl Fn(&Client)) {
     for page in [
         Selection::Project("app".into()),
         Selection::Services,
-        Selection::Bot(bot),
+        Selection::Bot(bot.clone()),
+        Selection::BotSessions(bot),
         Selection::ProjectSettings("app".into()),
     ] {
         let shell = client.shell.clone();

@@ -253,6 +253,11 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             let bot = find(daemon, &asked.bot)?;
             crate::bot_tasks::listed(daemon, &bot.id)
         }
+        "bot.sessions" => {
+            let asked: Named = serde_json::from_value(params)?;
+            let bot = find(daemon, &asked.bot)?;
+            crate::bot_sessions_all::listed(daemon, &bot.id)
+        }
         "bot.coming" => {
             let asked: Named = serde_json::from_value(params)?;
             let bot = find(daemon, &asked.bot)?;
