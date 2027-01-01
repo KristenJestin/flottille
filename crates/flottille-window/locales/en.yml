@@ -13,6 +13,7 @@ common:
   undo: "Undo"
   change: "Change…"
   edit: "Edit"
+  cancel: "Cancel"
   from_to: "from %{from} to %{to}"
 
 days:
@@ -485,6 +486,7 @@ settings:
       uses: "What they use"
       flottille: "Flottille"
   subjects:
+    no_text: "Nothing yet."
     all_machines:
       title: "All machines"
     general:
@@ -615,6 +617,7 @@ settings:
         title: "A new bot starts with"
         line: "Then each has its own settings. The bots you have do not change."
         own: "Its model"
+        own_line: "Talks with you and decides"
         propose: "Choose them for me"
         proposed: "Proposed from the programs that are ready. Change what you want, then save."
         clear: "Choose nothing"
@@ -684,6 +687,7 @@ settings:
         switch: "It sums up its conversation"
         switch_line: "It keeps what matters, and costs less"
         by: "Summed up by"
+        by_line: "Each summary counts on your account"
         past: "By itself, once this much is full"
         past_line: "Of all it can hold"
         percent: "%{percent}%"
@@ -738,6 +742,7 @@ settings:
       in_auto_line: "What is safe goes through. For the rest, a model allows it or asks you. It never refuses in your place."
       switch: "Let a model decide"
       model: "Which one"
+      model_line: "Each decision counts on your account"
       told: "What it is told"
       told_line: "On top of Flottille's rules, which always ask before anything destructive."
       words:

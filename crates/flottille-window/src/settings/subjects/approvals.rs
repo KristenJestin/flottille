@@ -11,7 +11,7 @@ use crate::design::HEADER;
 use crate::glyphs;
 use crate::sentences::say;
 use crate::settings::SettingsPage;
-use crate::settings::card::{SettingsCard, setting};
+use crate::settings::card::{SettingsCard, model_line, setting};
 use crate::settings::subject::{Line, Subject, place};
 
 pub static SUBJECT: Subject<SettingsPage> = Subject::new(
@@ -58,7 +58,14 @@ fn judge_card(page: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement
     .unlabelled()
     .disabled(page.judge_pending)
     .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
-    let model = page.judge_choice(say!("settings.subjects.approvals.model"), cx);
+    let name = say!("settings.subjects.approvals.model");
+    let model = model_line(
+        "judge-model-line",
+        name,
+        Some(say!("settings.subjects.approvals.model_line")),
+        page.judge_choice(name, cx),
+        cx,
+    );
     let unready = crate::not_ready::not_ready(
         "judge",
         &page.providers,
@@ -78,7 +85,7 @@ fn judge_card(page: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement
         .line_while(
             "judge-model-block",
             on,
-            div().w_full().py(space::MD).child(model).child(unready),
+            div().pb(space::XS).child(model).child(unready),
         );
     awaiting(
         "judge-waiting",

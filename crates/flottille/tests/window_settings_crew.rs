@@ -133,6 +133,33 @@ fn what_every_bot_is_told_is_kept_apart_from_what_every_session_is(cx: &mut Test
 }
 
 #[gpui_kit::test]
+fn a_text_is_read_until_edit_is_pressed_and_cancel_leaves_it_as_it_was(cx: &mut TestAppContext) {
+    let user = user();
+    user.call("rules.set", json!({"bots": true, "text": "Be brief."}))
+        .unwrap();
+    let (shell, cx) = window(&user, "bots", cx);
+    until(&shell, cx, "the text is read", |cx| {
+        label(cx, "bot-rules-read") == "Be brief."
+    });
+    assert!(!present(cx, "bot-rules-text"), "no field at rest");
+
+    click(&shell, "bot-rules-edit", cx);
+    until(&shell, cx, "its field takes its place", |cx| {
+        present(cx, "bot-rules-text") && !present(cx, "bot-rules-read")
+    });
+    let editor = page(&shell, cx).read_with(cx, |page, _| page.bot_rules().clone());
+    types(&editor, "Be long.", cx);
+    settle(&shell, cx);
+    click(&shell, "bot-rules-cancel", cx);
+
+    until(&shell, cx, "it is read again", |cx| {
+        label(cx, "bot-rules-read") == "Be brief." && !present(cx, "bot-rules-text")
+    });
+    let kept = user.call("rules.show", json!({"bots": true})).unwrap();
+    assert_eq!(kept["text"], "Be brief.");
+}
+
+#[gpui_kit::test]
 fn a_new_bot_starts_with_what_is_proposed_once_it_is_saved(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, "bots", cx);
@@ -192,12 +219,13 @@ fn nothing_chosen_the_page_says_what_flottille_does_by_default(cx: &mut TestAppC
         ("sessions-remind-minutes", "After 3 minutes"),
         ("sessions-days", "Never"),
         ("tool-results-limit", "8,000 characters"),
-        ("compaction-threshold", "70%"),
         ("sessions-workspaces", "In Flottille's folder"),
     ] {
         let said = label(cx, select);
         assert!(said.contains(says), "{select}: {said:?} is not {says:?}");
     }
+    // No program is ready to sum up: it is off, and its lines are not there.
+    assert!(!present(cx, "compaction-threshold"));
     let settings = page(&shell, cx);
     settings.read_with(cx, |page, _| {
         assert_eq!(page.filters_said(), Some(true));

@@ -124,7 +124,6 @@ impl SettingsPage {
         self.dressed(ModelChoice::new("judge", label, chosen))
             .models(models)
             .picked(self.providers.judge_picked)
-            .cost(judge_quota())
             .disabled(self.judge_pending)
             .on_choose(move |chosen, _, _, cx| {
                 if let Chosen::Model(provider, model) = chosen {
@@ -145,7 +144,7 @@ impl SettingsPage {
             .hint(say!("settings.judge.hint"))
             .disabled(self.judge_pending)
             .on_click(cx.listener(|this, _, _, cx| this.flip_judge(cx)));
-        let model = self.judge_choice(say!("settings.judge.model"), cx);
+        let model = (self.judge_choice(say!("settings.judge.model"), cx)).cost(judge_quota());
         let unready = crate::not_ready::not_ready(
             "judge",
             &self.providers,

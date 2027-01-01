@@ -524,7 +524,8 @@ General, Notifications, Bots, Sessions, Reviews and Approvals are drawn so too (
 a state of its own (the models, the mode of a new session) is one function that the dialog's section
 and the page's card both call; the rest of a card is the page's. Each text the user writes (what every
 bot, every session, every reviewer and the judge are told, what a summary keeps) is the one
-`RulesEditor`, whose title and sentence on the page are `page_words`'s. What rings has one list a kind
+`RulesEditor`, whose title and sentence on the page are `page_words`'s: there it is read, and "Edit"
+unfolds its field. A model is the control of its line, as any other (`card::model_line`). What rings has one list a kind
 (`Shown::heard_as` says what a kind does in one word, `Shown::hears` what choosing another asks of the
 daemon, the other kinds left as they are). **[test]** `window_settings_notifications.rs`,
 `window_settings_crew.rs`.

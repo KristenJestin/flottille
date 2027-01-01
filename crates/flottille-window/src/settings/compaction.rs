@@ -236,7 +236,6 @@ impl SettingsPage {
                     .and_then(|(_, _, effort)| effort.clone().map(Into::into)),
             )
             .picked(shown.picked)
-            .cost(say!("settings.compaction.cost"))
             .disabled(off)
             .on_choose({
                 let this = this.clone();
@@ -283,7 +282,8 @@ impl SettingsPage {
         .hint(say!("settings.compaction.hint"))
         .disabled(off)
         .on_click(cx.listener(|this, _, _, cx| this.flip_compaction(cx)));
-        let summary = self.summary_choice(say!("settings.compaction.written_by"), cx);
+        let summary = (self.summary_choice(say!("settings.compaction.written_by"), cx))
+            .cost(say!("settings.compaction.cost"));
         let automatic = Switch::new(
             "compaction-automatic",
             shown.automatic,

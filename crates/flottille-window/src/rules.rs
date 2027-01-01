@@ -10,16 +10,19 @@
 //! `judge.reset`), read at each judgement: a change reaches the next one; a part's guidance
 //! (Review's, `review.show`…) with its title; and a check's own instructions (`review.show
 //! {part}`), drawn bare, the field and its buttons, under the check's line.
+//!
+//! On the page of the settings a text is read, and "Edit" gives it its field: the one folds away as
+//! the other unfolds.
 
 use gpui_design_system::{
-    Button, Icon, Section, Switch, Toast, Type as _, follow_theme, hoverable, icon, palette,
-    presence, presence_of, space, toast, turning,
+    Button, Icon, Section, Switch, Toast, Type as _, changing, follow_theme, hoverable, icon,
+    palette, presence, presence_of, space, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Transformation, Window, div, px, radians,
+    AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TestSupportExt as _, Transformation, Window, div, px, radians,
 };
 use serde_json::{Value, json};
 
@@ -119,6 +122,8 @@ pub struct RulesEditor {
     judge: bool,
     /// It edits the compactor's guidance, not the rules.
     compaction: bool,
+    /// On the page of the settings the text is read, until "Edit" gives its field.
+    editing: bool,
     /// It edits the guidance of the part of Flottille of that name (Review's), not the rules:
     /// its title, as the window says it.
     part: Option<(String, String)>,
@@ -152,6 +157,7 @@ impl RulesEditor {
             bots: false,
             judge: false,
             compaction: false,
+            editing: false,
             part: None,
             heading: None,
             check: None,
@@ -515,6 +521,7 @@ impl RulesEditor {
             Ok(shown) => {
                 self.problem = None;
                 let keep = (!written || added) && self.is_edited(cx);
+                self.editing &= !written || added;
                 if !keep && let Some(field) = self.field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
                 }
@@ -554,6 +561,26 @@ impl RulesEditor {
         self.waiting = true;
         self.problem = None;
         self.write(Some(text), cx);
+        cx.notify();
+    }
+
+    /// Gives the text its field, on the page of the settings.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = true;
+        if let Some(field) = &self.field {
+            let focus = field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Leaves it: what was typed and not saved goes.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.problem = None;
+        if let (Some(shown), Some(field)) = (&self.shown, self.field.clone()) {
+            field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
+        }
         cx.notify();
     }
 
@@ -640,6 +667,10 @@ impl Render for RulesEditor {
                 .into(),
             )
         };
+        // On the page of the settings a text is read, and typed once "Edit" is pressed.
+        let words = self.page_words().filter(|_| as_page(cx));
+        let on_page = words.is_some();
+        let typing = !on_page || self.editing || self.save_shown(cx);
         // Under the field with the gap of whatever column holds it, and `XS` more.
         let footer = div()
             .flex()
@@ -662,6 +693,11 @@ impl Render for RulesEditor {
                     }
                 },
             )))
+            .children(on_page.then(|| {
+                Button::quiet(id("cancel"), say!("common.cancel"))
+                    .disabled(self.waiting)
+                    .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
+            }))
             .child(
                 Button::quiet(id("reset"), "Reset to default")
                     .disabled(!self.is_own() || self.waiting)
@@ -868,7 +904,15 @@ impl Render for RulesEditor {
             .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
             .children(global_body)
             .children(alone_switch.map(|switch| spaced(space::MD, switch)))
-            .child(spaced(space::MD, text))
+            .children(on_page.then(|| {
+                presence(id("read-block"), !typing, self.read_text(&id, cx)).space(space::MD)
+            }))
+            .child(match on_page {
+                true => presence(id("text-block"), typing, text)
+                    .space(space::MD)
+                    .into_any_element(),
+                false => spaced(space::MD, text).into_any_element(),
+            })
             .child(
                 presence_of(
                     id("repeats-block"),
@@ -921,14 +965,19 @@ impl Render for RulesEditor {
                 )
                 .space(space::MD),
             )
-            .child(spaced(space::MD + space::XS, footer))
+            .child(match on_page {
+                true => presence(id("footer-block"), typing, footer)
+                    .space(space::MD + space::XS)
+                    .into_any_element(),
+                false => spaced(space::MD + space::XS, footer).into_any_element(),
+            })
             .child(self.added_block(&id, cx));
         // The page of the settings has its own words for each text, over a card as its others.
-        if let Some((title, sentence)) = self.page_words().filter(|_| as_page(cx)) {
+        if let Some((title, sentence)) = words {
             return SettingsCard::new(section)
                 .title(title)
                 .sentence(sentence)
-                .line(div().pb(space::MD).child(body))
+                .line(div().py(space::MD).child(body))
                 .into_any_element();
         }
         crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
@@ -966,6 +1015,57 @@ impl RulesEditor {
                 say!("settings.subjects.sessions.told.line"),
             ),
         })
+    }
+
+    /// The text as it is read on the page of the settings, "Edit" at its right; under it, that the
+    /// bots follow the sessions' while they have none of their own.
+    fn read_text(&self, id: &dyn Fn(&str) -> ElementId, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let text = (self.shown.as_ref()).map(|shown| shown.text.trim().to_owned());
+        let said = SharedString::from(match text.as_deref() {
+            None => String::new(),
+            Some("") => say!("settings.subjects.no_text").to_owned(),
+            Some(text) => text.to_owned(),
+        });
+        let (read, follows) = (id("read"), id("follows"));
+        let said = changing(id("read-change"), said, move |said| {
+            div()
+                .id(read.clone())
+                .reads(said.clone())
+                .text_interface()
+                .text_color(p.text)
+                .child(said)
+                .test_support()
+                .into_any_element()
+        });
+        let under = self.footer().filter(|_| self.bots).map(SharedString::from);
+        div()
+            .flex()
+            .items_start()
+            .gap(space::LG)
+            .child(
+                div().flex_1().min_w_0().child(said).child(
+                    presence_of(id("follows-block"), under, move |line| {
+                        div()
+                            .id(follows.clone())
+                            .reads(line.clone())
+                            .text_detail()
+                            .text_color(p.mute)
+                            .child(line)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .space(space::SM),
+                ),
+            )
+            .child(
+                div().flex_none().child(
+                    Button::secondary(id("edit"), say!("common.edit"))
+                        .disabled(self.shown.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+                ),
+            )
+            .into_any_element()
     }
 
     /// What was added from the memory, under the text: shown while there is some, editable in

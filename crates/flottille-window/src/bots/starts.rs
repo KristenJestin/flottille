@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use super::form::{ModelOffer, ModelPick, model_field, starts_on};
+use super::form::{ModelOffer, ModelPick, model_choice, starts_on};
 use super::models::ModelList;
 use crate::a11y::Told as _;
 use crate::actions::Command;
@@ -25,7 +25,7 @@ use crate::commands::{ShellOf, perform_later};
 use crate::design::{BUTTON, Scale as _};
 use crate::providers::Providers;
 use crate::sentences::say;
-use crate::settings::card::SettingsCard;
+use crate::settings::card::{SettingsCard, model_line};
 
 /// What an answer is to.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -247,13 +247,14 @@ impl NewBotStarts {
             only: None,
             see: see.clone(),
         };
-        let model = model_field(
-            "bot-starts-model".into(),
-            say!("settings.subjects.bots.starts.own"),
-            &self.own,
-            offer(),
-            Self::set_own,
-            None,
+        let name = say!("settings.subjects.bots.starts.own");
+        let (id, set) = ("bot-starts-model", Self::set_own);
+        let model = model_choice(id.into(), name, &self.own, offer(), set, None, cx);
+        let model = model_line(
+            "bot-starts-own",
+            name,
+            Some(say!("settings.subjects.bots.starts.own_line")),
+            model,
             cx,
         );
         let sessions = self.sessions.field(offer(), Self::sessions_list, cx);
@@ -301,7 +302,7 @@ impl NewBotStarts {
             )));
         let line = |content: AnyElement| div().w_full().py(space::MD).child(content);
         div()
-            .child(line(model))
+            .child(model)
             .child(line(sessions))
             .child(line(helpers))
             .child(footer)

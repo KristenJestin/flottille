@@ -20,7 +20,7 @@ use crate::a11y::Told as _;
 use crate::design::{HEADER, SELECT, Scale as _, WIDE_SELECT};
 use crate::glyphs;
 use crate::sentences::{say, say_count};
-use crate::settings::card::{SettingsCard, folded, setting};
+use crate::settings::card::{SettingsCard, folded, model_line, setting};
 use crate::settings::compaction::{KEPTS, MAXIMUMS, MINIMUMS, THRESHOLDS, margins};
 use crate::settings::subject::{Line, Subject, place};
 use crate::settings::{DAYS, LIMITS, REMIND_MINUTES, Reveal, SettingsPage, grouped};
@@ -235,9 +235,14 @@ fn done(page: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement {
 
 fn starts(page: &SettingsPage, cx: &mut Context<SettingsPage>) -> AnyElement {
     let model = div()
-        .w_full()
-        .py(space::MD)
-        .child(page.new_session_choice(cx))
+        .pb(space::XS)
+        .child(model_line(
+            "new-sessions-model",
+            say!("settings.subjects.sessions.starts.model"),
+            None,
+            page.new_session_choice(cx),
+            cx,
+        ))
         .child(page.new_session_notice(cx));
     let mode = div()
         .flex()
@@ -437,10 +442,16 @@ fn long(page: &SettingsPage, window: &mut Window, cx: &mut Context<SettingsPage>
         crate::not_ready::opens_providers(page.shell.clone()),
         cx,
     );
+    let name = say!("settings.subjects.sessions.long.by");
     let by = div()
-        .w_full()
-        .py(space::MD)
-        .child(page.summary_choice(say!("settings.subjects.sessions.long.by"), cx))
+        .pb(space::XS)
+        .child(model_line(
+            "compaction-by",
+            name,
+            Some(say!("settings.subjects.sessions.long.by_line")),
+            page.summary_choice(name, cx),
+            cx,
+        ))
         .child(unready);
     let past = never_or(
         "compaction-threshold",
