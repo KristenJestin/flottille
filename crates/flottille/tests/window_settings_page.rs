@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use flottille_window::Shell;
 use flottille_window::settings::Reveal;
-use flottille_window::settings::frame::{Frame, Framed, SettingsAsPage, body};
+use flottille_window::settings::frame::{Frame, Framed, body};
 use flottille_window::settings::subject::{LIT, Line, Subject, place};
 use flottille_window::shell::Selection;
 use gpui_design_system::Icon;
@@ -39,16 +39,7 @@ fn user() -> User {
 /// A window of that size whose settings are the page.
 fn window<'a>(
     user: &User,
-    size: (f32, f32),
-    cx: &'a mut TestAppContext,
-) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    window_with(user, size, true, cx)
-}
-
-fn window_with<'a>(
-    user: &User,
     (width, height): (f32, f32),
-    as_page: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let env = Environment {
@@ -57,9 +48,6 @@ fn window_with<'a>(
     };
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
-        if as_page {
-            cx.set_global(SettingsAsPage(true));
-        }
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
@@ -158,7 +146,7 @@ fn back_by_mouse_and_by_keyboard_to_where_one_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, WIDE, cx);
     click(&shell, "services", cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
 
     shell.update_in(cx, |s, window, cx| {
         s.open_settings_at(Reveal::Judge, window, cx)
@@ -173,7 +161,7 @@ fn back_by_mouse_and_by_keyboard_to_where_one_was(cx: &mut TestAppContext) {
     assert_eq!(subject(cx).as_deref(), Some("Approvals"));
     press(NavigationDirection::Back, cx);
     settle(&shell, cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
 
     // The keys do the same, both ways.
     cx.simulate_keystrokes("alt-right alt-right");
@@ -184,7 +172,7 @@ fn back_by_mouse_and_by_keyboard_to_where_one_was(cx: &mut TestAppContext) {
     assert_eq!(subject(cx).as_deref(), Some("Approvals"));
     cx.simulate_keystrokes("alt-left");
     settle(&shell, cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
 }
 
 #[gpui_kit::test]
@@ -345,23 +333,12 @@ fn a_narrow_page_has_one_column(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_settings_stay_the_dialog_of_before(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window_with(&user, WIDE, false, cx);
-    open(&shell, cx);
-    assert!(present(cx, "settings-dialog"));
-    assert!(present(cx, "settings-tabs-approvals"));
-    assert!(!present(cx, "settings-frame"));
-}
-
-#[gpui_kit::test]
 fn another_machine_s_settings_are_the_same_page(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server_on(Machine::of(runner()), runner());
     server
         .user
         .call("memory.set", json!({"on": false}))
         .unwrap();
-    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
     let (shell, cx) = window_any_machine::window(&pc, cx);
     click(&shell, "settings", cx);
     click(&shell, "settings-subject-memory", cx);
@@ -410,7 +387,6 @@ fn the_usage_is_the_chosen_machine_s(cx: &mut TestAppContext) {
             )
             .unwrap();
     }
-    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
     let (shell, cx) = window_any_machine::window(&pc, cx);
     click(&shell, "settings", cx);
     click(&shell, "settings-subject-usage", cx);

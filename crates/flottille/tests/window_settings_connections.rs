@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use flottille_window::Shell;
 use flottille_window::settings::Reveal;
-use flottille_window::settings::frame::SettingsAsPage;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext, px, size};
@@ -123,7 +122,6 @@ fn page<'a>(user: &User, cx: &'a mut TestAppContext) -> (Entity<Shell>, &'a mut 
     };
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
-        cx.set_global(SettingsAsPage(true));
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));

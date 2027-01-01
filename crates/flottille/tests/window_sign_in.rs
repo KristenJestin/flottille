@@ -105,7 +105,7 @@ fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     });
     click(cx, "settings");
     until(shell, cx, "the settings page is shown", |cx| {
-        visible(cx, "settings-tabs-agents")
+        visible(cx, "settings-subject-programs")
     });
 }
 

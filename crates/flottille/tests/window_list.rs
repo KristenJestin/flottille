@@ -615,12 +615,10 @@ fn its_head_and_its_foot_open_what_they_say(cx: &mut TestAppContext) {
     click(&shell, cx, "machines");
     let tab = shell.read_with(cx, |s, _| s.selected().cloned());
     assert_eq!(tab, Some(Selection::Settings));
-    assert!(present(cx, "machines-blocks"));
-    cx.simulate_keystrokes("escape");
-    settle(&shell, cx);
+    let at = |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.page_name(cx));
+    assert_eq!(at(cx).as_deref(), Some("settings:machines"));
     click(&shell, cx, "services");
-    let page = shell.read_with(cx, |s, _| s.selected().cloned());
-    assert_eq!(page, Some(Selection::Services));
+    assert_eq!(at(cx).as_deref(), Some("settings:services"));
     click(&shell, cx, "top-search");
     assert!(shell.read_with(cx, |s, cx| s.switcher().read(cx).is_open()));
 }

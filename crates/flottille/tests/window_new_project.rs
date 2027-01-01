@@ -213,9 +213,9 @@ fn a_folder_with_no_history_is_added_on_another_machine_from_the_settings(cx: &m
     let folder = notes(&server.user);
     let (shell, cx) = window(&pc, cx);
     click(&shell, "settings", cx);
-    click(&shell, "settings-tabs-general", cx);
+    click(&shell, "settings-subject-projects", cx);
 
-    click(&shell, "settings-new-project", cx);
+    click(&shell, "settings-add-project", cx);
     click(&shell, "add-project-machine-server", cx);
     until(&shell, cx, "the server is chosen", |cx| {
         shell.read_with(cx, |s, cx| {

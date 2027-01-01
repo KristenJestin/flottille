@@ -293,9 +293,9 @@ fn the_switch_records_timings_and_copies_their_summary(cx: &mut TestAppContext) 
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
         .unwrap();
     until(&shell, cx, "the general tab is there", |cx| {
-        present(cx, "settings-tabs-general")
+        present(cx, "settings-subject-version")
     });
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-version");
     until(&shell, cx, "the developer mode is read", |cx| {
         page.read_with(cx, |p, _| p.developer().is_some())
     });

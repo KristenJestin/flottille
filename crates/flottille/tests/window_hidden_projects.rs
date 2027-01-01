@@ -240,7 +240,7 @@ fn general_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     settle(shell, cx);
 }
 
@@ -329,7 +329,7 @@ fn a_hidden_project_is_not_offered_when_choosing_a_project(cx: &mut TestAppConte
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click("add-vault-entry", cx));
     settle(&shell, cx);
@@ -365,13 +365,8 @@ fn a_hidden_project_comes_back_from_settings(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     settle(&shell, cx);
-    assert_eq!(
-        label(cx, "hidden-projects-title").as_deref(),
-        Some("Hidden"),
-        "the section is on General"
-    );
     assert!(
         present(cx, "hidden-project-row-bravo"),
         "the project is listed"
@@ -451,7 +446,7 @@ fn the_row_menu_opens_the_settings_of_another_machine_s_project(cx: &mut TestApp
             .map(|page| page.entity_id())
     });
 
-    // The same entry as for a project of this machine, the same modal: the server's settings.
+    // The same entry as for a project of this machine, the same page: the server's settings.
     cx.update(|window, cx| window.hover(project_id("deploy"), cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.right_click(project_id("deploy"), cx));
@@ -470,17 +465,17 @@ fn the_row_menu_opens_the_settings_of_another_machine_s_project(cx: &mut TestApp
         })
     });
     settle(&shell, cx);
-    assert!(present(cx, "project-settings-dialog-title"), "a modal");
+    assert!(present(cx, "project-settings-subject-title"), "its page");
     assert_eq!(
         shell.read_with(cx, |s, _| s.machine_shown()).as_deref(),
         Some("server"),
         "the server's own settings"
     );
 
-    // Closed, the pc's page is where it was.
-    cx.simulate_keystrokes("escape");
+    // Back, the pc's page is where it was.
+    cx.simulate_keystrokes("alt-left");
     settle(&shell, cx);
-    assert!(!present(cx, "project-settings-dialog-title"));
+    assert!(!present(cx, "project-settings-subject-title"));
     assert_eq!(shell.read_with(cx, |s, _| s.machine_shown()), None);
     assert_eq!(
         shell.read_with(cx, |s, cx| {
@@ -998,7 +993,7 @@ fn a_hidden_project_is_not_offered_to_the_switcher_new_session_or_a_task_copy(
                 .is_some_and(|page| page.read(cx).is_loaded())
         })
     });
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-runs", cx));
     until(&shell, cx, "the task is listed", |cx| {
         present(cx, "task-more-check")
     });
@@ -1135,8 +1130,6 @@ fn a_removal_never_falls_back_on_a_hidden_project(cx: &mut TestAppContext) {
                 .is_some_and(|page| page.read(cx).has_read(cx))
         })
     });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click("project-more", cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click("remove-project", cx));
     settle(&shell, cx);

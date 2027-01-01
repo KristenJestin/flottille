@@ -948,7 +948,13 @@ fn the_tunnels_of_another_machine_are_listed(cx: &mut TestAppContext) {
     let local = answer["local_port"].as_u64().unwrap();
 
     let (shell, cx, _opened) = window(&machines.pc, cx);
-    shell.update_in(cx, |s, window, cx| s.open(Selection::Services, window, cx));
+    shell.update_in(cx, |s, window, cx| {
+        s.open_settings_at(
+            flottille_window::settings::Reveal::Line("services", ""),
+            window,
+            cx,
+        )
+    });
     // They are listed by machine, each with the address it opens on, and Close.
     until(&shell, cx, "the tunnels are listed", |cx| {
         present(cx, &format!("tunnels-row-{id}"))

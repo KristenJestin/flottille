@@ -186,10 +186,12 @@ fn of_settings(
         method,
         page: |project| Selection::ProjectSettings(project.to_owned()),
         tabs: &[
-            "project-settings-tabs-repositories",
-            "project-settings-tabs-workspaces",
-            "project-settings-tabs-tasks",
-            "project-settings-tabs-instructions",
+            "project-settings-subject-repositories",
+            "project-settings-subject-workspaces",
+            "project-settings-subject-runs",
+            "project-settings-subject-told",
+            "project-settings-subject-ends",
+            "project-settings-subject-tickets",
         ],
         edit: vec![edit.into()],
         typed: Box::new(move |shell, cx| {
@@ -663,7 +665,7 @@ fn a_tracker_of_a_page_made_again_shows_what_was_saved(cx: &mut TestAppContext) 
     ask(&user, "project.set_settings", params);
     let form = of_settings(
         "project.set_settings",
-        "tracker-row",
+        "edit-tracker",
         |page, cx| {
             let open = matches!(page.dialog(), Some(Dialog::Tracker));
             let field = page.keys_field().filter(|_| open)?;

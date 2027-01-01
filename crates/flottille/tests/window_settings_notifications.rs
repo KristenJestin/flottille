@@ -10,7 +10,6 @@ use std::sync::Arc;
 
 use flottille_core::notification_settings::{SOUND_KINDS, local_time, morning_of};
 use flottille_window::Shell;
-use flottille_window::settings::frame::SettingsAsPage;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -31,7 +30,6 @@ fn window<'a>(
     };
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
-        cx.set_global(SettingsAsPage(true));
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));

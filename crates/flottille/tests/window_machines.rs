@@ -363,14 +363,14 @@ fn toasts(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 /// Settings, Machines: the tab of its own, after Vault and before General.
-fn machines_tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    // Tall enough for the whole of the tab: what is clicked must be in view.
+fn on_machines(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    // Tall enough for the whole of the subject: what is clicked must be in view.
     cx.simulate_resize(size(px(1280.), px(3000.)));
     click(shell, cx, "settings");
     until(shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-machines")
+        present(cx, "settings-subject-machines")
     });
-    click(shell, cx, "settings-tabs-machines");
+    click(shell, cx, "settings-subject-machines");
 }
 
 /// Whether the window read the machine `name` from this machine's daemon.
@@ -394,7 +394,7 @@ fn the_machines_and_their_state_are_in_settings_not_in_the_sidebar(cx: &mut Test
     // No switcher: the sidebar lists every machine's sessions in one list.
     assert!(!present(cx, "machine-switcher"));
 
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the server's state", |cx| {
         label(cx, &member_tag("server")).as_deref() == Some("online")
     });
@@ -472,7 +472,7 @@ fn connect_from_the_page(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
 ) -> String {
-    machines_tab(shell, cx);
+    on_machines(shell, cx);
     until(shell, cx, "the one way in is offered", |cx| {
         present(cx, "connect-hub")
     });
@@ -504,7 +504,7 @@ fn the_first_machine_connects_with_the_hubs_code_in_one_dialog(cx: &mut TestAppC
     let hub = TestHub::new();
     let pc = Machine::new();
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the one way in is offered", |cx| {
         present(cx, "connect-hub")
     });
@@ -595,7 +595,7 @@ fn a_refused_code_stays_in_the_dialog(cx: &mut TestAppContext) {
     let hub = TestHub::new();
     let pc = Machine::new();
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the one way in is offered", |cx| {
         present(cx, "connect-hub")
     });
@@ -684,7 +684,7 @@ fn remove_asks_once_and_removes_the_row(cx: &mut TestAppContext) {
     set_up(&hub, &pc);
     pair(&hub, &laptop, "laptop", "controller");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "laptop's row is listed", |cx| {
         present(cx, "member-laptop")
     });
@@ -1019,7 +1019,7 @@ fn every_change_of_the_machines_page_is_animated(cx: &mut TestAppContext) {
     set_up(&hub, &pc);
     pair(&hub, &laptop, "laptop", "controller");
     let (shell, cx) = window(&pc, cx);
-    // Tall enough for the whole of the tab and the rows under it.
+    // Tall enough for the whole of the subject and the rows under it.
     cx.simulate_resize(size(px(1280.), px(3000.)));
     // Read whole before the page is measured: what the daemon answers later moves the sections.
     until(&shell, cx, "the machines are read", |cx| {
@@ -1032,12 +1032,12 @@ fn every_change_of_the_machines_page_is_animated(cx: &mut TestAppContext) {
     settle(&shell, cx);
     click(&shell, cx, "settings");
     until(&shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-machines")
+        present(cx, "settings-subject-machines")
     });
 
     // The sections show up one after the other, each rising into place: the second measured
     // from the first's bottom, which moves as the first's rows unfold.
-    cx.update(|window, cx| window.click("settings-tabs-machines", cx));
+    cx.update(|window, cx| window.click("settings-subject-machines", cx));
     let mut offsets = Vec::new();
     for _ in 0..60 {
         step(&shell, Duration::from_millis(16), cx);
@@ -1110,7 +1110,7 @@ fn settings_show_the_hub_and_whether_it_is_reachable(cx: &mut TestAppContext) {
     let pc = Machine::new();
     set_up(&hub, &pc);
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     // Its session made a moment after the pairing: said reachable once it is.
     until(&shell, cx, "the hub is shown reachable", |cx| {
         label(cx, HUB_TAG).as_deref() == Some("reachable")
@@ -1153,7 +1153,7 @@ fn settings_show_the_hub_and_whether_it_is_reachable(cx: &mut TestAppContext) {
 fn each_machine_says_it_is_reached_through_the_hub_or_why_not(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     let line = link_line("server");
     until(&shell, cx, "the server's link is said", |cx| {
         label(cx, &line).is_some_and(|said| said.contains("the hub"))
@@ -1214,7 +1214,7 @@ fn a_failure_is_said_without_the_state_and_the_time_the_tag_says() {
 fn changing_the_list_while_the_hub_is_unreachable_says_so(cx: &mut TestAppContext) {
     let (mut hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-pc")
     });
@@ -1238,7 +1238,7 @@ fn changing_the_list_while_the_hub_is_unreachable_says_so(cx: &mut TestAppContex
 fn the_notice_leaves_when_the_hub_is_back(cx: &mut TestAppContext) {
     let (mut hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-pc")
     });
@@ -1260,7 +1260,7 @@ fn the_notice_leaves_when_the_hub_is_back(cx: &mut TestAppContext) {
 fn the_link_change_of_a_row_fades(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     let line = link_line("server");
     until(&shell, cx, "the server's link is said", |cx| {
         label(cx, &line).is_some_and(|said| said.contains("the hub"))
@@ -1440,59 +1440,10 @@ fn off_machine() -> Machine {
 }
 
 #[gpui_kit::test]
-fn machines_is_a_tab_of_settings(cx: &mut TestAppContext) {
-    let keys: Vec<&str> = flottille_window::settings::SECTIONS
-        .iter()
-        .map(|(key, _)| *key)
-        .collect();
-    let vault = keys.iter().position(|k| *k == "vault").unwrap();
-    assert_eq!(keys[vault + 1], "machines", "after Vault: {keys:?}");
-    assert_eq!(keys[vault + 2], "usage", "then Usage: {keys:?}");
-    assert_eq!(keys[vault + 3], "general", "General last: {keys:?}");
-
-    let hub = TestHub::new();
-    let pc = Machine::new();
-    set_up(&hub, &pc);
-    let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
-    // Its sections, and none of them in General.
-    until(&shell, cx, "remote", |cx| present(cx, "remote"));
-    for section in ["hub", "devices"] {
-        let title = format!("{section}-title");
-        until(&shell, cx, section, |cx| present(cx, &title));
-    }
-    click(&shell, cx, "settings-tabs-general");
-    settle(&shell, cx);
-    for section in ["devices-title", "remote"] {
-        assert!(!present(cx, section), "{section} is not in General");
-    }
-
-    // An old link to General's machines section opens the tab.
-    let machines = flottille_window::settings::SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "machines")
-        .unwrap();
-    for link in ["general#machines", "settings:general#machines"] {
-        let at = flottille_window::settings::Reveal::from_link(link)
-            .unwrap_or_else(|| panic!("{link} is no link"));
-        shell.update_in(cx, |shell, window, cx| {
-            shell.open_settings_at(at, window, cx)
-        });
-        settle(&shell, cx);
-        let page = shell
-            .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
-            .unwrap();
-        assert_eq!(page.read_with(cx, |page, _| page.tab()), machines, "{link}");
-        click(&shell, cx, "settings-tabs-general");
-    }
-    assert!(flottille_window::settings::Reveal::from_link("general#appearance").is_none());
-}
-
-#[gpui_kit::test]
 fn turning_remote_on_in_settings_starts_the_link(cx: &mut TestAppContext) {
     let pc = off_machine();
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the notice is shown", |cx| {
         present(cx, "remote-notice")
     });
@@ -1526,7 +1477,7 @@ fn turning_remote_on_in_settings_starts_the_link(cx: &mut TestAppContext) {
 fn turning_remote_off_closes_the_links_and_keeps_the_hub(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the switch is shown", |cx| {
         present(cx, "remote-switch")
     });
@@ -1616,7 +1567,7 @@ fn a_protocol_mismatch_says_the_hub_is_old_and_how_to_update_it(cx: &mut TestApp
     });
     wait_for_hub(&pc, "needs an update");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the hub's reason is said", |cx| {
         present(cx, "hub-reason")
     });
@@ -1639,7 +1590,7 @@ fn a_machine_the_hub_no_longer_knows_says_so_and_offers_pair_again(cx: &mut Test
     let pc = Machine::new();
     set_up(&hub, &pc);
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-pc")
     });
@@ -1681,7 +1632,7 @@ fn a_device_the_list_dropped_says_the_hub_no_longer_knows_it(cx: &mut TestAppCon
     );
     wait_for_hub(&server, "refused");
     let (shell, cx) = window(&server, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the page says the hub forgot it", |cx| {
         present(cx, "devices-forgotten")
     });
@@ -1697,7 +1648,7 @@ fn pairing_again_replaces_the_old_membership(cx: &mut TestAppContext) {
     hub.reset();
     wait_for_hub(&pc, "reset");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "Pair again is offered", |cx| {
         present(cx, "pair-again")
     });
@@ -1736,7 +1687,7 @@ fn pairing_again_replaces_the_old_membership(cx: &mut TestAppContext) {
 fn changes_are_not_offered_while_the_hub_refuses(cx: &mut TestAppContext) {
     let (mut hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server")
     });
@@ -1780,7 +1731,7 @@ fn changes_are_not_offered_while_the_hub_refuses(cx: &mut TestAppContext) {
 fn one_click_is_one_request_and_one_toast(cx: &mut TestAppContext) {
     let (mut hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server")
     });
@@ -1831,7 +1782,7 @@ fn one_click_is_one_request_and_one_toast(cx: &mut TestAppContext) {
 fn removing_this_machine_says_it_leaves_the_hub(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server")
     });
@@ -1872,7 +1823,7 @@ fn look_words(member: &Value) -> String {
 fn a_device_row_shows_its_icon_in_its_colour(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server")
     });
@@ -1899,7 +1850,7 @@ fn a_phone_controller_is_not_offered_to_become_a_runner(cx: &mut TestAppContext)
     hub.says_it_is("phone", &pc.members(), "phone", "android");
     pc.wait_until_member_is("phone", "phone");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-phone")
     });
@@ -1932,7 +1883,7 @@ fn a_server_paired_as_a_controller_still_shows_the_command_to_make_it_a_runner(
     hub.says_it_is("phone", &pc.members(), "phone", "android");
     pc.wait_until_member_is("phone", "phone");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server") && present(cx, "member-phone")
     });
@@ -1954,7 +1905,7 @@ fn a_controller_is_in_the_machines_tab_with_its_role_and_the_hub_command(cx: &mu
     pair(&hub, &laptop, "laptop", "controller");
     pair(&hub, &phone, "phone", "viewer");
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-laptop") && present(cx, "member-phone")
     });
@@ -2018,7 +1969,7 @@ fn a_member_with_no_look_gets_the_defaults_of_its_key() {
 fn change_look_sets_the_icon_and_colour(cx: &mut TestAppContext) {
     let (_hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-server")
     });
@@ -2103,7 +2054,7 @@ fn the_machines_page_shows_no_addresses(cx: &mut TestAppContext) {
     // where this machine listens. Its devices and its hub are there.
     let (_hub, pc, _server) = pc_and_server(User::new());
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the devices are listed", |cx| {
         present(cx, "member-pc") && present(cx, "hub-state")
     });
@@ -2137,7 +2088,7 @@ fn notify_the_phone_is_chosen_in_settings_machines(cx: &mut TestAppContext) {
     let pc = Machine::new();
     set_up(&hub, &pc);
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the phone's section", |cx| {
         present(cx, "phone-title")
     });
@@ -2236,7 +2187,7 @@ fn a_late_pairing_does_not_close_a_connect_opened_since(cx: &mut TestAppContext)
     let hub = TestHub::new();
     let pc = Machine::new();
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the one way in is offered", |cx| {
         present(cx, "connect-hub")
     });
@@ -2271,7 +2222,7 @@ fn a_late_refusal_of_a_pairing_does_not_reach_a_connect_opened_since(cx: &mut Te
     let _hub = TestHub::new();
     let pc = Machine::new();
     let (shell, cx) = window(&pc, cx);
-    machines_tab(&shell, cx);
+    on_machines(&shell, cx);
     until(&shell, cx, "the one way in is offered", |cx| {
         present(cx, "connect-hub")
     });

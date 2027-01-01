@@ -148,7 +148,7 @@ fn the_global_title_rule_saves_and_shows_in_settings(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
-    click(&shell, cx, "settings-tabs-agents");
+    click(&shell, cx, "settings-subject-sessions");
     let section = page.read_with(cx, |page, _| page.title_rule().clone());
 
     // Its section, under New sessions, says none while the user wrote none.
@@ -215,7 +215,7 @@ fn the_project_title_rule_saves_and_shows_in_its_instructions(cx: &mut TestAppCo
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_project_settings(&shell, cx);
-    click(&shell, cx, "project-settings-tabs-instructions");
+    click(&shell, cx, "project-settings-subject-told");
     let section = page.read_with(cx, |page, _| page.convention("title_rule").clone());
 
     until(&shell, cx, "the section is drawn", |cx| {

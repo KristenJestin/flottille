@@ -305,10 +305,9 @@ fn the_sidebar_highlights_the_launcher_of_an_open_launch(cx: &mut TestAppContext
     );
     assert!(!present(cx, session_id(&led)), "the launch has no row");
 
-    // Another page (Settings is a modal over the page, which keeps its row): the launcher's
-    // row lets it go.
+    // Another page: the launcher's row lets it go.
     shell.update_in(cx, |shell, window, cx| {
-        shell.open(flottille_window::shell::Selection::Services, window, cx)
+        shell.open(flottille_window::shell::Selection::Settings, window, cx)
     });
     until(&shell, cx, "the launcher's row lets the state go", |cx| {
         highlighted(cx) == Some(false)

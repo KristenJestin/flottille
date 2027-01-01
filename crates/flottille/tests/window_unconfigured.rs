@@ -480,7 +480,6 @@ fn removing_another_machine_s_project_of_the_same_name_is_answered_on_its_page(
                 page.read_with(cx, |page, cx| page.is_loaded() && page.has_read(cx))
             })
     });
-    machines::click(&shell, "project-more", cx);
     machines::click(&shell, "remove-project", cx);
     machines::until(&shell, cx, "the confirmation is asked", |cx| {
         machines::present(cx, "project-removal-action")

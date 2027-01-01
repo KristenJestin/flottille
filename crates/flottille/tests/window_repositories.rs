@@ -170,6 +170,8 @@ fn open_settings(
         page(cx).is_some_and(|page| page.read_with(cx, |page, cx| page.has_read(cx)))
     });
     settle(cx);
+    cx.update(|window, cx| window.click("project-settings-subject-repositories", cx));
+    settle(cx);
     let page = page(cx).unwrap();
     page.read_with(cx, |page, _| page.repositories().clone())
 }
@@ -729,47 +731,6 @@ fn settings_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Pr
         .expect("the project's settings are open")
 }
 
-/// Opens the menu of the "Depends on" picker, as a click in its field does: the caret is in it and
-/// the text changes, which opens the menu on every item.
-fn open_dependencies(page: &Entity<ProjectSettingsPage>, cx: &mut VisualTestContext) {
-    let search = page.read_with(cx, |page, _| page.depends_search().unwrap().clone());
-    // The caret leaves the field and comes back: that is what opens the menu.
-    cx.update(|window, cx| window.blur(cx));
-    settle(cx);
-    cx.update(|window, cx| {
-        let focus = search.focus_handle(cx);
-        window.focus(&focus, cx);
-    });
-    settle(cx);
-}
-
-/// A click outside the menu closes it, as it does for a person, and does no more.
-fn close_dependencies(cx: &mut VisualTestContext) {
-    cx.update(|window, cx| window.click("settings-modal-title", cx));
-    settle(cx);
-}
-
-/// Adds the repository `path` to what the dialog's repository depends on, with the picker: typed
-/// in the field, so that a long menu shows it, then chosen.
-fn depend_on(page: &Entity<ProjectSettingsPage>, path: &str, cx: &mut VisualTestContext) {
-    open_dependencies(page, cx);
-    let search = page.read_with(cx, |page, _| page.depends_search().unwrap().clone());
-    cx.update(|window, cx| search.update(cx, |f, cx| f.set_value(path, window, cx)));
-    settle(cx);
-    let item = format!("depends-on-item-{path}");
-    cx.update(|window, cx| window.click(item, cx));
-    settle(cx);
-    close_dependencies(cx);
-}
-
-/// Takes `path` out of what it depends on, with the remove button of its chip.
-fn stop_depending_on(path: &str, cx: &mut VisualTestContext) {
-    close_dependencies(cx);
-    let button = format!("depends-on-chip-{path}-remove");
-    cx.update(|window, cx| window.click(button, cx));
-    settle(cx);
-}
-
 /// `trio`'s settings open on the dialog of `path`.
 fn open_dialog<'a>(
     user: &User,
@@ -784,7 +745,7 @@ fn open_dialog<'a>(
     let (shell, cx) = window(user, Arc::new(user.connector()), 1280., cx);
     open_settings(&shell, "trio", cx);
     let page = settings_page(&shell, cx);
-    let id = gpui_kit::ElementId::Name(format!("repository-{path}").into());
+    let id = gpui_kit::ElementId::Name(format!("edit-repository-{path}").into());
     cx.update(|window, cx| window.click(id, cx));
     settle(cx);
     assert!(page.read_with(cx, |page, _| page.dialog().is_some()));
@@ -957,353 +918,6 @@ fn a_base_branch_missing_on_the_remote_is_refused_in_the_dialog(cx: &mut TestApp
     });
 }
 
-#[gpui_kit::test]
-fn the_delete_the_branch_on_merge_switch_is_saved_in_the_repository_s_file(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let (shell, cx, page) = open_dialog(&user, "api", cx);
-
-    // Off by default, drawn with its label and what it does.
-    assert!(has("delete-branch-on-merge", cx));
-    page.read_with(cx, |page, _| assert!(!page.deletes_branch_on_merge()));
-    assert_eq!(pending_frames(cx), 0, "nothing moves at rest");
-
-    cx.update(|window, cx| window.click("delete-branch-on-merge", cx));
-    settle(cx);
-    page.read_with(cx, |page, _| assert!(page.deletes_branch_on_merge()));
-    assert_eq!(pending_frames(cx), 0, "the switch moved, then stopped");
-
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
-    });
-    let file = std::fs::read_to_string(user.project_file("trio")).unwrap();
-    let api = file.split("[[repositories]]").nth(1).unwrap();
-    assert!(api.contains("delete_branch_on_merge = true"), "{file}");
-    // Only the repository it was set on.
-    assert_eq!(file.matches("delete_branch_on_merge").count(), 1, "{file}");
-
-    // Opened again it shows what the file says, and off takes the key away.
-    settle(cx);
-    cx.update(|window, cx| window.click("repository-api", cx));
-    settle(cx);
-    page.read_with(cx, |page, _| assert!(page.deletes_branch_on_merge()));
-    cx.update(|window, cx| window.click("delete-branch-on-merge", cx));
-    settle(cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes again", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
-    });
-    let file = std::fs::read_to_string(user.project_file("trio")).unwrap();
-    assert!(!file.contains("delete_branch_on_merge"), "{file}");
-}
-
-#[gpui_kit::test]
-fn a_longer_dependency_cycle_is_said_through_the_repositories_it_crosses(cx: &mut TestAppContext) {
-    let user = user();
-    trio(&user);
-    let text = std::fs::read_to_string(user.project_file("trio"))
-        .unwrap()
-        .replace(
-            "path = \"web\"\n",
-            "path = \"web\"\ndepends_on = [\"lib\"]\n",
-        )
-        .replace(
-            "path = \"lib\"\n",
-            "path = \"lib\"\ndepends_on = [\"api\"]\n",
-        );
-    user.write_project_file("trio", &text);
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_settings(&shell, "trio", cx);
-    let page = settings_page(&shell, cx);
-    cx.update(|window, cx| window.click("repository-api", cx));
-    settle(cx);
-    depend_on(&page, "web", cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    settle(cx);
-
-    page.read_with(cx, |page, _| {
-        assert_eq!(
-            page.dialog_error(),
-            Some("api cannot depend on web: web already depends on api, through lib.")
-        );
-    });
-    assert_eq!(
-        std::fs::read_to_string(user.project_file("trio")).unwrap(),
-        text,
-        "nothing was written"
-    );
-}
-
-#[gpui_kit::test]
-fn the_dialog_of_a_repository_with_many_siblings_scrolls_in_a_small_window(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    trio(&user);
-    let mut text = std::fs::read_to_string(user.project_file("trio")).unwrap();
-    for n in 0..14 {
-        text.push_str(&format!("\n[[repositories]]\npath = \"extra-{n:02}\"\n"));
-    }
-    user.write_project_file("trio", &text);
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_settings(&shell, "trio", cx);
-    let page = settings_page(&shell, cx);
-    cx.update(|window, cx| window.click("repository-api", cx));
-    settle(cx);
-    cx.simulate_resize(size(px(1280.), px(480.)));
-    settle(cx);
-
-    let bounds = |id: &str, cx: &mut VisualTestContext| {
-        let id = id.to_owned();
-        cx.update(|window, _| window.find(id).bounds())
-    };
-    let viewport = cx.update(|window, _| window.viewport_size());
-    let (panel, title, save, cancel, last) = (
-        bounds("settings-modal", cx),
-        bounds("settings-modal-title", cx),
-        bounds("save-settings-modal", cx),
-        bounds("settings-modal-cancel", cx),
-        bounds("forge-kind-field-label", cx),
-    );
-    assert!(
-        panel.top() >= px(0.) && panel.bottom() <= viewport.height,
-        "the dialog fits the window: {panel:?} in {viewport:?}"
-    );
-    assert!(
-        title.top() >= panel.top()
-            && save.bottom() <= panel.bottom()
-            && cancel.bottom() <= panel.bottom(),
-        "title and buttons are in it: {title:?} {save:?} {cancel:?}"
-    );
-    assert!(
-        last.top() > panel.bottom(),
-        "the last section is further down"
-    );
-
-    cx.update(|window, cx| {
-        window.scroll(
-            "base-field-label",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-4000.))),
-            cx,
-        )
-    });
-    settle(cx);
-    assert_eq!(bounds("settings-modal-title", cx), title, "the title stays");
-    assert_eq!(bounds("save-settings-modal", cx), save, "Save stays");
-    let last = bounds("forge-kind-field-label", cx);
-    assert!(
-        last.bottom() <= save.top() && last.top() >= title.bottom(),
-        "the last section is now between the title and the buttons: {last:?}"
-    );
-    depend_on(&page, "extra-13", cx);
-    page.read_with(cx, |page, _| assert_eq!(page.depends(), ["extra-13"]));
-    settle(cx);
-    assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
-}
-
-#[gpui_kit::test]
-fn a_refusal_stays_in_sight_when_the_dialog_is_scrolled_to_the_end(cx: &mut TestAppContext) {
-    let user = user();
-    trio(&user);
-    let mut text = std::fs::read_to_string(user.project_file("trio"))
-        .unwrap()
-        .replace(
-            "path = \"web\"\n",
-            "path = \"web\"\ndepends_on = [\"api\"]\n",
-        );
-    for n in 0..14 {
-        text.push_str(&format!("\n[[repositories]]\npath = \"extra-{n:02}\"\n"));
-    }
-    user.write_project_file("trio", &text);
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_settings(&shell, "trio", cx);
-    let page = settings_page(&shell, cx);
-    cx.update(|window, cx| window.click("repository-api", cx));
-    settle(cx);
-    cx.simulate_resize(size(px(1280.), px(480.)));
-    settle(cx);
-    // The dialog goes to its end, `web` is chosen there, and Save is pressed: the refusal comes
-    // between the title and the buttons, in sight.
-    cx.update(|window, cx| {
-        window.scroll(
-            "base-field-label",
-            gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-4000.))),
-            cx,
-        )
-    });
-    settle(cx);
-    depend_on(&page, "web", cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    settle(cx);
-
-    let (panel, title, save, error) = cx.update(|window, _| {
-        (
-            window.find("settings-modal").bounds(),
-            window.find("settings-modal-title").bounds(),
-            window.find("save-settings-modal").bounds(),
-            window.find("settings-modal-error").bounds(),
-        )
-    });
-    assert!(
-        error.top() >= title.bottom() && error.bottom() <= save.top(),
-        "the refusal is between the title and the buttons, in sight: {error:?}"
-    );
-    assert!(
-        panel.top() >= px(0.) && panel.bottom() <= px(480.),
-        "{panel:?}"
-    );
-    assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
-}
-
-#[gpui_kit::test]
-fn a_dependency_cycle_is_refused_in_the_dialog(cx: &mut TestAppContext) {
-    let user = user();
-    trio(&user);
-    let text = std::fs::read_to_string(user.project_file("trio"))
-        .unwrap()
-        .replace(
-            "path = \"web\"\n",
-            "path = \"web\"\ndepends_on = [\"api\"]\n",
-        );
-    user.write_project_file("trio", &text);
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    open_settings(&shell, "trio", cx);
-    let page = settings_page(&shell, cx);
-    cx.update(|window, cx| window.click("repository-api", cx));
-    settle(cx);
-    open_dependencies(&page, cx);
-    assert!(
-        has("depends-on-item-web", cx) && has("depends-on-item-lib", cx),
-        "the other repositories, in the picker's menu"
-    );
-    assert!(!has("depends-on-item-api", cx), "never itself");
-
-    depend_on(&page, "web", cx);
-    page.read_with(cx, |page, _| assert_eq!(page.depends(), ["web"]));
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the refusal is shown", |cx| {
-        page.read_with(cx, |page, _| page.dialog_error().is_some())
-    });
-
-    page.read_with(cx, |page, _| {
-        assert!(page.dialog().is_some());
-        let why = page.dialog_error().unwrap();
-        assert_eq!(
-            why, "api cannot depend on web: web already depends on api.",
-            "a sentence, not the file's words"
-        );
-    });
-    assert_eq!(
-        std::fs::read_to_string(user.project_file("trio")).unwrap(),
-        text,
-        "nothing was written"
-    );
-    // Taken out again and another chosen, what the dialog holds saves.
-    stop_depending_on("web", cx);
-    depend_on(&page, "lib", cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
-    });
-    let after = user
-        .call("project.settings", json!({"name": "trio"}))
-        .unwrap();
-    assert_eq!(
-        after["repositories"][0]["depends_on"],
-        json!(["lib"]),
-        "{after}"
-    );
-}
-
-#[gpui_kit::test]
-fn adding_and_removing_a_dependency_with_the_picker(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx, page) = open_dialog(&user, "api", cx);
-
-    // Nothing depended on: a line says so, no count.
-    assert!(has("depends-on-none", cx));
-    assert!(!has("depends-on-count", cx));
-
-    // The menu offers the other repositories, with their remote; never the repository itself.
-    open_dependencies(&page, cx);
-    for other in ["web", "lib"] {
-        assert!(has(&format!("depends-on-item-{other}"), cx), "{other}");
-    }
-    assert!(!has("depends-on-item-api", cx), "never itself");
-    cx.update(|window, cx| window.click("depends-on-item-web", cx));
-    settle(cx);
-    assert!(has("depends-on-chip-web", cx));
-    assert_eq!(label_of("depends-on-count", cx).as_deref(), Some("1"));
-    assert!(!has("depends-on-none", cx));
-    assert!(!has("depends-on-item-web", cx), "chosen, no longer offered");
-
-    // Typing narrows the menu; the chips keep the order they were added in.
-    let search = page.read_with(cx, |page, _| page.depends_search().unwrap().clone());
-    cx.update(|window, cx| search.update(cx, |f, cx| f.set_value("nothing like it", window, cx)));
-    settle(cx);
-    assert!(has("depends-on-empty", cx) && !has("depends-on-item-lib", cx));
-    cx.update(|window, cx| search.update(cx, |f, cx| f.set_value("li", window, cx)));
-    settle(cx);
-    assert!(has("depends-on-item-lib", cx) && !has("depends-on-empty", cx));
-    cx.update(|window, cx| window.click("depends-on-item-lib", cx));
-    settle(cx);
-    page.read_with(cx, |page, _| assert_eq!(page.depends(), ["web", "lib"]));
-    assert_eq!(label_of("depends-on-count", cx).as_deref(), Some("2"));
-
-    // A chip's button takes it out: it folds away and is offered again.
-    stop_depending_on("web", cx);
-    assert!(!has("depends-on-chip-web", cx));
-    page.read_with(cx, |page, _| assert_eq!(page.depends(), ["lib"]));
-    assert_eq!(label_of("depends-on-count", cx).as_deref(), Some("1"));
-    open_dependencies(&page, cx);
-    assert!(has("depends-on-item-web", cx));
-    close_dependencies(cx);
-
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
-    });
-    let after = user
-        .call("project.settings", json!({"name": "trio"}))
-        .unwrap();
-    assert_eq!(
-        after["repositories"][0]["depends_on"],
-        json!(["lib"]),
-        "{after}"
-    );
-    settle(cx);
-    assert_eq!(pending_frames(cx), 0, "nothing moves at rest");
-}
-
-#[gpui_kit::test]
-fn the_dependencies_chosen_in_the_dialog_are_saved_and_the_row_says_them(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx, page) = open_dialog(&user, "web", cx);
-
-    depend_on(&page, "api", cx);
-    cx.update(|window, cx| window.click("save-settings-modal", cx));
-    until(&shell, cx, "the dialog closes", |cx| {
-        page.read_with(cx, |page, _| page.dialog().is_none())
-    });
-    settle(cx);
-
-    let after = user
-        .call("project.settings", json!({"name": "trio"}))
-        .unwrap();
-    assert_eq!(
-        after["repositories"][1]["depends_on"],
-        json!(["api"]),
-        "{after}"
-    );
-    page.read_with(cx, |page, _| {
-        let form = page.forms().iter().find(|f| f.path == "web").unwrap();
-        assert_eq!(form.depends_on, ["api"]);
-    });
-    assert_eq!(pending_frames(cx), 0, "nothing moves at rest");
-}
-
 // A project whose folder is its only repository does not name it (#598).
 
 /// A repository at `folder/<at>` (the folder itself for `""`) with a commit.
@@ -1355,7 +969,7 @@ fn tasks_of(
 ) -> Entity<ProjectSettingsPage> {
     open_settings(shell, project, cx);
     let page = settings_page(shell, cx);
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-runs", cx));
     settle(cx);
     until(shell, cx, "the tasks are listed", |cx| {
         has("task-build", cx)
@@ -1602,9 +1216,7 @@ fn a_folder_with_no_repository_says_it_looks_again_when_you_come_back(cx: &mut T
 }
 
 #[gpui_kit::test]
-fn the_repository_dialog_says_none_for_no_forge_and_deletes_the_branch_after_merging(
-    cx: &mut TestAppContext,
-) {
+fn the_repository_dialog_says_none_for_no_forge(cx: &mut TestAppContext) {
     let user = user();
     let (_shell, cx, _page) = open_dialog(&user, "api", cx);
 
@@ -1612,10 +1224,6 @@ fn the_repository_dialog_says_none_for_no_forge_and_deletes_the_branch_after_mer
         label_of("forge-kind", cx).as_deref(),
         Some("None"),
         "the forge select"
-    );
-    assert_eq!(
-        label_of("delete-branch-on-merge", cx).as_deref(),
-        Some("Delete the branch after merging")
     );
     let help = label_of("base-field-hint", cx).unwrap();
     assert!(

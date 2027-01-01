@@ -478,12 +478,12 @@ fn an_agent_cannot_turn_windows_on() {
     assert!(file().contains("windows = true"), "{}", file());
 }
 
-// The setting in the window: a labelled switch with its help, in the project's Tasks tab.
+// The setting in the window: a labelled switch with its help, in what the project's sessions run.
 
 mod window {
     use super::*;
     use flottille_window::Shell;
-    use flottille_window::project_settings::{ProjectSettingsPage, SECTIONS};
+    use flottille_window::project_settings::ProjectSettingsPage;
     use flottille_window::shell::Selection;
     use gpui_design_system::omarchy::Environment;
     use gpui_kit::test::TestWindowExt;
@@ -576,12 +576,8 @@ mod window {
         until(&shell, cx, "the settings are read", |cx| {
             page(cx).is_some_and(|page| page.read_with(cx, |page, cx| page.has_read(cx)))
         });
-        let page = page(cx).unwrap();
-        let tasks = SECTIONS
-            .iter()
-            .position(|(key, _)| *key == "tasks")
-            .unwrap();
-        page.update(cx, |page, cx| page.choose(tasks, cx));
+        settle(cx);
+        cx.update(|window, cx| window.click("project-settings-subject-runs", cx));
         settle(cx);
         let file = || std::fs::read_to_string(user.project_file("app")).unwrap();
 

@@ -236,7 +236,7 @@ fn the_tasks_tab_edits_a_task_s_parameters(cx: &mut TestAppContext) {
         })
     });
     settle(cx);
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-runs", cx));
     settle(cx);
     let section = shell.read_with(cx, |s, cx| {
         s.main()

@@ -10,7 +10,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flottille_window::Shell;
-use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::accesskit::Action as Asked;
@@ -184,7 +183,6 @@ fn on_usage<'a>(
     };
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
-        cx.set_global(SettingsAsPage(true));
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     // Inside gpui-kit's root, as `flottille window` opens it: Tab is its.
@@ -532,7 +530,7 @@ fn the_chart_is_read_by_a_screen_reader() {
     let user = user();
     let (first, last) = (days_ago(20), days_ago(2));
     record(&user, &[turn(first, 1_000), turn(last, 2_000)]);
-    let client = Client::attached_with(&user, |cx| cx.set_global(SettingsAsPage(true)));
+    let client = Client::attached(&user);
     let shell = client.shell.clone();
     client.update(|window, cx| {
         shell.update(cx, |s, cx| s.open(Selection::Settings, window, cx));

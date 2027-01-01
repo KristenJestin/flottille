@@ -89,9 +89,9 @@ fn open_developer(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<S
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
         .unwrap();
     until(shell, cx, "the general tab is there", |cx| {
-        present(cx, "settings-tabs-general")
+        present(cx, "settings-subject-version")
     });
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-version");
     until(shell, cx, "the developer mode is read", |cx| {
         page.read_with(cx, |p, _| p.developer().is_some())
     });

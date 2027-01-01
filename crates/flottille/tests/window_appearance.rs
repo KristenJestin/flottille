@@ -147,7 +147,7 @@ fn open_appearance(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     settle(cx);
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())

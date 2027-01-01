@@ -163,6 +163,8 @@ fn open_settings(
     });
     let page = page(cx).unwrap();
     let checks = page.read_with(cx, |page, _| page.programs().clone());
+    settle(cx);
+    cx.update(|window, cx| window.click("project-settings-subject-repositories", cx));
     until(shell, cx, "the programs are checked", |cx| {
         checks.read_with(cx, |checks, _| checks.checked().is_some())
     });
@@ -170,9 +172,9 @@ fn open_settings(
     (page, checks)
 }
 
-/// The Tracker tab of the settings.
-fn show_tracker(page: &Entity<ProjectSettingsPage>, cx: &mut VisualTestContext) {
-    page.update(cx, |page, cx| page.reveal(Reveal::Tracker, cx));
+/// The tickets of the settings.
+fn show_tracker(cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click("project-settings-subject-tickets", cx));
     settle(cx);
 }
 
@@ -221,7 +223,7 @@ fn a_tracker_whose_program_is_missing_says_how_to_install_it(cx: &mut TestAppCon
     let opened = opened_by(&shell, cx);
 
     let (page, checks) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
 
     let state = checks
         .read_with(cx, |checks, _| checks.tracker().cloned())
@@ -308,7 +310,7 @@ fn check_again_reads_the_program_s_state_anew(cx: &mut TestAppContext) {
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, checks) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
     assert_eq!(
         label_of("tracker-program-state", cx).as_deref(),
         Some("acli not found")
@@ -399,7 +401,7 @@ fn a_changed_state_line_moves_and_comes_to_rest(cx: &mut TestAppContext) {
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, checks) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
     assert_eq!(pending_frames(cx), 0, "at rest, nothing moves");
 
     install(&user, "acli");
@@ -481,7 +483,7 @@ fn saving_the_tracker_reads_the_programs_again(cx: &mut TestAppContext) {
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, checks) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
     let first = checks.read_with(cx, |checks, _| checks.last_request());
 
     page.update_in(cx, |page, window, cx| page.open_tracker(window, cx));
@@ -591,7 +593,7 @@ fn the_window_regaining_focus_reads_the_programs_again(cx: &mut TestAppContext) 
 }
 
 #[gpui_kit::test]
-fn the_focus_taken_back_on_another_tab_reads_nothing_until_the_repositories_show(
+fn the_focus_taken_back_on_another_subject_reads_nothing_until_the_repositories_show(
     cx: &mut TestAppContext,
 ) {
     let user = user_with(&["gh"]);
@@ -600,7 +602,7 @@ fn the_focus_taken_back_on_another_tab_reads_nothing_until_the_repositories_show
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, checks) = open_settings(&shell, "desk", cx);
     let repositories = page.read_with(cx, |page, _| page.repositories().clone());
-    page.update(cx, |page, cx| page.choose(1, cx));
+    cx.update(|window, cx| window.click("project-settings-subject-workspaces", cx));
     settle(cx);
     let (first, listed) = (
         checks.read_with(cx, |checks, _| checks.last_request()),
@@ -619,8 +621,8 @@ fn the_focus_taken_back_on_another_tab_reads_nothing_until_the_repositories_show
         listed
     );
 
-    // The tab shown again reads both.
-    page.update(cx, |page, cx| page.choose(0, cx));
+    // The repositories shown again read both.
+    cx.update(|window, cx| window.click("project-settings-subject-repositories", cx));
     until(&shell, cx, "the program is signed in", |cx| {
         checks.read_with(cx, |checks, _| {
             checks.repository("api").is_some_and(|s| s.is_ready())
@@ -710,12 +712,6 @@ fn the_forge_and_its_program_are_one_value(cx: &mut TestAppContext) {
         !has("repository-program-api-state", cx),
         "the green line is gone"
     );
-    // The tracker says it the same way.
-    assert_eq!(
-        label_of("tracker-program-value", cx).as_deref(),
-        Some("acli, ready")
-    );
-    assert!(!has("tracker-program-state", cx));
     // The version and the host it is signed in to are in the tooltip.
     cx.update(|window, cx| window.hover("repository-forge-api", cx));
     settle(cx);
@@ -868,7 +864,7 @@ fn check_again_beside_the_text_leaves_it_its_room_when_the_line_changes(cx: &mut
     desk(&user, None, Some(JIRA));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, checks) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
     let width = |cx: &mut VisualTestContext| {
         cx.update(|window, _| f32::from(window.find("tracker-program-state").bounds().size.width))
     };
@@ -927,7 +923,7 @@ fn acli_signed_in_to_another_site_says_so_with_the_switch_command(cx: &mut TestA
     user.acli_script(json!({"site": "other.atlassian.net"}));
     let (shell, cx) = window(&user, Arc::new(user.connector()), cx);
     let (page, _) = open_settings(&shell, "desk", cx);
-    show_tracker(&page, cx);
+    show_tracker(cx);
 
     assert_eq!(
         label_of("tracker-program-state", cx).as_deref(),

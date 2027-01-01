@@ -568,19 +568,10 @@ fn a_project_with_no_forge_set_shows_the_not_set_state_with_its_settings_link(
 
     click(cx, "project-items-settings");
     settle(cx);
-    let (tab, revealed) = shell
-        .read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .project_settings_page()
-                .map(|page| (page.read(cx).tab(), page.read(cx).revealed().cloned()))
-        })
-        .expect("the project's settings are open");
-    assert_eq!(tab, 0, "the settings open on the Repositories tab");
     assert_eq!(
-        revealed,
-        Some(Reveal::Tracker),
-        "and reveal the tracker's section there"
+        label(cx, "project-settings-subject-title").as_deref(),
+        Some("Tickets"),
+        "the settings open on the tickets"
     );
 }
 

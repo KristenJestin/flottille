@@ -849,36 +849,13 @@ fn what_is_new_from_settings_stacks_over_it(cx: &mut TestAppContext) {
         visible(cx, DIALOG) && visible(cx, "whats-new-change-0")
     });
 
-    // Stacked over Settings, which stays open under it.
-    assert!(visible(cx, "settings-dialog"));
+    // Over Settings, which stays the page.
+    assert!(visible(cx, "settings-frame"));
     assert_eq!(page_name(&shell, cx), settings);
-    // In front of it: a click on Settings beside What's new lands on What's new's scrim.
-    let (over, under) = cx.update(|window, _| {
-        (
-            window.find(DIALOG.to_owned()).bounds(),
-            window.find("settings-dialog".to_owned()).bounds(),
-        )
-    });
-    assert!(under.left() + px(16.) < over.left(), "{over:?} {under:?}");
-    let beside = point(under.left() + px(8.), under.center().y);
-    cx.simulate_mouse_down(beside, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(beside, MouseButton::Left, Modifiers::none());
-    settle(cx);
-    assert!(!visible(cx, DIALOG));
-    assert!(visible(cx, "settings-dialog"), "Settings is still open");
-
-    click(cx, "version-whats-new-open");
-    until(&shell, cx, "What's new opens again", |cx| {
-        visible(cx, DIALOG)
-    });
-    // Escape closes What's new first, then Settings.
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(!visible(cx, DIALOG));
-    assert!(visible(cx, "settings-dialog"), "Settings is still open");
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!visible(cx, "settings-dialog"));
+    assert_eq!(page_name(&shell, cx), settings, "Settings is still open");
 }
 
 #[gpui_kit::test]

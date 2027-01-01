@@ -493,7 +493,7 @@ fn settings_of_another_machine_never_show_this_machine_s_values(cx: &mut TestApp
     let (shell, cx) = window(&pc, &relay, cx);
     click(cx, "settings");
     step(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     let pc_values = (
         Some("Pc person".to_owned()),
         Some(true),
@@ -653,8 +653,8 @@ fn no_page_has_a_path_line(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, _| s.machine_shown()).as_deref() == Some("server")
     });
     settle(&shell, cx);
-    for tab in ["agents", "general", "vault"] {
-        click(cx, format!("settings-tabs-{tab}"));
+    for tab in ["programs", "general", "vault"] {
+        click(cx, format!("settings-subject-{tab}"));
         settle(&shell, cx);
         assert!(!present(cx, "settings-where"), "Settings, {tab}");
     }
@@ -799,7 +799,7 @@ fn the_time_from_the_click_to_the_page_drawn(cx: &mut TestAppContext) {
     // Settings of the server, first then again.
     click(cx, "settings");
     step(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     settle(&shell, cx);
     for what in ["settings, first visit", "settings, coming back"] {
         let began = Instant::now();
@@ -1013,7 +1013,7 @@ fn back(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 }
 
 #[gpui_kit::test]
-fn closing_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppContext) {
+fn back_from_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppContext) {
     let (_hub, pc, server, here, _there) = two_machines();
     set_settings(&pc.user, "Pc person", true);
     set_settings(&server.user, "Server person", false);
@@ -1023,18 +1023,23 @@ fn closing_the_server_s_settings_returns_to_this_pc_s_session(cx: &mut TestAppCo
     until(&shell, cx, "this machine's session is drawn", |cx| {
         shows_reply(&shell, cx, &here)
     });
-    // Settings is a modal over the session: the server's chosen in it, then closed.
+    // The server's settings, chosen from this machine's, then back to where one was.
     click(cx, "settings");
     step(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     settings_of(&shell, cx, "server");
     until(&shell, cx, "the server's settings are shown", |cx| {
         settings_shown(&shell, cx).0.as_deref() == Some("Server person")
     });
-    assert!(shows_reply(&shell, cx, &here), "the session stays behind");
-
-    cx.simulate_keystrokes("escape");
     settle(&shell, cx);
+
+    for _ in 0..3 {
+        if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()) {
+            break;
+        }
+        cx.simulate_keystrokes("alt-left");
+        settle(&shell, cx);
+    }
     shell.read_with(cx, |s, cx| {
         assert_eq!(s.machine_shown(), None, "this machine's pages again");
         assert!(s.main().read(cx).settings_page().is_none());
@@ -1377,7 +1382,7 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
     let (shell, cx) = window(&pc, &relay, cx);
     click(cx, "settings");
     step(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     settle(&shell, cx);
     // The server once, its key read; then this machine, then the server again.
     settings_of(&shell, cx, "server");
@@ -1392,7 +1397,7 @@ fn choosing_another_machine_in_settings_enters_its_sections_one_after_the_other(
     click(cx, "settings-machine");
     step(&shell, cx);
     click(cx, "settings-machine-server");
-    let ids = ["tabs", "about"].map(|part| format!("enter-settings-server-{part}"));
+    let ids = [0, 1].map(|at| format!("settings-enter-server-general-{at}"));
     run_for(Duration::from_millis(120), cx);
     let waiting: Vec<f32> = ids.iter().map(|id| y_of(cx, id)).collect();
     run_for(Duration::from_millis(1500), cx);
@@ -2262,7 +2267,7 @@ fn a_dialog_opened_while_another_machine_is_reached_sends_to_its_own_machine(
     let (shell, cx) = window(&pc, &relay, cx);
     click(cx, "settings");
     step(&shell, cx);
-    click(cx, "settings-tabs-vault");
+    click(cx, "settings-subject-vault");
     settle(&shell, cx);
     let vault = shell.read_with(cx, |s, cx| {
         let page = s.main().read(cx).settings_page().cloned().unwrap();
@@ -2746,7 +2751,7 @@ fn another_machine_s_settings_follow_a_change_made_there(cx: &mut TestAppContext
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
     the_server_s_settings(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     until(&shell, cx, "the server's settings are read", |cx| {
         settings_shown(&shell, cx).0.as_deref() == Some("Server person")
     });
@@ -2870,7 +2875,7 @@ fn a_change_made_while_the_link_to_another_machine_was_down_is_shown_once_it_is_
     let relay = Relay::default();
     let (shell, cx) = window(&pc, &relay, cx);
     the_server_s_settings(&shell, cx);
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     until(&shell, cx, "the server's settings are read", |cx| {
         settings_shown(&shell, cx).0.as_deref() == Some("Server person")
     });

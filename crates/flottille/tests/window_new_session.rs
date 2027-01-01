@@ -361,7 +361,7 @@ fn no_select_of_the_window_has_a_default_row(cx: &mut TestAppContext) {
         &models,
         &["low", "high"],
     ));
-    click(&shell, cx, "settings-tabs-approvals");
+    click(&shell, cx, "settings-subject-approvals");
     until(&shell, cx, "the judge's select", |cx| {
         present(cx, "judge-model")
     });
@@ -371,11 +371,7 @@ fn no_select_of_the_window_has_a_default_row(cx: &mut TestAppContext) {
         !present(cx, "judge-effort"),
         "the judge keeps its model's own effort"
     );
-    click(&shell, cx, "settings-tabs-features");
-    until(&shell, cx, "the compaction row", |cx| {
-        present(cx, "features-compaction")
-    });
-    click(&shell, cx, "features-compaction");
+    click(&shell, cx, "settings-subject-sessions");
     until(&shell, cx, "the compactor's select", |cx| {
         present(cx, "compaction-summary-model")
     });
@@ -477,7 +473,7 @@ fn the_judge_and_the_compactor_mark_the_model_flottille_applies_for_them(cx: &mu
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, _page, cx) = settings_page(&user, cx);
 
-    click(&shell, cx, "settings-tabs-approvals");
+    click(&shell, cx, "settings-subject-approvals");
     until(&shell, cx, "the judge's select", |cx| {
         present(cx, "judge-model")
     });
@@ -494,11 +490,7 @@ fn the_judge_and_the_compactor_mark_the_model_flottille_applies_for_them(cx: &mu
         listed["judge"]["provider"] == "claude" && listed["judge"]["model"] == "haiku"
     });
 
-    click(&shell, cx, "settings-tabs-features");
-    until(&shell, cx, "the compaction row", |cx| {
-        present(cx, "features-compaction")
-    });
-    click(&shell, cx, "features-compaction");
+    click(&shell, cx, "settings-subject-sessions");
     until(&shell, cx, "the compactor's select", |cx| {
         present(cx, "compaction-summary-model")
     });

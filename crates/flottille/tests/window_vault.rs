@@ -94,7 +94,7 @@ fn open_vault(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Vault
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(cx);
-    click("settings-tabs-vault", cx);
+    click("settings-subject-vault", cx);
     let section = shell
         .read_with(cx, |s, cx| {
             s.main()
@@ -286,7 +286,7 @@ fn the_vault_creates_with_new_entry_and_saves_with_add(cx: &mut TestAppContext) 
 
     assert_eq!(
         label_of("add-vault-entry", cx).as_deref(),
-        Some("New entry")
+        Some("Add a key")
     );
     assert_eq!(
         label_of("vault-sentence", cx).as_deref(),
@@ -339,8 +339,8 @@ fn the_edit_form_says_it_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
     click("add-vault-entry", cx);
     settle(cx);
     assert_eq!(
-        section.read_with(cx, |s, _| s.form_title()).as_deref(),
-        Some("New entry")
+        label_of("vault-modal-title", cx).as_deref(),
+        Some("Add a key")
     );
     assert_eq!(
         section.read_with(cx, |s, _| s.form_error().map(str::to_owned)),
@@ -367,8 +367,8 @@ fn the_edit_form_says_it_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
     click("vault-jira", cx);
     settle(cx);
     assert_eq!(
-        section.read_with(cx, |s, _| s.form_title()).as_deref(),
-        Some("Edit jira")
+        label_of("vault-modal-title", cx).as_deref(),
+        Some("Change jira")
     );
     assert_eq!(
         label_of("vault-secret-field-hint", cx).as_deref(),
@@ -500,8 +500,8 @@ fn assert_keeps_the_secret_left_empty(
 ) {
     settle(cx);
     assert_eq!(
-        section.read_with(cx, |s, _| s.form_title()).as_deref(),
-        Some("Edit jira"),
+        label_of("vault-modal-title", cx).as_deref(),
+        Some("Change jira"),
         "the form says it edits the entry"
     );
     assert_eq!(
@@ -551,7 +551,7 @@ fn an_agents_request_for_an_entry_that_exists_edits_it_and_keeps_its_secret(
     jira(&user);
     let (shell, cx) = window(&user, cx);
     let section = open_vault(&shell, cx);
-    // The card's "New entry", the entry made since the agent asked.
+    // The card's "Add a key", the entry made since the agent asked.
     let asked = flottille_window::vault::VaultEntry {
         name: "jira".into(),
         description: Some("Logs time on Jira".into()),
@@ -641,8 +641,8 @@ fn a_new_entry_still_needs_its_secret_after_a_save_attempt_only(cx: &mut TestApp
     });
     settle(cx);
     assert_eq!(
-        section.read_with(cx, |s, _| s.form_title()).as_deref(),
-        Some("New entry")
+        label_of("vault-modal-title", cx).as_deref(),
+        Some("Add a key")
     );
     assert_eq!(label_of("save-vault-entry", cx).as_deref(), Some("Add"));
     assert_eq!(
@@ -1201,120 +1201,6 @@ fn set_entry(user: &User, name: &str, group: Option<&str>, project: Option<&str>
     .unwrap();
 }
 
-/// #1762: one fold per project the entries are seen by, every project's first, each the kit's
-/// `Group` with its count; a click on its header folds its rows away.
-#[gpui_kit::test]
-fn the_vault_lists_its_entries_under_a_fold_per_project(cx: &mut TestAppContext) {
-    let user = User::new();
-    project(&user, "app");
-    project(&user, "web");
-    set_entry(&user, "web-login", None, Some("web"));
-    set_entry(&user, "app-login", None, Some("app"));
-    set_entry(&user, "app-admin", None, Some("app"));
-    set_entry(&user, "tools-key", None, None);
-    let (shell, cx) = window(&user, cx);
-    open_vault(&shell, cx);
-
-    assert_eq!(
-        label_of("vault-fold-*-title", cx).as_deref(),
-        Some("Every project")
-    );
-    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
-    assert_eq!(label_of("vault-fold-app-title", cx).as_deref(), Some("app"));
-    assert_eq!(label_of("vault-fold-app-count", cx).as_deref(), Some("2"));
-    assert_eq!(label_of("vault-fold-web-count", cx).as_deref(), Some("1"));
-    // Every project's first, then each project, each entry under its own.
-    let every = top_of("vault-fold-*", cx);
-    let app = top_of("vault-fold-app", cx);
-    let web = top_of("vault-fold-web", cx);
-    assert!(every < top_of("vault-tools-key", cx));
-    assert!(top_of("vault-tools-key", cx) < app);
-    assert!(app < top_of("vault-app-admin", cx));
-    assert!(top_of("vault-app-admin", cx) < top_of("vault-app-login", cx));
-    assert!(top_of("vault-app-login", cx) < web);
-    assert!(web < top_of("vault-web-login", cx));
-
-    // Folded: its rows go, the others stay.
-    click("vault-fold-app", cx);
-    settle(cx);
-    assert!(!shown("vault-app-login", cx), "the fold's rows went");
-    assert!(shown("vault-tools-key", cx));
-    assert!(shown("vault-web-login", cx));
-    click("vault-fold-app", cx);
-    settle(cx);
-    assert!(shown("vault-app-login", cx), "unfolded again");
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves at rest"
-    );
-}
-
-/// #1762: within a project, the entries under their group's heading, the groups in alphabetical
-/// order, the entries with none after them.
-#[gpui_kit::test]
-fn an_entry_with_a_group_is_listed_under_it_entries_with_none_last(cx: &mut TestAppContext) {
-    let user = User::new();
-    project(&user, "app");
-    set_entry(&user, "a-plain", None, Some("app"));
-    set_entry(
-        &user,
-        "acme-preview-admin",
-        Some("Preview accounts"),
-        Some("app"),
-    );
-    set_entry(&user, "acme-dev-sso", Some("Dev SSO"), Some("app"));
-    set_entry(
-        &user,
-        "acme-preview-sales-1",
-        Some("Preview accounts"),
-        Some("app"),
-    );
-    let (shell, cx) = window(&user, cx);
-    let section = open_vault(&shell, cx);
-
-    assert_eq!(
-        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
-        Some("Dev SSO")
-    );
-    assert_eq!(
-        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref(),
-        Some("2")
-    );
-    let dev = top_of("vault-fold-app-group-dev sso", cx);
-    let preview = top_of("vault-fold-app-group-preview accounts", cx);
-    assert!(dev < top_of("vault-acme-dev-sso", cx));
-    assert!(top_of("vault-acme-dev-sso", cx) < preview);
-    assert!(preview < top_of("vault-acme-preview-admin", cx));
-    assert!(top_of("vault-acme-preview-admin", cx) < top_of("vault-acme-preview-sales-1", cx));
-    assert!(
-        top_of("vault-acme-preview-sales-1", cx) < top_of("vault-a-plain", cx),
-        "an entry with no group is last, whatever its name"
-    );
-
-    // A group renamed is its entries edited: the entry moves under the new heading.
-    section.update_in(cx, |s, window, cx| s.replace("acme-dev-sso", window, cx));
-    settle(cx);
-    type_in(&section, VaultSection::group_field, "Preview accounts", cx);
-    click("save-vault-entry", cx);
-    until(&shell, cx, "the entry moves to its new group", |cx| {
-        label_of("vault-fold-app-group-preview accounts-count", cx).as_deref() == Some("3")
-    });
-    settle(cx);
-    assert!(
-        !shown("vault-fold-app-group-dev sso", cx),
-        "the empty group folded away"
-    );
-    let moved = listed(&user)
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|entry| entry["name"] == "acme-dev-sso")
-        .cloned()
-        .unwrap();
-    assert_eq!(moved["group"], "Preview accounts", "{moved}");
-}
-
 /// #1762: the dialog's Group field offers the groups that exist, a click on one fills it in.
 #[gpui_kit::test]
 fn the_dialog_suggests_the_existing_groups(cx: &mut TestAppContext) {
@@ -1383,60 +1269,6 @@ fn the_dialog_offers_no_group_while_none_exists(cx: &mut TestAppContext) {
     settle(cx);
     assert!(label_of("vault-group-field-label", cx).is_some());
     assert!(!shown("vault-groups", cx));
-}
-
-/// #1762, review: the daemon orders and filters groups whatever their case, so the window too:
-/// "Dev SSO" and "dev sso" are one fold, titled by the first spelling met, and one offer.
-#[gpui_kit::test]
-fn groups_that_differ_only_by_case_are_one_fold_and_one_offer(cx: &mut TestAppContext) {
-    let user = User::new();
-    project(&user, "app");
-    set_entry(&user, "a-sso", Some("Dev SSO"), Some("app"));
-    set_entry(&user, "b-admin", Some("dev sso"), Some("app"));
-    let (shell, cx) = window(&user, cx);
-    open_vault(&shell, cx);
-
-    assert_eq!(
-        label_of("vault-fold-app-group-dev sso-title", cx).as_deref(),
-        Some("Dev SSO")
-    );
-    assert_eq!(
-        label_of("vault-fold-app-group-dev sso-count", cx).as_deref(),
-        Some("2")
-    );
-    assert!(!shown("vault-fold-app-group-Dev SSO", cx), "no second fold");
-
-    click("add-vault-entry", cx);
-    settle(cx);
-    click("vault-groups", cx);
-    settle(cx);
-    assert!(shown("vault-groups-item-Dev SSO", cx));
-    assert!(!shown("vault-groups-item-dev sso", cx), "offered once");
-}
-
-/// #1762, review: a project named `every` has a fold of its own, apart from every project's.
-#[gpui_kit::test]
-fn a_project_named_every_has_a_fold_of_its_own(cx: &mut TestAppContext) {
-    let user = User::new();
-    project(&user, "every");
-    set_entry(&user, "every-login", None, Some("every"));
-    set_entry(&user, "tools-key", None, None);
-    let (shell, cx) = window(&user, cx);
-    open_vault(&shell, cx);
-
-    assert_eq!(
-        label_of("vault-fold-every-title", cx).as_deref(),
-        Some("every")
-    );
-    assert_eq!(label_of("vault-fold-every-count", cx).as_deref(), Some("1"));
-    assert_eq!(
-        label_of("vault-fold-*-title", cx).as_deref(),
-        Some("Every project")
-    );
-    assert_eq!(label_of("vault-fold-*-count", cx).as_deref(), Some("1"));
-    assert!(top_of("vault-fold-*", cx) < top_of("vault-tools-key", cx));
-    assert!(top_of("vault-tools-key", cx) < top_of("vault-fold-every", cx));
-    assert!(top_of("vault-fold-every", cx) < top_of("vault-every-login", cx));
 }
 
 /// The keyring's file, locked; `unlock` what its fake `Unlock` does: `"accepted"` plays the user

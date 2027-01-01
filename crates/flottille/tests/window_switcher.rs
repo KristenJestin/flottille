@@ -11,7 +11,6 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::face::seen::seen;
 use flottille_window::link::Connect;
-use flottille_window::settings::SECTIONS;
 use flottille_window::shell::Selection;
 use flottille_window::shell::switcher::{
     SWITCHER, Switcher, action_key, bot_key, bot_settings_key, project_key, row_id, session_key,
@@ -381,19 +380,9 @@ fn an_action_is_done_when_chosen(cx: &mut TestAppContext) {
         shell.read_with(cx, |shell, _| shell.selected().cloned()),
         Some(Selection::Settings)
     );
-    let page = shell
-        .read_with(cx, |shell, cx| {
-            shell.main().read(cx).settings_page().cloned()
-        })
-        .expect("Settings is open");
-    let general = SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "general")
-        .unwrap();
     assert_eq!(
-        page.read_with(cx, |page, _| page.tab()),
-        general,
-        "General is on its tab"
+        shell.read_with(cx, |shell, cx| shell.page_name(cx)),
+        Some("settings:general".to_owned())
     );
 }
 
@@ -412,15 +401,9 @@ fn the_switcher_opens_approvals_with_the_guidance_in_view(cx: &mut TestAppContex
     );
     cx.simulate_keystrokes("enter");
     settle(cx);
-    let page = shell
-        .read_with(cx, |shell, cx| {
-            shell.main().read(cx).settings_page().cloned()
-        })
-        .expect("Settings is open");
     assert_eq!(
-        page.read_with(cx, |page, _| page.tab()),
-        1,
-        "the Approvals tab"
+        shell.read_with(cx, |shell, cx| shell.page_name(cx)),
+        Some("settings:approvals".to_owned())
     );
     cx.update(|window, _| {
         let text = window.find("judge-guidance-text").bounds();
@@ -1614,7 +1597,10 @@ fn all_by_keyboard(cx: &mut TestAppContext) {
     open_with_keys(&shell, cx);
     cx.simulate_keystrokes("up up enter");
     settle(cx);
-    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    assert_eq!(
+        shell.read_with(cx, |s, cx| s.page_name(cx)).as_deref(),
+        Some("settings:services")
+    );
 }
 
 /// #2691, the second way to verify: what the switcher of before listed, by the words of then.
@@ -1627,28 +1613,23 @@ fn what_could_be_reached_from_it_still_can(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    // Each tab of Settings.
-    for (tab, (_, name)) in SECTIONS.iter().enumerate() {
-        go(&shell, cx, &format!("settings {name}"));
-        assert_eq!(selected(&shell, cx), Some(Selection::Settings), "{name}");
-        let page = settings_page(&shell, cx);
-        assert_eq!(page.read_with(cx, |page, _| page.tab()), tab, "{name}");
-        leave(&shell, cx);
-    }
-    // Each row of Features, on its page.
-    for (query, feature) in [
-        ("settings review", "review"),
+    // Each tab of Settings and each row of its Features, by their subject now.
+    let at = |cx: &mut VisualTestContext| shell.read_with(cx, |s, cx| s.page_name(cx));
+    for (query, subject) in [
+        ("settings approvals", "approvals"),
+        ("settings memory", "memory"),
+        ("settings notifications", "notifications"),
+        ("settings vault", "vault"),
+        ("settings machines", "machines"),
+        ("settings usage", "usage"),
+        ("settings general", "general"),
+        ("settings review", "reviews"),
         ("settings connections", "connections"),
-        ("settings web", "web"),
-        ("settings compaction", "compaction"),
+        ("settings web", "connections"),
+        ("settings compaction", "sessions"),
     ] {
         go(&shell, cx, query);
-        let page = settings_page(&shell, cx);
-        assert_eq!(
-            page.read_with(cx, |page, _| page.open_feature().map(str::to_owned)),
-            Some(feature.to_owned()),
-            "{query}"
-        );
+        assert_eq!(at(cx), Some(format!("settings:{subject}")), "{query}");
         leave(&shell, cx);
     }
     // The actions and the projects' own settings; those of a bot, New bot, Add a project and the
@@ -1664,7 +1645,7 @@ fn what_could_be_reached_from_it_still_can(cx: &mut TestAppContext) {
     leave(&shell, cx);
     // A line of Connections has the same name: the page comes first, the line is found besides.
     go(&shell, cx, "services");
-    assert_eq!(selected(&shell, cx), Some(Selection::Services));
+    assert_eq!(at(cx).as_deref(), Some("settings:services"));
     listed(&shell, cx, "settings services");
     assert_eq!(
         marked(&shell, cx),

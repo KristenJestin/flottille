@@ -180,85 +180,14 @@ fn lined_up(cx: &mut VisualTestContext, dialog: &str, tabs: &str, page: &str, fi
 }
 
 #[gpui_kit::test]
-fn the_settings_modal_is_as_wide_as_its_content(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, 1600., cx);
-    open_settings(&shell, cx);
-    lined_up(
-        cx,
-        "settings-dialog",
-        "settings-tabs",
-        "settings-page",
-        "providers-title",
-    );
-    // The content's column is the reading column: the modal is no wider than it and its padding.
-    let tabs = bounds(cx, "settings-tabs");
-    same(
-        tabs.size.width,
-        gpui_design_system::space::COLUMN,
-        "the column's width",
-    );
-}
-
-#[gpui_kit::test]
-fn a_project_s_settings_modal_is_as_wide_as_its_content(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, 1600., cx);
-    open_project_settings(&shell, "atlas", cx);
-    lined_up(
-        cx,
-        "project-settings-dialog",
-        "project-settings-tabs",
-        "project-settings-page",
-        "repositories-title",
-    );
-    let tabs = bounds(cx, "project-settings-tabs");
-    same(
-        tabs.size.width,
-        gpui_design_system::space::COLUMN,
-        "the column's width",
-    );
-}
-
-#[gpui_kit::test]
-fn the_settings_modal_fits_a_narrow_window(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, 720., cx);
-    open_settings(&shell, cx);
-    let panel = bounds(cx, "settings-dialog");
-    let viewport = cx.update(|window, _| window.viewport_size());
-    assert!(
-        panel.left() > px(0.) && panel.right() < viewport.width,
-        "the modal stays inside the window: {panel:?}"
-    );
-    same(
-        panel.left(),
-        viewport.width - panel.right(),
-        "the modal stays centred",
-    );
-    assert!(
-        panel.size.width < gpui_design_system::space::COLUMN,
-        "it shrinks with the window"
-    );
-    lined_up(
-        cx,
-        "settings-dialog",
-        "settings-tabs",
-        "settings-page",
-        "providers-title",
-    );
-}
-
-#[gpui_kit::test]
 fn a_short_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, 1600., cx);
     let page = open_settings(&shell, cx);
-    until(&shell, cx, "the tab is there", |cx| {
-        present(cx, "settings-tabs-general")
+    until(&shell, cx, "the subject is there", |cx| {
+        present(cx, "settings-subject-general")
     });
-    click(cx, "settings-tabs-general");
+    click(cx, "settings-subject-general");
     let editor = page.read_with(cx, |p, _| p.about().clone());
     until(&shell, cx, "what the user said is read", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some()) && present(cx, "about-name-box")
@@ -266,7 +195,7 @@ fn a_short_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
     settle(cx);
 
     // On the page: Name and How to refer to you narrower than the column, the text as wide.
-    let column = bounds(cx, "settings-page").size.width;
+    let column = bounds(cx, "settings-body").size.width;
     for short in ["about-name-box", "about-pronouns-box"] {
         let width = bounds(cx, short).size.width;
         assert!(

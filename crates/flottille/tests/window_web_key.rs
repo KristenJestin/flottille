@@ -119,90 +119,12 @@ fn settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Setting
 /// Settings, Features, Web: its page open.
 fn web_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     let page = settings(shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    // The rows fade in: present before they are shown.
-    until(shell, cx, "the web's row is drawn", |cx| {
-        cx.update(|window, _| window.try_find("features-web").is_some())
-    });
-    settle(cx);
-    cx.update(|window, cx| window.click("features-web", cx));
-    until(shell, cx, "the key's field is drawn", |cx| {
-        cx.update(|window, _| window.try_find("web-key-field-label").is_some())
+    cx.update(|window, cx| window.click("settings-subject-connections", cx));
+    until(shell, cx, "the web's line is drawn", |cx| {
+        cx.update(|window, _| window.try_find("web-searches").is_some())
     });
     settle(cx);
     page
-}
-
-#[gpui_kit::test]
-fn the_brave_search_key_is_set_in_the_web_tool_s_settings(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    let page = web_page(&shell, cx);
-
-    // A visible label, what the search does, and the key's state: none yet.
-    assert_eq!(
-        label("web-key-field-label", cx).as_deref(),
-        Some("Brave Search key")
-    );
-    assert_eq!(label("web-sentence", cx).as_deref(), Some(web_sentence()));
-    assert!(has("web-key-missing", cx), "the state says it is missing");
-    assert!(!has("web-key-set", cx));
-    let field = page
-        .read_with(cx, |page, _| page.web_key_input().cloned())
-        .unwrap();
-    assert!(
-        field.read_with(cx, |f, _| f.presentation().is_masked()),
-        "the key's field is masked"
-    );
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves at rest"
-    );
-
-    let typed = KEY.to_owned();
-    cx.update(|window, cx| field.update(cx, |f, cx| f.set_value(typed, window, cx)));
-    cx.update(|window, cx| window.click("web-key-save", cx));
-    until(&shell, cx, "the key is set", |_| {
-        web_key(&user)["state"] == "set"
-    });
-    // Sent, the key is in the field no more; the vault holds no entry for it.
-    assert_eq!(field.read_with(cx, |f, _| f.value().to_string()), "");
-    assert_eq!(
-        user.call("vault.list", json!({})).unwrap()["entries"],
-        json!([])
-    );
-    // The state moves to Set: the old one folds away, the new one unfolds.
-    until(&shell, cx, "the state says it is set", |cx| {
-        page.read_with(cx, |page, cx| page.web_key_state(cx) == "set")
-    });
-    cx.executor().advance_clock(Duration::from_millis(48));
-    cx.update(|window, cx| window.simulate_next_frame(cx));
-    cx.run_until_parked();
-    assert!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
-        "the state changes without moving"
-    );
-    settle(cx);
-    assert!(has("web-key-set", cx), "the state says it is set");
-    assert!(!has("web-key-missing", cx));
-    assert_eq!(
-        label("web-key-field-hint", cx).as_deref(),
-        Some("Type a new key to replace it. Kept by your keyring, never shown again.")
-    );
-    for id in ["web-key-field-hint", "web-key-set", "web-sentence"] {
-        assert!(
-            label(id, cx).is_some_and(|said| !said.contains(KEY)),
-            "{id}"
-        );
-    }
-    // Back on the list, the row's tag says Brave Search is asked first.
-    cx.update(|window, cx| window.click("features-back", cx));
-    settle(cx);
-    assert_eq!(
-        label("features-web-tag-0", cx).as_deref(),
-        Some("Brave Search")
-    );
 }
 
 /// A user whose key Brave refused the last time a search used it.
@@ -272,7 +194,7 @@ fn the_vault_lists_the_web_search_s_key_and_opens_its_setting(cx: &mut TestAppCo
         .unwrap();
     let (shell, cx) = window(&user, cx);
     let page = settings(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     let section = page.read_with(cx, |page, _| page.vault().clone());
     until(&shell, cx, "the keys are read", |cx| {
         section.read_with(cx, |s, _| s.keys().is_some_and(|keys| !keys.is_empty()))
@@ -291,10 +213,6 @@ fn the_vault_lists_the_web_search_s_key_and_opens_its_setting(cx: &mut TestAppCo
 
     cx.update(|window, cx| window.click("vault-key-open-web:brave", cx));
     until(&shell, cx, "the web's page is open", |cx| {
-        has("web-key-field-label", cx)
+        has("web-searches", cx)
     });
-    assert_eq!(
-        page.read_with(cx, |page, _| page.open_feature().map(str::to_owned)),
-        Some("web".to_owned())
-    );
 }

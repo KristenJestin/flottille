@@ -135,7 +135,7 @@ fn label(cx: &mut VisualTestContext, id: &str) -> Option<String> {
     })
 }
 
-fn open_compaction_tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
+fn open_compaction(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SettingsPage> {
     cx.update(|window, cx| window.click("settings", cx));
     until(shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
@@ -143,12 +143,11 @@ fn open_compaction_tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Ent
     let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
         .unwrap();
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(shell, cx, "the compaction is read", |cx| {
-        page.read_with(cx, |p, _| p.compaction().is_some()) && present(cx, "features-compaction")
-    });
     settle(cx);
-    cx.update(|window, cx| window.click("features-compaction", cx));
+    cx.update(|window, cx| window.click("settings-subject-sessions", cx));
+    until(shell, cx, "the compaction is read", |cx| {
+        page.read_with(cx, |p, _| p.compaction().is_some()) && present(cx, "compaction-switch")
+    });
     settle(cx);
     page
 }
@@ -158,90 +157,10 @@ fn shown(user: &User) -> Value {
 }
 
 #[gpui_kit::test]
-fn the_compaction_page_shows_the_compactor_its_settings_and_its_guidance(cx: &mut TestAppContext) {
-    let user = user("");
-    let (shell, cx) = window(&user, cx);
-    let page = open_compaction_tab(&shell, cx);
-
-    for id in [
-        "compaction-switch",
-        "compaction-usage",
-        "compaction-summary-model",
-        "compaction-automatic",
-        "compaction-threshold",
-        "compaction-summary-cost",
-        "compaction-guidance-title",
-        "compaction-guidance-text",
-        "compaction-guidance-reset",
-        "compaction-more",
-    ] {
-        assert!(visible(cx, id), "{id}");
-    }
-    assert!(visible(cx, "compaction-guidance-reach"));
-    assert!(!present(cx, "compaction-guidance-save"), "no Save at rest");
-    // The rarely set ones are folded under More settings.
-    assert!(!visible(cx, "compaction-maximum"));
-    cx.update(|window, cx| window.click("compaction-more", cx));
-    settle(cx);
-    for id in [
-        "compaction-maximum",
-        "compaction-kept",
-        "compaction-before-expiry",
-        "compaction-after-expiry",
-        "compaction-minimum",
-        "compaction-lifetimes",
-    ] {
-        assert!(visible(cx, id), "{id}");
-    }
-    let lifetimes = label(cx, "compaction-lifetimes").unwrap();
-    assert!(
-        lifetimes.contains("Claude: an hour") && lifetimes.contains("Codex: unknown"),
-        "{lifetimes}"
-    );
-
-    // The switch asks the daemon, which keeps it.
-    cx.update(|window, cx| window.click("compaction-automatic", cx));
-    until(&shell, cx, "the daemon keeps it", |_| {
-        shown(&user)["automatic"] == false
-    });
-    until(&shell, cx, "the page follows", |cx| {
-        page.read_with(cx, |p, _| p.compaction().is_some_and(|c| !c.automatic))
-    });
-
-    // The switch turned off folds the settings away, with their motion: still drawn a frame
-    // after.
-    cx.update(|window, cx| window.click("compaction-switch", cx));
-    until(&shell, cx, "no compactor", |cx| {
-        page.read_with(cx, |p, _| {
-            p.compaction().is_some_and(|c| c.compactor.is_none())
-        })
-    });
-    one_frame(cx);
-    assert!(present(cx, "compaction-threshold"), "fading out");
-    settle(cx);
-    assert!(!present(cx, "compaction-threshold"));
-    assert_eq!(shown(&user)["compactor"], Value::Null);
-}
-
-#[gpui_kit::test]
-fn the_guidance_is_space_xxl_under_the_compaction_card(cx: &mut TestAppContext) {
-    let user = user("");
-    let (shell, cx) = window(&user, cx);
-    open_compaction_tab(&shell, cx);
-
-    // A block of the page like the others: the card of the switch, then the guidance, `XXL`
-    // under it (its gap is the page column's, which was none: the guidance was drawn at 0).
-    assert_eq!(
-        bounds(cx, "compaction-guidance-block").top() - bounds(cx, "compaction").bottom(),
-        space::XXL
-    );
-}
-
-#[gpui_kit::test]
 fn the_summary_choices_are_named_in_the_users_words(cx: &mut TestAppContext) {
     let user = user("");
     let (shell, cx) = window(&user, cx);
-    open_compaction_tab(&shell, cx);
+    open_compaction(&shell, cx);
 
     // One select: the session's own agent first, with its one line, then the models; never
     // "None", which is the switch's.
@@ -296,17 +215,7 @@ fn a_compactor_flottille_picked_is_said_once_in_a_notice_that_opens_settings(
 
     cx.update(|window, cx| window.click("compaction-notice-open", cx));
     until(&shell, cx, "the settings show the compaction", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main().read(cx).settings_page().is_some_and(|page| {
-                let page = page.read(cx);
-                page.tab()
-                    == flottille_window::settings::SECTIONS
-                        .iter()
-                        .position(|(key, _)| *key == "features")
-                        .unwrap()
-                    && page.open_feature() == Some("compaction")
-            })
-        })
+        shell.read_with(cx, |s, cx| s.page_name(cx)).as_deref() == Some("settings:sessions")
     });
     one_frame(cx);
     assert!(present(cx, "compaction-notice"), "fading out");
@@ -331,17 +240,6 @@ fn open_session(
     until(shell, cx, "the session is in the tree", |cx| {
         cx.update(|window, _| window.try_find(session_id(id)).is_some())
     });
-    // Settings is a modal over the sidebar: closed first, as the user would.
-    if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some()) {
-        shell.update_in(cx, |s, window, cx| s.close_modal(window, cx));
-        // Its scrim takes the clicks until it has faded out.
-        for _ in 0..30 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(16));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
-    }
     cx.update(|window, cx| window.click(session_id(id), cx));
     until(shell, cx, "the session's page shows", |cx| {
         session_page(shell, cx).read_with(cx, |page, cx| {
@@ -771,7 +669,7 @@ fn the_conversation_shows_one_divider_with_the_sizes_and_the_summary_folded(
     let (shell, cx) = window(&user, cx);
 
     // The compaction's page says who writes the summary, and keeps its settings without a compactor.
-    let page = open_compaction_tab(&shell, cx);
+    let page = open_compaction(&shell, cx);
     assert!(visible(cx, "compaction-summary-model"));
     assert!(visible(cx, "compaction-threshold"));
     page.read_with(cx, |p, _| {
@@ -1039,7 +937,7 @@ fn after_a_compaction_the_brief_is_not_shown_again_as_a_message_of_the_user(
 fn compaction_s_four_values_are_a_segmented_choice(cx: &mut TestAppContext) {
     let user = user("");
     let (shell, cx) = window(&user, cx);
-    let page = open_compaction_tab(&shell, cx);
+    let page = open_compaction(&shell, cx);
     cx.update(|window, cx| window.click("compaction-more", cx));
     settle(cx);
     // The value in force is the chosen segment, each of the four is on the row at once.

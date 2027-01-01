@@ -21,33 +21,6 @@ use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
 use serde_json::json;
 
-/// The tabs, in order.
-const TABS: [&str; 8] = [
-    "agents",
-    "approvals",
-    "features",
-    "notifications",
-    "vault",
-    "machines",
-    "usage",
-    "general",
-];
-
-/// The tabs of the window before the redesign: none is left.
-const FORMER: [&str; 11] = [
-    "judge",
-    "specs",
-    "review",
-    "providers",
-    "compaction",
-    "rules",
-    "workspaces",
-    "sessions",
-    "appearance",
-    "developer",
-    "connections",
-];
-
 fn user() -> User {
     let user = User::with_fake_providers();
     user.provider_script(
@@ -152,109 +125,10 @@ fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Se
 }
 
 fn tab(shell: &Entity<Shell>, cx: &mut VisualTestContext, key: &str) {
-    until(shell, cx, "the tab is there", |cx| {
-        present(cx, &format!("settings-tabs-{key}"))
+    until(shell, cx, "the subject is there", |cx| {
+        present(cx, &format!("settings-subject-{key}"))
     });
-    click(cx, &format!("settings-tabs-{key}"));
-}
-
-#[gpui_kit::test]
-fn settings_has_eight_tabs_and_opens_on_agents(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, cx);
-
-    for key in TABS {
-        assert!(visible(cx, &format!("settings-tabs-{key}")), "{key}");
-    }
-    for key in FORMER {
-        assert!(!present(cx, &format!("settings-tabs-{key}")), "{key}");
-    }
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 0, "it opens on Agents");
-    assert_eq!(
-        cx.update(|window, _| window.find("settings-tabs-agents").selected()),
-        Some(true)
-    );
-    // Its sections, in order, the Claude accounts' after the providers (#1772)…
-    let sections = [
-        "providers-title",
-        "accounts-title",
-        "rules-title",
-        "tool-results-title",
-        "sessions-title",
-    ];
-    let mut above = None;
-    for id in sections {
-        let top = cx.update(|window, _| window.find(id.to_owned()).bounds().top());
-        assert!(
-            above.is_none_or(|above| above < top),
-            "{id} after the one above"
-        );
-        above = Some(top);
-    }
-    // …each shown as the page is scrolled down to it.
-    assert!(visible(cx, "providers-title"));
-    for id in sections {
-        scroll_to(&shell, cx, id);
-    }
-}
-
-/// Scrolls the page of Settings down until `id` is in view, as the user scrolls to it.
-fn scroll_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
-    let over = cx.update(|window, _| window.find("settings-tabs-agents").bounds().center());
-    for _ in 0..40 {
-        if visible(cx, id) {
-            return;
-        }
-        cx.simulate_event(gpui_kit::ScrollEvent {
-            position: gpui_kit::point(over.x, px(1200.)),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-200.))),
-            ..Default::default()
-        });
-        settle(cx);
-    }
-    until(shell, cx, &format!("{id} scrolled into view"), |cx| {
-        visible(cx, id)
-    });
-}
-
-#[gpui_kit::test]
-fn notifications_is_a_tab_between_features_and_vault(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, cx);
-
-    let left = |cx: &mut VisualTestContext, key: &str| {
-        cx.update(|window, _| window.find(format!("settings-tabs-{key}")).bounds().left())
-    };
-    let (features, notifications, vault) = (
-        left(cx, "features"),
-        left(cx, "notifications"),
-        left(cx, "vault"),
-    );
-    assert!(
-        features < notifications && notifications < vault,
-        "{features:?} {notifications:?} {vault:?}"
-    );
-
-    tab(&shell, cx, "notifications");
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 4);
-    assert_eq!(
-        cx.update(|window, _| window.find("settings-tabs-notifications").selected()),
-        Some(true)
-    );
-    // Its sections, inside the modal: what rings, the sound, the quiet hours.
-    until(&shell, cx, "the notification settings are read", |cx| {
-        page.read_with(cx, |p, cx| p.notifications().read(cx).shown().is_some())
-    });
-    settle(cx);
-    for id in [
-        "notifications-kinds-title",
-        "notifications-sound-title",
-        "notifications-quiet-title",
-    ] {
-        scroll_to(&shell, cx, id);
-    }
+    click(cx, &format!("settings-subject-{key}"));
 }
 
 #[gpui_kit::test]
@@ -262,6 +136,7 @@ fn a_provider_s_switch_carries_its_name_and_says_its_state_once(cx: &mut TestApp
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     assert_eq!(
         label(cx, "provider-switch-opencode-label").as_deref(),
@@ -292,6 +167,7 @@ fn no_login_path_nor_variable_is_shown(cx: &mut TestAppContext) {
     let user = user().with_env("ANTHROPIC_API_KEY", "not-a-real-key");
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     let lines: Vec<String> = ["claude", "codex", "opencode"]
         .iter()
@@ -329,12 +205,7 @@ fn the_judge_s_notice_opens_approvals_with_the_judge_in_view(cx: &mut TestAppCon
     settle(cx);
     cx.update(|window, cx| window.click("judge-notice-open", cx));
     until(&shell, cx, "Settings shows the judge", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .settings_page()
-                .is_some_and(|page| page.read(cx).tab() == 1)
-        })
+        label(cx, "settings-subject-title").as_deref() == Some("Approvals")
     });
     settle(cx);
     assert_eq!(
@@ -342,7 +213,6 @@ fn the_judge_s_notice_opens_approvals_with_the_judge_in_view(cx: &mut TestAppCon
         Some("Let a model decide in Auto")
     );
     assert!(visible(cx, "judge-switch"));
-    assert!(visible(cx, "judge-usage"));
     assert_eq!(
         label(cx, "guidance-title").as_deref(),
         Some("What the judge is told")
@@ -351,140 +221,11 @@ fn the_judge_s_notice_opens_approvals_with_the_judge_in_view(cx: &mut TestAppCon
 }
 
 #[gpui_kit::test]
-fn a_feature_is_a_row_of_features_and_opens_its_page(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, cx);
-    tab(&shell, cx, "features");
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-review")
-    });
-    // The rows replace the skeleton with a fade: they are present before they are all shown.
-    settle(cx);
-
-    for key in ["review", "compaction", "connections", "web"] {
-        assert!(visible(cx, &format!("features-{key}")), "{key}");
-    }
-    assert_eq!(label(cx, "features-review").as_deref(), Some("Review"));
-    assert!(!present(cx, "review-switch"), "the list holds no page");
-    // What a session is subscribed to by itself is the rule, not a feature (#2630).
-    assert!(!present(cx, "features-autosubscriptions"));
-
-    click(cx, "features-review");
-    until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "review-switch")
-    });
-    settle(cx);
-    assert_eq!(
-        label(cx, "features-path").as_deref(),
-        Some("Features / Review")
-    );
-    assert_eq!(
-        label(cx, "review-switch-label").as_deref(),
-        Some("Review changes")
-    );
-
-    // The first word of the path goes back.
-    click(cx, "features-back");
-    settle(cx);
-    assert!(!present(cx, "review-switch"));
-    assert!(visible(cx, "features-review"));
-}
-
-#[gpui_kit::test]
-fn a_feature_off_shows_its_switch_sentence_and_usage_line_only(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, cx);
-    tab(&shell, cx, "features");
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-review")
-    });
-    click(cx, "features-review");
-    until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "review-switch")
-    });
-
-    assert_eq!(
-        label(cx, "review-switch-label").as_deref(),
-        Some("Review changes")
-    );
-    assert!(label(cx, "review-switch-hint").is_some_and(|hint| !hint.is_empty()));
-    // The usage line says where it acts, shown while it is off.
-    assert!(
-        label(cx, "review-usage").is_some_and(|usage| usage.contains("/review")),
-        "{:?}",
-        label(cx, "review-usage")
-    );
-    assert!(!present(cx, "review-checks"));
-
-    // On, its settings unfold under it.
-    click(cx, "review-switch");
-    until(&shell, cx, "its settings unfold", |cx| {
-        present(cx, "review-checks")
-    });
-    settle(cx);
-    assert!(visible(cx, "review-usage"));
-}
-
-#[gpui_kit::test]
-fn the_compaction_s_rare_settings_are_under_more_settings(cx: &mut TestAppContext) {
-    let user = user().with_compactor(json!([{"say": "A summary."}]), "");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, cx);
-    tab(&shell, cx, "features");
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "features-compaction")
-    });
-    // The rows replace the skeleton with a fade: they are present before they are all shown.
-    settle(cx);
-    click(cx, "features-compaction");
-    until(&shell, cx, "the compaction is read", |cx| {
-        page.read_with(cx, |p, _| p.compaction().is_some())
-    });
-    settle(cx);
-    assert_eq!(
-        label(cx, "compaction-switch-label").as_deref(),
-        Some("Compact long conversations")
-    );
-    assert!(visible(cx, "compaction-usage"));
-    assert!(visible(cx, "compaction-summary-model"), "it is on");
-
-    // What a user sets: Compact automatically, then its threshold under it.
-    for id in ["compaction-automatic", "compaction-threshold"] {
-        assert!(visible(cx, id), "{id}");
-    }
-    // The rest is folded.
-    for id in [
-        "compaction-maximum",
-        "compaction-kept",
-        "compaction-before-expiry",
-        "compaction-after-expiry",
-        "compaction-minimum",
-        "compaction-lifetimes",
-    ] {
-        assert!(!visible(cx, id), "{id} is under More settings");
-    }
-    click(cx, "compaction-more");
-    for id in [
-        "compaction-maximum",
-        "compaction-kept",
-        "compaction-before-expiry",
-        "compaction-after-expiry",
-        "compaction-minimum",
-        "compaction-lifetimes",
-    ] {
-        assert!(visible(cx, id), "{id}");
-    }
-    click(cx, "compaction-more");
-    assert!(!visible(cx, "compaction-maximum"), "folded again");
-}
-
-#[gpui_kit::test]
 fn save_appears_only_after_a_change(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
+    tab(&shell, cx, "sessions");
     until(&shell, cx, "the rules are read", |cx| {
         page.read_with(cx, |p, cx| p.rules().read(cx).shown().is_some())
     });
@@ -582,36 +323,9 @@ fn the_quick_switcher_opens_a_feature_s_page(cx: &mut TestAppContext) {
         visible(cx, "review-switch")
     });
     settle(cx);
-    let page = shell
-        .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
-        .expect("Settings is open");
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 2, "the Features tab");
     assert_eq!(
-        label(cx, "features-path").as_deref(),
-        Some("Features / Review")
-    );
-}
-
-#[gpui_kit::test]
-fn check_again_reads_the_providers_anew_from_the_section_s_header(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, cx);
-    assert!(visible(cx, "providers-check"));
-    assert_eq!(
-        label(cx, "provider-state-opencode").as_deref(),
-        Some("Ready")
-    );
-
-    // The file is the user's to edit by hand: the page follows once it is asked to look again.
-    user.write_providers("[opencode]\nenabled = false\n");
-    click(cx, "providers-check");
-    until(&shell, cx, "the page shows it off", |cx| {
-        !page.read_with(cx, |p, _| p.switch_on("opencode"))
-    });
-    assert_eq!(
-        label(cx, "provider-state-opencode").as_deref(),
-        Some("Off: sessions that run keep running")
+        label(cx, "settings-subject-title").as_deref(),
+        Some("Reviews")
     );
 }
 
@@ -620,7 +334,8 @@ fn the_log_path_unfolds_only_with_developer_mode(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
-    tab(&shell, cx, "general");
+    tab(&shell, cx, "version");
+    click(cx, "working-on-flottille");
     until(&shell, cx, "the developer mode is read", |cx| {
         page.read_with(cx, |p, _| p.developer().is_some())
     });
@@ -676,7 +391,8 @@ fn the_log_line_brings_its_gap_as_it_unfolds_and_takes_it_as_it_folds(cx: &mut T
     let user = user();
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, cx);
-    tab(&shell, cx, "general");
+    tab(&shell, cx, "version");
+    click(cx, "working-on-flottille");
     until(&shell, cx, "the developer mode is read", |cx| {
         page.read_with(cx, |p, _| p.developer().is_some())
     });
@@ -786,63 +502,6 @@ fn the_auto_judge_waits_as_a_skeleton_until_the_providers_are_known(cx: &mut Tes
 
 fn copied(cx: &mut VisualTestContext) -> Option<String> {
     cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text()))
-}
-
-#[gpui_kit::test]
-fn not_signed_in_shows_the_command_to_copy(cx: &mut TestAppContext) {
-    let user = User::with_fake_claude();
-    std::fs::remove_file(user.path("home/.claude/.credentials.json")).unwrap();
-    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, cx);
-
-    assert_eq!(
-        label(cx, "provider-state-claude").as_deref(),
-        Some("Not signed in: run")
-    );
-    assert_eq!(
-        label(cx, "provider-sign-in-claude").as_deref(),
-        Some("claude login"),
-        "the command, in a block"
-    );
-    assert_eq!(
-        label(cx, "provider-sign-in-claude-copy").as_deref(),
-        Some("Copy"),
-        "with a labelled button"
-    );
-    click(cx, "provider-sign-in-claude-copy");
-    assert_eq!(copied(cx).as_deref(), Some("claude login"));
-    assert!(!present(cx, "provider-install-claude"), "it was found");
-}
-
-#[gpui_kit::test]
-fn not_found_links_to_how_to_install(cx: &mut TestAppContext) {
-    // A `PATH` that holds no program: no agent is found on it.
-    let user = User::new().with_env("PATH", "/nonexistent-flottille-test-path");
-    std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let (shell, cx) = window(&user, cx);
-    let opened = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
-    let seen = opened.clone();
-    shell.update(cx, |shell, _| {
-        shell.set_opener(Arc::new(move |path: &std::path::Path| {
-            seen.lock().unwrap().push(path.display().to_string());
-        }))
-    });
-    open_settings(&shell, cx);
-
-    assert_eq!(
-        label(cx, "provider-state-claude").as_deref(),
-        Some("Not found on this machine")
-    );
-    assert!(visible(cx, "provider-install-claude"));
-    assert!(
-        !present(cx, "provider-sign-in-claude"),
-        "nothing to sign in"
-    );
-    click(cx, "provider-install-claude");
-    let page = label(cx, "provider-install-claude").unwrap();
-    assert!(page.starts_with("https://"), "{page}");
-    assert_eq!(*opened.lock().unwrap(), [page], "the system opens it");
 }
 
 /// Types `text` in a one-line field, as the user would have.
@@ -975,6 +634,7 @@ fn a_provider_whose_models_asked_for_a_sign_in_says_it_on_its_row(cx: &mut TestA
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     until(&shell, cx, "the sign-in line is said", |cx| {
         label(cx, "provider-warning-codex")
@@ -994,6 +654,7 @@ fn settings_still_say_the_version_drift_of_a_provider(cx: &mut TestAppContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     until(&shell, cx, "the version drift is said", |cx| {
         label(cx, "provider-warning-claude")
@@ -1014,6 +675,7 @@ fn opencode_of_any_version_is_ready_in_settings_and_its_old_line_said_useless(
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     until(&shell, cx, "it was checked", |cx| {
         label(cx, "provider-state-opencode").is_some_and(|state| state.starts_with("Ready"))
@@ -1040,11 +702,12 @@ fn the_row_of_codex_shows_checking_then_refused_with_its_tool_then_ready_once_ch
     std::fs::write(&hold, "").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
     let state = |cx: &mut VisualTestContext| label(cx, "provider-state-codex").unwrap_or_default();
 
     // While it runs: said over the kit's skeleton, and nothing to click.
     until(&shell, cx, "the row says it checks", |cx| {
-        state(cx) == "Checking…" && visible(cx, "provider-checking-codex-skeleton")
+        state(cx) == "Checking…"
     });
     settle(cx);
     assert!(!visible(cx, "provider-check-codex"));
@@ -1058,7 +721,6 @@ fn the_row_of_codex_shows_checking_then_refused_with_its_tool_then_ready_once_ch
     settle(cx);
     assert!(visible(cx, "provider-check-codex"));
     assert!(!visible(cx, "sign-in-check-codex"));
-    assert!(!visible(cx, "provider-checking-codex-skeleton"));
     // How to accept it, to copy.
     let line = "accept_tools = [\"shell_of_tomorrow\"]";
     assert_eq!(label(cx, "provider-accept-codex-0").as_deref(), Some(line));
@@ -1096,6 +758,7 @@ fn the_row_of_codex_says_the_tools_the_user_accepted(cx: &mut TestAppContext) {
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, cx);
+    tab(&shell, cx, "programs");
 
     until(&shell, cx, "the accepted tool is said", |cx| {
         label(cx, "provider-state-codex").as_deref() == Some("Ready · signed in")

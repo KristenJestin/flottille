@@ -216,7 +216,7 @@ const PROJECTS: [&str; 2] = ["app", "web"];
 const NAVIGATES: [&str; 3] = ["settings", "services", "project-settings"];
 
 /// Elements whose click is not a navigation, by exact id.
-const LEFT: [&str; 17] = [
+const LEFT: [&str; 14] = [
     "new-session",
     "project-new-session",
     "progress-open",
@@ -224,29 +224,24 @@ const LEFT: [&str; 17] = [
     "add-project",
     "new-workspace",
     "project-header-path",
-    "project-settings-header-path",
     "attach",
     "send",
     "reply-send",
-    "providers-check",
     "add-service",
     "session-rename",
     "workspace-menu",
     "session-place",
-    "project-more",
 ];
 
 /// Elements that are not navigation, by the start of their id.
 // A program's sign-in row (#1185) is clicked by its buttons alone, as a provider's row is.
 // The place a project's row has in the user's list wraps the row: its click is the row's.
-// The tracker's row of a project's settings opens its dialog.
-const LEFT_PREFIXES: [&str; 6] = [
+const LEFT_PREFIXES: [&str; 5] = [
     "tree-row-",
     "projects-list-row-",
     "project-items-state-",
     "provider-",
     "sign-in-row-",
-    "tracker-row",
 ];
 
 fn is_hex12(id: &str) -> bool {
@@ -277,7 +272,8 @@ fn classify(id: &str, selected: Option<bool>) -> Option<Kind> {
         return Some(Kind::Navigates);
     }
     // The tabs of a page: `<page>-tabs-<tab>`, which say whether they are the chosen one.
-    if id.contains("-tabs-") && selected.is_some() {
+    // So do the subjects of a page of settings: `<page>-subject-<subject>`.
+    if (id.contains("-tabs-") || id.contains("settings-subject-")) && selected.is_some() {
         return Some(Kind::Navigates);
     }
     None
@@ -353,17 +349,10 @@ fn click(cx: &mut VisualTestContext, id: &str) {
 struct Start {
     selection: Selection,
     tab: Option<String>,
-    /// The page a dialog's page (Settings) was opened over when its tabs were found: the tabs of
-    /// that page are under it, and are only there when it is opened over the same page.
-    under: Option<Selection>,
 }
 
 /// The window on `start`: its page opened, its tab chosen, its content read.
 fn go_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, start: &Start) {
-    if let Some(under) = &start.under {
-        shell.update_in(cx, |s, window, cx| s.open(under.clone(), window, cx));
-        quiet(cx);
-    }
     shell.update_in(cx, |s, window, cx| {
         s.open(start.selection.clone(), window, cx)
     });
@@ -426,23 +415,15 @@ fn every_navigable_element_of_every_page_can_be_clicked(cx: &mut TestAppContext)
         Selection::Project("web".into()),
         Selection::Settings,
         Selection::ProjectSettings("app".into()),
-        Selection::Services,
     ];
     selections.extend(sessions.into_iter().map(Selection::Session));
 
     // Each page, and each of its tabs as a page of its own.
     let mut starts = Vec::new();
     for selection in selections {
-        let under = matches!(
-            selection,
-            Selection::Settings | Selection::ProjectSettings(_)
-        )
-        .then(|| shell.read_with(cx, |s, _| s.selected().cloned()))
-        .flatten();
         let page = Start {
             selection,
             tab: None,
-            under,
         };
         go_to(&shell, cx, &page);
         let tabs: Vec<String> = navigable(cx)

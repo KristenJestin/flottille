@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 
 use common::User;
 use common::mcp::{Mcp, server_of};
+use flottille_window::settings::Reveal;
 use flottille_window::shell::Selection;
 use gpui_kit::Role;
 use gpui_kit::accesskit::{Action as Asked, ActionData};
@@ -404,7 +405,7 @@ fn a_question_is_answered() {
     });
 }
 
-/// Opens each page and each tab of the settings, `seen` called on each once it is drawn.
+/// Opens each page and each subject of the settings, `seen` called on each once it is drawn.
 fn through_the_pages(client: &Client, bot: String, seen: impl Fn(&Client)) {
     let drawn = || {
         client.settle();
@@ -414,7 +415,6 @@ fn through_the_pages(client: &Client, bot: String, seen: impl Fn(&Client)) {
     };
     for page in [
         Selection::Project("app".into()),
-        Selection::Services,
         Selection::Bot(bot),
         Selection::ProjectSettings("app".into()),
     ] {
@@ -422,10 +422,11 @@ fn through_the_pages(client: &Client, bot: String, seen: impl Fn(&Client)) {
         client.update(|window, cx| shell.update(cx, |s, cx| s.open(page, window, cx)));
         drawn();
     }
-    for tab in 0..9 {
+    for subject in flottille_window::settings::subjects::SUBJECTS {
         let shell = client.shell.clone();
         client.update(|window, cx| {
-            shell.update(cx, |s, cx| s.open_settings_tab(tab, window, cx));
+            let at = Reveal::Line(subject.key, "");
+            shell.update(cx, |s, cx| s.open_settings_at(at, window, cx));
         });
         drawn();
     }
@@ -863,7 +864,9 @@ fn a_one_time_code_is_never_told_not_even_once_copied() {
     let client = Client::attached(&user);
     let shell = client.shell.clone();
     client.update(|window, cx| {
-        shell.update(cx, |s, cx| s.open_settings_tab(0, window, cx));
+        shell.update(cx, |s, cx| {
+            s.open_settings_at(Reveal::Line("programs", "forges"), window, cx)
+        });
     });
     client.until("the offer to sign in", |c| {
         c.try_find(Role::Button, "Sign in").is_some()

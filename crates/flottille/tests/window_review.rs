@@ -979,15 +979,10 @@ fn review_page<'a>(
     let (shell, cx) = window(user, cx);
     cx.simulate_resize(size(px(1280.), px(3200.)));
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
-    until(&shell, cx, "the features tab", |cx| {
-        present(cx, "settings-tabs-features")
+    until(&shell, cx, "the settings are in", |cx| {
+        present(cx, "settings-subject-reviews")
     });
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(&shell, cx, "the Review row is offered", |cx| {
-        present(cx, "features-review")
-    });
-    settle(cx);
-    cx.update(|window, cx| window.click("features-review", cx));
+    cx.update(|window, cx| window.click("settings-subject-reviews", cx));
     until(&shell, cx, "Review's page", |cx| {
         present(cx, "review-switch")
     });

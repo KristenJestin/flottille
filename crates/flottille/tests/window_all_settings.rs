@@ -89,7 +89,7 @@ fn settings(shell: &Entity<Shell>, tab: &str, cx: &mut VisualTestContext) {
     until(shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    click(shell, &format!("settings-tabs-{tab}"), cx);
+    click(shell, &format!("settings-subject-{tab}"), cx);
 }
 
 /// The picker on `key`: `all`, `here` or a machine's name.
@@ -241,11 +241,11 @@ fn a_section_changed_on_a_machine_is_its_own_until_it_uses_all_machines_value(
         .call("sessions.set", json!({"days": 3}))
         .unwrap();
     let (shell, cx) = window(&pc, cx);
-    // Tall enough for the whole Agents tab, whose last block is Sessions.
+    // Tall enough for the whole subject.
     cx.simulate_resize(size(px(1280.), px(3000.)));
     settings(&shell, "general", cx);
     choose(&shell, "server", cx);
-    click(&shell, "settings-tabs-agents", cx);
+    click(&shell, "settings-subject-sessions", cx);
 
     until(&shell, cx, "the section is the server's own", |cx| {
         label(cx, "shared-sessions-mark-tag").as_deref() == Some("server")
@@ -279,7 +279,7 @@ fn on_the_windows_own_page_a_changed_section_says_this_machine(cx: &mut TestAppC
     pc.user.call("sessions.set", json!({"days": 3})).unwrap();
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "general", cx);
-    click(&shell, "settings-tabs-agents", cx);
+    click(&shell, "settings-subject-sessions", cx);
 
     until(&shell, cx, "the section is pc's own", |cx| {
         label(cx, "shared-sessions-mark-tag").as_deref() == Some(THIS)
@@ -301,7 +301,7 @@ fn a_value_a_machine_lacks_is_said_on_its_page(cx: &mut TestAppContext) {
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "general", cx);
     choose(&shell, "server", cx);
-    click(&shell, "settings-tabs-agents", cx);
+    click(&shell, "settings-subject-sessions", cx);
 
     until(&shell, cx, "the ignored value is said", |cx| {
         present(cx, "shared-new-sessions-ignored")
@@ -324,6 +324,10 @@ fn appearance_and_version_say_what_stays_the_machine_s(cx: &mut TestAppContext) 
 
     let appearance = label(cx, "settings-stays-appearance").unwrap();
     assert!(appearance.contains("Omarchy"), "{appearance}");
+    click(&shell, "settings-subject-version", cx);
+    until(&shell, cx, "what stays of the version is said", |cx| {
+        present(cx, "settings-stays-version")
+    });
     let version = label(cx, "settings-stays-version").unwrap();
     assert!(version.contains("update channel"), "{version}");
 }
@@ -338,19 +342,12 @@ fn connection(machine: &Machine, name: &str) -> Option<Value> {
         .cloned()
 }
 
-/// A page of Settings' Features, open from its row; `id` is drawn once it is in.
-fn feature_page(shell: &Entity<Shell>, feature: &str, id: &str, cx: &mut VisualTestContext) {
-    // Tall enough for every row of Features.
+/// Settings on its subject `subject`, once `id` is there.
+fn subject_with(shell: &Entity<Shell>, subject: &str, id: &str, cx: &mut VisualTestContext) {
+    // Tall enough for the whole subject.
     cx.simulate_resize(size(px(1280.), px(2400.)));
-    settings(shell, "features", cx);
-    until(shell, cx, "the feature is a row", |cx| {
-        present(cx, &format!("features-{feature}"))
-    });
-    // The list replaces its skeleton over a motion that clips the rows below the skeleton's height
-    // until it ends: a row is there before it can be clicked, whenever the answer came late.
-    settle(shell, cx);
-    click(shell, &format!("features-{feature}"), cx);
-    until(shell, cx, "its page is in", |cx| present(cx, id));
+    settings(shell, subject, cx);
+    until(shell, cx, "what it holds is in", |cx| present(cx, id));
     settle(shell, cx);
 }
 
@@ -411,7 +408,7 @@ fn a_connection_from_all_machines_has_no_remove_on_a_machine(cx: &mut TestAppCon
         )
         .unwrap();
     let (shell, cx) = window(&pc, cx);
-    feature_page(&shell, "connections", "connection-almanac", cx);
+    subject_with(&shell, "connections", "connection-almanac", cx);
 
     let tag = "connection-from-all-almanac";
     assert_eq!(label(cx, tag).as_deref(), Some("From all machines"));
@@ -495,43 +492,11 @@ fn a_review_model_of_all_machines_still_shows_on_a_machine(cx: &mut TestAppConte
     });
     let (shell, cx) = window(&pc, cx);
 
-    feature_page(&shell, "review", "review-checks", cx);
+    subject_with(&shell, "reviews", "review-checks", cx);
 
     until(&shell, cx, "the model of all machines is shown", |cx| {
         label(cx, "review-setting-bugs_model-model").is_some_and(|said| said.contains("fake-large"))
     });
-}
-
-/// #1689: why a value of all machines is ignored is said under the section's heading, never
-/// above it.
-#[gpui_kit::test]
-fn the_ignored_value_is_said_under_the_heading(cx: &mut TestAppContext) {
-    let (_hub, pc, server) = pc_and_server();
-    share(&pc, json!({"new_session": r#"{"provider":"codex"}"#}));
-    eventually("the server says it ignores it", || {
-        call(&server, "settings.shared")["ignored"]["new_session"].is_string()
-    });
-    let (shell, cx) = window(&pc, cx);
-    settings(&shell, "general", cx);
-    choose(&shell, "server", cx);
-    click(&shell, "settings-tabs-agents", cx);
-    until(&shell, cx, "the ignored value is said", |cx| {
-        present(cx, "shared-new-sessions-ignored")
-    });
-    settle(&shell, cx);
-
-    let (title, sentence, ignored) = cx.update(|window, _| {
-        (
-            window.find("new-sessions-title").bounds(),
-            window.find("new-sessions-sentence").bounds(),
-            window.find("shared-new-sessions-ignored").bounds(),
-        )
-    });
-    assert!(
-        ignored.top() >= title.bottom() && ignored.top() >= sentence.bottom(),
-        "under the heading and its sentence: {ignored:?} / {title:?} / {sentence:?}"
-    );
-    assert_eq!(ignored.left(), title.left(), "on the heading's left edge");
 }
 
 /// #1889's title rule shared, as All machines and the toasts name it.
@@ -553,7 +518,7 @@ fn the_session_titles_block_says_whose_rule_it_is_and_goes_back(cx: &mut TestApp
     let (shell, cx) = window(&pc, cx);
     cx.simulate_resize(size(px(1280.), px(3000.)));
     settings(&shell, "general", cx);
-    click(&shell, "settings-tabs-agents", cx);
+    click(&shell, "settings-subject-sessions", cx);
     let mark = "shared-title-rule-mark-tag";
 
     until(&shell, cx, "the block follows all machines", |cx| {
@@ -692,7 +657,7 @@ fn codexs_usage_windows_are_shown_as_claudes(cx: &mut TestAppContext) {
     }
     codex_session(&server);
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
+    settings(&shell, "programs", cx);
     until(&shell, cx, "the providers are listed", |cx| {
         present(cx, "provider-state-codex")
     });
@@ -760,7 +725,7 @@ fn claudes_usage_windows_are_shown_as_codexs(cx: &mut TestAppContext) {
             .unwrap();
     }
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
+    settings(&shell, "programs", cx);
     let says = |five_hour: u64, weekly: u64| {
         move |cx: &mut VisualTestContext| limits_say(cx, "claude", five_hour, weekly)
     };

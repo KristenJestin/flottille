@@ -129,50 +129,26 @@ fn types(user: &User) -> Vec<Value> {
         .clone()
 }
 
-/// Waits until the tab has read the daemon's settings: its values are shown, not "…".
+/// Waits until the page has read the daemon's settings: its values are shown, not "…".
 fn read_in(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    shows(shell, cx, "memory-keep-recorded", "days");
+    until(shell, cx, "the daemon's values are read", |cx| {
+        present(cx, "memory-keep")
+    });
 }
 
-/// The window on Settings' Memory tab.
+/// The window on the Memory of Settings.
 fn memory_tab<'a>(
     user: &User,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
     let (shell, cx) = window(user, cx);
     click(&shell, cx, "settings");
-    click(&shell, cx, "settings-tabs-memory");
+    click(&shell, cx, "settings-subject-memory");
     until(&shell, cx, "the memory's switch shows", |cx| {
         present(cx, "memory-on")
     });
     read_in(&shell, cx);
     (shell, cx)
-}
-
-#[gpui_kit::test]
-fn the_memory_is_a_tab_of_settings_after_features(cx: &mut TestAppContext) {
-    let keys: Vec<&str> = flottille_window::settings::SECTIONS
-        .iter()
-        .map(|(key, _)| *key)
-        .collect();
-    let features = keys.iter().position(|key| *key == "features").unwrap();
-    assert_eq!(keys[features + 1], "memory", "{keys:?}");
-
-    let user = user();
-    let (shell, cx) = memory_tab(&user, cx);
-    shows(&shell, cx, "memory-on", "Keep the memory of the work");
-    for section in [
-        "memory-given",
-        "memory-keep",
-        "memory-writer",
-        "memory-types",
-    ] {
-        until(&shell, cx, &format!("the section {section} shows"), |cx| {
-            present(cx, &format!("{section}-title"))
-        });
-    }
-    // Nothing is left of the global memory here: nothing says so.
-    assert!(!present(cx, "memory-left"));
 }
 
 #[gpui_kit::test]
@@ -196,29 +172,6 @@ fn the_switch_turns_the_memory_off_and_folds_what_it_keeps(cx: &mut TestAppConte
     });
     until(&shell, cx, "the sections come back", |cx| {
         present(cx, "memory-keep-title")
-    });
-}
-
-#[gpui_kit::test]
-fn how_long_it_is_kept_is_edited_in_a_dialog(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = memory_tab(&user, cx);
-    shows(&shell, cx, "memory-keep-recorded", "365 days");
-    shows(&shell, cx, "memory-keep-written", "Until removed");
-    click(&shell, cx, "memory-keep-edit");
-    until(&shell, cx, "the dialog opens", |cx| {
-        present(cx, "memory-keep-form")
-    });
-    // The recorded entries' days: 365 replaced by 90.
-    set(&shell, cx, "memory-keep-recorded-days", "90");
-    click(&shell, cx, "memory-keep-save");
-    until(&shell, cx, "the days are kept", |_| {
-        settings(&user)["keep"]["recorded_days"] == 90
-    });
-    shows(&shell, cx, "memory-keep-recorded", "90 days");
-    until(&shell, cx, "the dialog closes", |cx| {
-        settle(cx);
-        !present(cx, "memory-keep-form")
     });
 }
 
@@ -319,7 +272,7 @@ fn the_notes_waiting_say_why_and_file_now_files_them(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_type_is_added_edited_and_retired_in_the_memory_tab(cx: &mut TestAppContext) {
+fn a_type_is_added_edited_and_retired_in_the_memory_s_settings(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = memory_tab(&user, cx);
     // The built-in types are listed, each with its sentence and who defined it.
@@ -452,32 +405,6 @@ fn frame(cx: &mut VisualTestContext) -> usize {
     let asked = cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     asked
-}
-
-#[gpui_kit::test]
-fn the_tab_s_cards_wait_as_skeletons_until_the_daemon_answers(cx: &mut TestAppContext) {
-    let user = user();
-    let (shell, cx) = window(&user, cx);
-    click(&shell, cx, "settings");
-    // Chosen, the tab asks the daemon; its answers are not taken in yet.
-    cx.update(|window, cx| window.click("settings-tabs-memory", cx));
-    for _ in 0..5 {
-        frame(cx);
-    }
-    for skeleton in [
-        "memory-given-card-skeleton",
-        "memory-keep-card-skeleton",
-        "memory-writer-card-skeleton",
-    ] {
-        assert!(present(cx, skeleton), "{skeleton} while it waits");
-    }
-    assert!(!present(cx, "memory-keep-recorded"));
-    // The answers in, the cards take their place.
-    shows(&shell, cx, "memory-keep-recorded", "365 days");
-    until(&shell, cx, "the skeletons go", |cx| {
-        settle(cx);
-        !present(cx, "memory-keep-card-skeleton")
-    });
 }
 
 #[gpui_kit::test]

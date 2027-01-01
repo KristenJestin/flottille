@@ -21,7 +21,6 @@ use std::sync::{Arc, Mutex};
 
 use flottille_window::Shell;
 use flottille_window::settings::Reveal;
-use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext};
@@ -230,7 +229,6 @@ fn machines<'a>(
     page: bool,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    cx.update(|cx| cx.set_global(SettingsAsPage(page)));
     let (shell, cx) = window(machine, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(Reveal::Machines, window, cx)

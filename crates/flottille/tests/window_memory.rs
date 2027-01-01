@@ -630,7 +630,7 @@ fn the_projects_switch_is_in_its_settings(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
     click(&shell, cx, "project-app");
     click(&shell, cx, "project-settings");
-    click(&shell, cx, "project-settings-tabs-instructions");
+    click(&shell, cx, "project-settings-subject-memory");
     shows(
         &shell,
         cx,

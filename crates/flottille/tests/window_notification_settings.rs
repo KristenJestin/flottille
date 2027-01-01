@@ -43,9 +43,9 @@ fn open_tab(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Setting
         .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
         .unwrap();
     until(shell, cx, "the tab is there", |cx| {
-        has("settings-tabs-notifications", cx)
+        has("settings-subject-notifications", cx)
     });
-    click("settings-tabs-notifications", cx);
+    click("settings-subject-notifications", cx);
     until(shell, cx, "the page knows what rings", |cx| {
         let view = page.read_with(cx, |p, _| p.notifications().clone());
         view.read_with(cx, |view, _| view.shown().is_some())
@@ -75,7 +75,7 @@ fn open_project_tab(
             s.main().read(cx).project_settings_page().cloned()
         })
         .unwrap();
-    click("project-settings-tabs-notifications", cx);
+    click("project-settings-subject-overview", cx);
     until(shell, cx, "the project knows what rings", |cx| {
         let view = page.read_with(cx, |p, _| p.notifications().clone());
         view.read_with(cx, |view, _| view.shown().is_some())
@@ -181,9 +181,9 @@ fn a_file_that_cannot_be_read_is_said_in_the_tab_and_the_controls_unfold_once_fi
     cx.simulate_resize(size(px(1440.), px(2800.)));
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the tab is there", |cx| {
-        has("settings-tabs-notifications", cx)
+        has("settings-subject-notifications", cx)
     });
-    click("settings-tabs-notifications", cx);
+    click("settings-subject-notifications", cx);
     until(&shell, cx, "the tab says why", |cx| {
         has("notify-kinds-problem", cx)
     });

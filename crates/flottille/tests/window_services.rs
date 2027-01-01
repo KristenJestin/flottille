@@ -221,7 +221,10 @@ fn drop_need(prefix: &str, name: &str, cx: &mut VisualTestContext) {
 }
 
 fn page_of(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Option<Entity<ServicesPage>> {
-    shell.read_with(cx, |s, cx| s.main().read(cx).services_page().cloned())
+    shell.read_with(cx, |s, cx| {
+        let settings = s.main().read(cx).settings_page()?;
+        Some(settings.read(cx).services().clone())
+    })
 }
 
 /// Opens the services page from the top bar, and waits for the daemon's list.

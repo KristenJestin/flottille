@@ -223,7 +223,7 @@ fn settings(shell: &Entity<Shell>, tab: &str, cx: &mut VisualTestContext) {
     until(shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    click(shell, &format!("settings-tabs-{tab}"), cx);
+    click(shell, &format!("settings-subject-{tab}"), cx);
 }
 
 /// The Settings page has the daemon's answer about what a control changes. Before it the control
@@ -294,7 +294,7 @@ fn vault_names(user: &User) -> Vec<String> {
 fn settings_show_and_change_another_machine_s(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
+    settings(&shell, "programs", cx);
 
     // The chooser says whose settings these are, this machine first, then the runners.
     assert_eq!(
@@ -347,8 +347,8 @@ fn settings_show_and_change_another_machine_s(cx: &mut TestAppContext) {
     // Said once, by the chooser: no path line above the page (#1271).
     assert!(!present(cx, "settings-where"));
 
-    // A change of its General tab is the server's, not this machine's.
-    click(&shell, "settings-tabs-general", cx);
+    // A change of its Version is the server's, not this machine's.
+    click(&shell, "settings-subject-version", cx);
     assert!(!developer_on(&server.user));
     until(&shell, cx, "the server's developer mode is read", |cx| {
         present(cx, "developer-switch")
@@ -385,7 +385,7 @@ fn the_code_of_a_recent_gh_is_shown_for_another_machine_s_sign_in(cx: &mut TestA
                "sign_in": {"address": "https://github.com/login/device", "code": "ABCD-1234"}}),
     );
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
+    settings(&shell, "programs", cx);
     settings_of(&shell, "server", cx);
     until(&shell, cx, "the server's gh row is read", |cx| {
         label(cx, "sign-in-state-gh").as_deref() == Some("Not signed in")
@@ -414,7 +414,7 @@ fn the_window_s_own_settings_stay_this_machine_s_and_say_so(cx: &mut TestAppCont
     settings(&shell, "general", cx);
     assert!(!present(cx, "settings-own"), "said only of another machine");
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-general", cx);
+    click(&shell, "settings-subject-general", cx);
 
     until(
         &shell,
@@ -476,7 +476,7 @@ fn do_not_disturb_in_settings_is_the_machine_shown_s(cx: &mut TestAppContext) {
     });
 
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-notifications", cx);
+    click(&shell, "settings-subject-notifications", cx);
     until(&shell, cx, "the server's", |cx| {
         on(&shell, cx) == Some(true) && present(cx, "notify-dnd-switch")
     });
@@ -516,102 +516,6 @@ fn server_role(hub: &TestHub, shell: &Entity<Shell>, role: Role, cx: &mut Visual
                 .is_some_and(|server| server.runs() == runs)
         })
     });
-}
-
-#[gpui_kit::test]
-fn two_machines_put_the_settings_picker_on_the_title_s_line(cx: &mut TestAppContext) {
-    let (_hub, pc, _server) = pc_and_server();
-    let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
-
-    // Settings is a modal: its title and the picker are its header (#1145).
-    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
-    let picker = bounds_of(cx, "settings-machine").expect("the picker");
-    // On the title's line: level with the title, after it.
-    assert!(
-        picker.top() < title.bottom() && picker.bottom() > title.top(),
-        "{picker:?} level with {title:?}"
-    );
-    assert!(picker.left() > title.right(), "{picker:?} after {title:?}");
-    // The title is its label: "Settings of" is said to a reader, never written.
-    assert_eq!(
-        label(cx, "settings-machine-field").as_deref(),
-        Some("Settings of")
-    );
-    assert!(
-        !present(cx, "settings-machine-field-label"),
-        "no words \"Settings of\" drawn"
-    );
-    let tabs = bounds_of(cx, "settings-tabs").expect("the tabs");
-    assert!(tabs.top() >= picker.bottom(), "the tabs under the header");
-}
-
-#[gpui_kit::test]
-fn one_machine_leaves_no_settings_picker_and_the_title_in_place(cx: &mut TestAppContext) {
-    let (hub, pc, _server) = pc_and_server();
-    let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
-    let title = bounds_of(cx, "settings-dialog-title").expect("the title");
-    assert!(
-        present(cx, "settings-machine-fold"),
-        "the picker, in the header"
-    );
-
-    // The server only controls now: this machine is the only one that runs agents.
-    server_role(&hub, &shell, Role::Controller, cx);
-    until(&shell, cx, "the picker is gone", |cx| {
-        !present(cx, "settings-machine-fold")
-    });
-    settle(&shell, cx);
-    assert!(!present(cx, "settings-machine"));
-    assert!(!present(cx, "settings-machine-field"));
-    // The title stays where it starts; it widens into the picker's place.
-    assert_eq!(
-        bounds_of(cx, "settings-dialog-title").map(|bounds| bounds.origin),
-        Some(title.origin)
-    );
-}
-
-#[gpui_kit::test]
-fn the_tabs_and_content_do_not_move_when_the_settings_picker_comes_or_goes(
-    cx: &mut TestAppContext,
-) {
-    let (hub, pc, _server) = pc_and_server();
-    let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
-    let tabs = bounds_of(cx, "settings-tabs").expect("the tabs");
-    let page = bounds_of(cx, "settings-page").expect("the content");
-    let whole = width_of(cx, "settings-machine-fold").expect("the picker's fold");
-
-    // It goes, then comes back: frame by frame, it narrows or widens, and nothing else moves.
-    for (role, gone) in [(Role::Controller, true), (Role::Runner, false)] {
-        hub.with_hub(|hub| hub.change_role("server", role).unwrap());
-        let widths = std::cell::RefCell::new(Vec::new());
-        until(&shell, cx, "the picker has folded or unfolded", |cx| {
-            assert_eq!(bounds_of(cx, "settings-tabs"), Some(tabs), "the tabs moved");
-            assert_eq!(
-                bounds_of(cx, "settings-page"),
-                Some(page),
-                "the content moved"
-            );
-            let width = width_of(cx, "settings-machine-fold");
-            widths.borrow_mut().extend(width);
-            match gone {
-                true => width.is_none(),
-                false => width.is_some_and(|width| (width - whole).abs() < 0.5),
-            }
-        });
-        let widths = widths.into_inner();
-        assert!(
-            widths
-                .iter()
-                .any(|width| *width > 1. && *width < whole - 1.),
-            "it folds, it does not jump: {widths:?}"
-        );
-    }
-    settle(&shell, cx);
-    assert_eq!(bounds_of(cx, "settings-tabs"), Some(tabs));
-    assert_eq!(cx.update(|window, cx| window.simulate_next_frame(cx)), 0);
 }
 
 #[gpui_kit::test]
@@ -765,12 +669,9 @@ fn a_project_setting_of_another_machine_is_changed_there(cx: &mut TestAppContext
         !present(cx, "project-settings-where"),
         "no path line (#1271)"
     );
-    click(&shell, "project-settings-tabs-features", cx);
-    until(&shell, cx, "Review is a row", |cx| {
-        present(cx, "project-features-review")
-    });
-    click(&shell, "project-features-review", cx);
-    until(&shell, cx, "its page is in", |cx| {
+    click(&shell, "project-settings-subject-ends", cx);
+    click(&shell, "project-ends-more", cx);
+    until(&shell, cx, "the reviews are in", |cx| {
         present(cx, "project-review-door-agents_start-switch")
     });
     click(&shell, "project-review-door-agents_start-switch", cx);
@@ -790,7 +691,7 @@ fn another_machine_s_vault_and_connections_are_managed_from_here(cx: &mut TestAp
     let (shell, cx) = window(&pc, cx);
     settings(&shell, "vault", cx);
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-vault", cx);
+    click(&shell, "settings-subject-vault", cx);
     let section = shell
         .read_with(cx, |s, cx| {
             s.main()
@@ -824,7 +725,7 @@ fn another_machine_s_vault_and_connections_are_managed_from_here(cx: &mut TestAp
     assert!(!vault_names(&pc.user).contains(&"tracker".to_owned()));
 
     // Its connections are the server's, read there.
-    click(&shell, "settings-tabs-features", cx);
+    click(&shell, "settings-subject-connections", cx);
     let connections = shell
         .read_with(cx, |s, cx| {
             s.main()
@@ -857,9 +758,9 @@ fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
     let (shell, cx) = window(&pc, cx);
     // Tall enough for the end of General (Developer mode, its findings) in Settings' modal.
     cx.simulate_resize(size(px(1280.), px(3200.)));
-    settings(&shell, "general", cx);
+    settings(&shell, "version", cx);
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-general", cx);
+    click(&shell, "settings-subject-version", cx);
     // That machine answers when it can: before the page is at rest, or after, and its findings then
     // unfold. A row is there from the first frame of it, with no height yet to click.
     until(&shell, cx, "the server's finding is listed", |cx| {
@@ -916,9 +817,9 @@ fn a_finding_of_another_machine_is_marked_filed_there(cx: &mut TestAppContext) {
 fn a_machine_that_is_off_shows_greyed_and_sends_nothing(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "general", cx);
+    settings(&shell, "version", cx);
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-general", cx);
+    click(&shell, "settings-subject-version", cx);
     until(&shell, cx, "the server's developer mode is read", |cx| {
         present(cx, "developer-switch")
     });
@@ -964,9 +865,9 @@ fn a_viewer_s_controls_are_disabled_with_the_reason(cx: &mut TestAppContext) {
     pc.wait_for("server", "online");
     project(&server.user, "app");
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "general", cx);
+    settings(&shell, "version", cx);
     settings_of(&shell, "server", cx);
-    click(&shell, "settings-tabs-general", cx);
+    click(&shell, "settings-subject-version", cx);
     until(&shell, cx, "the reason is said", |cx| {
         label(cx, "page-held").as_deref() == Some("This device may only view server")
     });
@@ -978,15 +879,11 @@ fn a_viewer_s_controls_are_disabled_with_the_reason(cx: &mut TestAppContext) {
         !server.log().contains("developer.set asked by pc"),
         "nothing was sent"
     );
-    // Reading still works: the tabs are not held.
-    click(&shell, "settings-tabs-agents", cx);
+    // Reading still works: the subjects are not held.
+    click(&shell, "settings-subject-programs", cx);
     assert_eq!(
-        shell.read_with(cx, |s, cx| s
-            .main()
-            .read(cx)
-            .settings_page()
-            .map(|p| p.read(cx).tab())),
-        Some(0)
+        label(cx, "settings-subject-title").as_deref(),
+        Some("Programs")
     );
 }
 
@@ -995,10 +892,10 @@ fn every_request_of_a_page_goes_to_its_machine_signed(cx: &mut TestAppContext) {
     let (_hub, pc, server) = pc_and_server();
     repository(&server.user, "code/reports");
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "agents", cx);
+    settings(&shell, "programs", cx);
     settings_of(&shell, "server", cx);
-    for tab in ["agents", "vault", "general"] {
-        click(&shell, &format!("settings-tabs-{tab}"), cx);
+    for tab in ["programs", "vault", "version"] {
+        click(&shell, &format!("settings-subject-{tab}"), cx);
     }
     // The server's first read has come: what Settings shows is read from it.
     until(&shell, cx, "the server's developer mode is asked", |_| {
@@ -1283,142 +1180,6 @@ fn leaving_an_off_machine_brings_this_machine_s_own_page_of_the_project(cx: &mut
     assert!(!present(cx, "composer-machine-off"));
 }
 
-/// What is drawn over the fixed header (the title and the tabs) or over the sentence of another
-/// machine's page: the sentence is read in what scrolls, so that it passes with it, and what
-/// scrolls, cut to its page, never reaches the header.
-fn drawn_over_the_header(cx: &mut VisualTestContext) -> Vec<String> {
-    let in_page =
-        |path: &[gpui_kit::ElementId]| path.iter().any(|id| *id == "settings-page".into());
-    cx.update(|window, _| {
-        let tabs = window.find("settings-tabs").bounds();
-        let page = window.find("settings-page").bounds();
-        let own = window.find("settings-own");
-        let mut over = Vec::new();
-        if !in_page(own.path()) {
-            over.push("the sentence stays fixed above what scrolls".to_owned());
-        }
-        if page.origin.y < tabs.bottom() {
-            over.push(format!(
-                "the page starts at {:?}, the tabs end at {:?}",
-                page.origin.y,
-                tabs.bottom()
-            ));
-        }
-        for element in window.elements() {
-            if !in_page(element.path()) {
-                continue;
-            }
-            let drawn = element.bounds().intersect(&page);
-            if drawn.size.width > px(0.) && drawn.size.height > px(0.) && drawn.intersects(&tabs) {
-                over.push(format!("{:?} is drawn at {drawn:?}", element.path().last()));
-            }
-        }
-        over
-    })
-}
-
-#[gpui_kit::test]
-fn settings_content_never_draws_under_the_fixed_line_while_it_scrolls(cx: &mut TestAppContext) {
-    let (_hub, pc, _server) = pc_and_server();
-    let (shell, cx) = window(&pc, cx);
-    scroll_clear_of_the_own_line(&shell, cx);
-}
-
-/// A machine this device may only view holds its page (its ink fades, its controls are held): the
-/// held page scrolls clear of the sentence as well.
-#[gpui_kit::test]
-fn settings_content_of_a_viewed_machine_never_draws_under_the_fixed_line(cx: &mut TestAppContext) {
-    let hub = TestHub::new();
-    let server = Machine::of(runner());
-    let pc = Machine::of(runner());
-    pair(&hub, &server, "server", "runner");
-    pair(&hub, &pc, "pc", "viewer");
-    pc.wait_for("server", "online");
-    project(&server.user, "app");
-    let (shell, cx) = window(&pc, cx);
-    scroll_clear_of_the_own_line(&shell, cx);
-}
-
-fn scroll_clear_of_the_own_line(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    settings(shell, "general", cx);
-    settings_of(shell, "server", cx);
-    for shade in ["light", "dark"] {
-        // The window's own shade, set while it is tall enough to reach the control.
-        cx.simulate_resize(size(px(1000.), px(2400.)));
-        click(shell, "settings-tabs-general", cx);
-        settle(shell, cx);
-        // A held page takes no click; its shade stays the first one.
-        if !present(cx, "page-held-veil") {
-            click(shell, &format!("appearance-shade-{shade}"), cx);
-        }
-        // Short, so that every tab scrolls.
-        for width in [1000., 640., 440.] {
-            cx.simulate_resize(size(px(width), px(520.)));
-            let mut scrolled = false;
-            for tab in [
-                "agents",
-                "approvals",
-                "features",
-                "vault",
-                "machines",
-                "general",
-            ] {
-                // Chosen through the page: in a narrow window the last tabs (General) are
-                // scrolled out of the row's view, and a click needs them in sight.
-                let entry = flottille_window::settings::SECTIONS
-                    .iter()
-                    .position(|(key, _)| *key == tab)
-                    .expect("a tab of Settings");
-                shell.update(cx, |s, cx| {
-                    let page = s
-                        .main()
-                        .read(cx)
-                        .settings_page()
-                        .cloned()
-                        .expect("Settings");
-                    page.update(cx, |page, cx| page.choose(entry, cx));
-                });
-                settle(shell, cx);
-                let at = bounds_of(cx, "settings-page").expect("the page").center();
-                let before = content_top(cx);
-                for turn in 0..8 {
-                    assert_eq!(
-                        drawn_over_the_header(cx),
-                        Vec::<String>::new(),
-                        "{tab}, {shade}, {width} px wide, after {turn} turns of the wheel"
-                    );
-                    cx.simulate_event(gpui_kit::ScrollEvent {
-                        position: at,
-                        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-120.))),
-                        ..Default::default()
-                    });
-                    settle(shell, cx);
-                }
-                scrolled |= content_top(cx) < before;
-            }
-            assert!(scrolled, "the wheel scrolls a tab at {width} px wide");
-        }
-    }
-}
-
-/// Where the first of what the page scrolls is drawn.
-fn content_top(cx: &mut VisualTestContext) -> gpui_kit::Pixels {
-    cx.update(|window, _| {
-        window
-            .elements()
-            .into_iter()
-            .filter(|element| {
-                element
-                    .path()
-                    .iter()
-                    .any(|id| *id == "settings-page".into())
-            })
-            .filter(|element| element.path().last() != Some(&"settings-page".into()))
-            .map(|element| element.bounds().origin.y)
-            .fold(px(f32::MAX), |least, y| least.min(y))
-    })
-}
-
 /// #1541: the folder is a path of this computer's file system: another machine's page has no
 /// button that would open nothing, or worse a folder of this one that is not its own.
 #[gpui_kit::test]
@@ -1427,7 +1188,7 @@ fn another_machines_developer_mode_has_no_open_folder_button(cx: &mut TestAppCon
     assert!(server.user.run(&["developer", "on"]).status.success());
     assert!(pc.user.run(&["developer", "on"]).status.success());
     let (shell, cx) = window(&pc, cx);
-    settings(&shell, "general", cx);
+    settings(&shell, "version", cx);
     until(&shell, cx, "this machine's folder button shows", |cx| {
         present(cx, "developer-open-folder")
     });

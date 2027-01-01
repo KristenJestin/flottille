@@ -565,9 +565,9 @@ fn the_usage_page_splits_by_account(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-usage")
+        present(cx, "settings-subject-usage")
     });
-    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
+    cx.update(|window, cx| window.click("settings-subject-usage", cx));
 
     until(&shell, cx, "the split by account", |cx| {
         present(cx, "usage-account-Work") && present(cx, "usage-account-Default")

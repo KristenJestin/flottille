@@ -13,7 +13,6 @@ use std::time::Duration;
 
 use flottille_window::Shell;
 use flottille_window::settings::Reveal;
-use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, point, px};
@@ -49,7 +48,6 @@ fn page<'a>(
     at: Reveal,
     cx: &'a mut TestAppContext,
 ) -> (Entity<Shell>, &'a mut VisualTestContext) {
-    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
     let (shell, cx) = window(machine, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_settings_at(at, window, cx)
@@ -387,7 +385,6 @@ fn the_projects_of_a_machine_lead_to_their_settings(cx: &mut TestAppContext) {
     project(&pc.user, "app");
     project(&server.user, "app");
     project(&server.user, "reports");
-    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
     let (shell, cx) = window(&pc, cx);
     click(&shell, "settings", cx);
     click(&shell, "settings-subject-projects", cx);

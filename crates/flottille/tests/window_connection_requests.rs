@@ -709,13 +709,9 @@ fn the_form_opened_from_a_request_says_it_answers_it_and_cancel_leaves_it_waitin
     // from Connections' page, is not said to answer anything.
     click(cx, "settings");
     until(&shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-features")
+        present(cx, "settings-subject-connections")
     });
-    click(cx, "settings-tabs-features");
-    until(&shell, cx, "Connections is a row", |cx| {
-        present(cx, "features-connections")
-    });
-    click(cx, "features-connections");
+    click(cx, "settings-subject-connections");
     until(&shell, cx, "its page is in", |cx| {
         present(cx, "new-connection")
     });
@@ -1570,14 +1566,10 @@ fn accepting_a_request_that_adds_actions_opens_their_review(cx: &mut TestAppCont
     // The review opens at once, over the page the user is on: what the server announces is
     // there, the new action first among what is read.
     until(&shell, cx, "the review opens", |cx| {
-        present(cx, "connection-review-server")
+        present(cx, "service-groups")
     });
     settle(cx);
     assert!(visible(cx, "connection-review"));
-    assert_eq!(
-        label(cx, "connection-review-server").as_deref(),
-        Some("almanac 1.0.0")
-    );
     assert_eq!(
         connection(&user, "almanac").unwrap()["state"],
         "awaiting review"
@@ -1610,7 +1602,7 @@ fn closing_the_review_of_an_accepted_request_says_the_connection_still_waits(
     open_dialog(&shell, cx, number);
     click(cx, "connection-request-accept");
     until(&shell, cx, "the review opens", |cx| {
-        present(cx, "connection-review-server")
+        present(cx, "service-groups")
     });
     settle(cx);
 
@@ -1631,7 +1623,7 @@ fn closing_the_review_of_an_accepted_request_says_the_connection_still_waits(
     );
     click(cx, &again);
     until(&shell, cx, "the review opens again", |cx| {
-        visible(cx, "connection-review") && present(cx, "connection-review-server")
+        visible(cx, "connection-review") && present(cx, "service-groups")
     });
 }
 
@@ -1659,7 +1651,7 @@ fn the_session_of_the_agent_shows_the_review_its_request_led_to(cx: &mut TestApp
     );
     click(cx, &format!("row-{at}-review-open"));
     until(&shell, cx, "the review opens", |cx| {
-        present(cx, "connection-review-server")
+        present(cx, "service-groups")
     });
 
     // Reviewed: the daemon says so to the session, and the card is no longer open once the user
@@ -1721,7 +1713,7 @@ fn a_request_on_a_connection_awaiting_review_offers_its_review_first(cx: &mut Te
     );
     click(cx, "connection-request-review");
     until(&shell, cx, "the review opens", |cx| {
-        present(cx, "connection-review-server")
+        present(cx, "service-groups")
     });
     assert_eq!(pending(&user), 1, "the request stays held");
 }
@@ -1761,7 +1753,7 @@ fn a_failed_write_of_an_accepted_request_says_so_and_opens_no_review(cx: &mut Te
         "never said saved: {said:?}"
     );
     // Nothing was written, so no review is opened for it: the connection is as it was.
-    assert!(!present(cx, "connection-review-server"));
+    assert!(!present(cx, "service-groups"));
     assert!(!visible(cx, "connection-review"));
 }
 

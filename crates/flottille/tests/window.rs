@@ -22,9 +22,7 @@ use flottille_window::link::{self, Connect};
 use flottille_window::model::{Place, Preparation};
 use flottille_window::opening::{For, Opened, Unread, forget_edit};
 use flottille_window::project::{NewWorkspace, PlaceBlock, ProjectPage};
-use flottille_window::project_settings::{
-    Dialog, ForgeKind, ProjectSettingsPage, Reveal, SECTIONS, TrackerKind,
-};
+use flottille_window::project_settings::{Dialog, ForgeKind, ProjectSettingsPage, TrackerKind};
 use flottille_window::providers::next_read;
 use flottille_window::session::{RailRow, Reply, SessionPage};
 use flottille_window::settings::SettingsPage;
@@ -2575,8 +2573,8 @@ fn the_mode_is_a_compact_select_with_a_warning_icon_when_auto_has_no_judge(
     });
     settle(cx);
     assert_eq!(
-        settings_shown(cx),
-        ["judge", "guidance"],
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Approvals"),
         "the warning leads to the judge"
     );
     shell.update_in(cx, |shell, window, cx| {
@@ -2673,7 +2671,7 @@ fn the_auto_judge_is_chosen_in_settings_which_say_it_uses_the_quota(cx: &mut Tes
         .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     until(&shell, cx, "the judge is shown", |cx| {
         page.read_with(cx, |page, _| page.judge_shown().0 == "OpenCode")
     });
@@ -2709,7 +2707,7 @@ fn the_judge_is_turned_off_by_its_switch_and_writes_none(cx: &mut TestAppContext
         .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     until(&shell, cx, "the judge is shown", |cx| {
         page.read_with(cx, |page, _| page.judge_shown().0 == "OpenCode")
     });
@@ -2741,7 +2739,7 @@ fn turning_the_judge_on_picks_one_as_for_a_new_user(cx: &mut TestAppContext) {
         .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     until(&shell, cx, "the providers are read", |cx| {
         page.read_with(cx, |page, _| page.providers().known)
     });
@@ -2777,7 +2775,7 @@ fn the_judge_section_edits_the_judge_s_guidance_and_resets_it_to_the_default(
     // Tall enough to show the whole page: a click reaches only what is on screen.
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     let editor = page.read_with(cx, |page, _| page.judge_guidance().clone());
     until(&shell, cx, "the default guidance is shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -2859,7 +2857,7 @@ fn the_judge_section_shows_a_guidance_it_cannot_follow_and_follows_an_edit_made_
     let (shell, cx) = window(&user, Arc::new(slow), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     let editor = page.read_with(cx, |page, _| page.judge_guidance().clone());
     let rules = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the error is shown", |cx| {
@@ -2891,13 +2889,13 @@ fn the_judge_section_shows_a_guidance_it_cannot_follow_and_follows_an_edit_made_
         })
     });
     // An editor is drawn only on its own tab: the rules follow the edit once it is shown.
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the rules show the new text", |cx| {
         rules.read_with(cx, |e, cx| {
             e.typed(cx).as_deref() == Some("Write tests first.")
         })
     });
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     editor.read_with(cx, |e, _| {
         assert_eq!(e.shown().unwrap().source, Source::Global);
         assert_eq!(e.shown().unwrap().error, None);
@@ -2930,7 +2928,7 @@ fn an_edit_made_before_the_link_listens_is_shown(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, link_held_until(&user, release.clone()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     let judge = page.read_with(cx, |page, _| page.judge_guidance().clone());
     let rules = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the page read the texts", |cx| {
@@ -2960,7 +2958,7 @@ fn an_edit_made_before_the_link_listens_is_shown(cx: &mut TestAppContext) {
         })
     });
     // An editor is drawn only on its own tab: the rules follow the edit once it is shown.
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the rules show the edit", |cx| {
         rules.read_with(cx, |e, cx| {
             e.typed(cx).as_deref() == Some("Write tests first.")
@@ -2981,7 +2979,7 @@ fn the_judge_s_model_picker_names_the_provider_s_default_model_once_it_is_known(
         .unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
+    open_subject("approvals", cx);
     until(
         &shell,
         cx,
@@ -3094,8 +3092,8 @@ fn a_judge_flottille_picked_is_said_once_in_a_notice_that_opens_settings(cx: &mu
     settle(cx);
     cx.update(|window, _| assert!(window.try_find("judge-notice").is_none()));
     assert_eq!(
-        settings_shown(cx),
-        ["judge", "guidance"],
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Approvals"),
         "the notice leads to the judge"
     );
     // Seen once, said no more: the daemon keeps the judge and drops the notice. The window hides
@@ -3940,53 +3938,8 @@ fn open_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Se
         .unwrap()
 }
 
-/// The sections of the global Settings page, by key.
-fn settings_keys() -> Vec<&'static str> {
-    flottille_window::settings::SECTIONS
-        .iter()
-        .map(|(key, _)| *key)
-        .collect()
-}
-
-/// The sections of Settings that are drawn, by their keys, in the order of the tabs.
-fn settings_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
-    cx.update(|window, _| {
-        [
-            "providers",
-            "accounts",
-            "rules",
-            "tool-results",
-            "sessions",
-            "judge",
-            "guidance",
-            "vault",
-            "appearance",
-            "workspaces",
-            "developer",
-            "usage-summary",
-            "notifications-kinds",
-            "notifications-sound",
-            "notifications-quiet",
-            "memory-given",
-            "memory-keep",
-            "memory-writer",
-            "memory-types",
-        ]
-        .into_iter()
-        .filter(|key| {
-            window
-                .try_find(format!("{key}-title"))
-                .is_some_and(|found| found.visible())
-        })
-        .collect()
-    })
-}
-
-/// The sections of Settings' Agents tab, in order: Claude's accounts after the providers (#1772).
-const AGENTS_SECTIONS: [&str; 5] = ["providers", "accounts", "rules", "tool-results", "sessions"];
-
 /// Scrolls Settings' page, up or down, until the element `id` is in view, as the user scrolls
-/// to it: the Agents tab is taller than the window.
+/// to it.
 fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str) {
     until(shell, cx, &format!("{id} is drawn"), |cx| {
         cx.update(|window, _| window.try_find(id.to_owned()).is_some())
@@ -3994,7 +3947,7 @@ fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &st
     for _ in 0..40 {
         let (page, title) = cx.update(|window, _| {
             (
-                window.find("settings-page").bounds(),
+                window.find("settings-body").bounds(),
                 window.find(id.to_owned()).bounds(),
             )
         });
@@ -4017,170 +3970,10 @@ fn scroll_settings_to(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &st
     });
 }
 
-/// Settings shows its Agents tab alone: scrolled through, each of its sections comes into view
-/// in turn, and nothing of another tab ever does.
-fn assert_agents_alone(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    for key in AGENTS_SECTIONS {
-        scroll_settings_to(shell, cx, &format!("{key}-title"));
-        let shown = settings_shown(cx);
-        assert!(
-            shown.iter().all(|key| AGENTS_SECTIONS.contains(key)),
-            "{shown:?}"
-        );
-    }
-}
-
-/// Clicks the tab of the section `key` in Settings and lets its section arrive.
-fn choose_settings_tab(key: &str, cx: &mut VisualTestContext) {
-    let id = format!("settings-tabs-{key}");
-    // The tabs scroll sideways once they are more than their row holds: the tab is brought into
-    // view first, as the user would.
-    for _ in 0..20 {
-        let (row, tab) = cx.update(|window, _| {
-            (
-                window.find("settings-tabs").bounds(),
-                window.find(id.clone()).bounds(),
-            )
-        });
-        let delta = if tab.right() > row.right() {
-            -200.
-        } else if tab.left() < row.left() {
-            200.
-        } else {
-            break;
-        };
-        cx.simulate_event(gpui_kit::ScrollEvent {
-            position: row.center(),
-            delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(delta), px(0.))),
-            ..Default::default()
-        });
-        settle(cx);
-    }
-    cx.update(|window, cx| window.click(id, cx));
+/// Opens the subject `key` of Settings and lets it arrive.
+fn open_subject(key: &str, cx: &mut VisualTestContext) {
+    cx.update(|window, cx| window.click(format!("settings-subject-{key}"), cx));
     settle(cx);
-}
-
-#[gpui_kit::test]
-fn opening_settings_shows_the_agents_tab_alone(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    until(&shell, cx, "the providers are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-    });
-    settle(cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 0);
-    assert_eq!(settings_shown(cx)[0], "providers", "it opens at its top");
-    assert_agents_alone(&shell, cx);
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("settings-tabs-agents").selected(),
-            Some(true),
-            "the first tab is the chosen one"
-        );
-        assert_eq!(
-            window.find("settings-tabs-approvals").selected(),
-            Some(false)
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn settings_has_nine_tabs_in_order(cx: &mut TestAppContext) {
-    assert_eq!(
-        flottille_window::settings::SECTIONS[..],
-        [
-            ("agents", "Agents"),
-            ("approvals", "Approvals"),
-            ("features", "Features"),
-            ("memory", "Memory"),
-            ("notifications", "Notifications"),
-            ("vault", "Vault"),
-            ("machines", "Machines"),
-            ("usage", "Usage"),
-            ("general", "General"),
-        ]
-    );
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    until(&shell, cx, "the providers are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-    });
-    settle(cx);
-    cx.update(|window, _| {
-        let lefts: Vec<_> = settings_keys()
-            .iter()
-            .map(|key| window.find(format!("settings-tabs-{key}")).bounds().left())
-            .collect();
-        assert_eq!(lefts.len(), 9);
-        assert!(lefts.windows(2).all(|pair| pair[0] < pair[1]), "{lefts:?}");
-        assert!(
-            window.try_find("settings-tabs-guidance").is_none(),
-            "the guidance has no tab of its own"
-        );
-    });
-}
-
-/// Whether Settings' modal is drawn open.
-fn settings_modal_open(cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, _| {
-        window
-            .try_find("settings-dialog-title")
-            .is_some_and(|title| title.visible())
-    })
-}
-
-#[gpui_kit::test]
-fn settings_open_as_a_modal_over_the_session_that_stays_behind(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let lead = start(&user, "atlas", None, "Hello");
-    let (shell, cx) = open_session(&user, &lead, 1280., cx);
-    settle(cx);
-    let before = session_page(&shell, cx);
-
-    // The top bar's Settings: a modal over the session, which is still drawn behind it.
-    cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "Settings is open", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
-    });
-    settle(cx);
-    assert!(settings_modal_open(cx), "Settings is a modal");
-    assert!(
-        cx.update(|window, _| window.find("settings-dialog-scrim").visible()),
-        "over a scrim"
-    );
-    assert_eq!(
-        session_page(&shell, cx).entity_id(),
-        before.entity_id(),
-        "the session stays behind it"
-    );
-    cx.update(|window, _| {
-        assert!(window.find("settings-tabs-agents").visible());
-        assert!(window.find(session_id(&lead)).visible(), "the sidebar too");
-    });
-
-    // Escape closes it: the session is where it was, the same page.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!settings_modal_open(cx), "Escape closes it");
-    assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
-    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Session(lead.clone())),
-        "the session is the page again"
-    );
-
-    // Its close button closes it too.
-    cx.update(|window, cx| window.click("settings", cx));
-    settle(cx);
-    assert!(settings_modal_open(cx));
-    cx.update(|window, cx| window.click("settings-dialog-close", cx));
-    settle(cx);
-    assert!(!settings_modal_open(cx), "the close button closes it");
-    assert_eq!(session_page(&shell, cx).entity_id(), before.entity_id());
 }
 
 #[gpui_kit::test]
@@ -4190,7 +3983,7 @@ fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
     let user = providers_user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("general", cx);
     let editor = page.read_with(cx, |p, _| p.about().clone());
     until(&shell, cx, "About you is read", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -4198,17 +3991,6 @@ fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
     settle(cx);
     cx.update(|window, cx| window.click("about-edit", cx));
     settle(cx);
-    let (dialog, settings) = cx.update(|window, _| {
-        (
-            window.find("about-dialog").bounds(),
-            window.find("settings-dialog").bounds(),
-        )
-    });
-    assert!(settings_modal_open(cx));
-    assert!(
-        dialog.size.width < settings.size.width,
-        "the dialog is over Settings"
-    );
     let about_open = |cx: &mut VisualTestContext| {
         cx.update(|window, _| {
             window
@@ -4222,20 +4004,19 @@ fn an_edit_opens_its_dialog_above_settings_and_escape_closes_that_dialog_alone(
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(!about_open(cx), "the dialog closed");
-    assert!(settings_modal_open(cx), "Settings is still open");
-    // Then Settings.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!settings_modal_open(cx));
+    assert!(
+        shell.read_with(cx, |s, _| s.selected() == Some(&Selection::Settings)),
+        "Settings is still open"
+    );
 }
 
 #[gpui_kit::test]
-fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
+fn each_edit_dialog_of_the_settings_gives_its_first_field_the_focus(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(3200.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("general", cx);
     let (about, travelled, workspaces) = page.read_with(cx, |p, _| {
         (
             p.about().clone(),
@@ -4243,7 +4024,7 @@ fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppC
             p.workspaces_folder().clone(),
         )
     });
-    until(&shell, cx, "General is read", |cx| {
+    until(&shell, cx, "they are read", |cx| {
         about.read_with(cx, |e, _| e.shown().is_some())
             && travelled.read_with(cx, |s, _| s.shown().is_some())
             && workspaces.read_with(cx, |s, _| s.shown().is_some())
@@ -4264,6 +4045,7 @@ fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppC
     settle(cx);
 
     // Projects from other machines: its folder.
+    open_subject("machines", cx);
     cx.update(|window, cx| window.click("travelled-folder-change", cx));
     settle(cx);
     let folder = travelled.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
@@ -4272,6 +4054,7 @@ fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppC
     settle(cx);
 
     // A workspaces folder of one's own: its folder.
+    open_subject("sessions", cx);
     cx.update(|window, cx| window.click("workspaces-choice-default-own", cx));
     settle(cx);
     let own = workspaces.read_with(cx, |s, cx| s.field().unwrap().read(cx).focus_handle(cx));
@@ -4279,301 +4062,7 @@ fn each_edit_dialog_of_general_gives_its_first_field_the_focus(cx: &mut TestAppC
     // Escape closes the dialog, and Settings stays.
     cx.simulate_keystrokes("escape");
     settle(cx);
-    assert!(settings_modal_open(cx));
-}
-
-#[gpui_kit::test]
-fn each_way_into_settings_opens_the_modal_on_its_tab(cx: &mut TestAppContext) {
-    use flottille_window::settings::Reveal as At;
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let tab_of = |key: &str| settings_keys().iter().position(|k| *k == key).unwrap();
-    let close = |cx: &mut VisualTestContext| {
-        cx.simulate_keystrokes("escape");
-        settle(cx);
-        assert!(!settings_modal_open(cx));
-    };
-    let shown_tab = |cx: &mut VisualTestContext| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .settings_page()
-                .map(|page| page.read(cx).tab())
-        })
-    };
-    // A link to a section: Machines, the version (General), the judge (Approvals).
-    for (at, key) in [
-        (At::Machines, "machines"),
-        (At::Version, "general"),
-        (At::Judge, "approvals"),
-    ] {
-        shell.update_in(cx, |s, window, cx| s.open_settings_at(at, window, cx));
-        settle(cx);
-        assert!(settings_modal_open(cx), "{key}");
-        assert_eq!(shown_tab(cx), Some(tab_of(key)), "{key}");
-        close(cx);
-    }
-    // A tab asked by its place (Usage).
-    shell.update_in(cx, |s, window, cx| {
-        s.open_settings_tab(tab_of("usage"), window, cx)
-    });
-    settle(cx);
-    assert!(settings_modal_open(cx));
-    assert_eq!(shown_tab(cx), Some(tab_of("usage")));
-    close(cx);
-    // The top bar's button opens it on its first tab.
-    cx.update(|window, cx| window.click("settings", cx));
-    settle(cx);
-    assert!(settings_modal_open(cx));
-    assert_eq!(shown_tab(cx), Some(0));
-}
-
-#[gpui_kit::test]
-fn general_starts_with_about_you_and_ends_with_developer_mode(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    // Tall enough for every section of General to be laid out in view.
-    cx.simulate_resize(size(px(1280.), px(4000.)));
-    let page = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
-    until(
-        &shell,
-        cx,
-        "the developer mode and the version are read",
-        |cx| {
-            page.read_with(cx, |p, _| p.developer().is_some())
-                && cx.update(|window, _| window.try_find("version-title").is_some())
-        },
-    );
-    settle(cx);
-    let tops: Vec<_> = cx.update(|window, _| {
-        [
-            "about-title",
-            "appearance-title",
-            "workspaces-title",
-            "check-flottille-title",
-            "version-title",
-            "developer-title",
-        ]
-        .map(|id| (id, window.find(id).bounds().top()))
-        .to_vec()
-    });
-    assert!(
-        tops.windows(2).all(|pair| pair[0].1 < pair[1].1),
-        "About you first, the version and the update, then Developer mode last: {tops:?}"
-    );
-}
-
-#[gpui_kit::test]
-fn the_approvals_tab_holds_the_auto_judge_and_what_it_is_told(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    choose_settings_tab("approvals", cx);
-    let editor = page.read_with(cx, |page, _| page.judge_guidance().clone());
-    until(&shell, cx, "the judge and its guidance are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-            && editor.read_with(cx, |e, _| e.shown().is_some())
-    });
-    settle(cx);
-    // Both are on it, each under its own heading.
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 1);
-    assert_eq!(text_of("judge-title", cx).as_deref(), Some("Auto judge"));
-    assert_eq!(
-        text_of("guidance-title", cx).as_deref(),
-        Some("What the judge is told")
-    );
-    cx.update(|window, _| {
-        for id in [
-            "judge-switch",
-            "judge-usage",
-            "judge-guidance-text",
-            "judge-guidance-reach",
-            "judge-guidance-reset",
-        ] {
-            assert!(window.find(id).visible(), "{id}");
-        }
-        // One after the other: the Auto judge first, then its guidance.
-        let judge = window.find("judge").bounds();
-        let guidance = window.find("guidance-title").bounds();
-        assert!(window.find("judge-title").bounds().top() < judge.top());
-        assert!(
-            judge.bottom() <= guidance.top(),
-            "the guidance comes after the judge"
-        );
-        assert!(guidance.bottom() <= window.find("judge-guidance-text").bounds().top());
-    });
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves once both sections are there"
-    );
-}
-
-#[gpui_kit::test]
-fn a_link_to_the_guidance_opens_the_approvals_tab(cx: &mut TestAppContext) {
-    use flottille_window::settings::Reveal as At;
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    let editor = page.read_with(cx, |page, _| page.judge_guidance().clone());
-    until(&shell, cx, "the judge and its guidance are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-            && editor.read_with(cx, |e, _| e.shown().is_some())
-    });
-    // A window too short for both: the guidance is below the fold unless something brings it in.
-    cx.simulate_resize(size(px(1280.), px(520.)));
-    let follow = |at: At, cx: &mut VisualTestContext| {
-        cx.update(|window, cx| {
-            shell.update(cx, |shell, cx| shell.open_settings_at(at, window, cx))
-        });
-        settle(cx);
-    };
-    let in_sight = |cx: &mut VisualTestContext| {
-        cx.update(|window, _| {
-            let text = window.find("judge-guidance-text").bounds();
-            text.top() >= px(0.) && text.bottom() <= window.viewport_size().height
-        })
-    };
-    let judge_in_sight = |cx: &mut VisualTestContext| {
-        cx.update(|window, _| {
-            let picker = window.find("judge-switch").bounds();
-            picker.top() >= px(0.) && picker.bottom() <= window.viewport_size().height
-        })
-    };
-
-    // The judge's own link (the warning, the notice) shows the judge, from the top.
-    choose_settings_tab("general", cx);
-    follow(At::Judge, cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 1);
-    assert!(judge_in_sight(cx), "the judge is in sight");
-    assert!(!in_sight(cx), "the guidance is further down");
-
-    // A link to the guidance opens the same tab with the guidance in view.
-    choose_settings_tab("general", cx);
-    follow(At::Guidance, cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 1);
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("settings-tabs-approvals").selected(),
-            Some(true)
-        );
-        assert!(window.find("guidance-title").visible());
-    });
-    assert!(in_sight(cx), "the guidance is in view");
-
-    // The judge's link after it, with Approvals already chosen (the guidance link, then the
-    // mode's warning): the page goes back up to the judge.
-    follow(At::Judge, cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 1);
-    assert!(judge_in_sight(cx), "the judge is in sight again");
-    assert!(!in_sight(cx), "the guidance is further down again");
-}
-
-#[gpui_kit::test]
-fn choosing_each_settings_tab_shows_its_section_alone(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    until(&shell, cx, "the providers are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-    });
-    settle(cx);
-    // Forwards, then backwards: each one alone, whichever one it comes from.
-    let keys = settings_keys();
-    for (at, key) in keys
-        .iter()
-        .enumerate()
-        .skip(1)
-        .chain(keys.iter().enumerate().rev())
-    {
-        choose_settings_tab(key, cx);
-        assert_eq!(page.read_with(cx, |p, _| p.tab()), at, "{key}");
-        let wanted: &[&str] = match *key {
-            // Taller than the window: scrolled through from its top.
-            "agents" => {
-                assert_eq!(settings_shown(cx)[0], "providers", "agents at its top");
-                assert_agents_alone(&shell, cx);
-                continue;
-            }
-            "approvals" => &["judge", "guidance"],
-            // Machines, remote off: a notice and a button, no section title (`window_machines.rs`).
-            "features" | "machines" => &[],
-            "vault" => &["vault"],
-            "usage" => &["usage-summary"],
-            "memory" => &[
-                "memory-given",
-                "memory-keep",
-                "memory-writer",
-                "memory-types",
-            ],
-            "notifications" => &[
-                "notifications-kinds",
-                "notifications-sound",
-                "notifications-quiet",
-            ],
-            _ => &["appearance", "workspaces", "developer"],
-        };
-        assert_eq!(settings_shown(cx), wanted, "{key} alone");
-        cx.update(|window, _| {
-            assert_eq!(
-                window.find(format!("settings-tabs-{key}")).selected(),
-                Some(true),
-                "{key} is marked"
-            );
-        });
-    }
-}
-
-#[gpui_kit::test]
-fn choosing_a_settings_tab_slides_the_marker_and_brings_the_section_in(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    until(&shell, cx, "the providers are read", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-    });
-    settle(cx);
-    let before = cx.update(|window, _| window.find("settings-tabs-marker").bounds());
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
-    cx.update(|window, cx| window.render_frame(cx));
-    assert!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
-        "the marker moves and the section arrives"
-    );
-    settle(cx);
-    let after = cx.update(|window, _| window.find("settings-tabs-marker").bounds());
-    let tab = cx.update(|window, _| window.find("settings-tabs-general").bounds());
-    assert!(after.left() > before.left());
-    assert_eq!(after.left(), tab.left(), "under the chosen tab");
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves once it is there"
-    );
-}
-
-#[gpui_kit::test]
-fn the_providers_heading_counts_the_providers_in_use_not_the_rows(cx: &mut TestAppContext) {
-    let user = providers_user();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_settings(&shell, cx);
-    until(&shell, cx, "the providers are listed", |cx| {
-        page.read_with(cx, |p, _| p.providers().known)
-    });
-    settle(cx);
-    let listed = page.read_with(cx, |p, _| p.providers().list.len());
-    assert!(listed > 1, "the daemon lists several providers");
-    let in_use = page.read_with(cx, |p, _| p.providers().offered().count());
-    assert_eq!(text_of("providers-count", cx), Some(in_use.to_string()));
-    // No tab counts them: Agents holds more than the providers.
-    assert_eq!(text_of("settings-tabs-agents-count", cx), None);
-    // One switched off: the heading counts one fewer, the rows stay as many.
-    cx.update(|window, cx| window.click("provider-switch-opencode", cx));
-    until(&shell, cx, "the heading counts the one left", |cx| {
-        text_of("providers-count", cx) == Some((in_use - 1).to_string())
-    });
-    assert_eq!(page.read_with(cx, |p, _| p.providers().list.len()), listed);
+    assert!(shell.read_with(cx, |s, _| s.selected() == Some(&Selection::Settings)));
 }
 
 #[gpui_kit::test]
@@ -4581,7 +4070,7 @@ fn a_provider_s_switch_keeps_the_provider_s_name_whether_it_is_on_or_off(cx: &mu
     let user = providers_user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("programs", cx);
     until(&shell, cx, "the providers are listed", |cx| {
         page.read_with(cx, |p, _| p.switch_on("opencode"))
     });
@@ -4609,7 +4098,7 @@ fn a_disabled_provider_s_row_says_not_used_and_never_the_config_file(cx: &mut Te
     let user = providers_user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("programs", cx);
     until(&shell, cx, "the providers are listed", |cx| {
         page.read_with(cx, |p, _| p.switch_on("opencode"))
     });
@@ -4630,7 +4119,7 @@ fn a_disabled_provider_s_row_says_not_used_and_never_the_config_file(cx: &mut Te
 }
 
 #[gpui_kit::test]
-fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut TestAppContext) {
+fn settings_keep_the_subject_chosen(cx: &mut TestAppContext) {
     let user = providers_user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -4638,23 +4127,22 @@ fn settings_keep_the_chosen_tab_while_open_and_open_afresh_on_the_first(cx: &mut
     until(&shell, cx, "the providers are read", |cx| {
         page.read_with(cx, |p, _| p.providers().known)
     });
-    choose_settings_tab("general", cx);
-    // Asked again while open (the daemon's events, a link, the switcher): the tab stays.
+    open_subject("notifications", cx);
+    // Asked again while open (the daemon's events, a link, the switcher): the subject stays.
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(cx);
     assert_eq!(
-        settings_shown(cx),
-        ["appearance", "workspaces", "developer"]
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Notifications")
     );
-    // Closed and opened again, it opens afresh.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
+    // Another page, then Settings again: where one was.
     open_project(&shell, "atlas", cx);
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 0);
-    assert_eq!(settings_shown(cx)[0], "providers", "it opens at its top");
-    assert_agents_alone(&shell, cx);
+    assert_eq!(
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Notifications")
+    );
 }
 
 /// What the settings page says of a provider, line by line.
@@ -4674,7 +4162,7 @@ fn disabling_one_in_settings_removes_it_from_the_composer_s_picker(cx: &mut Test
     });
 
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("programs", cx);
     assert!(said_of(&page, "opencode", cx).contains(&"Ready".to_owned()));
     cx.update(|window, cx| window.click("provider-switch-opencode", cx));
     until(&shell, cx, "the page shows it disabled", |cx| {
@@ -4851,8 +4339,8 @@ fn when_nothing_is_ready_the_composer_says_why_and_links_to_the_settings_page(
     });
     settle(cx);
     assert_eq!(
-        settings_shown(cx)[0],
-        "providers",
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Programs"),
         "the composer leads to the providers"
     );
 }
@@ -5546,7 +5034,7 @@ fn a_switch_the_daemon_refuses_goes_back_and_shows_the_daemon_s_sentence(cx: &mu
     let user = providers_user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("programs", cx);
     until(&shell, cx, "opencode is shown on", |cx| {
         switch_on(&page, "opencode", cx)
     });
@@ -5574,7 +5062,7 @@ fn a_switch_to_what_the_file_already_says_ends_without_an_event_and_without_a_pe
     let user = providers_user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("programs", cx);
     until(&shell, cx, "opencode is shown on", |cx| {
         switch_on(&page, "opencode", cx)
     });
@@ -7594,13 +7082,12 @@ fn going_back_to_a_session_shows_the_agent_that_was_shown_there(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext) {
+fn back_from_the_settings_is_where_the_user_was(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx, ids) = atlas_with_sessions(&user, &["Tidy the aliases"], cx);
     open_row(&shell, &ids[0], cx);
     open_settings(&shell, cx);
 
-    // Settings is a modal over the session, no place of the history: Back closes it.
     back(cx);
     assert_eq!(
         selected(&shell, cx),
@@ -7608,11 +7095,7 @@ fn back_from_the_settings_closes_them_where_the_user_was(cx: &mut TestAppContext
     );
     assert!(shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()));
     forward(cx);
-    assert_eq!(
-        selected(&shell, cx),
-        Some(Selection::Session(ids[0].clone())),
-        "nothing ahead"
-    );
+    assert_eq!(selected(&shell, cx), Some(Selection::Settings));
 }
 
 #[gpui_kit::test]
@@ -8578,12 +8061,12 @@ fn a_repository_with_no_forge_says_why_in_the_workspace_section(cx: &mut TestApp
 
 // ── Commands and skills in the project's settings (#127) ──────────────────────────────────────
 
-/// The project's settings open in a window tall enough to show a section whole, on the tab of
-/// the section `tab`.
+/// The project's settings open in a window tall enough to show a section whole, on the subject
+/// that holds `tab`.
 fn sections_of(shell: &Entity<Shell>, project: &str, tab: &str, cx: &mut VisualTestContext) {
     cx.simulate_resize(size(px(1280.), px(3200.)));
     open_project_settings(shell, project, cx);
-    choose_tab(tab, cx);
+    open_project_subject(tab, cx);
 }
 
 fn commands_section(
@@ -9717,20 +9200,17 @@ fn the_use_button_of_a_forge_proposal_stays_inside_its_repository_card(cx: &mut 
     ] {
         let user = user();
         let (_, cx, _) = atlas_on(&user, remote, width, cx);
-        let (card, row, forge, button) = cx.update(|window, _| {
+        let (card, forge, button) = cx.update(|window, _| {
             (
-                window.find("repository-list").bounds(),
                 window.find("repository-.").bounds(),
                 window.find("repository-forge-.").bounds(),
                 window.find("repository-use-.").bounds(),
             )
         });
-        for (what, inside) in [("card", card), ("row", row)] {
-            assert!(
-                button.left() >= inside.left() && button.right() <= inside.right(),
-                "the Use button {button:?} leaves its {what} {inside:?} at {width}px for {remote}"
-            );
-        }
+        assert!(
+            button.left() >= card.left() && button.right() <= card.right(),
+            "the Use button {button:?} leaves its card {card:?} at {width}px for {remote}"
+        );
         assert!(
             forge.right() <= button.left(),
             "the proposal {forge:?} and the button {button:?} do not overlap at {width}px"
@@ -9767,30 +9247,17 @@ fn a_repository_s_dialog_offers_the_remote_s_forge_and_saves_it(cx: &mut TestApp
 }
 
 #[gpui_kit::test]
-fn the_tracker_select_unfolds_jira_s_fields(cx: &mut TestAppContext) {
+fn jira_chosen_asks_for_its_site_and_its_projects(cx: &mut TestAppContext) {
     let user = user().with_fake_gh();
     let (shell, cx, page) = atlas_on_github(&user, cx);
-    choose_tab("tracker", cx);
+    open_project_subject("tickets", cx);
 
-    assert_eq!(text_of("tracker-row", cx).as_deref(), Some("Nowhere"));
-    cx.update(|window, cx| window.click("tracker-row", cx));
-    settle(cx);
-    assert_eq!(
-        page.read_with(cx, |page, _| page.dialog().cloned()),
-        Some(Dialog::Tracker)
-    );
-    cx.update(|window, _| {
-        assert!(window.find("tracker-kind").visible());
-        assert!(window.try_find("tracker-site-field").is_none(), "folded");
+    // Where the tickets come from is chosen on the page; Jira asks for its site in a dialog.
+    cx.update(|window, cx| window.click("tracker-choice-jira", cx));
+    until(&shell, cx, "Jira's dialog opens", |cx| {
+        page.read_with(cx, |page, _| page.dialog() == Some(&Dialog::Tracker))
     });
-    cx.update(|window, cx| window.click("tracker-kind", cx));
     settle(cx);
-    cx.update(|window, cx| window.click("tracker-kind-jira", cx));
-    settle(cx);
-    assert_eq!(
-        page.read_with(cx, |p, _| p.tracker_choice()),
-        TrackerKind::Jira
-    );
     cx.update(|window, _| {
         assert!(window.find("tracker-site-field-label").visible());
         assert!(window.find("tracker-keys-field-label").visible());
@@ -9902,7 +9369,7 @@ fn task_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 /// The vault's dialog open to add an entry, the animations over.
 fn vault_dialog(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     let page = open_settings(shell, cx);
-    choose_settings_tab("vault", cx);
+    open_subject("vault", cx);
     let section = page.read_with(cx, |p, _| p.vault().clone());
     until(shell, cx, "the entries are read", |cx| {
         section.read_with(cx, |s, _| s.entries().is_some())
@@ -9940,9 +9407,6 @@ fn a_dialog_s_name_field_is_as_wide_as_what_it_holds(cx: &mut TestAppContext) {
     task_dialog(&shell, cx);
     short_beside("task-name", "task-line", cx);
     cancel("task-modal", cx);
-    // The project's settings are a modal too: closed before Settings opens.
-    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
-    settle(cx);
 
     vault_dialog(&shell, cx);
     short_beside("vault-name", "vault-secret", cx);
@@ -9988,8 +9452,6 @@ fn a_dialog_s_long_field_keeps_its_width(cx: &mut TestAppContext) {
     task_dialog(&shell, cx);
     at_full_width("task-line", "task-modal", cx);
     cancel("task-modal", cx);
-    cx.update(|window, cx| window.click("project-settings-dialog-close", cx));
-    settle(cx);
 
     vault_dialog(&shell, cx);
     for long in ["vault-secret", "vault-description", "vault-url"] {
@@ -10347,7 +9809,7 @@ fn a_claude_skill_and_command_are_offered_and_imported_and_a_broken_one_shown_wi
     until(&shell, cx, "the skill is imported", |cx| {
         skills_listed(&shell, cx).iter().any(|s| s.name == "react")
     });
-    choose_tab("commands", cx);
+    open_project_subject("commands", cx);
     cx.update(|window, _| assert!(window.find("command-import-review").visible()));
     cx.update(|window, cx| window.click("command-import-all", cx));
     until(&shell, cx, "the command is imported", |cx| {
@@ -10369,8 +9831,8 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
     // The project page shows and runs: none of the settings' editors is on it.
     cx.update(|window, _| {
         for id in [
-            "repository-list",
-            "tracker-row",
+            "edit-repository-.",
+            "tracker-choice-jira",
             "add-skill",
             "add-command",
             "add-task",
@@ -10385,81 +9847,38 @@ fn every_setting_of_a_project_is_edited_in_its_settings_and_the_project_page_has
         page.read_with(cx, |page, cx| page.has_read(cx))
     });
     settle(cx);
-    for (key, _) in flottille_window::project_settings::SECTIONS {
-        cx.update(|window, _| {
-            assert!(
-                window
-                    .find(format!("project-settings-tabs-{key}"))
-                    .visible(),
-                "the tabs have {key}"
-            );
-        });
-        choose_tab(key, cx);
-        cx.update(|window, _| {
-            assert!(window.find(tab_title(key)).visible(), "the page has {key}");
-            // What each tab edits: its editors are all there.
-            let editors: &[&str] = match key {
-                "repositories" => &["repository-list", "tracker-row"],
-                "workspaces" => &["add-setup"],
-                "tasks" => &["add-task"],
-                "instructions" => &["add-skill", "add-command", "message-checks-edit-atlas"],
-                "features" => &["project-features-list"],
-                "vault" => &["project-vault-add"],
-                "notifications" => &["notify-project-request-field-label"],
-                other => panic!("no editor known for {other}"),
-            };
-            for editor in editors {
-                assert!(window.find(*editor).visible(), "{editor} in {key}");
-            }
-        });
+    // What each subject edits: its editors are all there.
+    let editors: [(&str, &[&str]); 7] = [
+        ("repositories", &["edit-repository-."]),
+        ("tickets", &["tracker-choice-jira"]),
+        ("workspaces", &["add-setup"]),
+        ("runs", &["add-task"]),
+        ("told", &["add-skill", "add-command"]),
+        ("ends", &["message-checks-edit-atlas"]),
+        ("vault", &["project-vault-add"]),
+    ];
+    for (key, editors) in editors {
+        open_project_subject(key, cx);
+        for editor in editors {
+            assert!(drawn(editor, cx), "{editor} in {key}");
+        }
     }
 }
 
-/// The title of the first section of a tab: what says the tab is shown.
-fn tab_title(tab: &str) -> &'static str {
-    match tab {
-        "repositories" => "repositories-title",
-        "workspaces" => "workspaces-section-atlas-title",
-        "tasks" => "tasks-title",
-        "instructions" => "rules-title",
-        "features" => "project-features-list",
-        "vault" => "project-vault-title",
-        "notifications" => "notifications-project-title",
-        other => panic!("no tab {other}"),
-    }
-}
-
-/// Clicks the tab of the section `key` and lets its section arrive.
-fn choose_tab(key: &str, cx: &mut VisualTestContext) {
-    // A section is named by the tab that holds it: Tracker is in Repositories, Setup in
-    // Workspaces, and Rules, Commands and Skills in Instructions.
-    let key = match key {
-        "tracker" => "repositories",
+/// Opens the subject of a project's settings that holds `key`, and lets it arrive.
+fn open_project_subject(key: &str, cx: &mut VisualTestContext) {
+    let subject = match key {
         "setup" => "workspaces",
-        "rules" | "commands" | "skills" => "instructions",
-        tab => tab,
+        "rules" | "commands" | "skills" => "told",
+        "tasks" => "runs",
+        subject => subject,
     };
-    let id = format!("project-settings-tabs-{key}");
-    cx.update(|window, cx| window.click(id, cx));
+    cx.update(|window, cx| window.click(format!("project-settings-subject-{subject}"), cx));
     settle(cx);
 }
 
-fn the_section_shown(cx: &mut VisualTestContext) -> Vec<&'static str> {
-    cx.update(|window, _| {
-        flottille_window::project_settings::SECTIONS
-            .iter()
-            .filter(|(key, _)| {
-                window
-                    .try_find(tab_title(key))
-                    .is_some_and(|found| found.visible())
-            })
-            .map(|(key, _)| *key)
-            .collect()
-    })
-}
-
 #[gpui_kit::test]
-fn opening_the_project_settings_shows_the_repositories_alone(cx: &mut TestAppContext) {
+fn a_dialog_closed_brings_back_the_subject_it_was_opened_from(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
@@ -10468,132 +9887,16 @@ fn opening_the_project_settings_shows_the_repositories_alone(cx: &mut TestAppCon
         page.read_with(cx, |page, cx| page.has_read(cx))
     });
     settle(cx);
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), 0);
-    assert_eq!(the_section_shown(cx), ["repositories"]);
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("project-settings-tabs-repositories").selected(),
-            Some(true),
-            "the first tab is the chosen one"
-        );
-        assert_eq!(
-            window.find("project-settings-tabs-workspaces").selected(),
-            Some(false)
-        );
-    });
-}
-
-#[gpui_kit::test]
-fn choosing_each_tab_shows_its_section_alone(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    // Tall enough that each tab's own section title is on screen: the Setup tab starts with the
-    // folder and the branches before its setup.
-    cx.simulate_resize(size(px(1280.), px(1600.)));
-    let page = open_project_settings(&shell, "atlas", cx);
-    until(&shell, cx, "every section is read", |cx| {
-        page.read_with(cx, |page, cx| page.has_read(cx))
-    });
-    settle(cx);
-    // Forwards, then backwards: each one alone, whichever one it comes from.
-    let keys: Vec<&str> = flottille_window::project_settings::SECTIONS
-        .iter()
-        .map(|(key, _)| *key)
-        .collect();
-    for (at, key) in keys
-        .iter()
-        .enumerate()
-        .skip(1)
-        .chain(keys.iter().enumerate().rev())
-    {
-        choose_tab(key, cx);
-        assert_eq!(page.read_with(cx, |p, _| p.tab()), at, "{key}");
-        assert_eq!(the_section_shown(cx), [*key], "{key} alone");
-        cx.update(|window, _| {
-            assert_eq!(
-                window
-                    .find(format!("project-settings-tabs-{key}"))
-                    .selected(),
-                Some(true),
-                "{key} is marked"
-            );
-        });
-    }
-}
-
-#[gpui_kit::test]
-fn a_dialog_opened_from_a_tab_and_closed_brings_back_the_same_tab(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_project_settings(&shell, "atlas", cx);
-    until(&shell, cx, "every section is read", |cx| {
-        page.read_with(cx, |page, cx| page.has_read(cx))
-    });
-    settle(cx);
-    choose_tab("tasks", cx);
-    let tasks = flottille_window::project_settings::SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "tasks")
-        .unwrap();
+    open_project_subject("tasks", cx);
     cx.update(|window, cx| window.click("add-task", cx));
     settle(cx);
     cx.update(|window, _| assert!(window.find("task-line").visible(), "the dialog is open"));
     cx.simulate_keystrokes("escape");
     settle(cx);
     cx.update(|window, _| assert!(window.try_find("task-line").is_none(), "it is closed"));
-    assert_eq!(page.read_with(cx, |p, _| p.tab()), tasks);
-    assert_eq!(the_section_shown(cx), ["tasks"]);
-}
-
-#[gpui_kit::test]
-fn the_tabs_say_the_count_of_their_lists_and_switching_moves_the_marker_and_fades_the_section_in(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    project(&user, "atlas");
-    user.call(
-        "task.add",
-        json!({"project": "atlas", "name": "say", "line": "echo hi"}),
-    )
-    .unwrap();
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    let page = open_project_settings(&shell, "atlas", cx);
-    until(&shell, cx, "every section is read", |cx| {
-        page.read_with(cx, |page, cx| page.has_read(cx))
-    });
-    settle(cx);
-    let count = |key: &str, cx: &mut VisualTestContext| {
-        let id = format!("project-settings-tabs-{key}-count");
-        cx.update(|window, _| {
-            window
-                .try_find(id)
-                .and_then(|found| found.label().map(str::to_owned))
-        })
-    };
-    assert_eq!(count("repositories", cx).as_deref(), Some("1"));
-    assert_eq!(count("tasks", cx).as_deref(), Some("1"));
-    for key in ["workspaces", "instructions", "features"] {
-        assert_eq!(count(key, cx), None, "{key} holds several lists: no count");
-    }
-
-    let before = cx.update(|window, _| window.find("project-settings-tabs-marker").bounds());
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
-    cx.update(|window, cx| window.render_frame(cx));
-    assert!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)) > 0,
-        "the marker moves and the section arrives"
-    );
-    settle(cx);
-    let after = cx.update(|window, _| window.find("project-settings-tabs-marker").bounds());
-    let tab = cx.update(|window, _| window.find("project-settings-tabs-tasks").bounds());
-    assert!(after.left() > before.left());
-    assert_eq!(after.left(), tab.left(), "under the chosen tab");
     assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves once it is there"
+        text_of("project-settings-subject-title", cx).as_deref(),
+        Some("What they run")
     );
 }
 
@@ -10649,8 +9952,6 @@ fn a_project_is_added_from_the_window_detected_again_and_removed(cx: &mut TestAp
     });
     settle(cx);
 
-    cx.update(|window, cx| window.click("project-more", cx));
-    settle(cx);
     cx.update(|window, cx| window.click("remove-project", cx));
     settle(cx);
     assert!(page.read_with(cx, |p, cx| p.is_confirming_removal(cx)));
@@ -10691,8 +9992,6 @@ fn the_removal_confirmation_lists_what_runs_and_the_workspaces_states_and_the_sw
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_project_settings(&shell, "app", cx);
 
-    cx.update(|window, cx| window.click("project-more", cx));
-    settle(cx);
     cx.update(|window, cx| window.click("remove-project", cx));
     let removal = page.read_with(cx, |p, _| p.removal().clone());
     until(&shell, cx, "what the removal does is read", |cx| {
@@ -11195,7 +10494,7 @@ fn the_rules_page_edits_the_rules_of_every_project_saves_them_and_resets_them_to
     // Tall enough to show the whole page: a click reaches only what is on screen.
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the default rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11278,7 +10577,7 @@ fn a_project_s_settings_have_a_rules_section_that_adds_to_the_global_rules_and_r
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11346,7 +10645,7 @@ fn a_project_s_rules_line_folds_away_with_its_own_rules_and_comes_back_with_the_
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11396,7 +10695,7 @@ fn a_project_s_settings_show_the_global_rules_folded_above_its_editor(cx: &mut T
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11424,12 +10723,12 @@ fn a_project_s_settings_show_the_global_rules_folded_above_its_editor(cx: &mut T
     assert_eq!(pending_frames(cx), 0, "nothing is redrawn at rest");
     cx.update(|window, cx| window.click("rules-global-edit-atlas", cx));
     settle(cx);
-    assert!(
-        settings_shown(cx).contains(&"rules"),
-        "Agents, scrolled to the rules"
+    assert_eq!(
+        text_of("settings-subject-title", cx).as_deref(),
+        Some("Sessions"),
+        "at the rules"
     );
     cx.update(|window, _| assert!(window.find("rules-text-").visible()));
-    assert_agents_alone(&shell, cx);
 }
 
 #[gpui_kit::test]
@@ -11446,7 +10745,7 @@ fn a_project_s_settings_switch_to_use_only_its_rules(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11511,7 +10810,7 @@ fn the_switch_keeps_the_rules_being_typed(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11552,7 +10851,7 @@ fn a_project_s_settings_say_when_its_rules_repeat_the_global_ones(cx: &mut TestA
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11597,7 +10896,7 @@ fn the_rules_editor_says_when_rules_edited_by_hand_were_cut(cx: &mut TestAppCont
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(2400.)));
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -11677,13 +10976,13 @@ fn the_project_s_settings_show_skills_commands_tasks_and_setup_each_in_its_tab(
         ("tasks", "add-task", "no-tasks"),
         ("setup", "add-setup", "no-setup"),
     ] {
-        choose_tab(tab, cx);
+        open_project_subject(tab, cx);
         cx.update(|window, _| {
             assert!(window.find(add).visible(), "{add} in {tab}");
             assert!(window.find(empty).visible(), "{empty} in {tab}");
         });
     }
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     cx.update(|window, _| assert!(window.find("rules-text-atlas").visible()));
 }
 
@@ -12318,62 +11617,6 @@ fn seed_skills(user: &User, names: &[&str]) {
 }
 
 #[gpui_kit::test]
-fn the_parts_of_a_project_s_settings_enter_one_after_the_other_and_a_section_again_as_its_tab_is_chosen(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    cx.simulate_resize(size(px(1280.), px(2400.)));
-    open_project(&shell, "atlas", cx);
-    cx.update(|window, cx| window.click("project-settings", cx));
-    let ids = ["header", "tabs", "repositories"].map(|part| format!("enter-settings-atlas-{part}"));
-    // Every part of the page sits in an entrance, and on the page's first frames the later ones
-    // have risen less than the earlier: they come one after the other.
-    run_for(Duration::from_millis(120), cx);
-    let waiting: Vec<f32> = ids.iter().map(|id| y_of(id, cx)).collect();
-    run_for(Duration::from_millis(1500), cx);
-    let arrived: Vec<f32> = ids.iter().map(|id| y_of(id, cx)).collect();
-    let rise = |at: usize| waiting[at] - arrived[at];
-    assert!(rise(0) < 6.0, "the header is on its way: {}", rise(0));
-    for (at, id) in ids.iter().enumerate().skip(1) {
-        assert!(
-            rise(at) >= rise(at - 1) - 0.01,
-            "{id} had less to rise ({}) than the part before it ({})",
-            rise(at),
-            rise(at - 1)
-        );
-    }
-    assert!(
-        (rise(2) - 6.0).abs() < 0.5,
-        "the section waits for its turn: {}",
-        rise(2)
-    );
-
-    // A section chosen enters, as the first one did, whichever one it comes after.
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
-    run_for(Duration::from_millis(20), cx);
-    let rising = y_of("enter-settings-atlas-tasks", cx);
-    run_for(Duration::from_millis(1500), cx);
-    let there = y_of("enter-settings-atlas-tasks", cx);
-    assert!(
-        rising - there > 1.0,
-        "the tasks are still rising when chosen: {}",
-        rising - there
-    );
-    cx.update(|window, cx| window.click("project-settings-tabs-repositories", cx));
-    run_for(Duration::from_millis(20), cx);
-    let again = y_of("enter-settings-atlas-repositories", cx);
-    run_for(Duration::from_millis(1500), cx);
-    let back = y_of("enter-settings-atlas-repositories", cx);
-    assert!(
-        again - back > 1.0,
-        "the repositories enter again when their tab is chosen again: {}",
-        again - back
-    );
-}
-
-#[gpui_kit::test]
 fn a_skill_that_is_removed_folds_away_before_it_is_gone_and_the_empty_line_unfolds(
     cx: &mut TestAppContext,
 ) {
@@ -12821,11 +12064,11 @@ fn the_repository_chips_are_read_only_and_open_their_row_in_the_project_settings
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("atlas".into()))
     );
-    let settings = settings_of(&shell, cx).unwrap();
+    settle(cx);
     assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        Some(Reveal::Repository("api".into())),
-        "at the chip's repository"
+        text_of("project-settings-subject-title", cx).as_deref(),
+        Some("Repositories"),
+        "at its repositories"
     );
 }
 
@@ -12845,24 +12088,14 @@ fn run_a_task_here_with_no_task_opens_the_project_settings_at_their_tasks(cx: &m
         settings_of(&shell, cx).is_some()
     });
     let settings = settings_of(&shell, cx).unwrap();
-    assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        Some(Reveal::Tasks)
-    );
     until(&shell, cx, "every section is read", |cx| {
         settings.read_with(cx, |page, cx| page.has_read(cx))
     });
     settle(cx);
-    let tasks = SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "tasks")
-        .unwrap();
     assert_eq!(
-        settings.read_with(cx, |page, _| page.tab()),
-        tasks,
-        "the Tasks tab is the one chosen"
+        text_of("project-settings-subject-title", cx).as_deref(),
+        Some("What they run")
     );
-    assert_eq!(the_section_shown(cx), ["tasks"]);
     assert_eq!(
         cx.update(|window, cx| window.simulate_next_frame(cx)),
         0,
@@ -13393,7 +12626,7 @@ fn the_developer_mode_is_switched_in_settings_with_its_log_s_path_beside_the_swi
     let user = User::new();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("version", cx);
     let file = user.path("state/flottille/developer.log");
     until(&shell, cx, "the page knows the developer mode", |cx| {
         page.read_with(cx, |page, _| page.developer().is_some())
@@ -13439,7 +12672,7 @@ fn the_switch_that_says_a_file_is_unchanged_is_off_until_it_is_turned_on(cx: &mu
     let user = User::new().with_cut_results();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the page knows the switch", |cx| {
         page.read_with(cx, |page, _| page.unchanged_said().is_some())
     });
@@ -13474,7 +12707,7 @@ fn the_switch_that_offers_the_outline_of_a_file_is_on_until_it_is_turned_off(
     let user = User::new().with_cut_results();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the page knows the switch", |cx| {
         page.read_with(cx, |page, _| page.outline_said().is_some())
     });
@@ -13512,7 +12745,7 @@ fn the_switch_that_filters_command_output_is_on_until_it_is_turned_off(cx: &mut 
     let user = User::new().with_cut_results();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the page knows the switch", |cx| {
         page.read_with(cx, |page, _| page.filters_said().is_some())
     });
@@ -13552,7 +12785,7 @@ fn the_limit_of_tool_results_is_chosen_in_a_section_at_the_end_of_the_providers_
     let user = User::new().with_cut_results();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_settings(&shell, cx);
-    choose_settings_tab("agents", cx);
+    open_subject("sessions", cx);
     until(&shell, cx, "the page knows the limit", |cx| {
         page.read_with(cx, |page, _| page.tool_results_known())
     });
@@ -13623,7 +12856,7 @@ fn the_folder_for_projects_from_other_machines_is_typed_in_a_dialog(cx: &mut Tes
     let atlas = project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("machines", cx);
     let section = settings.read_with(cx, |page, _| page.travelled_folder().clone());
     until(&shell, cx, "the folder is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -13721,7 +12954,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -13821,7 +13054,7 @@ fn the_settings_page_sets_the_default_and_the_project_page_its_own(cx: &mut Test
 
     // The project's page: the folder that results, then a folder of its own, then the default.
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     let own = page.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the project's folder is read", |cx| {
         own.read_with(cx, |s, _| s.folder().is_some())
@@ -13876,7 +13109,7 @@ fn the_branch_prefix_field_of_the_project_s_settings_accepts_an_empty_prefix(
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     settle(cx);
 
     // The slug of the name is what the file gives, shown in the field its dialog makes.
@@ -13918,7 +13151,7 @@ fn a_refused_branch_prefix_is_said_under_its_field_and_the_dialog_stays(cx: &mut
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     settle(cx);
     cx.update(|window, cx| window.click("branch-prefix-edit-atlas", cx));
     settle(cx);
@@ -13952,50 +13185,13 @@ fn a_refused_branch_prefix_is_said_under_its_field_and_the_dialog_stays(cx: &mut
 }
 
 #[gpui_kit::test]
-fn the_branch_prefix_and_format_are_in_one_section(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "atlas");
-    let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
-    cx.simulate_resize(size(px(1280.), px(1600.)));
-    open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
-
-    // One section titled once, its two fields labelled once, no section of their own.
-    assert_eq!(
-        text_of("branches-section-atlas-title", cx),
-        Some("Branches".to_owned())
-    );
-    assert_eq!(
-        text_of("branch-prefix-field-atlas-label", cx),
-        Some("Prefix".to_owned())
-    );
-    assert_eq!(
-        text_of("branch-format-field-atlas-label", cx),
-        Some("Allowed names".to_owned())
-    );
-    cx.update(|window, _| {
-        for gone in [
-            "branch-prefix-section-atlas-title",
-            "branch-format-section-atlas-title",
-        ] {
-            assert!(window.try_find(gone).is_none(), "{gone} is still drawn");
-        }
-        // In order: the section, the prefix, the format, and the setup only after them.
-        let y = |id| window.find(id).bounds().origin.y;
-        assert!(y("branches-section-atlas-title") < y("branch-prefix-field-atlas-label"));
-        assert!(y("branch-prefix-field-atlas-label") < y("branch-format-field-atlas-label"));
-        assert!(y("branch-format-field-atlas-label") < y("setup-title"));
-    });
-}
-
-#[gpui_kit::test]
 fn a_prefix_the_format_refuses_is_warned_under_the_prefix(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     cx.simulate_resize(size(px(1280.), px(1600.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     let warning = "branch-prefix-input-field-atlas-warning";
 
     // The prefix alone, or a prefix the format accepts, says nothing.
@@ -14052,7 +13248,7 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
     // Tall enough for the Setup tab's sections, the branch format among them, to be clicked.
     cx.simulate_resize(size(px(1280.), px(1600.)));
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     settle(cx);
     let format = page.read_with(cx, |page, _| page.convention("branch_format").clone());
     assert_eq!(
@@ -14114,7 +13310,7 @@ fn the_branch_format_and_the_pull_request_template_are_saved_from_the_project_s_
 
     // The template, under the message checks: the Instructions tab is tall.
     cx.simulate_resize(size(px(1280.), px(3200.)));
-    choose_tab("rules", cx);
+    open_project_subject("rules", cx);
     let template = page.read_with(cx, |page, _| {
         page.convention("pull_request_template").clone()
     });
@@ -14145,7 +13341,7 @@ fn a_relative_folder_is_refused_under_its_field_and_nothing_is_written(cx: &mut 
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -14182,7 +13378,7 @@ fn a_workspaces_folder_chosen_is_saved_and_the_data_line_shows_the_real_folder(
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -14220,7 +13416,7 @@ fn a_refused_beside_is_a_failure_toast_and_not_a_line_under_the_field(cx: &mut T
     std::fs::create_dir_all(user.path("config/flottille/workspaces.toml")).unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -14248,7 +13444,7 @@ fn a_refused_path_stays_under_its_field_without_a_toast(cx: &mut TestAppContext)
     project(&user, "atlas");
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -14277,7 +13473,7 @@ fn the_project_page_says_when_the_default_cannot_be_followed(cx: &mut TestAppCon
     std::fs::write(&file, "place = \"own\"\npath = \"relative\"\n").unwrap();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let page = open_project_settings(&shell, "atlas", cx);
-    choose_tab("setup", cx);
+    open_project_subject("setup", cx);
     let own = page.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the project's folder is read", |cx| {
         own.read_with(cx, |s, _| s.folder().is_some())
@@ -14735,7 +13931,7 @@ fn an_edit_dialog_of_settings_holds_the_update_back(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
     let settings = open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("sessions", cx);
     let section = settings.read_with(cx, |page, _| page.workspaces_folder().clone());
     until(&shell, cx, "the default is read", |cx| {
         section.read_with(cx, |section, _| section.shown().is_some())
@@ -14757,7 +13953,7 @@ fn settings_left_open_does_not_hold_the_update_back(cx: &mut TestAppContext) {
     let (shell, cx) = window(&user, Arc::new(user.connector()), 1280., cx);
 
     open_settings(&shell, cx);
-    choose_settings_tab("general", cx);
+    open_subject("general", cx);
     settle(cx);
     settle(cx);
 
@@ -15595,7 +14791,7 @@ fn a_refusal_whose_project_settings_are_gone_names_what_was_not_saved(cx: &mut T
     ];
     for (said, fail) in refused {
         let page = open_project_settings(&shell, "atlas", cx);
-        choose_tab("instructions", cx);
+        open_project_subject("told", cx);
         until(&shell, cx, "what is edited is read", |cx| {
             page.read_with(cx, |page, cx| {
                 page.commit_checks().read(cx).repositories().is_some()
@@ -15608,8 +14804,6 @@ fn a_refusal_whose_project_settings_are_gone_names_what_was_not_saved(cx: &mut T
             s.open(Selection::ProjectSettings("beacon".into()), window, cx)
         });
         toast_said(&shell, said, cx);
-        shell.update_in(cx, |s, window, cx| s.close_modal(window, cx));
-        settle(cx);
     }
 }
 
@@ -15632,10 +14826,6 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         !tasks_listed(&shell, cx).is_empty()
     });
     settle(cx);
-    let tab = settings_of(&shell, cx)
-        .unwrap()
-        .read_with(cx, |page, _| page.tab());
-    assert_ne!(tab, 0);
     let open = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| window.click("task-test", cx));
         until(&shell, cx, "the task opens", |cx| {
@@ -15652,7 +14842,7 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
             )
         })
     };
-    // Left for another tab and come back, then Escape: neither opens it.
+    // Left for another subject and come back, then Escape: neither opens it.
     for (line, leave) in [("cargo test --all", true), ("cargo test --lib", false)] {
         held.lock().unwrap().insert("task.edit");
         open(cx);
@@ -15676,17 +14866,13 @@ fn edit_on_a_thing_just_saved_says_it_waits_and_is_forgotten_when_the_page_chang
         assert!(unfolding < whole, "{unfolding} then {whole}");
         assert!(!shown(cx).0, "it waits");
         if leave {
-            for tab in [0, tab] {
-                settings_of(&shell, cx)
-                    .unwrap()
-                    .update(cx, |page, cx| page.choose(tab, cx));
-                settle(cx);
-            }
+            open_project_subject("told", cx);
+            open_project_subject("tasks", cx);
         } else {
             cx.simulate_keystrokes("escape");
             settle(cx);
             assert!(
-                drawn("project-settings-tabs-instructions", cx),
+                drawn("project-settings-subject-told", cx),
                 "Escape forgets it, and nothing more"
             );
         }

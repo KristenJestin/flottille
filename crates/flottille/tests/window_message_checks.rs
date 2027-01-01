@@ -12,7 +12,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::link::Connect;
 use flottille_window::message_checks::MessageChecks;
-use flottille_window::project_settings::{ProjectSettingsPage, SECTIONS};
+use flottille_window::project_settings::ProjectSettingsPage;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, TestAppContext, VisualTestContext, px, size};
@@ -81,7 +81,7 @@ fn settle(cx: &mut VisualTestContext) {
     cx.update(|window, cx| window.draw(cx).clear(cx));
 }
 
-/// Opens the project's settings on its Rules tab: the page and its message checks.
+/// Opens the project's settings on their pull requests: the page and its message checks.
 fn open_rules(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -98,11 +98,8 @@ fn open_rules(
         page(cx).is_some_and(|page| page.read_with(cx, |page, _| page.is_loaded()))
     });
     let page = page(cx).unwrap();
-    let rules = SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "instructions")
-        .unwrap();
-    page.update(cx, |page, cx| page.choose(rules, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("project-settings-subject-ends", cx));
     settle(cx);
     let checks = page.read_with(cx, |page, _| page.message_checks().clone());
     (page, checks)

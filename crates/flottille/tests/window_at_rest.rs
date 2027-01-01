@@ -1141,7 +1141,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_rules_and_message_checks(
                 .is_some_and(|page| page.read(cx).is_loaded())
         })
     });
-    cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-told", cx));
     until(&shell, cx, "the message checks are shown", |cx| {
         cx.update(|window, _| window.try_find("message-checks-value-app").is_some())
     });
@@ -1178,7 +1178,7 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_commit_checks_and_their_prop
                 .is_some_and(|page| page.read(cx).is_loaded())
         })
     });
-    cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-ends", cx));
     until(&shell, cx, "the proposals are shown", |cx| {
         cx.update(|window, _| window.try_find("commit-checks-proposed-app-.").is_some())
     });
@@ -1205,7 +1205,7 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_project(cx: &mut 
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     until(&shell, cx, "the hidden project is listed", |cx| {
         cx.update(|window, _| window.try_find("hidden-project-row-app").is_some())
     });
@@ -1224,7 +1224,6 @@ fn the_window_draws_no_frame_at_rest_on_the_settings_of_the_crew_and_what_rings(
 ) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
     let (shell, cx) = window(&user, cx);
     let shown = |cx: &mut VisualTestContext, id: &str| {
         let id = id.to_owned();
@@ -1258,7 +1257,6 @@ fn the_window_draws_no_frame_at_rest_on_the_settings_of_the_crew_and_what_rings(
 fn the_window_draws_no_frame_at_rest_on_the_settings_of_a_project(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
     let (shell, cx) = window(&user, cx);
     let shown = |cx: &mut VisualTestContext, id: &str| {
         let id = id.to_owned();
@@ -1317,7 +1315,6 @@ fn the_window_draws_no_frame_at_rest_on_the_usage_of_a_year(cx: &mut TestAppCont
             .unwrap();
     }
     writing.commit().unwrap();
-    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
     let (shell, cx) = window(&user, cx);
     let shown = |cx: &mut VisualTestContext, id: &'static str| {
         cx.update(|window, _| window.try_find(id).is_some())
@@ -1390,7 +1387,7 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_a_hidden_bot(cx: &mut Test
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     let row = format!("hidden-bot-row-{id}");
     until(&shell, cx, "the hidden bot is listed", |cx| {
         cx.update(|window, _| window.try_find(row.clone()).is_some())
@@ -1429,7 +1426,7 @@ fn the_window_draws_no_frame_at_rest_on_the_findings_with_their_kinds(cx: &mut T
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-version", cx));
     until(&shell, cx, "the findings are listed", |cx| {
         cx.update(|window, _| window.try_find("finding-3-tag-0").is_some())
     });
@@ -1464,113 +1461,11 @@ fn the_window_draws_no_frame_at_rest_on_settings_with_claude_accounts(cx: &mut T
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
     });
     cx.update(|window, cx| window.click("settings", cx));
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("settings-subject-programs", cx));
     until(&shell, cx, "the accounts are listed", |cx| {
-        cx.update(|window, _| {
-            window.try_find("account-claude-Client").is_some()
-                && window.try_find("account-sign-in-claude-Client").is_some()
-                && window.try_find("account-default-claude-Work").is_some()
-        })
+        cx.update(|window, _| window.try_find("account-claude-Client").is_some())
     });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_settings_usage(cx: &mut TestAppContext) {
-    // The session's turn is a row of the usage: the tab has a day, a model and a tuning to show.
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "the settings page is shown", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
-    until(&shell, cx, "the usage is read", |cx| {
-        cx.update(|window, _| {
-            window.try_find("usage-summary-cost-value").is_some()
-                // The turn records what was on (#998): filters and outline, on by default.
-                && window.try_find("usage-tuning-filters,outline").is_some()
-        })
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_week_s_refusal_reasons(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    let session = idle_session(&user);
-    // A call of the session refused a minute ago, as the daemon and the agent record it.
-    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
-    store.busy_timeout(Duration::from_secs(10)).unwrap();
-    let at = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64
-        - 60_000;
-    for (name, data) in [
-        (
-            "agent.tool_served",
-            json!({"agent": session, "tool": "run", "call_key": "k1", "outcome": "refused"}),
-        ),
-        (
-            "agent.tool_call",
-            json!({"agent": session, "id": "k1", "update": true, "status": "failed",
-                "content": [{"type": "content", "content": {"type": "text",
-                    "text": "refused: shell syntax is not allowed: `|`."}}]}),
-        ),
-    ] {
-        store
-            .execute(
-                "INSERT INTO events (at, name, data) VALUES (?1, ?2, ?3)",
-                rusqlite::params![at, name, data.to_string()],
-            )
-            .unwrap();
-        store
-            .execute(
-                "INSERT INTO agent_events (seq, agent, name) VALUES (last_insert_rowid(), ?1, ?2)",
-                rusqlite::params![session, name],
-            )
-            .unwrap();
-    }
-    let week = user.call("usage.stats", json!({})).unwrap()["calls"][0]["week"]
-        .as_str()
-        .unwrap()
-        .to_owned();
-    let (shell, cx) = window(&user, cx);
-    // Tall enough for the calls, below the trend, where the tokens go, the costliest tasks and
-    // the split by account (#1772), to be on screen.
-    cx.simulate_resize(size(px(1280.), px(5200.)));
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "the settings page is shown", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-usage", cx));
-    let fold = format!("usage-calls-{week}-reasons");
-    until(&shell, cx, "the week's reasons are listed", |cx| {
-        cx.update(|window, _| window.try_find(fold.clone()).is_some())
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click(fold.clone(), cx));
     settle(&shell, cx);
 
     assert_eq!(
@@ -1604,7 +1499,7 @@ fn the_window_draws_no_frame_at_rest_on_a_task_s_copy_dialog(cx: &mut TestAppCon
                 .is_some_and(|page| page.read(cx).is_loaded())
         })
     });
-    cx.update(|window, cx| window.click("project-settings-tabs-tasks", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-runs", cx));
     until(&shell, cx, "the task is listed", |cx| {
         cx.update(|window, _| window.try_find("task-more-check").is_some())
     });
@@ -1646,42 +1541,9 @@ fn the_window_draws_no_frame_at_rest_on_a_project_s_branch_format(cx: &mut TestA
                 .is_some_and(|page| page.read(cx).is_loaded())
         })
     });
-    cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-workspaces", cx));
     until(&shell, cx, "the branch format is shown", |cx| {
         cx.update(|window, _| window.try_find("branch-format-value-app").is_some())
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_project_s_repositories_and_tracker(
-    cx: &mut TestAppContext,
-) {
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::ProjectSettings("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's settings are read", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .project_settings_page()
-                .is_some_and(|page| page.read(cx).is_loaded())
-        })
-    });
-    until(&shell, cx, "the tracker is shown", |cx| {
-        cx.update(|window, _| window.try_find("tracker-row").is_some())
     });
     settle(&shell, cx);
 
@@ -1710,8 +1572,16 @@ fn the_window_draws_no_frame_at_rest_once_the_repositories_were_read_again_on_fo
             s.main().read(cx).project_settings_page().cloned()
         })
     };
-    until(&shell, cx, "the tracker is shown", |cx| {
-        cx.update(|window, _| window.try_find("tracker-row").is_some())
+    until(&shell, cx, "the subjects are listed", |cx| {
+        cx.update(|window, _| {
+            window
+                .try_find("project-settings-subject-repositories")
+                .is_some()
+        })
+    });
+    cx.update(|window, cx| window.click("project-settings-subject-repositories", cx));
+    until(&shell, cx, "the repositories are shown", |cx| {
+        cx.update(|window, _| window.try_find("edit-repository-.").is_some())
     });
     settle(&shell, cx);
     let checks = page(cx)
@@ -1725,90 +1595,6 @@ fn the_window_draws_no_frame_at_rest_once_the_repositories_were_read_again_on_fo
     until(&shell, cx, "the programs are read again", |cx| {
         checks.read_with(cx, |checks, _| {
             checks.last_request() > before && !checks.is_checking()
-        })
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_project_s_features(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::ProjectSettings("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's settings are read", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .project_settings_page()
-                .is_some_and(|page| page.read(cx).is_loaded())
-        })
-    });
-    cx.update(|window, cx| window.click("project-settings-tabs-features", cx));
-    until(&shell, cx, "the features are listed", |cx| {
-        cx.update(|window, _| window.try_find("project-features-list").is_some())
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_project_feature_s_page_with_a_value_set_here(
-    cx: &mut TestAppContext,
-) {
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    user.call(
-        "extension.set",
-        json!({"name": "review", "project": "app",
-            "settings": {"agents_start": false, "auto_on_pull_request": true}}),
-    )
-    .unwrap();
-    user.call("extension.set", json!({"name": "review", "enabled": true}))
-        .unwrap();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::ProjectSettings("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's settings are read", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .project_settings_page()
-                .is_some_and(|page| page.read(cx).is_loaded())
-        })
-    });
-    cx.update(|window, cx| window.click("project-settings-tabs-features", cx));
-    until(&shell, cx, "Review is listed", |cx| {
-        cx.update(|window, _| window.try_find("project-features-review").is_some())
-    });
-    cx.update(|window, cx| window.click("project-features-review", cx));
-    until(&shell, cx, "the values say they are set here", |cx| {
-        cx.update(|window, _| {
-            ["agents_start", "auto_on_pull_request"].iter().all(|key| {
-                window
-                    .try_find(format!("project-review-door-{key}-set"))
-                    .is_some()
-            })
         })
     });
     settle(&shell, cx);
@@ -1873,38 +1659,6 @@ fn the_window_draws_no_frame_at_rest_with_the_list_closed_and_a_panel_beside_it(
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_a_project_s_notifications_tab(cx: &mut TestAppContext) {
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the project is known", |cx| {
-        shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
-    });
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::ProjectSettings("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's settings are read", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main()
-                .read(cx)
-                .project_settings_page()
-                .is_some_and(|page| page.read(cx).is_loaded())
-        })
-    });
-    cx.update(|window, cx| window.click("project-settings-tabs-notifications", cx));
-    until(&shell, cx, "the project's levels are shown", |cx| {
-        cx.update(|window, _| window.try_find("notify-project-report").is_some())
-    });
-    settle(&shell, cx);
-
-    assert_eq!(
-        frames_at_rest(&shell, cx),
-        (0, 0),
-        "(frames drawn, frames asked)"
-    );
-}
-
-#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_do_not_disturb_on_and_off(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
@@ -1917,7 +1671,7 @@ fn the_window_draws_no_frame_at_rest_on_do_not_disturb_on_and_off(cx: &mut TestA
     };
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-notifications", cx));
+    cx.update(|window, cx| window.click("settings-subject-notifications", cx));
     until(&shell, cx, "the tab shows Do not disturb", |cx| {
         dnd(&shell, cx).is_some()
             && cx.update(|window, _| window.try_find("notify-dnd-switch").is_some())
@@ -1963,9 +1717,7 @@ fn the_window_draws_no_frame_at_rest_on_settings(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_page(
-    cx: &mut TestAppContext,
-) {
+fn the_window_draws_no_frame_at_rest_on_each_subject_of_the_settings(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
     user.call("provider.set_judge", json!({"provider": "claude"}))
@@ -1977,93 +1729,19 @@ fn the_window_draws_no_frame_at_rest_on_each_tab_of_settings_and_a_feature_s_pag
         shell.read_with(cx, |s, _| !s.snapshot().projects.is_empty())
     });
     cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "the providers are shown", |cx| {
-        cx.update(|window, _| window.try_find("providers-title").is_some())
-    });
-    settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "agents");
-
-    // The other tabs, each shown by one of its parts.
-    for (tab, shown) in [
-        ("approvals", "judge-model"),
-        ("features", "features-review"),
-        // The memory of the work (#1906): its sections and its types.
-        ("memory", "memory-types-title"),
-        ("vault", "vault-title"),
-        // Remote has a tab of its own: off, its notice and its button are all it shows.
-        ("machines", "remote-notice"),
-        ("general", "about-title"),
-        ("general", "appearance-title"),
-        // What rings and when (#1003): the kinds, the sound and the quiet hours.
-        ("notifications", "notifications-kinds-title"),
-        ("notifications", "notifications-quiet-title"),
-    ] {
-        cx.update(|window, cx| window.click(format!("settings-tabs-{tab}"), cx));
-        until(&shell, cx, "the tab is shown", |cx| {
-            cx.update(|window, _| window.try_find(shown).is_some())
+    for subject in flottille_window::settings::subjects::SUBJECTS {
+        // All machines is there with a hub alone: it has its own test.
+        if subject.key == "all-machines" {
+            continue;
+        }
+        let row = format!("settings-subject-{}", subject.key);
+        until(&shell, cx, &row, |cx| {
+            cx.update(|window, _| window.try_find(row.clone()).is_some())
         });
+        cx.update(|window, cx| window.click(row.clone(), cx));
         settle(&shell, cx);
-        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{tab}");
+        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{}", subject.key);
     }
-
-    // A feature's page, drawn from its declaration, and the compaction's.
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    settle(&shell, cx);
-    for (row, shown) in [
-        ("review", "review-checks"),
-        ("compaction", "compaction-switch"),
-        ("web", "web-key-field-label"),
-    ] {
-        cx.update(|window, cx| window.click(format!("features-{row}"), cx));
-        until(&shell, cx, "the page is shown", |cx| {
-            cx.update(|window, _| window.try_find(shown).is_some())
-        });
-        settle(&shell, cx);
-        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{row}");
-        cx.update(|window, cx| window.click("features-back", cx));
-        settle(&shell, cx);
-    }
-}
-
-#[gpui_kit::test]
-fn the_window_draws_no_frame_at_rest_on_review_s_page_with_a_check_s_instructions_open(
-    cx: &mut TestAppContext,
-) {
-    let user = User::with_fake_agent();
-    idle_session(&user);
-    user.call("extension.set", json!({"name": "review", "enabled": true}))
-        .unwrap();
-    user.call(
-        "review.set",
-        json!({"part": "bugs", "text": "Look at the retries first."}),
-    )
-    .unwrap();
-    let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(3200.)));
-    cx.update(|window, cx| window.click("settings", cx));
-    until(&shell, cx, "the settings page is shown", |cx| {
-        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
-    });
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(&shell, cx, "Review is a row", |cx| {
-        cx.update(|window, _| window.try_find("features-review").is_some())
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click("features-review", cx));
-    until(&shell, cx, "the check's instructions are read", |cx| {
-        cx.update(|window, _| {
-            window
-                .try_find("review-check-bugs-instructions-summary")
-                .and_then(|found| found.label().map(str::to_owned))
-                .is_some_and(|said| said.starts_with("Look at"))
-        })
-    });
-    settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "folded");
-
-    cx.update(|window, cx| window.click("review-check-bugs-instructions", cx));
-    settle(&shell, cx);
-    assert_eq!(frames_at_rest(&shell, cx), (0, 0), "unfolded");
 }
 
 #[gpui_kit::test]
@@ -2086,7 +1764,7 @@ fn the_window_draws_no_frame_at_rest_on_the_vault(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     until(&shell, cx, "the entry is listed", |cx| {
         cx.update(|window, _| window.try_find("vault-jira").is_some())
     });
@@ -2115,7 +1793,7 @@ fn the_window_draws_no_frame_at_rest_on_a_vault_entry_s_dialog(cx: &mut TestAppC
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     until(&shell, cx, "the entry is listed", |cx| {
         cx.update(|window, _| window.try_find("vault-sso").is_some())
     });
@@ -2156,7 +1834,7 @@ fn the_window_draws_no_frame_at_rest_on_the_vault_s_feature_keys(cx: &mut TestAp
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     until(&shell, cx, "the keys are listed", |cx| {
         cx.update(|window, _| window.try_find("vault-keys").is_some())
     });
@@ -2344,7 +2022,8 @@ fn the_services_page_is_still_at_rest(cx: &mut TestAppContext) {
         shell.read_with(cx, |s, cx| {
             s.main()
                 .read(cx)
-                .services_page()
+                .settings_page()
+                .map(|page| page.read(cx).services().clone())
                 .is_some_and(|page| page.read(cx).services().is_some_and(|l| l.len() == 3))
         })
     });
@@ -2387,7 +2066,8 @@ fn the_window_draws_no_frame_at_rest_on_a_service_dialog_with_chips(cx: &mut Tes
         shell.read_with(cx, |s, cx| {
             s.main()
                 .read(cx)
-                .services_page()
+                .settings_page()
+                .map(|page| page.read(cx).services().clone())
                 .is_some_and(|page| page.read(cx).services().is_some_and(|l| l.len() == 3))
         })
     });
@@ -2397,7 +2077,8 @@ fn the_window_draws_no_frame_at_rest_on_a_service_dialog_with_chips(cx: &mut Tes
     cx.update(|window, cx| window.click("add-service", cx));
     settle(&shell, cx);
     let search = shell.read_with(cx, |s, cx| {
-        let page = s.main().read(cx).services_page().unwrap().clone();
+        let settings = s.main().read(cx).settings_page().unwrap();
+        let page = settings.read(cx).services().clone();
         let form = page.read(cx).form().clone();
         form.read(cx).needs_field().unwrap().clone()
     });
@@ -2455,7 +2136,9 @@ fn leaving_the_services_page_with_an_output_open_leaves_the_window_at_rest(
     cx.update(|window, cx| window.click("services", cx));
     until(&shell, cx, "mongo is listed with its run", |cx| {
         shell.read_with(cx, |s, cx| {
-            s.main().read(cx).services_page().is_some_and(|page| {
+            let settings = s.main().read(cx).settings_page();
+            settings.is_some_and(|settings| {
+                let page = settings.read(cx).services();
                 page.read(cx)
                     .services()
                     .is_some_and(|l| l.iter().any(|s| s.run.is_some()))
@@ -2463,9 +2146,10 @@ fn leaving_the_services_page_with_an_output_open_leaves_the_window_at_rest(
         })
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("service-output-mongo", cx));
+    cx.update(|window, cx| window.click("service-says-mongo", cx));
     let page = shell.read_with(cx, |s, cx| {
-        s.main().read(cx).services_page().cloned().unwrap()
+        let settings = s.main().read(cx).settings_page().unwrap();
+        settings.read(cx).services().clone()
     });
     until(&shell, cx, "its output is followed", |cx| {
         page.read_with(cx, |p, _| p.follows_output())
@@ -2938,14 +2622,10 @@ fn the_window_draws_no_frame_at_rest_on_connections_page_and_its_review(cx: &mut
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
-        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
-    });
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(&shell, cx, "Connections is a row", |cx| {
-        cx.update(|window, _| window.try_find("features-connections").is_some())
+        cx.update(|window, _| window.try_find("settings-subject-connections").is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("features-connections", cx));
+    cx.update(|window, cx| window.click("settings-subject-connections", cx));
     until(&shell, cx, "the server is listed", |cx| {
         cx.update(|window, _| window.try_find("connection-notes").is_some())
     });
@@ -2956,7 +2636,7 @@ fn the_window_draws_no_frame_at_rest_on_connections_page_and_its_review(cx: &mut
     settle(&shell, cx);
     cx.update(|window, cx| window.click("review-connection-notes", cx));
     until(&shell, cx, "the review is read", |cx| {
-        cx.update(|window, _| window.try_find("connection-review-row-3-search").is_some())
+        cx.update(|window, _| window.try_find("service-groups").is_some())
     });
     settle(&shell, cx);
     assert_eq!(frames_at_rest(&shell, cx), (0, 0), "the review");
@@ -2993,14 +2673,10 @@ fn the_window_draws_no_frame_at_rest_on_the_connection_form_with_secrets(cx: &mu
     let (shell, cx) = window(&user, cx);
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
-        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
-    });
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(&shell, cx, "Connections is a row", |cx| {
-        cx.update(|window, _| window.try_find("features-connections").is_some())
+        cx.update(|window, _| window.try_find("settings-subject-connections").is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("features-connections", cx));
+    cx.update(|window, cx| window.click("settings-subject-connections", cx));
     until(&shell, cx, "the server is listed", |cx| {
         cx.update(|window, _| window.try_find("connection-remote").is_some())
     });
@@ -3912,7 +3588,7 @@ fn the_window_draws_no_frame_at_rest_on_the_version_section_with_a_download_s_ba
             .update(cx, |section, cx| section.set_shown(downloading, cx))
     });
     until(&shell, cx, "the bar is shown", |cx| {
-        cx.update(|window, _| window.try_find("version-bar-1").is_some())
+        cx.update(|window, _| window.try_find("version-page-bar").is_some())
     });
     settle(&shell, cx);
 
@@ -3980,7 +3656,7 @@ fn the_window_draws_no_frame_at_rest_on_settings_of_all_machines(cx: &mut TestAp
     until(&shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     until(&shell, cx, "the name is this machine's own", |cx| {
         cx.update(|window, _| window.try_find("about-name-reset").is_some())
     });
@@ -4040,7 +3716,7 @@ fn the_window_draws_no_frame_at_rest_on_a_section_a_machine_changed(cx: &mut Tes
     until(&shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    cx.update(|window, cx| window.click("settings-subject-sessions", cx));
     until(&shell, cx, "the section is this machine's own", |cx| {
         cx.update(|window, _| window.try_find("shared-sessions-reset").is_some())
     });
@@ -4092,7 +3768,7 @@ fn the_window_draws_no_frame_at_rest_on_the_guidance_of_all_machines(cx: &mut Te
     until(&shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    cx.update(|window, cx| window.click("settings-tabs-agents", cx));
+    cx.update(|window, cx| window.click("settings-subject-sessions", cx));
     until(&shell, cx, "the rules are this machine's own", |cx| {
         cx.update(|window, _| window.try_find("shared-rules-reset").is_some())
     });
@@ -4159,15 +3835,10 @@ fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut Tes
     cx.simulate_resize(size(px(1280.), px(2400.)));
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
-        cx.update(|window, _| window.try_find("settings-tabs-features").is_some())
+        cx.update(|window, _| window.try_find("settings-subject-connections").is_some())
     });
     settle(&shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-features", cx));
-    until(&shell, cx, "Connections is a row", |cx| {
-        cx.update(|window, _| window.try_find("features-connections").is_some())
-    });
-    settle(&shell, cx);
-    cx.update(|window, cx| window.click("features-connections", cx));
+    cx.update(|window, cx| window.click("settings-subject-connections", cx));
     until(&shell, cx, "the shared connection says so", |cx| {
         cx.update(|window, _| window.try_find("connection-from-all-almanac").is_some())
     });
@@ -4178,7 +3849,7 @@ fn the_window_draws_no_frame_at_rest_on_connections_of_all_machines(cx: &mut Tes
         "Connections: (frames drawn, frames asked)"
     );
 
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     settle(&shell, cx);
     cx.update(|window, cx| window.click("settings-machine", cx));
     settle(&shell, cx);

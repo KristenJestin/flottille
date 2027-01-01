@@ -12,7 +12,6 @@ use std::time::{Duration, Instant};
 
 use flottille_window::Shell;
 use flottille_window::services::ServicesPage;
-use flottille_window::settings::frame::SettingsAsPage;
 use flottille_window::vault::VaultSection;
 use gpui_design_system::omarchy::Environment;
 use gpui_kit::base::input::InputState;
@@ -80,7 +79,6 @@ fn window<'a>(
     };
     cx.update(|cx| {
         flottille_window::init_with(env, cx);
-        cx.set_global(SettingsAsPage(true));
     });
     let connect: flottille_window::link::Connect = Arc::new(user.connector());
     let (shell, cx) = cx.add_window_view(|window, cx| Shell::new_polled(connect, window, cx));
@@ -534,7 +532,6 @@ fn another_machine_s_services_are_started_from_its_settings(cx: &mut TestAppCont
         with_server(user);
         services(user, &[service(user, name, "--listen 0", &[])]);
     }
-    cx.update(|cx| cx.set_global(SettingsAsPage(true)));
     let (shell, cx) = window_any_machine::window(&pc, cx);
     open(&shell, "services", cx);
     says(&shell, cx, "service-words-mail", "Off");

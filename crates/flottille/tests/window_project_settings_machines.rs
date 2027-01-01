@@ -301,7 +301,7 @@ fn choose_the_server(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
 fn on_the_server_s_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> bool {
     shown(shell, cx).as_deref() == Some("server")
         && settings_loaded(shell, cx)
-        && present(cx, "project-settings-dialog-title")
+        && present(cx, "project-settings-subject-title")
         && !present(cx, VEIL)
 }
 
@@ -539,7 +539,7 @@ fn a_save_answered_while_another_machine_is_shown_is_shown_once_back(cx: &mut Te
     let relay = Relay::default();
     let ((_hub, _pc, server), shell, cx) = on_app_s_settings(&relay, cx);
     let checks = |shell: &Entity<Shell>, cx: &mut VisualTestContext| {
-        cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
+        cx.update(|window, cx| window.click("project-settings-subject-told", cx));
         settle(shell, cx);
         shell.read_with(cx, |s, cx| {
             let page = s.main().read(cx).project_settings_page().unwrap();

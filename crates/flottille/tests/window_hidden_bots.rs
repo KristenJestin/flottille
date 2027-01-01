@@ -207,7 +207,7 @@ fn general_settings(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(shell, cx);
-    cx.update(|window, cx| window.click("settings-tabs-general", cx));
+    cx.update(|window, cx| window.click("settings-subject-general", cx));
     settle(shell, cx);
 }
 

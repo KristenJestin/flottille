@@ -872,7 +872,7 @@ fn its_settings_switch_between_the_machines_that_have_it(cx: &mut TestAppContext
     // A project on this machine only has no switch.
     show(&shell, Selection::ProjectSettings("site".into()), cx);
     until(&shell, cx, "site's settings", |cx| {
-        present(cx, "project-settings-dialog-title")
+        present(cx, "project-settings-subject-title")
     });
     assert!(!present(cx, "project-settings-machine"));
 
@@ -1011,7 +1011,7 @@ fn two_projects_of_the_same_name_with_other_remotes_are_not_one(cx: &mut TestApp
     // Nor does its settings switch.
     show(&shell, Selection::ProjectSettings("app".into()), cx);
     until(&shell, cx, "app's settings", |cx| {
-        present(cx, "project-settings-dialog-title")
+        present(cx, "project-settings-subject-title")
     });
     settle(&shell, cx);
     assert!(!present(cx, "project-settings-machine"));
@@ -1071,7 +1071,7 @@ fn a_row_of_another_machine_alone_opens_that_machine_s_project(cx: &mut TestAppC
     // Nor does its settings switch offer this machine's `notes`.
     show(&shell, Selection::ProjectSettings("notes".into()), cx);
     until(&shell, cx, "the server's settings of notes", |cx| {
-        present(cx, "project-settings-dialog-title")
+        present(cx, "project-settings-subject-title")
     });
     settle(&shell, cx);
     assert_eq!(shown(&shell, cx).as_deref(), Some("server"));

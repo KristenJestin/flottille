@@ -156,9 +156,10 @@ fn tracker_dialog(
         page(cx).is_some_and(|page| page.read_with(cx, |page, cx| page.has_read(cx)))
     });
     let page = page(cx).unwrap();
-    page.update(cx, |page, cx| page.reveal(Reveal::Tracker, cx));
     settle(cx);
-    cx.update(|window, cx| window.click("tracker-row", cx));
+    cx.update(|window, cx| window.click("project-settings-subject-tickets", cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("edit-tracker", cx));
     until(shell, cx, "the key's field is drawn", |cx| {
         has("tracker-key-field-label", cx)
     });
@@ -250,7 +251,7 @@ fn the_tracker_s_token_is_set_in_the_tracker_s_settings(cx: &mut TestAppContext)
         page.read_with(cx, |page, _| page.tracker_key_state() == "set")
     });
     settle(cx);
-    cx.update(|window, cx| window.click("tracker-row", cx));
+    cx.update(|window, cx| window.click("edit-tracker", cx));
     until(&shell, cx, "the dialog is open", |cx| {
         has("tracker-key-field-label", cx)
     });
@@ -366,7 +367,7 @@ fn open_vault(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Vault
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
     settle(cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     let section = shell
         .read_with(cx, |s, cx| {
             s.main()
@@ -443,14 +444,9 @@ fn the_vault_s_list_holds_no_feature_key_its_section_lists_it_read_only_with_its
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("app".into()))
     );
-    let settings = shell
-        .read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().cloned()
-        })
-        .unwrap();
     assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        Some(Reveal::Tracker)
+        label("project-settings-subject-title", cx).as_deref(),
+        Some("Tickets")
     );
 }
 
@@ -475,14 +471,9 @@ fn the_tracker_s_link_followed_before_the_project_is_read_reveals_its_section_on
         })
     });
     settle(cx);
-    let settings = shell
-        .read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().cloned()
-        })
-        .unwrap();
     assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        Some(Reveal::Tracker)
+        label("project-settings-subject-title", cx).as_deref(),
+        Some("Tickets")
     );
 }
 
@@ -510,14 +501,10 @@ fn a_link_left_for_another_page_before_the_project_is_read_reveals_nothing_later
             s.main().read(cx).project_settings_page().is_some()
         })
     });
-    let settings = shell
-        .read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().cloned()
-        })
-        .unwrap();
+    settle(cx);
     assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        None
+        label("project-settings-subject-title", cx).as_deref(),
+        Some("Overview")
     );
 }
 
@@ -644,13 +631,8 @@ fn a_log_time_refused_for_want_of_a_token_offers_set_up_time_logging(cx: &mut Te
         shell.read_with(cx, |s, _| s.selected().cloned()),
         Some(Selection::ProjectSettings("app".into()))
     );
-    let settings = shell
-        .read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().cloned()
-        })
-        .unwrap();
     assert_eq!(
-        settings.read_with(cx, |page, _| page.revealed().cloned()),
-        Some(Reveal::Tracker)
+        label("project-settings-subject-title", cx).as_deref(),
+        Some("Tickets")
     );
 }

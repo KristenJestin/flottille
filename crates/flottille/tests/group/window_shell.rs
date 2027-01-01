@@ -79,8 +79,6 @@ mod window_first_frame;
 mod window_folds;
 #[path = "../window_frames.rs"]
 mod window_frames;
-#[path = "../window_health_check.rs"]
-mod window_health_check;
 #[path = "../window_hidden_bots.rs"]
 mod window_hidden_bots;
 #[path = "../window_hidden_projects.rs"]
@@ -219,8 +217,6 @@ mod window_tunnels;
 mod window_unconfigured;
 #[path = "../window_update.rs"]
 mod window_update;
-#[path = "../window_usage.rs"]
-mod window_usage;
 #[path = "../window_vault.rs"]
 mod window_vault;
 #[path = "../window_vault_ask.rs"]

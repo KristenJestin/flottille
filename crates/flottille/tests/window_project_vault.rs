@@ -145,7 +145,7 @@ fn open_vault_tab(
         })
     });
     settle(cx);
-    click("project-settings-tabs-vault", cx);
+    click("project-settings-subject-vault", cx);
     settle(cx);
     shell.read_with(cx, |s, cx| {
         s.main().read(cx).project_settings_page().cloned().unwrap()
@@ -193,7 +193,7 @@ fn a_project_s_vault_tab_lists_its_entries_then_every_project_s(cx: &mut TestApp
     assert!(!shown("no-project-vault", cx));
     assert_eq!(
         label_of("project-vault-add", cx).as_deref(),
-        Some("New entry")
+        Some("Add a key")
     );
 }
 
@@ -409,8 +409,8 @@ fn the_vault_tab_shows_no_count_before_the_vault_is_read(cx: &mut TestAppContext
     // entry is listed: its count says what was read, never a zero for an entry still to come.
     let chosen = std::cell::Cell::new(false);
     until(&shell, cx, "the entry is listed in the tab", |cx| {
-        if !chosen.get() && shown("project-settings-tabs-vault", cx) {
-            click("project-settings-tabs-vault", cx);
+        if !chosen.get() && shown("project-settings-subject-vault", cx) {
+            click("project-settings-subject-vault", cx);
             chosen.set(true);
         }
         if let Some(count) = label_of("project-vault-count", cx) {
@@ -481,7 +481,7 @@ fn a_project_s_vault_row_keeps_the_secret_left_empty(cx: &mut TestAppContext) {
         click(&format!("project-vault-{name}"), cx);
         settle(cx);
         assert_eq!(
-            section.read_with(cx, |s, _| s.form_title()),
+            label_of("vault-modal-title", cx),
             Some(format!("Edit {name}"))
         );
         assert_eq!(

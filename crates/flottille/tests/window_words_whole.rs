@@ -160,31 +160,14 @@ fn no_word_of_the_window_wraps_letter_by_letter_in_a_narrow_window(cx: &mut Test
 
     cx.update(|window, cx| window.click("settings", cx));
     until(&shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-general")
+        present(cx, "settings-subject-general")
     });
-    for tab in [
-        "general",
-        "agents",
-        "approvals",
-        "features",
-        "machines",
-        "repositories",
-        "tasks",
-        "vault",
-        "workspaces",
-    ] {
-        let id = format!("settings-tabs-{tab}");
+    for subject in flottille_window::settings::subjects::SUBJECTS {
+        let id = format!("settings-subject-{}", subject.key);
         if present(cx, &id) {
             cx.update(|window, cx| window.click(id, cx));
-            // The checks of General are read once the tab is shown.
-            until(&shell, cx, "the tab is drawn", |cx| {
-                tab != "general"
-                    || (present(cx, "check-flottille-provider-codex-fix")
-                        && label(cx, "check-flottille-sandbox-state")
-                            .is_some_and(|state| state != "Reading…"))
-            });
             settle(cx);
-            cut(cx, &format!("Settings, {tab}"), &mut all);
+            cut(cx, &format!("Settings, {}", subject.key), &mut all);
         }
     }
     assert!(

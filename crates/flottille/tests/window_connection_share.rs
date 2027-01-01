@@ -120,21 +120,15 @@ fn section(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Connecti
 
 /// Connections' page, open from its row of Settings, Features.
 fn open_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
-    // Settings is a modal: the top bar's button is behind it once it is open (a machine chosen
-    // with no page shown opens its Settings).
+    // A machine chosen with no page shown opens its Settings.
     if shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_none()) {
         cx.update(|window, cx| window.click("settings", cx));
     }
     until(shell, cx, "the settings page is shown", |cx| {
-        present(cx, "settings-tabs-features")
+        present(cx, "settings-subject-connections")
     });
     settle(cx);
-    click("settings-tabs-features", cx);
-    until(shell, cx, "Connections is a row", |cx| {
-        present(cx, "features-connections")
-    });
-    settle(cx);
-    click("features-connections", cx);
+    click("settings-subject-connections", cx);
     until(shell, cx, "its page is in", |cx| {
         shown(cx, "connections-switch")
     });

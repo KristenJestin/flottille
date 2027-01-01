@@ -77,7 +77,7 @@ fn general(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the settings page is shown", |cx| {
         shell.read_with(cx, |s, cx| s.main().read(cx).settings_page().is_some())
     });
-    click(shell, "settings-tabs-general", cx);
+    click(shell, "settings-subject-general", cx);
 }
 
 /// The About you of the page shown.
@@ -160,15 +160,15 @@ fn the_picker_offers_all_machines_first_with_only_what_is_shared(cx: &mut TestAp
     click(&shell, "settings-machine-all", cx);
     settle(&shell, cx);
 
-    // The picker says it, on the title's line; only the tab of what is shared, only About you.
+    // The picker says it, on the title's line; only the subject of what is shared, only About you.
     assert_eq!(
         label(cx, "settings-machine-field").as_deref(),
         Some("Settings of")
     );
     assert!(present(cx, "about-title"));
     assert!(
-        !present(cx, "settings-tabs-agents"),
-        "no tab of a machine's own"
+        !present(cx, "settings-subject-sessions"),
+        "no subject of a machine's own"
     );
     assert!(
         !present(cx, "appearance-title"),
@@ -177,7 +177,7 @@ fn the_picker_offers_all_machines_first_with_only_what_is_shared(cx: &mut TestAp
     assert!(!present(cx, "about-shared"), "All machines follows nothing");
     // Back on this machine: its whole Settings.
     choose(&shell, "here", cx);
-    assert!(present(cx, "settings-tabs-agents"));
+    assert!(present(cx, "settings-subject-sessions"));
 }
 
 #[gpui_kit::test]
@@ -238,7 +238,7 @@ fn all_machines_is_left_by_any_way_of_choosing_a_machine(cx: &mut TestAppContext
     general(&shell, cx);
     choose(&shell, "all", cx);
     assert!(
-        !present(cx, "settings-tabs-agents"),
+        !present(cx, "settings-subject-sessions"),
         "All machines is shown"
     );
 
@@ -254,7 +254,7 @@ fn all_machines_is_left_by_any_way_of_choosing_a_machine(cx: &mut TestAppContext
     settle(&shell, cx);
 
     assert!(
-        present(cx, "settings-tabs-agents"),
+        present(cx, "settings-subject-sessions"),
         "this machine's whole Settings, not All machines"
     );
 }

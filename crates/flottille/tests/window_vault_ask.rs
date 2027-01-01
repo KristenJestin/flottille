@@ -331,7 +331,7 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
     );
     assert_eq!(
         label(format!("vault-ask-{at}-add"), cx).as_deref(),
-        Some("New entry")
+        Some("Add a key")
     );
     assert_eq!(
         label(format!("vault-ask-{at}-dismiss"), cx).as_deref(),
@@ -772,7 +772,7 @@ fn the_new_entry_form_does_not_offer_a_project_it_would_refuse(cx: &mut TestAppC
     // Edited later from Settings, Vault: still not offered, and said why.
     cx.update(|window, cx| window.click("settings", cx));
     settle(cx);
-    cx.update(|window, cx| window.click("settings-tabs-vault", cx));
+    cx.update(|window, cx| window.click("settings-subject-vault", cx));
     until(&shell, cx, "the entry is listed", |cx| {
         has("vault-notes-key", cx)
     });
@@ -956,7 +956,7 @@ fn a_vault_ask_is_a_card_of_waiting_for_you_not_of_the_conversation(cx: &mut Tes
     );
     assert_eq!(
         label(format!("vault-ask-{number}-add"), cx).as_deref(),
-        Some("New entry")
+        Some("Add a key")
     );
     assert_eq!(
         label(format!("vault-ask-{number}-dismiss"), cx).as_deref(),
@@ -1218,7 +1218,7 @@ fn edit_on_a_proposal_opens_the_entry_s_form_with_it(cx: &mut TestAppContext) {
     assert!(vault.read_with(cx, |v, _| v.is_open()), "the form is open");
     // The entry's own form, prefilled with the proposal, its secret left empty to keep it.
     assert_eq!(
-        vault.read_with(cx, |v, _| v.form_title()).as_deref(),
+        label_of("vault-modal-title", cx).as_deref(),
         Some("Edit example-dev-login")
     );
     assert_eq!(value(&vault, VaultSection::url_field, cx), ACCOUNT_PAGE);
@@ -1340,7 +1340,7 @@ fn a_proposed_name_and_group_show_on_the_card_and_edit_renames(cx: &mut TestAppC
     settle(cx);
     let vault = the_vault(&shell, cx);
     assert_eq!(
-        vault.read_with(cx, |v, _| v.form_title()).as_deref(),
+        label_of("vault-modal-title", cx).as_deref(),
         Some("Edit example-dev-login")
     );
     // The name is a field of the form: the proposal's is in it, the existing groups offered.

@@ -13,7 +13,7 @@ use common::User;
 use flottille_window::Shell;
 use flottille_window::commit_checks::CommitChecks;
 use flottille_window::link::Connect;
-use flottille_window::project_settings::{ProjectSettingsPage, SECTIONS};
+use flottille_window::project_settings::ProjectSettingsPage;
 use flottille_window::shell::Selection;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{ElementId, Entity, TestAppContext, VisualTestContext, px, size};
@@ -104,7 +104,7 @@ fn frame(cx: &mut VisualTestContext) {
     cx.run_until_parked();
 }
 
-/// Opens the project's settings on its Instructions tab: the page and its commit checks, read.
+/// Opens the project's settings on their pull requests: the page and its commit checks, read.
 fn open(
     shell: &Entity<Shell>,
     cx: &mut VisualTestContext,
@@ -121,11 +121,8 @@ fn open(
         page(cx).is_some_and(|page| page.read_with(cx, |page, _| page.is_loaded()))
     });
     let page = page(cx).unwrap();
-    let instructions = SECTIONS
-        .iter()
-        .position(|(key, _)| *key == "instructions")
-        .unwrap();
-    page.update(cx, |page, cx| page.choose(instructions, cx));
+    settle(cx);
+    cx.update(|window, cx| window.click("project-settings-subject-ends", cx));
     let checks = page.read_with(cx, |page, _| page.commit_checks().clone());
     until(shell, cx, "the commit checks are read", |cx| {
         checks.read_with(cx, |c, _| c.repositories().is_some())

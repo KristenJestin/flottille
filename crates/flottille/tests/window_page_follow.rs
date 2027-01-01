@@ -657,7 +657,7 @@ fn an_update_no_page_takes_is_a_line_of_the_log(cx: &mut TestAppContext) {
     );
 }
 
-/// `user`, with the project `app`: its settings are a modal too.
+/// `user`, with the project `app`.
 fn user_with_project() -> User {
     let user = user();
     let folder = user.path("work/app");
@@ -670,45 +670,34 @@ fn user_with_project() -> User {
     user
 }
 
-/// How a modal is closed.
-#[derive(Clone, Copy)]
-enum Close {
-    Escape,
-    Button,
-}
-
-/// Opens `modal` over the page shown, then closes it `how`, as the user does.
-fn open_and_close(shell: &Entity<Shell>, modal: Selection, how: Close, cx: &mut VisualTestContext) {
-    let dialog = match &modal {
-        Selection::Settings => "settings-dialog",
-        _ => "project-settings-dialog",
+/// Opens the settings `page`, then comes back to where one was, as the user does.
+fn open_and_back(shell: &Entity<Shell>, page: Selection, cx: &mut VisualTestContext) {
+    let frame = match &page {
+        Selection::Settings => "settings-frame",
+        _ => "project-settings-frame",
     };
-    shell.update_in(cx, |s, window, cx| s.open(modal, window, cx));
-    until(shell, cx, "the modal open", |cx| present(cx, dialog));
+    shell.update_in(cx, |s, window, cx| s.open(page, window, cx));
+    until(shell, cx, "the settings open", |cx| present(cx, frame));
     for _ in 0..20 {
         step(shell, cx);
     }
-    match how {
-        Close::Escape => cx.update(|window, cx| window.press("escape", cx)),
-        Close::Button => cx.update(|window, cx| window.click(format!("{dialog}-close"), cx)),
-    }
-    until(shell, cx, "the modal closed", |cx| !present(cx, dialog));
+    cx.update(|window, cx| window.press("alt-left", cx));
+    until(shell, cx, "the page before", |cx| !present(cx, frame));
 }
 
-/// A bot's page under `modal`, opened then closed `how`: a message the user sends there gets
-/// its answer, its "Sending…" goes, and the header follows the bot (#2143).
-fn a_bot_page_follows_after(modal: Selection, how: Close, cx: &mut TestAppContext) {
+/// A bot's page left for `settings`, then come back to: a message the user sends there gets its
+/// answer, its "Sending…" goes, and the header follows the bot (#2143).
+fn a_bot_page_follows_after(settings: Selection, cx: &mut TestAppContext) {
     let user = user_with_project();
     let id = greeted(&user);
     let proxy = Proxy::default();
     let (shell, cx) = window(&user, &proxy, cx);
-    let page = bot_page(&shell, &proxy, cx);
+    bot_page(&shell, &proxy, cx);
 
-    open_and_close(&shell, modal, how, cx);
-    let shown = shell
+    open_and_back(&shell, settings, cx);
+    let page = shell
         .read_with(cx, |s, cx| s.main().read(cx).session_page().cloned())
         .unwrap();
-    assert_eq!(shown, page, "the same page, drawn again");
 
     send(&shell, &id, "again", cx);
     let reply = shell
@@ -733,29 +722,17 @@ fn a_bot_page_follows_after(modal: Selection, how: Close, cx: &mut TestAppContex
 }
 
 #[gpui_kit::test]
-fn a_bot_page_under_settings_closed_by_escape_follows_its_bot(cx: &mut TestAppContext) {
-    a_bot_page_follows_after(Selection::Settings, Close::Escape, cx);
+fn a_bot_page_come_back_to_from_settings_follows_its_bot(cx: &mut TestAppContext) {
+    a_bot_page_follows_after(Selection::Settings, cx);
 }
 
 #[gpui_kit::test]
-fn a_bot_page_under_settings_closed_by_its_button_follows_its_bot(cx: &mut TestAppContext) {
-    a_bot_page_follows_after(Selection::Settings, Close::Button, cx);
+fn a_bot_page_come_back_to_from_a_project_s_settings_follows_its_bot(cx: &mut TestAppContext) {
+    a_bot_page_follows_after(Selection::ProjectSettings("app".into()), cx);
 }
 
 #[gpui_kit::test]
-fn a_bot_page_under_a_project_s_settings_closed_by_escape_follows_its_bot(cx: &mut TestAppContext) {
-    a_bot_page_follows_after(Selection::ProjectSettings("app".into()), Close::Escape, cx);
-}
-
-#[gpui_kit::test]
-fn a_bot_page_under_a_project_s_settings_closed_by_its_button_follows_its_bot(
-    cx: &mut TestAppContext,
-) {
-    a_bot_page_follows_after(Selection::ProjectSettings("app".into()), Close::Button, cx);
-}
-
-#[gpui_kit::test]
-fn a_session_page_under_settings_says_a_refused_answer(cx: &mut TestAppContext) {
+fn a_session_page_come_back_to_from_settings_says_a_refused_answer(cx: &mut TestAppContext) {
     let user = user_with_project();
     let started = user
         .call("agent.run", json!({"project": "app", "message": "note"}))
@@ -779,7 +756,7 @@ fn a_session_page_under_settings_says_a_refused_answer(cx: &mut TestAppContext) 
         })
     });
 
-    open_and_close(&shell, Selection::Settings, Close::Escape, cx);
+    open_and_back(&shell, Selection::Settings, cx);
     // What the daemon answers to something asked of the session reaches its page.
     shell.read_with(cx, |s, _| {
         s.send_update(flottille_window::link::Update::Done(

@@ -611,25 +611,25 @@ fn new_session_chosen_in_the_switcher_leaves_the_caret_in_the_new_composer(
     assert_eq!(text(&ada, cx), "ab");
 }
 
-/// Settings opened over the composer: a dialog of Settings that closes gives the keys to the
-/// window, which Escape closes Settings from, never to the composer under it.
+/// Settings opened from the composer: a dialog of Settings that closes gives the keys to the
+/// window, never to the composer left.
 #[gpui_kit::test]
-fn a_dialog_over_settings_never_gives_the_keys_to_the_composer_under_it(cx: &mut TestAppContext) {
+fn a_dialog_over_settings_never_gives_the_keys_to_the_composer_left(cx: &mut TestAppContext) {
     let user = user();
     let (shell, field, cx) = writing_to_ada(&user, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open(Selection::Settings, window, cx)
     });
-    until(&shell, cx, "Settings", |cx| dialog(cx, "settings-dialog"));
+    until(&shell, cx, "Settings", |cx| {
+        present(cx, "settings-subject-general")
+    });
     settle(&shell, cx);
-    click(&shell, cx, "settings-tabs-general");
+    click(&shell, cx, "settings-subject-general");
     click(&shell, cx, "about-edit");
     until(&shell, cx, "the dialog", |cx| dialog(cx, "about-dialog"));
     escape(&shell, cx);
     assert!(!dialog(cx, "about-dialog"));
     cx.simulate_input("X");
     settle(&shell, cx);
-    assert_eq!(text(&field, cx), "ab", "nothing typed under Settings");
-    escape(&shell, cx);
-    assert!(!dialog(cx, "settings-dialog"), "Escape closes Settings");
+    assert_eq!(text(&field, cx), "ab", "nothing typed in it");
 }

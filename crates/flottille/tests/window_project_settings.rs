@@ -24,18 +24,6 @@ use gpui_kit::test::TestWindowExt;
 use gpui_kit::{Entity, Focusable as _, TestAppContext, VisualTestContext, px, size};
 use serde_json::{Value, json};
 
-/// The tabs, in order.
-const TABS: [&str; 5] = [
-    "repositories",
-    "workspaces",
-    "tasks",
-    "instructions",
-    "features",
-];
-
-/// The tabs of the project's settings before the redesign that are no tab now.
-const FORMER: [&str; 5] = ["tracker", "setup", "skills", "commands", "rules"];
-
 fn user() -> User {
     let user = User::with_fake_providers();
     user.provider_script(
@@ -228,7 +216,7 @@ fn open_settings(
 }
 
 fn tab(cx: &mut VisualTestContext, key: &str) {
-    click(cx, &format!("project-settings-tabs-{key}"));
+    click(cx, &format!("project-settings-subject-{key}"));
 }
 
 fn turn(user: &User, name: &str, enabled: bool, project: Option<&str>) {
@@ -237,146 +225,6 @@ fn turn(user: &User, name: &str, enabled: bool, project: Option<&str>) {
         json!({"name": name, "enabled": enabled, "project": project}),
     )
     .unwrap();
-}
-
-/// Whether a project's settings modal is drawn open.
-fn project_modal_open(cx: &mut VisualTestContext) -> bool {
-    cx.update(|window, _| {
-        window
-            .try_find("project-settings-dialog-title")
-            .is_some_and(|title| title.visible())
-    })
-}
-
-/// The project page shown, if one is.
-fn project_page_id(
-    shell: &Entity<Shell>,
-    cx: &mut VisualTestContext,
-) -> Option<gpui_kit::EntityId> {
-    shell.read_with(cx, |s, cx| {
-        s.main()
-            .read(cx)
-            .project_page()
-            .map(|page| page.entity_id())
-    })
-}
-
-#[gpui_kit::test]
-fn a_project_s_settings_open_as_a_modal(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::Project("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's page is shown", |cx| {
-        project_page_id(&shell, cx).is_some()
-    });
-    settle(cx);
-    let page = project_page_id(&shell, cx);
-
-    // The page's Settings: a modal over the project's page, which stays behind it.
-    click(cx, "project-settings");
-    until(&shell, cx, "the project's settings are open", |cx| {
-        shell.read_with(cx, |s, cx| {
-            s.main().read(cx).project_settings_page().is_some()
-        })
-    });
-    settle(cx);
-    assert!(project_modal_open(cx), "a modal");
-    assert_eq!(
-        label(cx, "project-settings-dialog-title").as_deref(),
-        Some("app")
-    );
-    assert!(visible(cx, "project-settings-tabs-repositories"));
-    assert_eq!(
-        project_page_id(&shell, cx),
-        page,
-        "the project's page stays behind"
-    );
-
-    // Escape closes it, and the page is where it was.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!project_modal_open(cx));
-    assert!(shell.read_with(cx, |s, cx| {
-        s.main().read(cx).project_settings_page().is_none()
-    }));
-    assert_eq!(project_page_id(&shell, cx), page);
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("app".into()))
-    );
-
-    // A click outside it closes it too.
-    click(cx, "project-settings");
-    settle(cx);
-    assert!(project_modal_open(cx));
-    cx.update(|window, cx| {
-        window.click_at(
-            "project-settings-dialog-scrim",
-            gpui_kit::point(px(4.), px(4.)),
-            cx,
-        )
-    });
-    settle(cx);
-    assert!(!project_modal_open(cx), "a click outside closes it");
-}
-
-#[gpui_kit::test]
-fn a_modal_replacing_another_lets_it_leave_with_its_motion(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    shell.update_in(cx, |s, window, cx| {
-        s.open(Selection::Project("app".into()), window, cx)
-    });
-    until(&shell, cx, "the project's page is shown", |cx| {
-        project_page_id(&shell, cx).is_some()
-    });
-    settle(cx);
-    let page = project_page_id(&shell, cx);
-    click(cx, "project-settings");
-    settle(cx);
-    assert!(project_modal_open(cx));
-
-    // A link of the project's settings opens Settings (a feature off there): the project's modal
-    // folds out with the kit's motion while Settings comes in, never gone in one frame.
-    shell.update_in(cx, |s, window, cx| {
-        s.open_settings_at(
-            flottille_window::settings::Reveal::Feature("review".into()),
-            window,
-            cx,
-        )
-    });
-    run_for(Duration::from_millis(48), cx);
-    assert!(
-        present(cx, "project-settings-dialog"),
-        "the project's modal is still leaving"
-    );
-    assert!(present(cx, "settings-dialog"), "Settings is coming");
-    settle(cx);
-    assert!(!present(cx, "project-settings-dialog"), "it left");
-    assert!(visible(cx, "settings-dialog-title"));
-
-    // The feature's page has the keys once Settings is read: Escape goes back to its list. Then it
-    // closes Settings, back to the page under both: the project's page, as it was.
-    until(&shell, cx, "the feature's page is open", |cx| {
-        present(cx, "features-page")
-    });
-    settle(cx);
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(visible(cx, "settings-dialog-title"));
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!present(cx, "settings-dialog-title"));
-    assert!(!project_modal_open(cx));
-    assert_eq!(project_page_id(&shell, cx), page);
-    assert_eq!(
-        shell.read_with(cx, |s, _| s.selected().cloned()),
-        Some(Selection::Project("app".into()))
-    );
 }
 
 #[gpui_kit::test]
@@ -412,130 +260,7 @@ fn the_project_row_menu_opens_its_settings(cx: &mut TestAppContext) {
         })
     });
     settle(cx);
-    assert!(project_modal_open(cx), "as a modal");
-}
-
-#[gpui_kit::test]
-fn project_settings_have_five_tabs_and_open_on_repositories(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, "app", cx);
-
-    for key in TABS {
-        assert!(
-            visible(cx, &format!("project-settings-tabs-{key}")),
-            "{key}"
-        );
-    }
-    for key in FORMER {
-        assert!(
-            !present(cx, &format!("project-settings-tabs-{key}")),
-            "{key} is no tab now"
-        );
-    }
-    let xs: Vec<f32> = TABS
-        .iter()
-        .map(|key| left(cx, &format!("project-settings-tabs-{key}")))
-        .collect();
-    assert!(
-        xs.windows(2).all(|pair| pair[0] < pair[1]),
-        "the tabs are in their order, left to right: {xs:?}"
-    );
-    cx.update(|window, _| {
-        assert_eq!(
-            window.find("project-settings-tabs-repositories").selected(),
-            Some(true)
-        );
-    });
-    assert!(visible(cx, "repositories-title"));
-    assert!(!present(cx, "setup-title"), "one tab is shown at a time");
-
-    // Each tab shows what it holds alone.
-    for (key, first) in [
-        ("workspaces", "setup-title"),
-        ("tasks", "tasks-title"),
-        ("instructions", "rules-title"),
-        ("features", "project-features-list"),
-    ] {
-        tab(cx, key);
-        assert!(visible(cx, first), "{key} shows {first}");
-        assert!(!present(cx, "repositories-title"), "{key} is shown alone");
-    }
-}
-
-#[gpui_kit::test]
-fn the_tracker_is_a_section_of_repositories(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, "app", cx);
-
-    assert!(
-        visible(cx, "tracker-title"),
-        "Tracker is under Repositories"
-    );
-    assert!(top(cx, "tracker-title") > top(cx, "repositories-title"));
-    // Its row says where the tickets come from, `Nowhere` for a project with none.
-    assert!(
-        label(cx, "tracker-row").is_some_and(|row| row.contains("Nowhere")),
-        "{:?}",
-        label(cx, "tracker-row")
-    );
-    assert_eq!(
-        label(cx, "tracker-tickets-from-label").as_deref(),
-        Some("Tickets from")
-    );
-}
-
-#[gpui_kit::test]
-fn the_folder_offers_as_in_settings_with_the_folder_it_gives(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, "app", cx);
-    tab(cx, "workspaces");
-    let folder = page.read_with(cx, |page, _| page.workspaces_folder().clone());
-    until(&shell, cx, "the folder is read", |cx| {
-        folder.read_with(cx, |folder, _| folder.folder().is_some())
-    });
-    settle(cx);
-
-    assert_eq!(
-        label(cx, "workspaces-section-app-title").as_deref(),
-        Some("Folder")
-    );
-    assert!(
-        !present(cx, "workspaces-section-app-sentence"),
-        "the folder has no sentence"
-    );
-    assert_eq!(label(cx, "workspaces-choice-app").as_deref(), Some("Where"));
-    assert_eq!(
-        label(cx, "workspaces-choice-app-data").as_deref(),
-        Some("As in Settings")
-    );
-    // Its line is the folder it gives, relative to `~`.
-    let line = label(cx, "workspaces-choice-app-data-line").unwrap();
-    // The folder the default gives for this project, here under the data folder.
-    assert!(line.ends_with("workspaces/app"), "{line}");
-    assert_eq!(
-        label(cx, "workspaces-choice-app-own").as_deref(),
-        Some("A folder for this project")
-    );
-
-    // The second choice opens its dialog: no field on the page.
-    assert!(!visible(cx, "workspaces-path-app"));
-    click(cx, "workspaces-choice-app-own");
-    assert!(visible(cx, "workspaces-dialog-app-title"));
-    assert!(visible(cx, "workspaces-path-app"));
-    // Closed with nothing saved, the choice goes back to what is kept.
-    cx.simulate_keystrokes("escape");
-    settle(cx);
-    assert!(!present(cx, "workspaces-path-app"), "closed again");
-    assert_eq!(
-        folder.read_with(cx, |folder, _| folder.place()),
-        flottille_window::workspaces_folder::Place::Data
-    );
+    assert!(visible(cx, "project-settings-subject-title"));
 }
 
 #[gpui_kit::test]
@@ -735,150 +460,6 @@ fn the_setup_section_edits_a_step_s_label_and_box(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn commands_and_skills_are_sections_of_instructions(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, "app", cx);
-    tab(cx, "instructions");
-
-    // In order: Rules, Commands, Skills, the checks, the pull request template.
-    let titles = [
-        "rules-title",
-        "commands-title",
-        "skills-title",
-        "message-checks-app-title",
-        "pull-request-template-section-app-title",
-    ];
-    let mut at = f32::MIN;
-    for id in titles {
-        assert!(visible(cx, id), "{id}");
-        let y = top(cx, id);
-        assert!(y > at, "{id} is under the one before it");
-        at = y;
-    }
-    assert_eq!(
-        label(cx, "message-checks-app-title").as_deref(),
-        Some("Commit and pull request checks")
-    );
-    assert_eq!(
-        label(cx, "message-checks-field-app-label").as_deref(),
-        Some("One command line per line")
-    );
-    // The fold of the rules every project has: it carries its name from the first frame it is
-    // drawn, not once the daemon has sent the rules it holds, so each frame until then is read.
-    let editor = page.read_with(cx, |page, _| page.rules().clone());
-    until(&shell, cx, "the rules are shown", |cx| {
-        assert_eq!(
-            label(cx, "rules-global-toggle-app").as_deref(),
-            Some("Rules for every project, read only")
-        );
-        editor.read_with(cx, |e, _| e.shown().is_some())
-    });
-    click(cx, "rules-global-toggle-app");
-    assert_eq!(
-        label(cx, "rules-global-edit-app").as_deref(),
-        Some("Edit in Settings")
-    );
-    // New skill, as every gesture of adding is New.
-    assert_eq!(label(cx, "add-skill").as_deref(), Some("New skill"));
-    assert_eq!(label(cx, "add-command").as_deref(), Some("New command"));
-}
-
-/// The project's Features tab, its rows listed.
-fn open_features(
-    user: &User,
-    shell: &Entity<Shell>,
-    cx: &mut VisualTestContext,
-) -> Entity<ProjectSettingsPage> {
-    let page = open_settings(shell, "app", cx);
-    tab(cx, "features");
-    until(shell, cx, "the features are listed", |cx| {
-        present(cx, "project-features-review")
-    });
-    let _ = user;
-    page
-}
-
-#[gpui_kit::test]
-fn a_project_feature_page_says_its_switch_and_its_usage_line(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    turn(&user, "review", true, None);
-    let (shell, cx) = window(&user, cx);
-    open_features(&user, &shell, cx);
-    until(&shell, cx, "Review is a row", |cx| {
-        visible(cx, "project-features-review")
-    });
-    // What a session is subscribed to by itself is no line of a project's settings (#2630).
-    assert!(!present(cx, "project-features-autosubscriptions"));
-    click(cx, "project-features-review");
-    until(&shell, cx, "its page is in", |cx| {
-        visible(cx, "project-review-switch")
-    });
-    settle(cx);
-
-    assert_eq!(
-        label(cx, "project-features-path").as_deref(),
-        Some("Features / Review")
-    );
-    // The global switch's label, its hint says it is on everywhere until turned off here.
-    assert_eq!(
-        label(cx, "project-review-switch-label").as_deref(),
-        Some("Review changes")
-    );
-    assert_eq!(
-        label(cx, "project-review-switch-hint").as_deref(),
-        Some("On in every project unless you turn it off here.")
-    );
-    assert!(
-        label(cx, "project-review-usage").is_some_and(|usage| usage.contains("/review")),
-        "the same usage line"
-    );
-    assert!(
-        !present(cx, "project-review-door-agents_start-set"),
-        "nothing is set here yet"
-    );
-}
-
-#[gpui_kit::test]
-fn a_feature_off_globally_is_a_faded_row_with_a_link(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    turn(&user, "review", false, None);
-    let (shell, cx) = window(&user, cx);
-    open_features(&user, &shell, cx);
-    until(&shell, cx, "the row is drawn", |cx| {
-        visible(cx, "project-features-review")
-    });
-
-    assert_eq!(
-        label(cx, "project-features-review-off").as_deref(),
-        Some("Off in Settings")
-    );
-    assert_eq!(
-        faded_by(cx, "project-features-review-off"),
-        Some(1.0),
-        "the row is faded"
-    );
-    // It opens nothing of the project.
-    click(cx, "project-features-review");
-    assert!(
-        !present(cx, "project-features-path"),
-        "no page of the project"
-    );
-    // The faded row opens nothing of the project: its link opens the feature's page in Settings.
-    click(cx, "project-features-review-off");
-    until(&shell, cx, "Settings opens on the page", |cx| {
-        shell
-            .read_with(cx, |s, cx| s.main().read(cx).settings_page().cloned())
-            .is_some_and(|page: Entity<SettingsPage>| {
-                page.read_with(cx, |page, _| page.open_feature() == Some("review"))
-            })
-    });
-}
-
-#[gpui_kit::test]
 fn the_global_page_names_a_project_that_turns_it_off(cx: &mut TestAppContext) {
     let user = user();
     project(&user, "notes-app");
@@ -886,14 +467,10 @@ fn the_global_page_names_a_project_that_turns_it_off(cx: &mut TestAppContext) {
     turn(&user, "review", true, None);
     let (shell, cx) = window(&user, cx);
     shell.update_in(cx, |s, window, cx| s.open(Selection::Settings, window, cx));
-    until(&shell, cx, "the features are listed", |cx| {
-        present(cx, "settings-tabs-features")
+    until(&shell, cx, "the settings are in", |cx| {
+        present(cx, "settings-subject-reviews")
     });
-    click(cx, "settings-tabs-features");
-    until(&shell, cx, "Review is a row", |cx| {
-        present(cx, "features-review")
-    });
-    click(cx, "features-review");
+    click(cx, "settings-subject-reviews");
     until(&shell, cx, "its page is in", |cx| {
         visible(cx, "review-switch")
     });
@@ -912,212 +489,16 @@ fn the_global_page_names_a_project_that_turns_it_off(cx: &mut TestAppContext) {
         label(cx, "review-projects").as_deref(),
         Some("notes-app turns it off")
     );
-    // The project is a link: its Settings open on the feature's page.
+    // The project is a link: its settings open on its reviews.
     click(cx, "review-projects-notes-app");
     until(&shell, cx, "the project's settings open on it", |cx| {
         shell
             .read_with(cx, |s, cx| {
                 s.main().read(cx).project_settings_page().cloned()
             })
-            .is_some_and(|page| {
-                page.read_with(cx, |page, _| {
-                    page.name() == "notes-app"
-                        && TABS[page.tab()] == "features"
-                        && page.open_feature() == Some("review")
-                })
-            })
+            .is_some_and(|page| page.read_with(cx, |page, _| page.name() == "notes-app"))
+            && label(cx, "project-settings-subject-title").as_deref() == Some("Their pull requests")
     });
-}
-
-#[gpui_kit::test]
-fn a_feature_that_turns_off_in_settings_fades_in_its_place_and_back(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    turn(&user, "review", true, None);
-    let (shell, cx) = window(&user, cx);
-    open_features(&user, &shell, cx);
-    until(&shell, cx, "the row is drawn", |cx| {
-        visible(cx, "project-features-review")
-    });
-    settle(cx);
-    let review = top(cx, "project-features-review");
-    assert!(!present(cx, "project-features-review-off"));
-
-    turn(&user, "review", false, None);
-    until(&shell, cx, "Review begins to fade", |cx| {
-        faded_by(cx, "project-features-review-off").is_some()
-    });
-    run_for(Duration::from_millis(100), cx);
-    let part = faded_by(cx, "project-features-review-off");
-    assert!(
-        part.is_some_and(|part| 0.0 < part && part < 1.0),
-        "the fade is on its way: {part:?}"
-    );
-    settle(cx);
-    assert_eq!(faded_by(cx, "project-features-review-off"), Some(1.0));
-    assert_eq!(
-        top(cx, "project-features-review"),
-        review,
-        "it did not move"
-    );
-
-    turn(&user, "review", true, None);
-    until(&shell, cx, "Review is on again", |cx| {
-        settle(cx);
-        !present(cx, "project-features-review-off")
-    });
-    assert_eq!(top(cx, "project-features-review"), review);
-}
-
-#[gpui_kit::test]
-fn each_section_of_a_tab_enters_in_its_turn(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    open_settings(&shell, "app", cx);
-    let ids = ["workspaces", "branches", "setup", "teardown"]
-        .map(|part| format!("enter-settings-app-{part}"));
-    let y = |id: &String, cx: &mut VisualTestContext| top(cx, id);
-
-    cx.update(|window, cx| window.click("project-settings-tabs-workspaces", cx));
-    run_for(Duration::from_millis(300), cx);
-    let waiting: Vec<f32> = ids.iter().map(|id| y(id, cx)).collect();
-    settle(cx);
-    let arrived: Vec<f32> = ids.iter().map(|id| y(id, cx)).collect();
-    let rise = |at: usize| waiting[at] - arrived[at];
-    assert!(
-        rise(0) + 0.5 < rise(1) && rise(1) + 0.5 < rise(2) && rise(2) + 0.5 < rise(3),
-        "each section has risen less than the one after it: {:?}",
-        [rise(0), rise(1), rise(2), rise(3)]
-    );
-}
-
-#[gpui_kit::test]
-fn the_tickets_open_settings_shows_the_tracker_in_view(cx: &mut TestAppContext) {
-    let user = user();
-    let folder = user.path("work/many");
-    for at in 0..14 {
-        let dir = folder.join(format!("r{at:02}"));
-        user.git_init(&dir);
-        std::fs::write(dir.join("README.md"), "start\n").unwrap();
-        user.git(&dir, &["add", "."]);
-        user.git(&dir, &["commit", "--quiet", "-m", "start"]);
-    }
-    user.call("project.add", json!({"folder": folder, "name": "many"}))
-        .unwrap();
-    let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(720.)));
-    let in_view = |id: &str, cx: &mut VisualTestContext| {
-        let id = id.to_owned();
-        cx.update(|window, _| {
-            let page = window.find("project-settings-page").bounds();
-            let at = window.find(id).bounds();
-            at.origin.y >= page.origin.y && at.bottom() <= page.bottom()
-        })
-    };
-
-    open_settings(&shell, "many", cx);
-    assert!(
-        !in_view("tracker-title", cx),
-        "the fourteen repositories push the tracker out of the window"
-    );
-    // The tickets' Open Settings, a repository's chip, the vault's link: all of them go here.
-    shell.update_in(cx, |s, window, cx| {
-        s.open_project_settings_at("many", Reveal::Tracker, window, cx)
-    });
-    settle(cx);
-    assert!(
-        in_view("tracker-title", cx),
-        "the tracker is brought in view"
-    );
-
-    // Another tab starts at its top, not where the page was scrolled to.
-    shell.update_in(cx, |s, window, cx| {
-        s.open_project_settings_at("many", Reveal::Tasks, window, cx)
-    });
-    settle(cx);
-    assert!(in_view("tasks-title", cx), "the tasks start at the top");
-    shell.update_in(cx, |s, window, cx| {
-        s.open_project_settings_at("many", Reveal::Tracker, window, cx)
-    });
-    run_for(Duration::from_millis(2000), cx);
-    assert!(
-        in_view("tracker-title", cx),
-        "also from another tab, whose rows enter above it, and once they have"
-    );
-}
-
-/// A project with fourteen repositories, so that its Tracker is below the fold of a short window.
-fn many_repositories(user: &User) {
-    let folder = user.path("work/many");
-    for at in 0..14 {
-        let dir = folder.join(format!("r{at:02}"));
-        user.git_init(&dir);
-        std::fs::write(dir.join("README.md"), "start\n").unwrap();
-        user.git(&dir, &["add", "."]);
-        user.git(&dir, &["commit", "--quiet", "-m", "start"]);
-    }
-    user.call("project.add", json!({"folder": folder, "name": "many"}))
-        .unwrap();
-}
-
-/// Whether the element is inside the visible part of the project's page.
-fn in_view(cx: &mut VisualTestContext, id: &str) -> bool {
-    let id = id.to_owned();
-    cx.update(|window, _| {
-        let page = window.find("project-settings-page").bounds();
-        let at = window.find(id).bounds();
-        at.origin.y >= page.origin.y && at.bottom() <= page.bottom()
-    })
-}
-
-#[gpui_kit::test]
-fn a_tab_chosen_while_the_tracker_is_held_starts_at_its_top(cx: &mut TestAppContext) {
-    let user = user();
-    many_repositories(&user);
-    let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(720.)));
-    open_settings(&shell, "many", cx);
-
-    shell.update_in(cx, |s, window, cx| {
-        s.open_project_settings_at("many", Reveal::Tracker, window, cx)
-    });
-    run_for(Duration::from_millis(100), cx);
-    // Another tab, well within the hold: its first section is the one in view, not its second.
-    cx.update(|window, cx| window.click("project-settings-tabs-instructions", cx));
-    run_for(Duration::from_millis(2000), cx);
-    assert!(
-        in_view(cx, "rules-title"),
-        "Instructions start at Rules, the first of its sections"
-    );
-}
-
-#[gpui_kit::test]
-fn the_user_s_wheel_ends_the_hold_on_the_tracker(cx: &mut TestAppContext) {
-    let user = user();
-    many_repositories(&user);
-    let (shell, cx) = window(&user, cx);
-    cx.simulate_resize(size(px(1280.), px(720.)));
-    open_settings(&shell, "many", cx);
-
-    shell.update_in(cx, |s, window, cx| {
-        s.open_project_settings_at("many", Reveal::Tracker, window, cx)
-    });
-    run_for(Duration::from_millis(100), cx);
-    let page = cx.update(|window, _| window.find("project-settings-page").bounds());
-    let held = top(cx, "tracker-title") - f32::from(page.origin.y);
-    // The user reads what is above it: the wheel moves the page up by 200 px.
-    cx.simulate_event(gpui_kit::ScrollEvent {
-        position: page.center(),
-        delta: gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(200.))),
-        ..Default::default()
-    });
-    run_for(Duration::from_millis(1500), cx);
-    let after = top(cx, "tracker-title") - f32::from(page.origin.y);
-    assert!(
-        after > held + 100.0,
-        "the page stays where the user put it: the tracker was {held} px under the top, now {after}"
-    );
 }
 
 #[gpui_kit::test]
@@ -1126,7 +507,7 @@ fn a_project_s_rules_show_no_save_at_rest_and_one_once_they_are_changed(cx: &mut
     project(&user, "app");
     let (shell, cx) = window(&user, cx);
     let page = open_settings(&shell, "app", cx);
-    tab(cx, "instructions");
+    tab(cx, "told");
     let editor = page.read_with(cx, |page, _| page.rules().clone());
     until(&shell, cx, "the rules are shown", |cx| {
         editor.read_with(cx, |e, _| e.shown().is_some())
@@ -1234,10 +615,6 @@ fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) 
         visible(cx, "workspaces-path-app"),
         "its field is in the dialog"
     );
-    assert!(
-        project_modal_open(cx),
-        "the project's settings stay behind it"
-    );
     let trees = user.path("trees");
     let typed = format!("{}/<project>", trees.display());
     let made = format!("{}/app", trees.display());
@@ -1261,7 +638,7 @@ fn a_project_s_workspaces_folder_is_edited_in_a_dialog(cx: &mut TestAppContext) 
     cx.simulate_keystrokes("escape");
     settle(cx);
     assert!(!present(cx, "workspaces-dialog-app-title"));
-    assert!(project_modal_open(cx));
+    assert!(visible(cx, "project-settings-subject-title"));
     let text = std::fs::read_to_string(user.project_file("app")).unwrap();
     assert!(
         text.contains(&format!("workspaces_root = \"{typed}\"")),
@@ -1285,244 +662,10 @@ fn a_project_s_settings_are_read_once_its_commit_checks_and_programs_are(cx: &mu
         page.read_with(cx, |page, cx| page.programs().read(cx).checked().is_some()),
         "the programs are read"
     );
-    tab(cx, "instructions");
+    tab(cx, "ends");
     assert!(
         visible(cx, "commit-checks-pre-commit-value-app-."),
-        "the commit checks are on the Instructions tab"
-    );
-}
-
-#[gpui_kit::test]
-fn no_field_of_a_project_s_settings_is_typed_in_place(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, "app", cx);
-    // No text field is on the page of any tab: each is in a dialog. The rules editor is the one
-    // exception, a document edited in place (rule 13). Every text field is a tab stop that takes
-    // the input's actions: the focus goes round every stop of the window, and those within the
-    // settings' modal, which takes the focus as it opens, are counted.
-    let modal = cx
-        .update(|window, cx| window.focused(cx))
-        .expect("the settings' modal takes the focus");
-    for key in TABS.into_iter().chain(["vault"]) {
-        tab(cx, key);
-        // The rules editor's text, and what was added to it from the memory, under it.
-        let rules: Vec<_> = page.read_with(cx, |page, cx| {
-            let editor = page.rules().read(cx);
-            [editor.field(), editor.added_field()]
-                .into_iter()
-                .flatten()
-                .map(|field| field.read(cx).focus_handle(cx))
-                .collect()
-        });
-        cx.update(|window, cx| window.focus(&modal, cx));
-        let mut seen = Vec::new();
-        let mut typed = 0;
-        for _ in 0..400 {
-            cx.update(|window, cx| window.focus_next(cx));
-            cx.run_until_parked();
-            let Some(focused) = cx.update(|window, cx| window.focused(cx)) else {
-                break;
-            };
-            if seen.contains(&focused) {
-                break;
-            }
-            seen.push(focused.clone());
-            let field = cx.update(|window, cx| {
-                modal.contains(&focused, window) && window.is_action_available(&Backspace, cx)
-            });
-            if field && !rules.contains(&focused) {
-                typed += 1;
-            }
-        }
-        assert_eq!(typed, 0, "text fields typed in place on {key}");
-    }
-
-    // Each value shows on its row with Edit, which opens its dialog.
-    for (key, value, edit, dialog, field) in [
-        (
-            "workspaces",
-            "branch-prefix-value-app",
-            "branch-prefix-edit-app",
-            "branch-prefix-dialog-app-title",
-            "branch-prefix-input-app",
-        ),
-        (
-            "workspaces",
-            "branch-format-value-app",
-            "branch-format-edit-app",
-            "branch-format-dialog-app-title",
-            "branch-format-input-app",
-        ),
-        (
-            "instructions",
-            "message-checks-value-app",
-            "message-checks-edit-app",
-            "message-checks-dialog-app-title",
-            "message-checks-text-app",
-        ),
-        (
-            "instructions",
-            "commit-checks-pre-commit-value-app-.",
-            "commit-checks-pre-commit-edit-app-.",
-            "commit-checks-dialog-app-title",
-            "commit-checks-pre-commit-text-app-.",
-        ),
-        (
-            "instructions",
-            "pull-request-template-value-app",
-            "pull-request-template-edit-app",
-            "pull-request-template-dialog-app-title",
-            "pull-request-template-text-app",
-        ),
-    ] {
-        tab(cx, key);
-        assert!(visible(cx, value), "{value}");
-        click(cx, edit);
-        assert!(visible(cx, dialog), "{dialog}");
-        assert!(visible(cx, field), "{field}");
-        cx.simulate_keystrokes("escape");
-        settle(cx);
-        assert!(!present(cx, dialog), "{dialog} closed");
-        assert!(project_modal_open(cx));
-    }
-
-    // The prefix is saved from its dialog, which closes, and the row says the new value.
-    tab(cx, "workspaces");
-    click(cx, "branch-prefix-edit-app");
-    let field = page
-        .read_with(cx, |page, _| page.branch_prefix_field().cloned())
-        .expect("the field is made once the dialog is drawn");
-    field.update_in(cx, |field, window, cx| field.set_value("team", window, cx));
-    settle(cx);
-    click(cx, "branch-prefix-save-app");
-    until(&shell, cx, "the daemon keeps the prefix", |cx| {
-        page.read_with(cx, |page, _| page.branch_prefix() == Some("team"))
-    });
-    settle(cx);
-    assert!(!present(cx, "branch-prefix-dialog-app-title"), "closed");
-    assert_eq!(
-        label(cx, "branch-prefix-value-app").as_deref(),
-        Some("team")
-    );
-}
-
-/// The bottom edge of the element `id`.
-fn bottom(cx: &mut VisualTestContext, id: &str) -> f32 {
-    let id = id.to_owned();
-    cx.update(|window, _| f32::from(window.find(id).bounds().bottom()))
-}
-
-/// The project's settings `name` as the daemon reads them, with nothing to say above the tabs,
-/// whatever the host's kernel lends a push: the page is given them.
-fn said_nothing(user: &User, name: &str) -> Value {
-    let mut settings = user
-        .call("project.settings", json!({"name": name}))
-        .unwrap();
-    settings["pushes_unlent"] = Value::Null;
-    settings["pushes_unlifted"] = Value::Null;
-    settings["obsolete"] = json!([]);
-    settings
-}
-
-/// Within a pixel: layout rounds.
-fn about(a: f32, b: f32, what: &str) {
-    assert!((a - b).abs() <= 1.0, "{what}: {a} and {b}");
-}
-
-#[gpui_kit::test]
-fn the_tabs_sit_under_the_header_with_the_page_s_usual_space(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, "app", cx);
-    let settings = said_nothing(&user, "app");
-    page.update_in(cx, |page, window, cx| {
-        page.answered(next_read(), Ok(settings), None, window, cx)
-    });
-    settle(cx);
-
-    // Nothing sits between the header (the project's folder, its last line) and the tabs: the
-    // modal's own padding alone, as in Settings, and no empty band.
-    for notice in [
-        "project-settings-unread",
-        "project-settings-unlent",
-        "project-settings-error",
-    ] {
-        assert!(!present(cx, notice), "{notice} is not drawn");
-    }
-    about(
-        top(cx, "project-settings-tabs") - bottom(cx, "project-settings-header-path"),
-        f32::from(gpui_design_system::space::LG),
-        "the space between the header and the tabs",
-    );
-}
-
-#[gpui_kit::test]
-fn a_notice_above_the_tabs_unfolds_and_folds_away_with_its_space(cx: &mut TestAppContext) {
-    let user = user();
-    project(&user, "app");
-    let (shell, cx) = window(&user, cx);
-    let page = open_settings(&shell, "app", cx);
-    let settings = said_nothing(&user, "app");
-    page.update_in(cx, |page, window, cx| {
-        page.answered(next_read(), Ok(settings), None, window, cx)
-    });
-    settle(cx);
-    let usual = f32::from(gpui_design_system::space::LG);
-    let rest = top(cx, "project-settings-tabs");
-    let header = bottom(cx, "project-settings-header-path");
-
-    // A settings read that fails says so above the tabs: the notice unfolds, the tabs slide down.
-    page.update_in(cx, |page, window, cx| {
-        page.answered(
-            next_read(),
-            Err("the store is busy".into()),
-            None,
-            window,
-            cx,
-        )
-    });
-    run_for(gpui_design_system::motion::PANEL / 2, cx);
-    let midway = top(cx, "project-settings-tabs");
-    settle(cx);
-    assert!(visible(cx, "project-settings-error"));
-    let notice = top(cx, "project-settings-error");
-    let shown = top(cx, "project-settings-tabs");
-    about(notice - header, usual, "the space above the notice");
-    about(
-        shown - bottom(cx, "project-settings-error"),
-        usual,
-        "the space between the notice and the tabs",
-    );
-    assert!(
-        rest < midway && midway < shown,
-        "the tabs slide down as the notice unfolds: {rest}, {midway}, {shown}"
-    );
-
-    // Read again, it folds away with its space: the tabs slide back under the header.
-    let settings = said_nothing(&user, "app");
-    page.update_in(cx, |page, window, cx| {
-        page.answered(next_read(), Ok(settings), None, window, cx)
-    });
-    run_for(gpui_design_system::motion::PANEL / 2, cx);
-    let midway = top(cx, "project-settings-tabs");
-    assert!(
-        rest < midway && midway < shown,
-        "the tabs slide back as the notice folds away: {rest}, {midway}, {shown}"
-    );
-    settle(cx);
-    assert!(!present(cx, "project-settings-error"));
-    about(
-        top(cx, "project-settings-tabs"),
-        rest,
-        "the tabs back under the header",
-    );
-    assert_eq!(
-        cx.update(|window, cx| window.simulate_next_frame(cx)),
-        0,
-        "nothing moves at rest"
+        "the commit checks are with their pull requests"
     );
 }
 
