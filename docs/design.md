@@ -2724,7 +2724,7 @@ window is closed.
   shows nothing (a window is focused) or plays no sound, the default sound of the kind stands in.
   The choices are in `notification-sounds.toml` of the configuration folder, a file of their own
   written once one is chosen: 0.7.1 refuses the whole of `notifications.toml` for a key it does not
-  know. A sound a file names and this version does not know (another version's, a family of
+  know. What is chosen for a bot's message alone is there too (`[told]`), for the same reason. A sound a file names and this version does not know (another version's, a family of
   before, or one of the five before the families) is read as the default, and kept; an older
   machine keeps its own sounds, and a name it sends is read here as the default.
   The sounds are the work of others, CC0 or, for nine of them (WoodenBeaver's, changed), CC BY-SA 3.0:

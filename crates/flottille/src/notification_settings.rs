@@ -39,7 +39,7 @@ fn read_file<T: Default>(
 /// What `notifications.toml` and `notification-sounds.toml` say.
 pub fn read(paths: &Paths) -> Result<Settings, String> {
     let mut settings = read_file(&paths.notifications(), Settings::parse)?;
-    settings.chosen = read_file(&paths.notification_sounds(), Sounds::parse)?;
+    settings.take(read_file(&paths.notification_sounds(), Sounds::parse)?);
     Ok(settings)
 }
 
@@ -54,7 +54,7 @@ pub fn load(paths: &Paths) -> Settings {
         Err(why) => (Settings::default(), Some(why)),
     };
     match read_file(&paths.notification_sounds(), Sounds::parse) {
-        Ok(chosen) => settings.chosen = chosen,
+        Ok(sounds) => settings.take(sounds),
         Err(sounds) => why = why.or(Some(sounds)),
     }
     let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -336,10 +336,11 @@ fn save(daemon: &Daemon, settings: &Settings) -> Result<Value, Failure> {
     let text = settings.to_toml().map_err(invalid)?;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
-    // The sounds' file is written once one was chosen.
-    let sounds = settings.chosen.to_toml().map_err(invalid)?;
-    if read_file(&paths.notification_sounds(), Sounds::parse).as_ref() != Ok(&settings.chosen) {
-        providers::write_in_place(&paths.notification_sounds(), &sounds)
+    // The sounds' file is written once one was chosen, or something for a bot's message.
+    let sounds = settings.sounds_file();
+    if read_file(&paths.notification_sounds(), Sounds::parse).as_ref() != Ok(&sounds) {
+        let text = sounds.to_toml().map_err(invalid)?;
+        providers::write_in_place(&paths.notification_sounds(), &text)
             .map_err(|e| Failure::new("unavailable", format!("notification-sounds.toml: {e}")))?;
     }
     providers::write_in_place(&paths.notifications(), &text)

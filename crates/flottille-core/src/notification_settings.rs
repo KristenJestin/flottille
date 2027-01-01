@@ -273,7 +273,27 @@ pub struct Sounds {
     /// The sound of a kind (`SOUND_KINDS`) that has its own; the others have `choice`.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     own: BTreeMap<String, String>,
+    /// What a bot's message does, apart from the reports. Kept here and not with the other kinds:
+    /// 0.7.1 refuses the whole of `notifications.toml` for a kind it does not know.
+    #[serde(skip_serializing_if = "is_default")]
+    told: Told,
 }
+
+/// What is chosen for a bot's message alone, as `notification-sounds.toml` keeps it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Told {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    level: Option<Level>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sound: Option<bool>,
+    /// Each project's own level for it.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    projects: BTreeMap<String, Level>,
+}
+
+/// The kind of a bot's message.
+const TOLD: &str = "told";
 
 const SOUNDS_FILE: &str = "notification-sounds.toml";
 
@@ -511,9 +531,45 @@ impl Settings {
         Ok(settings)
     }
 
-    /// The text of the file: what differs from the defaults.
+    /// The text of the file: what differs from the defaults, but what is chosen for a bot's message,
+    /// which `sounds_file` keeps.
     pub fn to_toml(&self) -> Result<String, String> {
-        toml::to_string_pretty(self).map_err(|error| format!("{FILE}: {error}"))
+        let mut kept = self.clone();
+        kept.kinds.remove(TOLD);
+        kept.sound.kinds.remove(TOLD);
+        kept.projects.retain(|_, own| {
+            own.kinds.remove(TOLD);
+            !own.kinds.is_empty()
+        });
+        toml::to_string_pretty(&kept).map_err(|error| format!("{FILE}: {error}"))
+    }
+
+    /// What `notification-sounds.toml` keeps: the sounds, and what is chosen for a bot's message.
+    pub fn sounds_file(&self) -> Sounds {
+        let projects = self.projects.iter();
+        Sounds {
+            told: Told {
+                level: self.kinds.get(TOLD).copied(),
+                sound: self.sound.kinds.get(TOLD).copied(),
+                projects: projects
+                    .filter_map(|(name, own)| Some((name.clone(), *own.kinds.get(TOLD)?)))
+                    .collect(),
+            },
+            ..self.chosen.clone()
+        }
+    }
+
+    /// Takes what `notification-sounds.toml` says.
+    pub fn take(&mut self, mut sounds: Sounds) {
+        let told = std::mem::take(&mut sounds.told);
+        let kind = || TOLD.to_owned();
+        self.kinds.extend(told.level.map(|level| (kind(), level)));
+        (self.sound.kinds).extend(told.sound.map(|on| (kind(), on)));
+        for (project, level) in told.projects {
+            let own = self.projects.entry(project).or_default();
+            own.kinds.insert(kind(), level);
+        }
+        self.chosen = sounds;
     }
 
     /// Whether the settings can be kept: each kind known, a kind that waits for the user never
@@ -925,6 +981,30 @@ mod tests {
         let text = settings.chosen.to_toml().unwrap();
         assert_eq!(Sounds::parse(&text).unwrap(), settings.chosen, "{text}");
         assert_eq!(Sounds::default().to_toml().unwrap(), "");
+    }
+
+    #[test]
+    fn what_is_chosen_for_a_bot_s_message_is_kept_where_0_7_1_does_not_look() {
+        let mut settings = Settings::default();
+        settings.kinds.insert("told".into(), Level::Centre);
+        settings.kinds.insert("ticket".into(), Level::Ring);
+        settings.sound.kinds.insert("told".into(), true);
+        let own = ProjectLevels {
+            kinds: BTreeMap::from([("told".into(), Level::Ring)]),
+        };
+        settings.projects.insert("site".into(), own);
+        settings.chosen.choose_own("told", Some(POP)).unwrap();
+
+        // 0.7.1 refuses a kind it does not know, and the whole file with it.
+        let text = settings.to_toml().unwrap();
+        assert!(!text.contains("told") && !text.contains("site"), "{text}");
+        let old: File071 = toml::from_str(&text).unwrap();
+        assert_eq!(old.kinds["ticket"], Level::Ring);
+
+        let mut read = Settings::parse(&text).unwrap();
+        let sounds = settings.sounds_file().to_toml().unwrap();
+        read.take(Sounds::parse(&sounds).unwrap());
+        assert_eq!(read, settings, "{sounds}");
     }
 
     #[test]
