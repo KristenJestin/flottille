@@ -226,7 +226,7 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<Elemen
 fn list(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<AllSessions> {
     shell
         .read_with(cx, |shell, cx| match shell.main().read(cx).page() {
-            Page::BotSessions { list, .. } => Some(list.clone()),
+            Page::BotSessions { list, .. } => Some(list.read(cx).sessions().clone()),
             _ => None,
         })
         .expect("the list of its sessions")

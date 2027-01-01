@@ -180,7 +180,7 @@ fn the_bots_menu_memory_lists_its_own_entries_and_no_other(cx: &mut TestAppConte
     for other in ["G-7Q2MXK4D", project.as_str()] {
         assert!(!present(cx, &format!("memory-entry-{other}")), "{other}");
     }
-    assert!(shell.read_with(cx, |shell, cx| shell.bot_memory_dialog().read(cx).is_open()));
+    assert!(present(cx, "bot-knows"));
 
     // The actions of the Memory tab: pinned from its row.
     click(&shell, cx, &row);
@@ -190,10 +190,46 @@ fn the_bots_menu_memory_lists_its_own_entries_and_no_other(cx: &mut TestAppConte
         entry(&user, &own)["pinned"] == true
     });
 
-    // It closes as the kit's modal does.
+    // It closes as the panel does.
     cx.simulate_keystrokes("escape");
     settle(&shell, cx);
-    assert!(!shell.read_with(cx, |shell, cx| shell.bot_memory_dialog().read(cx).is_open()));
+    assert!(!present(cx, "bot-knows"));
+}
+
+#[gpui_kit::test]
+fn a_note_of_what_it_knows_is_changed_then_removed(cx: &mut TestAppContext) {
+    let user = user(json!([]));
+    let ada = made(&user, "Ada");
+    let id = write(
+        &user,
+        json!({"scope": "bot", "bot": ada, "type": "memo", "title": "Report in three lines"}),
+    );
+    let (shell, cx) = bots_memory(&user, cx);
+    let row = format!("memory-entry-{id}");
+    shows(&shell, cx, &row, "Report in three lines");
+
+    click(&shell, cx, &row);
+    shows(&shell, cx, &format!("{row}-edit"), "Edit");
+    click(&shell, cx, &format!("{row}-edit"));
+    until(&shell, cx, "its form", |cx| {
+        present(cx, "memory-entry-form")
+    });
+    settle(&shell, cx);
+    click(&shell, cx, "memory-form-title-box");
+    cx.simulate_keystrokes("end");
+    cx.simulate_input(" at most");
+    settle(&shell, cx);
+    click(&shell, cx, "memory-form-save");
+    until(&shell, cx, "it is changed", |_| {
+        entry(&user, &id)["title"] == "Report in three lines at most"
+    });
+    shows(&shell, cx, &row, "Report in three lines at most");
+
+    click(&shell, cx, &format!("{row}-more"));
+    click(&shell, cx, "memory-entry-remove");
+    click(&shell, cx, "memory-remove-confirm-action");
+    until(&shell, cx, "it is gone", |cx| !present(cx, &row));
+    assert!(own_ids(&user, &ada).is_empty());
 }
 
 #[gpui_kit::test]
@@ -420,7 +456,9 @@ fn the_memory_of_a_bot_on_another_machine_is_listed_there_and_remove_takes_the_r
         present(cx, &format!("bot-row-{ada}"))
     });
     settle(&shell, cx);
-    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_memory(&ada, window, cx)
+    });
 
     // Read from the server, where the bot runs.
     let row = format!("memory-entry-{own}");
@@ -512,7 +550,9 @@ fn a_project_entry_moved_into_a_bot_leaves_the_list_and_is_in_the_bots_memory(
     });
 
     // It is in the bot's "⋯" → Memory.
-    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_memory(&ada, window, cx)
+    });
     shows(&shell, cx, &row, "Say the plan before a long task");
 }
 
@@ -571,7 +611,9 @@ fn a_project_entry_of_another_machine_moves_into_a_bot_of_that_machine(cx: &mut 
         !present(cx, &row)
     });
 
-    shell.update(cx, |shell, cx| shell.open_bot_memory(&ada, cx));
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_memory(&ada, window, cx)
+    });
     shows(&shell, cx, &row, "The server's queue drains at night");
 }
 
@@ -659,5 +701,5 @@ fn a_bot_s_page_does_not_show_the_memory_it_was_given(cx: &mut TestAppContext) {
     let link = format!("row-{at}-notice-memory");
     assert_eq!(label(cx, &link).as_deref(), Some("Open its memory"));
     click(&shell, cx, &link);
-    assert!(shell.read_with(cx, |shell, cx| shell.bot_memory_dialog().read(cx).is_open()));
+    assert!(present(cx, "bot-knows"));
 }

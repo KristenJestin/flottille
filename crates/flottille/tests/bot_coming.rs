@@ -24,6 +24,8 @@ fn user() -> User {
         .with_env("FLOTTILLE_BOT_BACK_MS", "1500");
     user.fake_script(json!({"turns": [
         {"when": "crash", "do": [{"die": 3}]},
+        {"when": "List them", "do": [{"mcp": {"tool": "routine_result",
+            "arguments": {"summary": "2 to review"}}}]},
         {"when": "", "do": [{"mcp": {"tool": "tell", "arguments": {"text": "Noted."}}}]}
     ]}));
     let folder = user.path("work/app");
@@ -195,11 +197,73 @@ fn what_is_coming_is_its_wakes_by_date_then_its_routines_with_their_next_run() {
     .collect();
     assert!(places.is_sorted(), "{listed}");
 
-    // Paused, a routine has no next run.
+    // Paused, a routine has no next run, and is still the bot's.
     user.call("routine.pause", json!({"routine": "Reviews"}))
         .unwrap();
-    assert!(coming(&user, &id, "routines").is_empty());
-    assert!(!cli(&user, &[]).contains("Comes back"));
+    let paused = coming(&user, &id, "routines");
+    assert!(
+        paused[0]["paused"] == true && paused[0]["at"].is_null(),
+        "{paused:#?}"
+    );
+    assert!(cli(&user, &[]).contains("  Reviews: every day 07:00, paused"));
+}
+
+#[test]
+fn a_routine_the_user_makes_for_a_bot_is_the_bots_and_wakes_it() {
+    let user = user();
+    let (id, _mcp) = ada(&user);
+    let made = |name: &str, bot: &str, more: Value| {
+        let mut asked = json!({"name": name, "project": "app", "prompt": "List them", "bot": bot});
+        for (key, value) in more.as_object().unwrap() {
+            asked[key] = value.clone();
+        }
+        user.call("routine.add", asked)
+    };
+    made(
+        "Nightly",
+        &id,
+        json!({"event": {"kind": "workflow_run", "outcome": "failed"}}),
+    )
+    .unwrap();
+    made("Evening", "Ada", json!({"schedule": "every day 18:00"})).unwrap();
+    made("Morning", "ada", json!({"schedule": "every day 07:00"})).unwrap();
+    user.call("routine.pause", json!({"routine": "Evening"}))
+        .unwrap();
+
+    // The next run first, then the one on an event, then the one paused.
+    let listed = coming(&user, &id, "routines");
+    let names: Vec<&str> = listed.iter().map(|r| r["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Morning", "Nightly", "Evening"], "{listed:#?}");
+    assert_eq!(listed[1]["event"]["kind"], "workflow_run");
+    assert!(listed[1]["at"].is_null());
+
+    // Its run wakes the bot with its result.
+    let before = prompts(&user).len();
+    user.call("routine.run", json!({"routine": "Morning"}))
+        .unwrap();
+    eventually("the bot woken by its routine", || {
+        prompts(&user)[before..]
+            .iter()
+            .any(|prompt| prompt.contains("Your routine") && prompt.contains("Morning"))
+    });
+
+    // None that is not, nor a project that is not the bot's.
+    let other = || json!({"schedule": "every day 08:00"});
+    assert_eq!(made("Other", "Bob", other()).unwrap_err().0, "not-found");
+    let site = user.path("work/site");
+    user.git_init(&site);
+    user.call("project.add", json!({"folder": site, "name": "site"}))
+        .unwrap();
+    user.call(
+        "bot.create",
+        json!({"name": "Bob", "look": {"colour": "#3b82f6"}, "mode": "ask", "scope": ["site"]}),
+    )
+    .unwrap();
+    let refused = made("Other", "Bob", other()).unwrap_err();
+    assert!(
+        refused.1.contains("app is no project of Bob's (site)"),
+        "{refused:?}"
+    );
 }
 
 /// The bot's next prompt, once the user wrote to it: nothing was given to it before.

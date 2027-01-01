@@ -213,7 +213,7 @@ fn entries(cx: &mut VisualTestContext, menu: &str, keys: &[&str]) -> Vec<Option<
 }
 
 const ENTRIES: [&str; 8] = [
-    "settings", "notebook", "routines", "memory", "done", "default", "hide", "remove",
+    "sessions", "routines", "memory", "done", "settings", "default", "hide", "remove",
 ];
 
 #[gpui_kit::test]
@@ -351,11 +351,11 @@ fn remove_bot_is_a_danger_entry_after_a_line(cx: &mut TestAppContext) {
     // Entries follow each other; the danger one comes after a line between them.
     let default = bounds(cx, "bot-menu-default").unwrap();
     let remove = bounds(cx, "bot-menu-remove").unwrap();
-    let (notebook, routines) = (
-        bounds(cx, "bot-menu-notebook").unwrap(),
-        bounds(cx, "bot-menu-routines").unwrap(),
+    let (memory, done) = (
+        bounds(cx, "bot-menu-memory").unwrap(),
+        bounds(cx, "bot-menu-done").unwrap(),
     );
-    let gap = routines.1 - (notebook.1 + notebook.3);
+    let gap = done.1 - (memory.1 + memory.3);
     assert!(
         remove.1 - (default.1 + default.3) > gap,
         "a line before Remove bot…: {default:?} {remove:?}"
@@ -376,11 +376,11 @@ fn a_right_click_on_a_bots_row_opens_its_menu(cx: &mut TestAppContext) {
     assert_eq!(
         entries(cx, &menu, &ENTRIES),
         [
-            Some("Settings…".to_owned()),
-            Some("Notebook".to_owned()),
-            Some("Routines (0)".to_owned()),
-            Some("Memory".to_owned()),
+            Some("Sessions".to_owned()),
+            Some("Coming up".to_owned()),
+            Some("What it knows".to_owned()),
             Some("What was done".to_owned()),
+            Some("Settings…".to_owned()),
             Some("Mark as default".to_owned()),
             Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned()),

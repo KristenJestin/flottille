@@ -262,8 +262,9 @@ of the user's own opens alone. It is the same for a bot, or a session, of anothe
 
 ### All its sessions
 
-**All of them are in one list** (#2689), which **All its sessions**, first in its page's "⋯" and its row's
-menu, opens in that same panel: those that wait for the user, at work, at rest and done, each part with
+**All of them are in one list** (#2689), which **Sessions**, first in its page's "⋯" and its row's
+menu, opens in that same panel, the first tab of what is behind the bot, **Coming up** beside it ("What is
+coming"): those that wait for the user, at work, at rest and done, each part with
 its count and folded by its heading, the last first. A line says its title, the task it is for when that
 is not the same words (`For “Make the export test reliable”`), its machine when it is not the bot's, and,
 at rest or done, when (`16:12`, `Mon`, `12 Dec`). One of no task is there as any. What is listed and in
@@ -733,6 +734,10 @@ A bot can own routines: the existing routines (`docs/design.md` §5.10), nothing
   what left since the last result, and its report, as data. A skipped run wakes nobody. The bot
   makes a task of it when it leaves work to do, and tells the user (`tell`) only what needs them
   (the bot role's fixed part).
+- **The user makes one for it too** (#2690): `routine.add` with `bot`, `flottille routine add --bot`, or
+  "Plan something" in its page. It is the bot's as one it made: led by it, its end waking it. Its mode is
+  the one the user gave it. The project is one of the bot's scope, on any machine: the routine is made on
+  the machine that has the project.
 - **Removing the bot leaves its routines**, the user's: owned by nobody, made and edited by no
   agent any more, running as before, their runs waking nobody. A run under way is released as a
   session it leads is: what it waits for the user stands on its own, its notification opening it.
@@ -750,14 +755,25 @@ sees it.
 - **A wake is the bot's, not a task's**: it stands when its tasks are done or dropped. It is no
   permission either: what the bot does once woken goes through the gate as ever.
 - **What is coming** has two parts (`bot.coming`): its wakes, by date, then what comes back, its
-  routines ("Its routines"), each with its rhythm and its next run. A routine that is paused, or that
-  runs on an event, has no date and is not in it.
+  routines ("Its routines"), each with its rhythm and its next run; then those on an event, then those
+  paused, which have no date.
 - **The user sees it** in the section **Coming up** of its page ("Its rail"), and with `flottille bot
   coming <bot>`. A wake is theirs too: they set one, change its words or its hour, and remove it, held to
-  the bot's own limits (`wake.add`, `wake.change`, `wake.remove`). The command line does the three, the
-  window changes and removes one. A removal asks first, naming it and its date.
-  The bot reads what the user did with its next turn (`wake-changed`), and nobody is woken for it. A
-  routine is changed where routines are.
+  the bot's own limits (`wake.add`, `wake.change`, `wake.remove`). The command line and the window do the
+  three. A removal asks first, naming it and its date.
+  The bot reads what the user did with its next turn (`wake-changed`), and nobody is woken for it.
+- **All of it is a tab of the bot** (#2690), **Coming up**, second in its page's "⋯" and its row's menu, in
+  the panel over its page, beside its sessions. Its dates first, each at its day as in a diary, the
+  name of a month over its first one, five of them then `7 more dates`; under them **Comes back**, its
+  routines by their rhythm (`Every day`, `Mondays`, `When` for an event), the paused ones last. Both are on
+  the same three columns: when, what, the hour. A line opens in place: a date on the rest of its
+  text, **Change** and **Remove…**; a routine on what it is asked, when it runs next, what it may do, what it
+  runs on, whether it rings, its last times (each opens its session in the same panel), **Run now**,
+  **Pause** or **Resume**, and its "⋯", **Change…** and **Remove…**. Nothing planned, it says what to say to
+  the bot.
+- **"Plan something"**, one button over the whole list: **Once** (what it does, a day on a small month, an
+  hour), **Regularly** or **On an event** (a routine of the bot's, in a project of its scope). The day is
+  chosen by the keyboard too; what is typed under one way is kept while another is looked at.
 - **A wake has no name**: the window calls it by the first sentence of its `why`, and shows the rest once
   it is opened.
 - **In the talk** (#2682), a date the bot sets, or moves, with an hour (`at`, not `minutes`) is a card where
@@ -768,7 +784,7 @@ sees it.
   of `bot.coming`: `Doing it now: This PC was off at 14:00`, with the name of its machine when it is another.
 - **Machines are one**: a routine the bot made on another machine is in the list, with that machine's
   name. That machine says the next runs of what it holds for others' bots (`coming`, `docs/remote.md`,
-  "What a machine may send"), kept while it is off; one whose time passed meanwhile is not said until it
+  "What a machine may send"), and those paused or on an event (`resting`), kept while it is off; one whose time passed meanwhile is not said until it
   is back.
 
 ## What came to it
@@ -1728,14 +1744,13 @@ what waits for it waits there; it comes back by itself with its machine.
   machine goes off and folds away once it is back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
-- **Its "⋯"** (and its row's menu): All its sessions ("The sessions it launches"), Settings… (name, role, mode, models, after how many days a task
-  counts as not moving, whether it talks with the other bots, scope, look, and the machine it
-  runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
-  nothing of it is on its page), `Routines (n)` (how many
-  routines it owns: it opens the Routines of their project, showing its own with `Show all`; they
-  stay in its settings too), Memory (its own memory, read
-  from its machine: the list and actions of a project's Memory tab, its entries alone), What was done
-  (between two days, in the projects of its scope, [`done.md`](done.md)), Show its
+- **Its "⋯"** (and its row's menu): Sessions, Coming up, What it knows and What was
+  done, the four tabs of **what is behind it** (#2690), in the panel over its page: its sessions ("All its
+  sessions"); what it will do ("What is coming"); its notebook, read from its machine and never written
+  there, then its own memory (the list and actions of a project's Memory tab, its entries alone); what was
+  done between two days in the projects of its scope ([`done.md`](done.md)). Then Settings… (name, role, mode,
+  models, after how many days a task counts as not moving, whether it talks with the other bots, scope,
+  look, and the machine it runs on; its scope offers the projects of its machine, read there), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
   default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
@@ -1819,10 +1834,7 @@ what waits for it waits there; it comes back by itself with its machine.
   - **Coming up** (#2752, #2682, "What is coming"): there while something is: the next three of its
     dates and its routines together, by their hour (all of them up to four), each its name and when, in a
     few letters (`today 18:00`, `Mon 08:30`, `11 Jan 08:30`), then `5 more`. A click on a line, or on that
-    one, opens them all over the page: its dates, each of which opens on the rest of its text,
-    **Change** (its text, its day, its hour) and **Remove…**, which asks first, naming it and its date;
-    then, under **Comes back**, its routines, each with its rhythm (`every day, next on Tuesday 07:00, on
-    server`).
+    one, opens **Coming up** over the page, that line open ("What is coming").
   - **Listens to** (#2549, "What it listens to"): what it listens to, a row each, the oldest first;
     the section unfolds with the first and folds away with the last. A row says its title and its
     last sign: when it last heard something (`2 h ago`, `Now, held back by its condition`), `Nothing

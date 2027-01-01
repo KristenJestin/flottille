@@ -500,6 +500,11 @@ impl Shell {
                     toast(Toast::failure(say!("coming.not_removed")).detail(why), cx);
                 }
             }
+            Outcome::WakeAdded { refused } => {
+                if let Some(why) = refused {
+                    toast(Toast::failure(say!("coming.not_added")).detail(why), cx);
+                }
+            }
             Outcome::WakeChanged { refused } => {
                 if let Some(why) = refused {
                     toast(
@@ -1228,11 +1233,9 @@ impl Shell {
                         .project_page()
                         .filter(|page| page.read(cx).name() == project)
                         .map(|page| page.read(cx).done().clone()),
-                    of @ crate::done::Of::Bot { .. } => self
-                        .bot_done
-                        .read(cx)
-                        .tab()
-                        .filter(|tab| tab.read(cx).of() == of),
+                    of @ crate::done::Of::Bot { .. } => {
+                        self.done_behind(cx).filter(|tab| tab.read(cx).of() == of)
+                    }
                 };
                 if let Some(tab) = tab {
                     tab.update(cx, |tab, cx| tab.answered(then, answer, cx));

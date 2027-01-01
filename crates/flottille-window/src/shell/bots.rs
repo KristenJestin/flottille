@@ -41,19 +41,6 @@ impl Shell {
         &self.bot_settings
     }
 
-    pub fn bot_notebook_dialog(&self) -> &Entity<crate::bots::BotNotebook> {
-        &self.bot_notebook
-    }
-
-    /// The dialog of what was done in a bot's scope.
-    pub fn bot_done_dialog(&self) -> &Entity<crate::done::BotDone> {
-        &self.bot_done
-    }
-
-    pub fn bot_memory_dialog(&self) -> &Entity<crate::bots::BotMemory> {
-        &self.bot_memory
-    }
-
     /// The bots as the last read says them: their rows, their states, their pictures, the open
     /// page's header, and the default bot, opened as the window opens.
     pub(super) fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -72,18 +59,6 @@ impl Shell {
                     let status = cx.new(|_| Status::new(state));
                     self.bot_statuses.insert(bot.id.clone(), status);
                 }
-            }
-            // How many routines it owns, which its menus say: read once as it is first listed,
-            // and again as its page opens.
-            if !self.bot_routines.contains_key(&bot.id) {
-                self.bot_routines.insert(bot.id.clone(), Vec::new());
-                self.ask_bot(
-                    "routine.list",
-                    serde_json::json!({}),
-                    crate::bots::Then::Owned(bot.id.clone()),
-                    bot.machine.clone(),
-                    cx,
-                );
             }
         }
         self.read_bots(cx);
@@ -269,24 +244,22 @@ impl Shell {
         Some(Works::In(projects.collect()))
     }
 
-    /// The menu of the bot `id`, its page's ⋯ or its row's, built again when the count of its
-    /// routines changed.
+    /// The menu of the bot `id`, its page's ⋯ or its row's, built again as it is hidden or shown.
     fn bot_menu(
         &mut self,
         id: &str,
         row: bool,
         cx: &mut Context<Self>,
     ) -> Entity<gpui_design_system::Menu> {
-        let routines = self.bot_routines.get(id).map_or(0, Vec::len);
         let show_work = self.snapshot.bot(id).is_some_and(|bot| bot.show_work);
         let hidden = self.is_bot_hidden(id);
         let menus = match row {
             true => &self.bot_row_menus,
             false => &self.bot_menus,
         };
-        // A menu open on screen is kept until it closes: a new count rebuilds it then.
-        if let Some((count, menu)) = menus.get(id)
-            && (*count == (routines, hidden) || menu.read(cx).is_open())
+        // A menu open on screen is kept until it closes.
+        if let Some((said, menu)) = menus.get(id)
+            && (*said == hidden || menu.read(cx).is_open())
         {
             // Another client may have changed it: the switch follows the bot.
             let switch = match row {
@@ -298,12 +271,12 @@ impl Shell {
             return menu;
         }
         let shell = cx.entity().downgrade();
-        let menu = crate::bots::menu(shell, id, routines, show_work, hidden, row, cx);
+        let menu = crate::bots::menu(shell, id, show_work, hidden, row, cx);
         let menus = match row {
             true => &mut self.bot_row_menus,
             false => &mut self.bot_menus,
         };
-        menus.insert(id.to_owned(), ((routines, hidden), menu.clone()));
+        menus.insert(id.to_owned(), (hidden, menu.clone()));
         menu
     }
 
@@ -462,14 +435,6 @@ impl Shell {
                 cx,
             )
         });
-        // How many routines it owns, read again as its page opens: its ⋯ says it.
-        self.ask_bot(
-            "routine.list",
-            serde_json::json!({}),
-            crate::bots::Then::Owned(bot.id.clone()),
-            bot.machine.clone(),
-            cx,
-        );
         let head = self.bot_head(&bot, window, cx);
         page.update(cx, |page, cx| {
             page.set_providers(&providers, cx);
@@ -567,36 +532,6 @@ impl Shell {
         self.open_bot_settings(id, window, cx);
     }
 
-    /// Reads the notebook of the bot `id` on its machine, then shows it, read only.
-    pub fn open_bot_notebook(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        self.ask_bot(
-            "bot.notebook",
-            serde_json::json!({"bot": id}),
-            crate::bots::Then::Notebook(id.to_owned()),
-            bot.machine,
-            cx,
-        );
-    }
-
-    /// Opens the bot `id`'s own memory, its list asked of the machine it runs on.
-    pub fn open_bot_memory(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        // Asked as its other dialogs are: through the machine in front, signed for another.
-        let machine = bot
-            .machine
-            .clone()
-            .filter(|machine| Some(machine) != self.front.as_ref());
-        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
-        let tab = cx.new(|cx| crate::memory::MemoryTab::for_bot(asks, bot.id.clone(), machine, cx));
-        self.bot_memory
-            .update(cx, |dialog, cx| dialog.show(&bot.id, &bot.name, tab, cx));
-    }
-
     /// What the window keeps under `key` when it is one of a bot's rail (whether it is open, or
     /// which of its sections are) or of a question's card (that it is folded).
     pub(super) fn own_key_kept(&self, key: &str) -> Option<serde_json::Value> {
@@ -625,33 +560,6 @@ impl Shell {
             .copied()
             .unwrap_or(crate::kept::section_at_first(section));
         Some(serde_json::json!(open))
-    }
-
-    /// Closes the dialog of what was done in a bot's scope, when it is open.
-    pub fn close_bot_done(&mut self, cx: &mut Context<Self>) {
-        if self.bot_done.read(cx).is_open() {
-            self.bot_done.update(cx, |dialog, cx| dialog.close(cx));
-        }
-    }
-
-    /// Opens what was done in the scope of the bot `id`, read on the machine it runs on.
-    pub fn open_bot_done(&mut self, id: &str, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        // Asked as its other dialogs are: through the machine in front, signed for another.
-        let machine = bot
-            .machine
-            .clone()
-            .filter(|machine| Some(machine) != self.front.as_ref());
-        let asks = crate::commands::ShellOf::on(cx.entity().downgrade(), self.front.clone());
-        let of = crate::done::Of::Bot {
-            id: bot.id.clone(),
-            machine,
-        };
-        let tab = cx.new(|cx| crate::done::DoneTab::new(asks, of, cx));
-        self.bot_done
-            .update(cx, |dialog, cx| dialog.show(&bot.name, tab, cx));
     }
 
     /// The daemon answered a write of a bot's rail or of a question's fold: one it could not take
@@ -840,34 +748,6 @@ impl Shell {
                 key,
                 value: serde_json::Value::Null,
             });
-        }
-    }
-
-    /// How many routines the bot `id` owns, as its menus say.
-    pub fn bot_routines_count(&self, id: &str) -> usize {
-        self.bot_routines.get(id).map_or(0, Vec::len)
-    }
-
-    /// Opens the Routines showing the bot `id`'s own: those of the project of its first routine,
-    /// else of the first project of its scope, else of the first project.
-    pub fn open_bot_routines(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(bot) = self.snapshot.bot(id).cloned() else {
-            return;
-        };
-        let Some(project) = self
-            .bot_routines
-            .get(id)
-            .and_then(|projects| projects.first().cloned())
-            .or_else(|| bot.scope.as_ref().and_then(|scope| scope.first().cloned()))
-            .or_else(|| self.project_names().into_iter().next())
-        else {
-            return;
-        };
-        self.open_routines(&project, window, cx);
-        if let Some(page) = self.main.read(cx).project_page().cloned()
-            && page.read(cx).name() == project
-        {
-            page.update(cx, |page, cx| page.show_routines_of(&bot.id, &bot.name, cx));
         }
     }
 
@@ -1119,7 +999,6 @@ impl Shell {
                     }
                     self.bot_menus.remove(&id);
                     self.bot_row_menus.remove(&id);
-                    self.bot_routines.remove(&id);
                     self.bot_roles.remove(&id);
                     self.bot_scopes.remove(&id);
                     // A removed bot leaves the list of what this machine hides, whichever
@@ -1195,22 +1074,7 @@ impl Shell {
                 ),
             },
             crate::bots::Then::Sessions(id) => self.bot_sessions_answered(&id, answer, cx),
-            crate::bots::Then::Notebook(id) => match answer {
-                Ok(read) => {
-                    let name = self
-                        .snapshot
-                        .bot(&id)
-                        .map(|bot| bot.name.clone())
-                        .unwrap_or_default();
-                    let text = read["text"].as_str().unwrap_or_default().to_owned();
-                    self.bot_notebook
-                        .update(cx, |notebook, cx| notebook.show(&name, &text, cx));
-                }
-                Err(why) => toast(
-                    Toast::failure("The bot's notebook could not be read").detail(why),
-                    cx,
-                ),
-            },
+            crate::bots::Then::Notebook(id) => self.notebook_read(&id, answer, cx),
             crate::bots::Then::Providers(machine) => {
                 let read = || answer.as_ref().map_err(Clone::clone);
                 self.new_bot
@@ -1228,23 +1092,8 @@ impl Shell {
                 }
             }
             crate::bots::Then::Given { key, name } => self.given(&name, &key, refused, cx),
-            crate::bots::Then::Owned(id) => {
-                // The projects of the routines it owns, in the order listed: its menus count them.
-                if let Ok(listed) = answer
-                    && self.snapshot.bot(&id).is_some()
-                {
-                    let projects: Vec<String> = listed["routines"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter(|routine| routine["bot"]["id"].as_str() == Some(id.as_str()))
-                        .filter_map(|routine| routine["project"].as_str().map(str::to_owned))
-                        .collect();
-                    if self.bot_routines.get(&id) != Some(&projects) {
-                        self.bot_routines.insert(id, projects);
-                        self.mark_bots(cx);
-                    }
-                }
+            crate::bots::Then::Coming(id, then) => {
+                self.coming_answered(&id, then, answer, window, cx)
             }
             crate::bots::Then::Shown(id) => {
                 let Ok(shown) = answer else {

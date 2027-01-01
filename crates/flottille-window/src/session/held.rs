@@ -30,6 +30,13 @@ impl SessionPage {
         );
     }
 
+    /// The user gives the page's agent a date (`at`, on the clocks of its machine), `why` saying what it
+    /// will do then: the list follows its event.
+    pub fn add_wake(&mut self, at: String, why: String, cx: &mut Context<Self>) {
+        let agent = self.opened.id.clone();
+        self.perform(Command::AddWake { agent, at, why }, cx);
+    }
+
     /// The user gives a date the page's agent keeps another hour (`at`, on the clocks of its machine),
     /// other words (`why`) or both: the list follows its event.
     pub fn change_wake(

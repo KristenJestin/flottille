@@ -1536,10 +1536,10 @@ impl Row {
                                                 .flex_none()
                                                 .text_color(p.faint),
                                         )
-                                        .presses(move |_, _, cx| {
+                                        .presses(move |_, window, cx| {
                                             shell
                                                 .update(cx, |shell, cx| {
-                                                    shell.open_bot_memory(&bot, cx)
+                                                    shell.open_bot_memory(&bot, window, cx)
                                                 })
                                                 .ok();
                                         }),

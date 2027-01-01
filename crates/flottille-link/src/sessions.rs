@@ -98,6 +98,32 @@ pub struct ComingRun {
     pub at: u64,
 }
 
+/// The routines a runner holds for bots of other machines that have no next run (#2690,
+/// `docs/bots.md`, "What is coming"): those that are paused, and those that run on an event. With
+/// [`ComingList`], all that a bot has there. A message of its own, for the reason of
+/// [`ProjectList`].
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestingList {
+    pub routines: Vec<RestingRoutine>,
+}
+
+/// A routine of the sender with no next run, whose owner is a bot of another machine: named as a
+/// [`ComingRun`] is.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RestingRoutine {
+    pub bot: String,
+    pub machine: String,
+    pub routine: String,
+    pub name: String,
+    /// Empty for one that runs on an event.
+    pub schedule: String,
+    /// What it runs on, as `routine.add` takes it; `null` for one that runs on a schedule.
+    pub event: serde_json::Value,
+    pub paused: bool,
+}
+
 /// The receiver's sessions and bots whose page is in front in a focused window of the sender
 /// (#2128, `docs/remote.md`, "Machines are one"): the receiver counts them in sight as it counts
 /// those of its own windows. Of the receiver's alone: no machine is told what the user looks at on
@@ -363,6 +389,37 @@ impl ComingList {
             true => Ok(()),
             false => Err(format!(
                 "a list names {MOST_SESSIONS} runs at most, each by ids and words a client may show"
+            )),
+        }
+    }
+}
+
+/// The longest an event is, written whole.
+const EVENT_LIMIT: usize = 2000;
+
+impl RestingRoutine {
+    /// Whether it is one to say, and to keep.
+    pub fn fits(&self) -> bool {
+        an_id(&self.bot)
+            && an_id(&self.machine)
+            && an_id(&self.routine)
+            && !self.name.is_empty()
+            && showable(&self.name, TITLE_LIMIT)
+            && showable(&self.schedule, NAME_LIMIT)
+            && (self.event.is_null() || self.event.is_object())
+            && showable(&self.event.to_string(), EVENT_LIMIT)
+    }
+}
+
+impl RestingList {
+    /// Whether another machine's list is one to keep.
+    pub fn check(&self) -> Result<(), String> {
+        let fits = self.routines.iter().all(RestingRoutine::fits);
+        match self.routines.len() <= MOST_SESSIONS && fits {
+            true => Ok(()),
+            false => Err(format!(
+                "a list names {MOST_SESSIONS} routines at most, each by ids and words a client may \
+                 show"
             )),
         }
     }
@@ -1184,6 +1241,33 @@ mod tests {
 
         let mut hidden = list;
         hidden.runs[0].name = "Rev\u{202e}iews".to_owned();
+        assert!(hidden.check().is_err());
+    }
+
+    #[test]
+    fn a_machine_of_before_refuses_the_routines_with_no_next_run_alone() {
+        use crate::link::{MachineMessage, Message};
+        let list = RestingList {
+            routines: vec![RestingRoutine {
+                bot: "3f9a1c2b7d04".to_owned(),
+                machine: "ab".repeat(32),
+                routine: "r1".to_owned(),
+                name: "Nightly".to_owned(),
+                schedule: String::new(),
+                event: serde_json::json!({"kind": "workflow_run", "workflow": "nightly.yml"}),
+                paused: false,
+            }],
+        };
+        assert_eq!(list.check(), Ok(()));
+        let resting = Message::Machine(MachineMessage::Resting(list.clone()));
+        let machine = serde_json::to_value(&resting).unwrap()["machine"].clone();
+        assert!(serde_json::from_value::<Before>(machine).is_err());
+        let back: Message =
+            serde_json::from_value(serde_json::to_value(&resting).unwrap()).unwrap();
+        assert_eq!(back, resting);
+
+        let mut hidden = list;
+        hidden.routines[0].event = serde_json::json!({"kind": "a\u{202e}b"});
         assert!(hidden.check().is_err());
     }
 

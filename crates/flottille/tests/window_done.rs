@@ -512,7 +512,7 @@ fn the_dates_are_kept_before_one_is_changed(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_session_of_a_bot_s_dialog_opens_with_the_dialog_closed(cx: &mut TestAppContext) {
+fn a_session_of_what_was_done_behind_a_bot_opens_in_its_place(cx: &mut TestAppContext) {
     let user = user();
     let opened = user.received_requests("session/new").len();
     let run = user

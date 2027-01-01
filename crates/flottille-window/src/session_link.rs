@@ -2287,10 +2287,8 @@ impl Link {
     /// What is coming for a bot, sent; whether some of it came late, which it is at now. A machine of
     /// before knows none of it, as above.
     fn read_coming(&self, conn: &mut Conn) -> Result<bool, String> {
-        let Ok(answer) = conn.ask("bot.coming", json!({"bot": self.root}))? else {
-            return Ok(false);
-        };
-        let coming = crate::coming::Coming::of(&answer);
+        let read = conn.ask("bot.coming", json!({"bot": self.root}))?;
+        let coming = crate::coming::Coming::of(&read.unwrap_or_default());
         let late = coming.rows.iter().any(|row| row.late);
         self.send(SessionUpdate::BotComing(coming));
         Ok(late)

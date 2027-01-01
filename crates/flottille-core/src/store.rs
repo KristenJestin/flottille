@@ -6938,7 +6938,7 @@ impl Store {
         let before = before.and_then(|before| serde_json::from_str::<Value>(&before).ok());
         for part in [
             "projects", "pilots", "routines", "words", "bots", "looks", "cards", "listens",
-            "coming", "takes",
+            "coming", "resting", "takes",
         ] {
             let kept = before.as_ref().and_then(|before| before.get(part).cloned());
             if let (Some(kept), Some(list)) = (kept, list.as_object_mut()) {

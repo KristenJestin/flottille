@@ -219,11 +219,10 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
 
     let entries: Vec<Option<String>> = [
         "bot-menu-sessions-label",
-        "bot-menu-settings-label",
-        "bot-menu-notebook-label",
         "bot-menu-routines-label",
         "bot-menu-memory-label",
         "bot-menu-done-label",
+        "bot-menu-settings-label",
         "bot-menu-default-label",
         "bot-menu-hide-label",
         "bot-menu-remove-label",
@@ -234,12 +233,11 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     assert_eq!(
         entries,
         [
-            Some("All its sessions".to_owned()),
-            Some("Settings…".to_owned()),
-            Some("Notebook".to_owned()),
-            Some("Routines (0)".to_owned()),
-            Some("Memory".to_owned()),
+            Some("Sessions".to_owned()),
+            Some("Coming up".to_owned()),
+            Some("What it knows".to_owned()),
             Some("What was done".to_owned()),
+            Some("Settings…".to_owned()),
             Some("Mark as default".to_owned()),
             Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned())
@@ -262,7 +260,7 @@ fn bot_writes_its_notebook(user: &User, id: &str, text: &str) {
 }
 
 #[gpui_kit::test]
-fn the_menus_notebook_opens_it_read_only_in_the_kits_dialog_and_nothing_of_it_is_on_the_page(
+fn what_it_knows_shows_its_notebook_read_only_and_nothing_of_it_is_on_the_page(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -275,7 +273,7 @@ fn the_menus_notebook_opens_it_read_only_in_the_kits_dialog_and_nothing_of_it_is
     assert!(!present(cx, "bot-notebook-text"));
 
     click(&shell, cx, flottille_window::bots::bot_menu_id());
-    click(&shell, cx, flottille_window::bots::bot_notebook_entry_id());
+    click(&shell, cx, flottille_window::bots::bot_memory_entry_id());
     until(&shell, cx, "the notebook", |cx| {
         present(cx, "bot-notebook-text")
     });
@@ -284,20 +282,19 @@ fn the_menus_notebook_opens_it_read_only_in_the_kits_dialog_and_nothing_of_it_is
         label(cx, "bot-notebook-text").as_deref(),
         Some("Waiting for the checks of #12.")
     );
-    assert!(shell.read_with(cx, |shell, cx| {
-        shell.bot_notebook_dialog().read(cx).is_open()
-    }));
+    assert_eq!(
+        label(cx, "bot-notebook-whose").as_deref(),
+        Some("Its own notes. To change them, tell Ada.")
+    );
     // Read only: no field to type in, no button that saves.
     for gone in ["bot-notebook-save", "bot-notebook-field"] {
         assert!(!present(cx, gone), "{gone}");
     }
 
-    // It closes as the kit's modal does.
+    // It closes as the panel does.
     cx.simulate_keystrokes("escape");
     settle(&shell, cx);
-    assert!(!shell.read_with(cx, |shell, cx| {
-        shell.bot_notebook_dialog().read(cx).is_open()
-    }));
+    assert!(!present(cx, "bot-notebook-text"));
     assert_eq!(
         user.call("bot.notebook", json!({"bot": id})).unwrap()["text"],
         "Waiting for the checks of #12."

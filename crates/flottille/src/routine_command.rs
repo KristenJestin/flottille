@@ -21,6 +21,9 @@ pub enum RoutineAction {
         /// What its session is asked, in your own words
         #[arg(long)]
         prompt: String,
+        /// The bot it is for, by its name: each run's result wakes it
+        #[arg(long)]
+        bot: Option<String>,
         #[command(flatten)]
         fields: Fields,
         #[arg(long)]
@@ -213,10 +216,14 @@ pub fn run(paths: &Paths, action: RoutineAction) -> Result<()> {
             name,
             project,
             prompt,
+            bot,
             fields,
             json,
         } => {
             let mut params = Map::new();
+            if let Some(bot) = bot {
+                params.insert("bot".into(), json!(bot));
+            }
             params.insert("name".into(), json!(name));
             params.insert("project".into(), json!(project));
             params.insert("prompt".into(), json!(prompt));

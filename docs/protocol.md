@@ -4559,11 +4559,13 @@ came late, which it is at now.
  "wakes": [{"wake": "sub-9e8d7c6b5a40", "first": "sub-9e8d7c6b5a40", "number": 1, "at": 1799652600000,
    "why": "the demo: read notes/demo.md"}],
  "routines": [{"routine": "8c1d2e3f4a5b", "name": "Reviews", "schedule": "every day 07:00",
-   "at": 1799046000000, "machine": null}],
+   "at": 1799046000000, "event": null, "paused": false, "machine": null}],
  "zone": {"name": "Europe/Paris", "offset": 3600}}
 ```
 
-- `at` is when, in milliseconds: a routine's is its next run. One with none is not there.
+- `at` is when, in milliseconds: a routine's is its next run, `null` for one that is `paused` or that
+  runs on an `event` (as `routine.add` takes it, its `schedule` then empty). `routines` are all those of
+  the bot: by their next run, then those on an event, then those paused.
 - `wake` is its id, which `wake.change` and `wake.remove` take; `number` what the bot calls it by; `first`
   the id it was first set under, which it keeps as it is changed and `bot.date_set` names.
 - `late` holds the wakes whose hour passed while nothing could wake the bot, as long as the turn that
@@ -4795,8 +4797,8 @@ session of the routine's project, at its time or when its event comes. A routine
   is given; null while no agent has. The user's own edits leave it as it is; cleared, as
   `made_by`, when its bot is removed.
 - `bot`: the bot that owns it (`docs/bots.md`, "Its routines"), `{"id", "name"}`, its name as
-  it is now: the bot that made it with the tool `routine`, which each run's end wakes. Null for
-  one the user or a session made, and once the bot is removed: the routine stays, the user's.
+  it is now: the bot that made it with the tool `routine`, or the one the user made it for, which each
+  run's end wakes. Null for any other the user or a session made, and once the bot is removed: the routine stays, the user's.
   Set when it is made, never changed by an edit.
 - `name`: unique across projects; one shaped as a routine's id (twelve hexadecimal digits) is
   refused, since `routine` takes an id or a name.
@@ -4834,8 +4836,10 @@ without its own runs in, null when the machine's has none.
 #### `routine.add`
 
 `{"name", "project", "prompt", "schedule" | "event", "zone"?, "mode"?, "rings"?, "provider"?,
-"model"?, "effort"?, "missed_hours"?}`, a `schedule` or an `event`; `mode` is `read_only` and
-`rings` `something` when left out.
+"model"?, "effort"?, "missed_hours"?, "bot"?}`, a `schedule` or an `event`; `mode` is `read_only` and
+`rings` `something` when left out. `bot` is the bot it is for, which owns it as one it makes itself
+(`docs/bots.md`, "Its routines"): one of this machine by its id or its name, one of another as
+`<its id>@<the machine's name>`; `not-found` for none, `refused` for a project out of its scope.
 Answers `{"routine"}`. `invalid-params` for both a schedule and an event, or neither, a schedule,
 event, zone, mode or ring it cannot read, an empty name or prompt; `not-found` for a project Flottille does not know; `refused` for a name another
 routine has, or an agent that cannot be chosen.

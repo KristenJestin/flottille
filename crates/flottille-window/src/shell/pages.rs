@@ -425,7 +425,7 @@ impl Shell {
     }
 
     /// The providers of `machine`, as it last listed them.
-    pub(super) fn providers_on(&self, machine: Option<&str>) -> &Providers {
+    pub(crate) fn providers_on(&self, machine: Option<&str>) -> &Providers {
         let aside = self.sides.get(&machine.map(str::to_owned));
         aside.map_or(&self.providers, |pages| &pages.providers)
     }

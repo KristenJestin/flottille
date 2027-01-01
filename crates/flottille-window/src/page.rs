@@ -18,7 +18,7 @@ use gpui_kit::{
     size,
 };
 
-use crate::bots::all_sessions::AllSessions;
+use crate::bots::behind::Behind;
 use crate::composer::Composer;
 use crate::history::Way;
 use crate::model::Place;
@@ -52,10 +52,10 @@ pub enum Page {
         /// The model the session's row reads.
         status: Entity<Status>,
     },
-    /// All the sessions of the bot `bot`, in the panel over its page.
+    /// What is behind the bot `bot`, all its sessions first, in the panel over its page.
     BotSessions {
         bot: String,
-        list: Entity<AllSessions>,
+        list: Entity<Behind>,
     },
     Settings,
     /// A project's own settings: its forges and tracker.

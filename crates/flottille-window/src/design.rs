@@ -80,6 +80,8 @@ pub const SETTING: Pixels = px(46.);
 /// The width of a select at the end of a setting: of one word, of a few.
 pub const SELECT: Pixels = px(152.);
 pub const WIDE_SELECT: Pixels = px(224.);
+/// The width of a small month, beside what it is for or in a form.
+pub const MONTH: Pixels = px(308.);
 /// The width of the choice of who decides, the same on each line so that they make a column.
 pub const ANSWER: Pixels = px(166.);
 /// The square of a service, and the picture in it.
@@ -109,6 +111,15 @@ pub const PANEL: Pixels = px(720.);
 pub const PANEL_MOST: f32 = 0.92;
 /// A line of a list in that panel, of one line of text or of two.
 pub const PANEL_LINE: Pixels = px(56.);
+/// What is coming for a bot, in that panel.
+pub mod coming {
+    use gpui_kit::{Pixels, px};
+
+    /// What is at the side of a card: a day and its number, or a rhythm.
+    pub const WHEN: Pixels = px(70.);
+    /// The least a fact of a routine takes, beside the others, before it goes under them.
+    pub const TILE: Pixels = px(200.);
+}
 
 /// A project's page: its work in one column, what goes with it at its side.
 pub mod project {

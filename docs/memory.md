@@ -667,7 +667,7 @@ notebook").
   same code as on any machine; its own memory is in that machine's store, and the window asks that
   machine for it.
 - **In the window**: a bot's own
-  memory is in its page's "⋯" → Memory: the list and the actions of a project's Memory tab (Pin,
+  memory is in its page's "⋯" → What it knows, under its notebook: the list and the actions of a project's Memory tab (Pin,
   Edit, Move, Copy to my rules, Remove, New entry), its entries alone; a new
   entry there is of its memory. Above the list, what is pending, so that a note the bot made never
   vanishes without a trace: its notes the writer has not filed yet (`3 notes waiting to be filed`),

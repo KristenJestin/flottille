@@ -1,5 +1,5 @@
 //! What was done between two days (`docs/done.md`, "In the window"): the tab Done of a project's
-//! page, and the dialog of a bot's "⋯", of the projects of its scope. A period (7, 14 or 30 days,
+//! page, and a tab of what is behind a bot (`bots/behind.rs`), of the projects of its scope. A period (7, 14 or 30 days,
 //! or two dates), a person, the lines by day or by ticket, and Copy as Markdown. The window
 //! computes nothing: the totals, the lines, the names and the Markdown are the daemon's
 //! (`done.show`), read when it is first shown, when one of these changes, and on Check again. An
@@ -27,8 +27,8 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, ElementId, Entity, EventEmitter,
-    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, TestSupportExt as _, Window, div, px,
+    Global, InteractiveElement, IntoElement, ParentElement, Render, SharedString, Styled,
+    Subscription, TestSupportExt as _, Window, div, px,
 };
 use jiff::ToSpan as _;
 use jiff::civil::Date;
@@ -53,9 +53,6 @@ pub const PERIODS: [(&str, &str); 4] = [
 
 /// How the lines are put together.
 pub const GROUPINGS: [(&str, &str); 2] = [("day", "By day"), ("ticket", "By ticket")];
-
-/// The entry of a bot's menu that opens its dialog.
-pub const ENTRY: &str = "What was done";
 
 /// What the daemon answers a read that another of the same view took the place of.
 const REPLACED: &str = "another read took its place";
@@ -980,8 +977,6 @@ impl DoneTab {
                 let (session, machine) = (session.clone(), machine.clone());
                 shell
                     .update(cx, |shell, cx| {
-                        // A bot's dialog would stay over the page that opens.
-                        shell.close_bot_done(cx);
                         let own = shell.this_machine(cx);
                         match machine.filter(|machine| Some(machine) != own.as_ref()) {
                             Some(machine) => shell.open_elsewhere(machine, session, window, cx),
@@ -1099,7 +1094,7 @@ impl Render for DoneTab {
         }
         let p = palette(cx);
         let markdown = self.answer().map(|answer| answer.markdown.clone());
-        // The dialog says what it is and whose: its section says of what.
+        // The panel says what it is and whose: its section says of what.
         let title = match &self.of {
             Of::Project(_) => "What was done",
             Of::Bot { .. } => "In the projects of its scope",
@@ -1226,71 +1221,6 @@ impl Render for DoneTab {
                     content,
                 ),
             )))
-    }
-}
-
-/// What was done in a bot's scope, from its page's "⋯", in the kit's modal.
-#[derive(Default)]
-pub struct BotDone {
-    /// The bot's name and the view, which stay while the dialog fades out.
-    shown: Option<(String, Entity<DoneTab>)>,
-    open: bool,
-}
-
-impl BotDone {
-    pub fn show(&mut self, name: &str, tab: Entity<DoneTab>, cx: &mut Context<Self>) {
-        self.shown = Some((name.to_owned(), tab));
-        self.open = true;
-        cx.notify();
-    }
-
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        self.open = false;
-        cx.notify();
-    }
-
-    pub fn is_open(&self) -> bool {
-        self.open
-    }
-
-    /// The view shown, while the dialog is open.
-    pub fn tab(&self) -> Option<Entity<DoneTab>> {
-        self.shown
-            .as_ref()
-            .filter(|_| self.open)
-            .map(|(_, tab)| tab.clone())
-    }
-}
-
-impl Render for BotDone {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let name = self
-            .shown
-            .as_ref()
-            .map(|(name, _)| name.clone())
-            .unwrap_or_default();
-        let closes = cx.entity().downgrade();
-        let modal =
-            crate::dialogs::modal("bot-done", format!("What was done: {name}"), self.open, cx)
-                .large()
-                .takes_focus()
-                .on_close(move |_, cx| {
-                    closes.update(cx, |this, cx| this.close(cx)).ok();
-                });
-        match &self.shown {
-            Some((_, tab)) => modal.child(crate::dialogs::following(
-                "bot-done-list",
-                div()
-                    .id("bot-done-list")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(tab.clone()),
-                window,
-                cx,
-            )),
-            None => modal,
-        }
     }
 }
 

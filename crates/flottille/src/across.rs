@@ -5151,6 +5151,61 @@ fn stand_in_agent(
     }
 }
 
+/// The bot the user gives a routine of `project` to, as a routine here names its owner: one of this
+/// machine by its id or its name, one of another as `<its id>@<its machine's name>`, stood in for
+/// here as one that made the routine itself is. Refused for a project out of its scope.
+pub(crate) fn bot_of_the_user(
+    daemon: &Daemon,
+    named: &str,
+    project: &str,
+) -> Result<String, crate::projects::Failure> {
+    use crate::projects::Failure;
+    let covered = |scope: flottille_core::bot::Scope, name: &str| match scope.covers(project) {
+        true => Ok(()),
+        false => Err(Failure::refused(format!(
+            "{project} is no project of {name}'s ({}): add it in its settings",
+            scope.said()
+        ))),
+    };
+    let Some((id, machine)) = named.split_once('@') else {
+        let bot = crate::bots::find(daemon, named)?;
+        covered(bot.scope, &bot.name)?;
+        return Ok(bot.id);
+    };
+    let bots = crate::link::bots_and_cards_elsewhere(daemon);
+    let Some(there) = bots
+        .into_iter()
+        .find(|there| there.bot.id == id && there.name == machine)
+    else {
+        return Err(Failure::new(
+            "not-found",
+            format!("there is no bot {named}"),
+        ));
+    };
+    // A machine of before says no card: what its bot covers is then not known here.
+    if let Some(card) = there.card.filter(|card| !card.all) {
+        let scope = flottille_core::bot::Scope::Projects(card.projects);
+        covered(scope, &there.bot.name)?;
+    }
+    let owner = format!("{id}@{}", there.machine);
+    if daemon.read(|store| store.agent(&owner))?.is_none() {
+        // No call of its made it here: its next one says its own mode and its tools.
+        let agent = stand_in_agent(
+            daemon,
+            owner.clone(),
+            project,
+            &there.bot.name,
+            &there.name,
+            flottille_core::agent::GateMode::Ask,
+            &[],
+        );
+        keep_stand_in(daemon, &agent, &there.name).map_err(|refused| match refused {
+            Refused::Never(why) | Refused::Now(why) => Failure::refused(why),
+        })?;
+    }
+    Ok(owner)
+}
+
 /// Keeps `agent`, a caller of the machine named `name` stood in for here.
 fn keep_stand_in(daemon: &Daemon, agent: &Agent, name: &str) -> Result<Agent, Refused> {
     daemon

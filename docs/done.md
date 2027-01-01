@@ -94,11 +94,11 @@ said. A machine that is off, or of a version that cannot say it, is a line of `N
 
 ## In the window
 
-- **Done**, the last tab of a project's page, and **What was done** in a bot's "⋯", a dialog: a
+- **Done**, the last tab of a project's page, and **What was done**, a tab of what is behind a bot (its "⋯"): a
   period (7, 14 or 30 days, or two dates), a person among those seen, the lines by day (the
   newest first; what is copied keeps the order of time) or by ticket (each says what happened to it),
   the totals, what could not be read, and **Copy as Markdown**. A line opens its page; a session its
-  own, a bot's dialog closing first. It is read when it is first shown, when one of these changes, and
+  own. It is read when it is first shown, when one of these changes, and
   on **Check again**; the wait takes the place of the totals and the lines at every read. The two dates
   start as the days shown, are read once both are whole and in order, and say what is wrong under
   their field. The days are this machine's, whichever machine reads them. Fifty lines are drawn at a

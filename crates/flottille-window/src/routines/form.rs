@@ -5,6 +5,9 @@
 //! of that kind), with one line under it that says what it gives as it is typed; the mode, each
 //! with its one line; and where the result rings. The fields a choice needs unfold when it is
 //! chosen and fold away when another is.
+//!
+//! A bot's page has the same fields in a dialog of its own ([`ForBot`], `coming/dialogs.rs`), with
+//! the project it runs in when the bot has several.
 
 use gpui_design_system::{
     Button, Chosen, Field, ModelChoice, RadioChoices, Select, SelectOption, Switch, changing,
@@ -28,6 +31,7 @@ use crate::extensions::Then as Extension;
 use crate::opening::{For, Opened, Unread};
 use crate::project::input_frame;
 use crate::project_settings::styled_input;
+use crate::sentences::say;
 
 const KINDS: [(&str, &str); 4] = [
     ("workflow_run", "A workflow run ends"),
@@ -80,9 +84,43 @@ struct Texts {
     not_before: Entity<InputState>,
 }
 
+/// A bot a routine is made for, or whose routine is changed.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ForBot {
+    pub id: String,
+    /// Its machine, as this window names it; none for this one.
+    pub machine: Option<String>,
+    /// The name this machine has on the others, for a bot of this machine.
+    pub this_machine: Option<String>,
+    /// The projects of its scope, each on the machine that has it.
+    pub projects: Vec<(String, Option<String>)>,
+    /// The one chosen: none until one is, when it has several.
+    pub chosen: Option<usize>,
+    /// Whether what starts it is chosen over the form.
+    pub trigger_over: bool,
+}
+
+impl ForBot {
+    /// The machine the routine is on, or will be.
+    fn place(&self) -> Option<&(String, Option<String>)> {
+        self.projects.get(self.chosen?)
+    }
+
+    /// The bot, as the machine `on` is told of it.
+    fn named_on(&self, on: &Option<String>) -> String {
+        match (&self.machine, &self.this_machine) {
+            (machine, _) if machine == on => self.id.clone(),
+            (Some(machine), _) | (None, Some(machine)) => format!("{}@{machine}", self.id),
+            (None, None) => self.id.clone(),
+        }
+    }
+}
+
 pub struct RoutineForm {
     shell: ShellOf,
     project: String,
+    /// The bot its routine is for, on that bot's page.
+    bot: Option<ForBot>,
     form: Opened,
     /// The routine edited, by its id; none for a new one.
     editing: Option<String>,
@@ -114,6 +152,7 @@ impl RoutineForm {
         Self {
             shell,
             project,
+            bot: None,
             zone: None,
             machine_zone: None,
             form: Opened::default(),
@@ -132,6 +171,28 @@ impl RoutineForm {
             mode: 0,
             rings: 0,
         }
+    }
+
+    /// The form of a routine of `bot`, drawn in a dialog of its page.
+    pub fn for_bot(shell: ShellOf, bot: ForBot) -> Self {
+        let mut form = Self::new(shell, String::new());
+        form.bot = Some(bot);
+        form
+    }
+
+    /// What starts it is chosen over the form: a schedule, or an event.
+    pub(crate) fn starts_on_event(&mut self, event: bool, cx: &mut Context<Self>) {
+        self.trigger = match event {
+            true => Trigger::Event,
+            false => Trigger::Schedule,
+        };
+        cx.notify();
+    }
+
+    /// The first field, which takes the focus.
+    pub(crate) fn first(&self, cx: &gpui_kit::App) -> gpui_kit::FocusHandle {
+        use gpui_kit::Focusable as _;
+        self.f().name.read(cx).focus_handle(cx)
     }
 
     fn make_fields(window: &mut Window, cx: &mut Context<Self>) -> Fields {
@@ -329,12 +390,12 @@ impl RoutineForm {
         cx.notify();
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.form.close();
         cx.notify();
     }
 
-    fn typed(field: &Entity<InputState>, cx: &Context<Self>) -> String {
+    fn typed(field: &Entity<InputState>, cx: &gpui_kit::App) -> String {
         field.read(cx).value().trim().to_owned()
     }
 
@@ -362,11 +423,11 @@ impl RoutineForm {
     }
 
     /// Why the hour typed is none; `None` when it is one.
-    fn hour_problem(&self, cx: &Context<Self>) -> Option<String> {
+    fn hour_problem(&self, cx: &gpui_kit::App) -> Option<String> {
         not_an_hour(&Self::typed(&self.f().hour, cx))
     }
 
-    fn not_before_problem(&self, cx: &Context<Self>) -> Option<String> {
+    fn not_before_problem(&self, cx: &gpui_kit::App) -> Option<String> {
         let typed = Self::typed(&self.f().texts.not_before, cx);
         if typed.is_empty() {
             return None;
@@ -374,17 +435,23 @@ impl RoutineForm {
         not_an_hour(&typed).map(|why| format!("Not before: {why}"))
     }
 
-    fn ready(&self, cx: &Context<Self>) -> bool {
+    /// Whether it can be saved, and is not being.
+    pub(crate) fn ready(&self, cx: &gpui_kit::App) -> bool {
+        if self.fields.is_none() {
+            return false;
+        }
         let named = !Self::typed(&self.f().name, cx).is_empty();
         let prompt = !self.f().prompt.read(cx).value().trim().is_empty();
+        let placed =
+            self.editing.is_some() || (self.bot.as_ref()).is_none_or(|bot| bot.place().is_some());
         let when = match self.trigger {
             Trigger::Schedule => self.hour_problem(cx).is_none(),
             Trigger::Event => self.not_before_problem(cx).is_none(),
         };
-        named && prompt && when && !self.form.is_waiting()
+        named && prompt && placed && when && !self.form.is_waiting()
     }
 
-    fn save(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn save(&mut self, cx: &mut Context<Self>) {
         if !self.ready(cx) {
             return;
         }
@@ -428,7 +495,14 @@ impl RoutineForm {
                 "routine.edit"
             }
             None => {
-                put("project", self.project.clone().into());
+                let place = self.bot.as_ref().and_then(|bot| Some((bot, bot.place()?)));
+                match place {
+                    Some((bot, (project, machine))) => {
+                        put("project", project.clone().into());
+                        put("bot", bot.named_on(machine).into());
+                    }
+                    None => put("project", self.project.clone().into()),
+                }
                 for (key, value) in [("provider", provider), ("model", model), ("effort", effort)] {
                     if !value.is_empty() {
                         put(key, value.into());
@@ -439,10 +513,24 @@ impl RoutineForm {
         };
         let editing = self.editing.clone();
         let asked = self.form.ask(());
+        cx.notify();
+        if let Some(bot) = &self.bot {
+            let machine = bot.place().and_then(|(_, machine)| machine.clone());
+            let then = crate::coming::Then::Saved {
+                name,
+                editing,
+                asked,
+            };
+            let to = crate::coming::Asked {
+                shell: std::ops::Deref::deref(&self.shell).clone(),
+                bot: bot.id.clone(),
+            };
+            to.ask_on(machine, method, Value::Object(params), then, cx);
+            return;
+        }
         if let Some(id) = &editing {
             self.unread.saving(id, id, &asked, cx);
         }
-        cx.notify();
         perform_later(
             &self.shell,
             Command::Ask {
@@ -655,6 +743,62 @@ impl RoutineForm {
             .into_any_element()
     }
 
+    /// The providers of the machine it runs on.
+    fn providers<'a>(&self, shell: &'a crate::shell::Shell) -> &'a crate::providers::Providers {
+        match &self.bot {
+            Some(bot) => {
+                let machine = bot.place().and_then(|(_, machine)| machine.as_deref());
+                shell.providers_on(machine)
+            }
+            None => shell.providers(),
+        }
+    }
+
+    /// Which project it runs in, when its bot has several.
+    fn project_field(&self, bot: &ForBot, cx: &mut Context<Self>) -> AnyElement {
+        if bot.projects.is_empty() {
+            let said = say!("coming.routine.no_project");
+            let ink = palette(cx).fail;
+            let line = div().id("routine-no-project").text_detail().text_color(ink);
+            return spaced(space::MD, line.reads(said).child(said).test_support())
+                .into_any_element();
+        }
+        let this = cx.entity().downgrade();
+        let options = bot.projects.iter().map(|(project, machine)| {
+            let option = SelectOption::new(SharedString::from(project.clone()), project.clone());
+            match machine {
+                Some(machine) => option.line(machine.clone()),
+                None => option,
+            }
+        });
+        let select = Select::new("routine-project", options, bot.chosen.unwrap_or_default());
+        let select = match bot.chosen {
+            Some(_) => select,
+            None => select.mixed(say!("coming.routine.choose_project")),
+        };
+        let select = select.on_choose(move |at, _, cx| {
+            this.update(cx, |this, cx| {
+                if let Some(bot) = &mut this.bot {
+                    bot.chosen = Some(at);
+                }
+                // Another machine has other programs.
+                this.model = Chosen::First;
+                this.effort = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        spaced(
+            space::MD,
+            Field::new(
+                "routine-project-field",
+                say!("coming.routine.project"),
+                select,
+            ),
+        )
+        .into_any_element()
+    }
+
     /// What the trigger chosen gives, in a line, and whether it is why a field does not parse.
     fn summary(&self, cx: &Context<Self>) -> (String, bool) {
         match self.trigger {
@@ -705,7 +849,7 @@ impl Render for RoutineForm {
         let model = {
             let (entries, offered, chosen) = match self.shell.upgrade() {
                 Some(shell) => {
-                    let providers = shell.read(cx).providers();
+                    let providers = self.providers(shell.read(cx));
                     let offered = crate::model_choice::offered(providers, None);
                     (providers.model_entries(), offered, self.model.clone())
                 }
@@ -734,7 +878,7 @@ impl Render for RoutineForm {
         };
         let unready = {
             let shell = self.shell.upgrade();
-            let providers = shell.map(|shell| shell.read(cx).providers().clone());
+            let providers = shell.map(|shell| self.providers(shell.read(cx)).clone());
             let to_providers = crate::not_ready::opens_providers(self.shell.clone());
             let this = cx.entity().downgrade();
             let leaves = move |window: &mut Window, cx: &mut gpui_kit::App| {
@@ -841,6 +985,11 @@ impl Render for RoutineForm {
         )
         .hint("Your own words: the first message of each run.");
         let schedule = self.trigger == Trigger::Schedule;
+        let bot = self.bot.clone();
+        let project = (bot.as_ref())
+            .filter(|bot| self.editing.is_none() && bot.projects.len() != 1)
+            .map(|bot| self.project_field(bot, cx));
+        let trigger = (!bot.as_ref().is_some_and(|bot| bot.trigger_over)).then_some(trigger);
         let body = stack(space::MD)
             .child(spaced(
                 space::MD,
@@ -851,8 +1000,9 @@ impl Render for RoutineForm {
                 ),
             ))
             .child(spaced(space::MD, prompt))
+            .children(project)
             .child(spaced(space::MD, model))
-            .child(spaced(space::MD, trigger))
+            .children(trigger.map(|trigger| spaced(space::MD, trigger)))
             .child(
                 presence("routine-schedule-block", schedule, self.schedule_fields(cx))
                     .space(space::MD),
@@ -863,6 +1013,10 @@ impl Render for RoutineForm {
             .child(spaced(space::MD, summary))
             .child(spaced(space::MD, mode))
             .child(spaced(space::MD, rings));
+        // Its dialog is the page's.
+        if bot.is_some() {
+            return div().id("routine-fields").child(body).into_any_element();
+        }
         let ready = self.ready(cx);
         let saving = self.form.is_waiting();
         let editing = self.editing.is_some();

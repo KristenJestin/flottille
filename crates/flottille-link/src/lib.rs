@@ -77,7 +77,7 @@ pub use sessions::{
     BotList, BotReaction, CARD_ROLE_LIMIT, CardList, ComingList, ComingRun, FaceList, InFront,
     LightBot, LightCard, LightFace, LightLast, LightLook, LightPilot, LightProject, LightRoutines,
     LightSession, LookList, MOST_BOTS, MOST_SESSIONS, PilotList, ProjectList, ProjectWords,
-    RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
+    RestingList, RestingRoutine, RoutineList, STATES, SessionList, TITLE_LIMIT, WordList,
 };
 pub use shared::{
     Bytes, MOST_VALUES, NAME_LIMIT, SEALED_LIMIT, SHARED_NAMES, SHARED_NAMES_BEFORE, Sealed,

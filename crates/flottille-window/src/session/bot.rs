@@ -254,12 +254,20 @@ impl SessionPage {
 
     /// Shows all that is coming for the bot, the date `key` open when one is named: a bubble its work
     /// is in gives way.
-    pub fn open_coming(&mut self, key: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_coming(
+        &mut self,
+        key: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.bubble_wanted.set(Some(false));
-        if let Some(dialogs) = &self.coming_dialogs {
-            dialogs.update(cx, |dialogs, cx| dialogs.show(key, cx));
-        }
         cx.notify();
+        let (shell, bot) = (self.shell.clone(), self.opened.id.clone());
+        window.defer(cx, move |window, cx| {
+            shell
+                .update(cx, |shell, cx| shell.open_coming(&bot, key, window, cx))
+                .ok();
+        });
     }
 
     /// Change on the card of a date the bot set.

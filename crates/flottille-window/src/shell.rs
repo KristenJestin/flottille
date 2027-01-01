@@ -409,29 +409,23 @@ pub struct Shell {
     run_params: Entity<crate::run_params::RunParams>,
     /// The dialog that makes a group of projects.
     group_form: Entity<GroupName>,
-    /// The bots of the list, the dialog that makes a bot, a bot's settings and its notebook.
+    /// The bots of the list, the dialog that makes a bot, a bot's settings.
     bots_section: Entity<crate::bots::BotsSection>,
     new_bot: Entity<crate::bots::NewBot>,
     bot_settings: Entity<crate::bots::BotSettings>,
-    bot_notebook: Entity<crate::bots::BotNotebook>,
-    bot_memory: Entity<crate::bots::BotMemory>,
-    bot_done: Entity<crate::done::BotDone>,
     /// Each bot's state, as its page reads it, and its picture once read.
     bot_statuses: HashMap<String, Entity<Status>>,
     bot_pictures: HashMap<String, Arc<gpui_kit::Image>>,
-    /// The ⋯ menu of each bot's page, and the menu of its row, each with the count of routines
-    /// it says: a new count builds it again.
-    bot_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
-    bot_row_menus: HashMap<String, ((usize, bool), Entity<gpui_design_system::Menu>)>,
+    /// The ⋯ menu of each bot's page, and the menu of its row, each with whether it is hidden here:
+    /// it is built again as that changes.
+    bot_menus: HashMap<String, (bool, Entity<gpui_design_system::Menu>)>,
+    bot_row_menus: HashMap<String, (bool, Entity<gpui_design_system::Menu>)>,
     /// The sessions each bot launched, as its page lists them.
     bot_sessions: HashMap<String, Entity<crate::bots::BotSessions>>,
-    /// All the sessions of the bot whose list was opened last: one led back to is as it was left.
-    all_sessions: Option<Entity<crate::bots::all_sessions::AllSessions>>,
+    /// What is behind the bot whose panel was opened last: led back to, it is as it was left.
+    bot_behind: Option<Entity<crate::bots::behind::Behind>>,
     /// The sessions of other machines one opened that no list of theirs says any more, by machine.
     wanted_there: HashMap<String, std::collections::BTreeSet<String>>,
-    /// The projects of each bot's routines, as its machine listed them: their count is its
-    /// menus' (#2042).
-    bot_routines: HashMap<String, Vec<String>>,
     /// Each bot's status as its row and its page's header mark it, and their two icons.
     bot_marks: HashMap<String, BotMarks>,
     /// Each removal asked, by the bot's id: what opens after it, taken as it was asked, so that a
@@ -878,9 +872,6 @@ impl Shell {
             let this = this.clone();
             cx.new(|cx| Switcher::new(this, window, cx))
         };
-        let bot_notebook = cx.new(|_| crate::bots::BotNotebook::new());
-        let bot_memory = cx.new(|_| crate::bots::BotMemory::new());
-        let bot_done = cx.new(|_| crate::done::BotDone::default());
         modals.update(cx, |modals, cx| {
             modals.add_view(
                 crate::new_session::NEW_SESSION,
@@ -903,19 +894,6 @@ impl Shell {
                 crate::bots::BotSettings::is_shown,
                 cx,
             );
-            modals.add_view(
-                "bot-notebook",
-                &bot_notebook,
-                crate::bots::BotNotebook::is_open,
-                cx,
-            );
-            modals.add_view(
-                "bot-memory",
-                &bot_memory,
-                crate::bots::BotMemory::is_open,
-                cx,
-            );
-            modals.add_view("bot-done", &bot_done, crate::done::BotDone::is_open, cx);
             modals.add_view(switcher::SWITCHER, &switcher, Switcher::is_open, cx);
         });
         let extensions = cx.new(|_| Registry::new(this.clone().into()));
@@ -1075,17 +1053,13 @@ impl Shell {
             bots_section,
             new_bot,
             bot_settings,
-            bot_notebook,
-            bot_memory,
-            bot_done,
             bot_statuses: HashMap::new(),
             bot_pictures: HashMap::new(),
             bot_menus: HashMap::new(),
             bot_row_menus: HashMap::new(),
             bot_sessions: HashMap::new(),
-            all_sessions: None,
+            bot_behind: None,
             wanted_there: HashMap::new(),
-            bot_routines: HashMap::new(),
             bot_marks: HashMap::new(),
             bot_removals: HashMap::new(),
             default_bot_opened: false,
@@ -1364,7 +1338,7 @@ impl Shell {
         if let Some(page) = self.main.read(cx).project_page().cloned() {
             crate::project::ProjectPage::tick(&page, now, cx);
         }
-        if let Some(done) = self.bot_done.read(cx).tab() {
+        if let Some(done) = self.done_behind(cx) {
             done.update(cx, |done, cx| done.tick(now, cx));
         }
         for page in self.open_pages().cloned().collect::<Vec<_>>() {

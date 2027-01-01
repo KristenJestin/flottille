@@ -126,6 +126,7 @@ impl Shell {
         });
         self.hold_shown_page(cx);
         self.say_way_back(cx);
+        self.give_behind_its_page(cx);
     }
 
     /// The session in the panel leads back to the list it was chosen in, while that one is the place

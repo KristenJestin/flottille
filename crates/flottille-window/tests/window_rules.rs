@@ -355,7 +355,11 @@ fn a_removal_is_asked_before_or_undone_after_never_both() {
 /// The segmented controls that choose between the ways of one dialog, two to four short words at
 /// its top or under the name of what it makes, what is under them being the way's: each named here
 /// on purpose.
-const WAYS: [&str; 2] = ["\"add-project-way\"", "\"connection-reach\""];
+const WAYS: [&str; 3] = [
+    "\"add-project-way\"",
+    "\"connection-reach\"",
+    "\"coming-plan-way\"",
+];
 
 /// The functions that build a dialog and put a segmented control in it.
 fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {

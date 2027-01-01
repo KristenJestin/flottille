@@ -85,10 +85,44 @@ fn a_routine_a_bot_made_on_another_machine_is_among_what_is_coming() {
     assert!(there().is_some());
 }
 
+/// Whether its one routine is there, paused, with no next run.
+fn paused(machine: &Machine, bot: &str) -> bool {
+    let routines = coming(machine, bot, "routines");
+    routines.len() == 1 && routines[0]["paused"] == true && routines[0]["at"].is_null()
+}
+
+/// The user makes it on the machine that has the project, for a bot of another.
+#[test]
+fn a_routine_made_for_a_bot_of_another_machine_is_its_own_there() {
+    let (_hub, pc, server) = machines();
+    let (ada, _mcp) = bot(&pc, "full", json!(["app", "site"]));
+    let made = |bot: &str| {
+        server.user.call(
+            "routine.add",
+            json!({"name": "pages", "project": "site", "prompt": "List the pages to review",
+                "event": {"kind": "mentioned"}, "bot": bot}),
+        )
+    };
+    assert_eq!(made("3f9a1c2b7d04@pc").unwrap_err().0, "not-found");
+    eventually("the bot known there", || made(&format!("{ada}@pc")).is_ok());
+    let shown = server
+        .user
+        .call("routine.show", json!({"routine": "pages"}))
+        .unwrap();
+    assert_eq!(shown["routine"]["bot"]["name"], "Ada");
+
+    eventually("the routine said here", || {
+        !coming(&pc, &ada, "routines").is_empty()
+    });
+    let row = coming(&pc, &ada, "routines").remove(0);
+    assert_eq!(row["event"]["kind"], "mentioned", "{row:#}");
+    assert_eq!(row["machine"], "server", "{row:#}");
+}
+
 /// The machine that holds the routine restarted since it last said it, and the routine was paused
 /// before it said anything again.
 #[test]
-fn a_routine_paused_after_a_restart_of_its_machine_is_no_longer_coming() {
+fn a_routine_paused_after_a_restart_of_its_machine_is_said_paused() {
     let (_hub, pc, server) = machines();
     let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
     passed(&mcp.call(
@@ -109,13 +143,11 @@ fn a_routine_paused_after_a_restart_of_its_machine_is_no_longer_coming() {
         .unwrap();
     on(&pc);
 
-    eventually("nothing comes back", || {
-        coming(&pc, &ada, "routines").is_empty()
-    });
+    eventually("it is paused here", || paused(&pc, &ada));
 }
 
 #[test]
-fn a_routine_paused_on_another_machine_is_no_longer_coming() {
+fn a_routine_paused_on_another_machine_is_said_paused_then_coming_once_resumed() {
     let (_hub, pc, server) = machines();
     let (ada, mcp) = bot(&pc, "full", json!(["app", "site"]));
     passed(&mcp.call(
@@ -132,7 +164,13 @@ fn a_routine_paused_on_another_machine_is_no_longer_coming() {
         .call("routine.pause", json!({"routine": "pages"}))
         .unwrap();
 
-    eventually("nothing coming", || {
-        coming(&pc, &ada, "routines").is_empty()
+    eventually("it is paused here", || paused(&pc, &ada));
+    // Resumed from there, it is the next one again.
+    server
+        .user
+        .call("routine.resume", json!({"routine": "pages"}))
+        .unwrap();
+    eventually("its next run said here", || {
+        coming(&pc, &ada, "routines")[0]["at"].is_u64()
     });
 }
