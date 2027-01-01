@@ -10,24 +10,30 @@
 //! `judge.reset`), read at each judgement: a change reaches the next one; a part's guidance
 //! (Review's, `review.show`…) with its title; and a check's own instructions (`review.show
 //! {part}`), drawn bare, the field and its buttons, under the check's line.
+//!
+//! On the page of the settings a text is read, and "Edit" gives it its field: the one folds away as
+//! the other unfolds.
 
 use gpui_design_system::{
-    Button, Icon, Section, Switch, Toast, Type as _, follow_theme, hoverable, icon, palette,
-    presence, presence_of, space, toast, turning,
+    Button, Icon, Section, Switch, Toast, Type as _, changing, follow_theme, hoverable, icon,
+    palette, presence, presence_of, space, toast, turning,
 };
 use gpui_kit::base::input::{InputEvent, TextareaState};
 use gpui_kit::{
-    AnyElement, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    TestSupportExt as _, Transformation, Window, div, px, radians,
+    AnyElement, AppContext as _, Context, ElementId, Entity, Focusable as _, InteractiveElement,
+    IntoElement, ParentElement, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, TestSupportExt as _, Transformation, Window, div, px, radians,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use crate::a11y::Told as _;
 use crate::actions::Command;
 use crate::commands::{perform_later, spaced, stack};
 use crate::design::{Scale as _, radius};
+use crate::sentences::say;
 use crate::settings::Reveal;
+use crate::settings::card::SettingsCard;
+use crate::settings::frame::as_page;
 
 /// What a project's editor says when its text starts with the global one.
 pub const REPEATS: &str = "These rules repeat the global ones; you can remove that part.";
@@ -53,6 +59,8 @@ pub enum Source {
     Project,
     /// All machines', which this machine follows while it has none of its own.
     All,
+    /// The user's for their bots, which follow the sessions' until there is one.
+    Bots,
 }
 
 /// The rules as the daemon says them (`rules.show`).
@@ -86,6 +94,7 @@ impl Shown {
                 Some("project") => Source::Project,
                 Some("global") => Source::Global,
                 Some("all") => Source::All,
+                Some("bots") => Source::Bots,
                 _ => Source::Default,
             },
             global: value["global"].as_str().unwrap_or_default().to_owned(),
@@ -107,10 +116,14 @@ pub struct RulesEditor {
     shell: crate::commands::ShellOf,
     /// The project it edits the rules of; the user's own for every project when none.
     project: Option<String>,
+    /// It edits what every bot is told, in place of the rules for every project.
+    bots: bool,
     /// It edits the Auto judge's guidance, not the rules.
     judge: bool,
     /// It edits the compactor's guidance, not the rules.
     compaction: bool,
+    /// On the page of the settings the text is read, until "Edit" gives its field.
+    editing: bool,
     /// It edits the guidance of the part of Flottille of that name (Review's), not the rules:
     /// its title, as the window says it.
     part: Option<(String, String)>,
@@ -141,8 +154,10 @@ impl RulesEditor {
         Self {
             shell,
             project,
+            bots: false,
             judge: false,
             compaction: false,
+            editing: false,
             part: None,
             heading: None,
             check: None,
@@ -155,6 +170,14 @@ impl RulesEditor {
             problem: None,
             scope: Default::default(),
             _subscriptions: Vec::new(),
+        }
+    }
+
+    /// The editor of what every bot is told.
+    pub fn bots(shell: crate::commands::ShellOf) -> Self {
+        Self {
+            bots: true,
+            ..Self::new(shell, None)
         }
     }
 
@@ -217,7 +240,9 @@ impl RulesEditor {
     /// Asks the daemon for the rules.
     pub fn read(&self, cx: &mut Context<Self>) {
         let project = self.project.clone();
-        let command = if let Some((name, part, _)) = &self.check {
+        let command = if self.bots {
+            Self::of_bots("rules.show", json!({"bots": true}), false)
+        } else if let Some((name, part, _)) = &self.check {
             Command::GuidanceRead {
                 name: name.clone(),
                 part: Some(part.clone()),
@@ -237,10 +262,24 @@ impl RulesEditor {
         perform_later(&self.shell, command, cx);
     }
 
+    /// What is asked of the bots' text: the answer comes back to this editor.
+    fn of_bots(method: &str, params: Value, written: bool) -> Command {
+        Command::Ask {
+            method: method.into(),
+            params,
+            then: crate::extensions::Then::BotRules { written },
+        }
+    }
+
     /// Saves `text`, or with none resets to the default.
     fn write(&self, text: Option<String>, cx: &mut Context<Self>) {
         let project = self.project.clone();
-        let command = if let Some((name, part, _)) = &self.check {
+        let command = if self.bots {
+            match text {
+                Some(text) => Self::of_bots("rules.set", json!({"bots": true, "text": text}), true),
+                None => Self::of_bots("rules.reset", json!({"bots": true}), true),
+            }
+        } else if let Some((name, part, _)) = &self.check {
             Command::GuidanceWrite {
                 name: name.clone(),
                 part: Some(part.clone()),
@@ -354,6 +393,7 @@ impl RulesEditor {
     pub fn is_own(&self) -> bool {
         let own = match self.project {
             Some(_) => Source::Project,
+            None if self.bots => Source::Bots,
             None => Source::Global,
         };
         self.shown
@@ -391,7 +431,9 @@ impl RulesEditor {
     }
 
     fn make_field(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<TextareaState> {
-        let example = if self.check.is_some() {
+        let example = if self.bots {
+            say!("settings.subjects.bots.told.example")
+        } else if self.check.is_some() {
             "what this check should look for"
         } else if self.part.is_some() {
             "what its agents should look for"
@@ -422,7 +464,7 @@ impl RulesEditor {
             field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
         }
         self.field = Some(field.clone());
-        if !self.is_guidance() {
+        if !self.is_guidance() && !self.bots {
             let added = cx.new(|cx| {
                 let mut field = TextareaState::new(window, cx)
                     .auto_grow(2, 12)
@@ -479,6 +521,9 @@ impl RulesEditor {
             Ok(shown) => {
                 self.problem = None;
                 let keep = (!written || added) && self.is_edited(cx);
+                // What was saved is read again. No field was given since it was sent: until the
+                // answer the field stays, its buttons waiting.
+                self.editing &= !written || added;
                 if !keep && let Some(field) = self.field.clone() {
                     field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
                 }
@@ -521,6 +566,26 @@ impl RulesEditor {
         cx.notify();
     }
 
+    /// Gives the text its field, on the page of the settings.
+    fn edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = true;
+        if let Some(field) = &self.field {
+            let focus = field.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
+        }
+        cx.notify();
+    }
+
+    /// Leaves it: what was typed and not saved goes.
+    fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = false;
+        self.problem = None;
+        if let (Some(shown), Some(field)) = (&self.shown, self.field.clone()) {
+            field.update(cx, |field, cx| field.set_value(&shown.text, window, cx));
+        }
+        cx.notify();
+    }
+
     pub fn reset(&mut self, cx: &mut Context<Self>) {
         if self.waiting || !self.is_own() {
             return;
@@ -542,7 +607,7 @@ impl RulesEditor {
             (true, _, Some(Source::Global)) => "your own",
             (true, _, Some(Source::All)) => "all machines'",
             (true, _, Some(_)) => "Flottille's own",
-            (false, None, Some(Source::Global)) => "your own",
+            (false, None, Some(Source::Global | Source::Bots)) => "your own",
             (false, None, Some(Source::All)) => "all machines'",
             (false, None, Some(_)) => "Flottille's own",
             (false, Some(_), Some(Source::Project)) => "this project's own",
@@ -555,6 +620,9 @@ impl RulesEditor {
     ///
     /// The rules say it in the toast that follows a save, never in a line under the editor.
     fn footer(&self) -> Option<&'static str> {
+        if self.bots {
+            return (!self.is_own()).then(|| say!("settings.subjects.bots.told.follows"));
+        }
         if self.compaction {
             return Some(COMPACTION_REACH);
         }
@@ -579,7 +647,7 @@ impl Render for RulesEditor {
             None => self.make_field(window, cx),
         };
         let scope = self.project.clone().unwrap_or_default();
-        let judge = self.judge;
+        let (bots, judge) = (self.bots, self.judge);
         let compaction = self.compaction;
         let named = match &self.check {
             Some((name, part, _)) => Some(format!("{name}-{part}")),
@@ -587,7 +655,9 @@ impl Render for RulesEditor {
         };
         let id = |part: &str| {
             ElementId::Name(
-                if let Some(name) = &named {
+                if bots {
+                    format!("bot-rules-{part}")
+                } else if let Some(name) = &named {
                     format!("{name}-guidance-{part}")
                 } else if judge {
                     format!("judge-guidance-{part}")
@@ -599,6 +669,10 @@ impl Render for RulesEditor {
                 .into(),
             )
         };
+        // On the page of the settings a text is read, and typed once "Edit" is pressed.
+        let words = self.page_words().filter(|_| as_page(cx));
+        let on_page = words.is_some();
+        let typing = !on_page || self.editing || self.save_shown(cx);
         // Under the field with the gap of whatever column holds it, and `XS` more.
         let footer = div()
             .flex()
@@ -621,6 +695,11 @@ impl Render for RulesEditor {
                     }
                 },
             )))
+            .children(on_page.then(|| {
+                Button::quiet(id("cancel"), say!("common.cancel"))
+                    .disabled(self.waiting)
+                    .on_click(cx.listener(|this, _, window, cx| this.leave(window, cx)))
+            }))
             .child(
                 Button::quiet(id("reset"), "Reset to default")
                     .disabled(!self.is_own() || self.waiting)
@@ -823,79 +902,174 @@ impl Render for RulesEditor {
                     .into_any_element()
             }
         };
+        let body = stack(space::MD)
+            .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
+            .children(global_body)
+            .children(alone_switch.map(|switch| spaced(space::MD, switch)))
+            .children(on_page.then(|| {
+                presence(id("read-block"), !typing, self.read_text(&id, cx)).space(space::MD)
+            }))
+            .child(match on_page {
+                true => presence(id("text-block"), typing, text)
+                    .space(space::MD)
+                    .into_any_element(),
+                false => spaced(space::MD, text).into_any_element(),
+            })
+            .child(
+                presence_of(
+                    id("repeats-block"),
+                    self.shown
+                        .as_ref()
+                        .filter(|shown| shown.repeats)
+                        .map(|_| SharedString::from(REPEATS)),
+                    note(id("repeats")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("cut-block"),
+                    self.shown
+                        .as_ref()
+                        .and_then(|shown| shown.cut.clone())
+                        .map(|cut| SharedString::from(format!("Cut: {cut}."))),
+                    line(id("cut")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("error-block"),
+                    self.shown
+                        .as_ref()
+                        .and_then(|shown| shown.error.clone())
+                        .map(|error| {
+                            SharedString::from(if let Some((_, title)) = &self.part {
+                                format!("{title} does not run until this is fixed: {error}.")
+                            } else if compaction {
+                                format!("Every compaction fails until this is fixed: {error}.")
+                            } else {
+                                format!(
+                                    "The judge asks you about every call until this is \
+                                             fixed: {error}."
+                                )
+                            })
+                        }),
+                    line(id("error")),
+                )
+                .space(space::MD),
+            )
+            .child(
+                presence_of(
+                    id("problem-block"),
+                    self.problem.clone(),
+                    line(id("problem")),
+                )
+                .space(space::MD),
+            )
+            .child(match on_page {
+                true => presence(id("footer-block"), typing, footer)
+                    .space(space::MD + space::XS)
+                    .into_any_element(),
+                false => spaced(space::MD + space::XS, footer).into_any_element(),
+            })
+            .child(self.added_block(&id, cx));
+        // The page of the settings has its own words for each text, over a card as its others.
+        if let Some((title, sentence)) = words {
+            return SettingsCard::new(section)
+                .title(title)
+                .sentence(sentence)
+                .line(div().py(space::MD).child(body))
+                .into_any_element();
+        }
         crate::all_settings::scoped(Section::new(section, title), self.scope.get(), cx)
             .tag(self.origin())
             .sentence(sentence)
-            .child(
-                stack(space::MD)
-                    .children(global_toggle.map(|toggle| spaced(space::MD, toggle)))
-                    .children(global_body)
-                    .children(alone_switch.map(|switch| spaced(space::MD, switch)))
-                    .child(spaced(space::MD, text))
-                    .child(
-                        presence_of(
-                            id("repeats-block"),
-                            self.shown
-                                .as_ref()
-                                .filter(|shown| shown.repeats)
-                                .map(|_| SharedString::from(REPEATS)),
-                            note(id("repeats")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("cut-block"),
-                            self.shown
-                                .as_ref()
-                                .and_then(|shown| shown.cut.clone())
-                                .map(|cut| SharedString::from(format!("Cut: {cut}."))),
-                            line(id("cut")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("error-block"),
-                            self.shown
-                                .as_ref()
-                                .and_then(|shown| shown.error.clone())
-                                .map(|error| {
-                                    SharedString::from(if let Some((_, title)) = &self.part {
-                                        format!(
-                                            "{title} does not run until this is fixed: {error}."
-                                        )
-                                    } else if compaction {
-                                        format!(
-                                            "Every compaction fails until this is fixed: {error}."
-                                        )
-                                    } else {
-                                        format!(
-                                            "The judge asks you about every call until this is \
-                                             fixed: {error}."
-                                        )
-                                    })
-                                }),
-                            line(id("error")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(
-                        presence_of(
-                            id("problem-block"),
-                            self.problem.clone(),
-                            line(id("problem")),
-                        )
-                        .space(space::MD),
-                    )
-                    .child(spaced(space::MD + space::XS, footer))
-                    .child(self.added_block(&id, cx)),
-            )
+            .child(body)
             .into_any_element()
     }
 }
 
 impl RulesEditor {
+    /// The title and the sentence of this text on the page of the settings; none for a project's and
+    /// for a check's.
+    fn page_words(&self) -> Option<(&'static str, &'static str)> {
+        Some(match &self.part {
+            _ if self.project.is_some() || self.check.is_some() => return None,
+            Some(_) => (
+                say!("settings.subjects.reviews.told.title"),
+                say!("settings.subjects.reviews.told.line"),
+            ),
+            None if self.bots => (
+                say!("settings.subjects.bots.told.title"),
+                say!("settings.subjects.bots.told.line"),
+            ),
+            None if self.judge => (
+                say!("settings.subjects.approvals.told"),
+                say!("settings.subjects.approvals.told_line"),
+            ),
+            None if self.compaction => (
+                say!("settings.subjects.sessions.keeps.title"),
+                say!("settings.subjects.sessions.keeps.line"),
+            ),
+            None => (
+                say!("settings.subjects.sessions.told.title"),
+                say!("settings.subjects.sessions.told.line"),
+            ),
+        })
+    }
+
+    /// The text as it is read on the page of the settings, "Edit" at its right; under it, that the
+    /// bots follow the sessions' while they have none of their own.
+    fn read_text(&self, id: &dyn Fn(&str) -> ElementId, cx: &mut Context<Self>) -> AnyElement {
+        let p = palette(cx);
+        let text = (self.shown.as_ref()).map(|shown| shown.text.trim().to_owned());
+        let said = SharedString::from(match text.as_deref() {
+            None => String::new(),
+            Some("") => say!("settings.subjects.no_text").to_owned(),
+            Some(text) => text.to_owned(),
+        });
+        let (read, follows) = (id("read"), id("follows"));
+        let said = changing(id("read-change"), said, move |said| {
+            div()
+                .id(read.clone())
+                .reads(said.clone())
+                .text_interface()
+                .text_color(p.text)
+                .child(said)
+                .test_support()
+                .into_any_element()
+        });
+        let under = self.footer().filter(|_| self.bots).map(SharedString::from);
+        div()
+            .flex()
+            .items_start()
+            .gap(space::LG)
+            .child(
+                div().flex_1().min_w_0().child(said).child(
+                    presence_of(id("follows-block"), under, move |line| {
+                        div()
+                            .id(follows.clone())
+                            .reads(line.clone())
+                            .text_detail()
+                            .text_color(p.mute)
+                            .child(line)
+                            .test_support()
+                            .into_any_element()
+                    })
+                    .space(space::SM),
+                ),
+            )
+            .child(
+                div().flex_none().child(
+                    Button::secondary(id("edit"), say!("common.edit"))
+                        .disabled(self.shown.is_none())
+                        .on_click(cx.listener(|this, _, window, cx| this.edit(window, cx))),
+                ),
+            )
+            .into_any_element()
+    }
+
     /// What was added from the memory, under the text: shown while there is some, editable in
     /// place as the text is, its Save unfolding once it differs from what is saved. It unfolds
     /// when an entry is first copied and folds away when it is emptied and saved.

@@ -14,12 +14,12 @@ const MOST: &str = "Most of the work";
 const SMALL: &str = "Small, clear tasks";
 const SECOND: &str = "A second look at hard work";
 
-const CLAUDE: (&str, &[&str]) = ("claude", &["opus", "sonnet", "haiku"]);
-const CODEX: (&str, &[&str]) = ("codex", &["gpt-large", "gpt-luna"]);
+pub(crate) const CLAUDE: (&str, &[&str]) = ("claude", &["opus", "sonnet", "haiku"]);
+pub(crate) const CODEX: (&str, &[&str]) = ("codex", &["gpt-large", "gpt-luna"]);
 const OPENCODE: (&str, &[&str]) = ("opencode", &["maker/large", "maker/haiku"]);
 
 /// `providers.toml` with those programs turned on alone, new sessions on `chosen`.
-fn enable(user: &User, chosen: Option<&str>, on: &[&str]) {
+pub(crate) fn enable(user: &User, chosen: Option<&str>, on: &[&str]) {
     let mut text = chosen.map_or(String::new(), |provider| {
         format!("[new_session]\nprovider = \"{provider}\"\n")
     });
@@ -51,7 +51,7 @@ fn known(user: &User, provider: &str) -> Vec<String> {
 
 /// A user of those programs, new sessions on the first one, each with the models it offers known; one
 /// that offers none never says it.
-fn user(programs: &[(&str, &[&str])]) -> User {
+pub(crate) fn user(programs: &[(&str, &[&str])]) -> User {
     let user = User::with_fake_providers()
         .with_env("FLOTTILLE_TEST_LIST_MODELS", "1")
         .with_env("FLOTTILLE_TEST_CLOCK", "1");

@@ -680,6 +680,11 @@ The cut of the memory's retention removed entries of a project or of a bot's own
 one. `{"machine", "bot"?}`: another machine's list of bots changed; `bot` is the id of the bot
 that was made, changed or removed there, when it is one bot, and is left out otherwise.
 
+### `bot.starts_changed`
+
+What a new bot starts with was chosen or set back (`bot.set_starts`, `docs/protocol.md`). `data` is empty:
+a client that shows it reads `bot.starts`.
+
 ### `bot.state`
 
 `{"bot", "state", "expression", "unread_since", "last"}`, and `machine` for a bot of another machine, with
@@ -1782,11 +1787,26 @@ lists it (`docs/cli.md`), and a pilot sees it with `events_since`.
 | `words_of` | Only in the event that says the words of an earlier one, or that they no longer come: the mark of that one. It is the agent's last report only when it made none since that one. |
 | `waits_for` | Only when a session a bot leads gave it: the bot's own act its finished work waits for (`merge #12`), masked. |
 
+#### `agent.done`
+
+A session the user launched ended its turn with nothing of it left going, and did not say so itself:
+no report nor question in that turn, no message queued for it, no request that waits, no command of
+its that ends, no agent of its at work, no wake it set, no usage limit it waits for. What it follows
+(a pull request) does not count. Said once for each such end, and not at all while its page is in
+front of the user (`docs/design.md` §11). Never for a bot, a session a bot or another session leads
+(its leader is woken), nor a routine's run. It is a row of the notification centre (`report`), and no
+sign of activity.
+
+| Field | |
+|---|---|
+| `agent` | |
+| `text` | The last message of the session, masked, its first 2,000 characters. |
+
 #### `agent.told`
 
 A bot told the user something with `tell` (`docs/bots.md`, "What the user sees"): its message in
 its conversation, the only one its page shows by default, and a row of the notification centre
-(`told`, which the user's settings treat as a report). Its other events are its work.
+(`told`, which does as a report until the user chooses for it). Its other events are its work.
 
 | Field | |
 |---|---|

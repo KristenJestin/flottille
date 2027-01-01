@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use flottille_core::notification_settings::{
-    DAYS, KINDS, Level, LocalTime, Settings, Sounds, local_time, may_be_off, minute_of,
+    DAYS, Level, LocalTime, SOUND_KINDS, Settings, Sounds, local_time, may_be_off, minute_of,
 };
 use flottille_core::paths::Paths;
 use flottille_core::store::now_ms;
@@ -39,7 +39,7 @@ fn read_file<T: Default>(
 /// What `notifications.toml` and `notification-sounds.toml` say.
 pub fn read(paths: &Paths) -> Result<Settings, String> {
     let mut settings = read_file(&paths.notifications(), Settings::parse)?;
-    settings.chosen = read_file(&paths.notification_sounds(), Sounds::parse)?;
+    settings.take(read_file(&paths.notification_sounds(), Sounds::parse)?);
     Ok(settings)
 }
 
@@ -54,7 +54,7 @@ pub fn load(paths: &Paths) -> Settings {
         Err(why) => (Settings::default(), Some(why)),
     };
     match read_file(&paths.notification_sounds(), Sounds::parse) {
-        Ok(chosen) => settings.chosen = chosen,
+        Ok(sounds) => settings.take(sounds),
         Err(sounds) => why = why.or(Some(sounds)),
     }
     let mut said = SAID.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -93,18 +93,13 @@ pub fn muted(settings: &Settings) -> bool {
 /// its own list of defaults.
 fn said(daemon: &Daemon, settings: &Settings) -> Value {
     let now = now_ms();
-    let kinds: BTreeMap<&str, &str> = KINDS
+    let kinds: BTreeMap<&str, &str> = SOUND_KINDS
         .iter()
         .map(|kind| (*kind, settings.level(kind, None).word()))
         .collect();
-    let sounds: BTreeMap<&str, bool> = KINDS
+    let sounds: BTreeMap<&str, bool> = SOUND_KINDS
         .iter()
-        .map(|kind| {
-            (
-                *kind,
-                settings.sound.kinds.get(*kind).copied().unwrap_or(true),
-            )
-        })
+        .map(|kind| (*kind, settings.sounds_for(kind)))
         .collect();
     json!({
         "kinds": kinds,
@@ -211,10 +206,10 @@ fn apply(
             .map_err(|_| invalid(format!("there is no project {project}")))?;
     }
     for (kind, word) in kinds.into_iter().flatten() {
-        if !KINDS.contains(&kind.as_str()) {
+        if !SOUND_KINDS.contains(&kind.as_str()) {
             return Err(invalid(format!(
                 "{kind} is not a kind of notification: {}",
-                KINDS.join(", ")
+                SOUND_KINDS.join(", ")
             )));
         }
         let level = match word.as_str() {
@@ -268,12 +263,13 @@ fn apply(
                 .ok_or_else(|| invalid("the volume is from 0 to 100"))?;
         }
         for (kind, on) in sound.kinds.into_iter().flatten() {
-            if !KINDS.contains(&kind.as_str()) {
+            if !SOUND_KINDS.contains(&kind.as_str()) {
                 return Err(invalid(format!("{kind} is not a kind of notification")));
             }
-            match on {
+            // A bot's message says it even when it is on: it would follow the reports else.
+            match on && kind != "told" {
                 true => settings.sound.kinds.remove(&kind),
-                false => settings.sound.kinds.insert(kind, false),
+                false => settings.sound.kinds.insert(kind, on),
             };
         }
         if let Some(choice) = sound.choice {
@@ -340,10 +336,11 @@ fn save(daemon: &Daemon, settings: &Settings) -> Result<Value, Failure> {
     let text = settings.to_toml().map_err(invalid)?;
     std::fs::create_dir_all(&paths.config)
         .map_err(|e| Failure::new("unavailable", format!("{}: {e}", paths.config.display())))?;
-    // The sounds' file is written once one was chosen.
-    let sounds = settings.chosen.to_toml().map_err(invalid)?;
-    if read_file(&paths.notification_sounds(), Sounds::parse).as_ref() != Ok(&settings.chosen) {
-        providers::write_in_place(&paths.notification_sounds(), &sounds)
+    // The sounds' file is written once one was chosen, or something for a bot's message.
+    let sounds = settings.sounds_file();
+    if read_file(&paths.notification_sounds(), Sounds::parse).as_ref() != Ok(&sounds) {
+        let text = sounds.to_toml().map_err(invalid)?;
+        providers::write_in_place(&paths.notification_sounds(), &text)
             .map_err(|e| Failure::new("unavailable", format!("notification-sounds.toml: {e}")))?;
     }
     providers::write_in_place(&paths.notifications(), &text)

@@ -55,14 +55,14 @@ impl SettingsPage {
         self.filters
     }
 
-    fn asked_tool_results(&self) -> bool {
+    pub(super) fn asked_tool_results(&self) -> bool {
         self.tool_results_pending.is_some()
             || self.unchanged_pending.is_some()
             || self.outline_pending.is_some()
             || self.filters_pending.is_some()
     }
 
-    fn choose_filters(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_filters(&mut self, cx: &mut Context<Self>) {
         let Some(filters) = self.filters else {
             return;
         };
@@ -78,7 +78,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn choose_outline(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_outline(&mut self, cx: &mut Context<Self>) {
         let Some(outline) = self.outline else {
             return;
         };
@@ -94,7 +94,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn choose_unchanged(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn choose_unchanged(&mut self, cx: &mut Context<Self>) {
         let Some(unchanged) = self.unchanged else {
             return;
         };
@@ -111,7 +111,7 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn choose_tool_results(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
+    pub(super) fn choose_tool_results(&mut self, limit: Option<usize>, cx: &mut Context<Self>) {
         if self.asked_tool_results() || self.tool_results.is_none() {
             return;
         }

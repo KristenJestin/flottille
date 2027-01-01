@@ -3,7 +3,9 @@
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::{HOVER, PANEL};
-use gpui_design_system::{Icon, changing, fade, hoverable, icon, palette, presence, space, tipped};
+use gpui_design_system::{
+    Icon, ModelChoice, changing, fade, hoverable, icon, palette, presence, space, tipped,
+};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
@@ -91,6 +93,8 @@ impl RenderOnce for SettingsCard {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let p = palette(cx);
         let id = self.id;
+        // Nothing over it: the room of a name would part it from what comes before.
+        let bare = self.title.is_none() && self.sentence.is_none() && self.trailing.is_none();
         let words = div()
             .flex_1()
             .min_w_0()
@@ -146,10 +150,10 @@ impl RenderOnce for SettingsCard {
             .flex_col()
             .child(
                 div()
-                    .min_h(HEAD)
+                    .min_h(if bare { space::MD } else { HEAD })
                     .pl(space::LG)
                     .pr(space::XS)
-                    .pb(step::SNUG)
+                    .when(!bare, |d| d.pb(step::SNUG))
                     .flex()
                     .items_end()
                     .gap(step::WIDE)
@@ -212,6 +216,18 @@ pub(crate) fn setting(
                 })),
         )
         .child(div().flex_none().child(control))
+}
+
+/// A line whose control is a model: its name and a hint at the left, the model at the right.
+pub(crate) fn model_line(
+    id: &str,
+    name: &'static str,
+    hint: Option<&'static str>,
+    choice: ModelChoice,
+    cx: &App,
+) -> Div {
+    let choice = choice.compact().unlabelled(name);
+    setting(id, name, hint.map(SharedString::from), choice, cx)
 }
 
 /// The room of a line of a card.
