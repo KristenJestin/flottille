@@ -1350,6 +1350,7 @@ Connections' own (`docs/extensions.md`, "Connections"), the user's door alone: n
 reaches them. A connection is answered as its declaration (`name`, `about`, `enabled`, `command`
 or `url`, `env`, `headers`, `only`, `except`, `client_id`, `idle_minutes`) with `tool`, `state` (`off`, `awaiting
 review`, `cut off`, `signed out` or `ready`), `review_due`, `cut_off` (what changed, or `null`),
+`cut_off_at` (when it was seen, in milliseconds, or `null`),
 `signed_out` (why it must sign in again, or `null`), `running`, `failing` (why its
 server did not start, or `null`), `server` (`{name, version}` as accepted) and `actions` (`[{name,
 setting}]`, `setting` being `judged`, `passes`, `asked` or `off`).

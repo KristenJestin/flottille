@@ -80,6 +80,11 @@ pub const SETTING: Pixels = px(46.);
 /// The width of a select at the end of a setting: of one word, of a few.
 pub const SELECT: Pixels = px(152.);
 pub const WIDE_SELECT: Pixels = px(224.);
+/// The width of the choice of who decides, the same on each line so that they make a column.
+pub const ANSWER: Pixels = px(166.);
+/// The square of a service, and the picture in it.
+pub const SERVICE: Pixels = px(32.);
+pub const SERVICE_PICTURE: Pixels = px(18.);
 /// What is between two groups of fields of a dialog.
 pub const GROUPS: Pixels = px(28.);
 /// The picture of what a line of a choice names, and how high a list of them gets before it

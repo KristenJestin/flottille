@@ -348,8 +348,9 @@ fn a_removal_is_asked_before_or_undone_after_never_both() {
 // ── 4. Every control has a visible label: no segmented control in a dialog's form ──────────────
 
 /// The segmented controls that choose between the ways of one dialog, two to four short words at
-/// its top, what is under them being the way's: each named here on purpose.
-const WAYS: [&str; 1] = ["\"add-project-way\""];
+/// its top or under the name of what it makes, what is under them being the way's: each named here
+/// on purpose.
+const WAYS: [&str; 2] = ["\"add-project-way\"", "\"connection-reach\""];
 
 /// The functions that build a dialog and put a segmented control in it.
 fn segmented_in_a_dialog(source: &str) -> Vec<(usize, String)> {
@@ -1381,8 +1382,9 @@ fn no_internal_word_reaches_the_window() {
 /// device that exists already and joins the user's list ("Add a device", `docs/remote.md`), an
 /// account the user has with its program ("Add an account", `docs/agents.md`), a model a provider
 /// offers, which joins those a bot may use ("Add a model", `docs/bots.md`), a key the user has with
-/// the service it opens ("Add a key", `docs/vault.md`).
-const ADDS: [&str; 7] = [
+/// the service it opens ("Add a key", `docs/vault.md`), a service that is there without Flottille
+/// ("Add a service", `docs/extensions.md`).
+const ADDS: [&str; 8] = [
     "Add a project",
     "Add this project",
     "Add this folder",
@@ -1390,6 +1392,7 @@ const ADDS: [&str; 7] = [
     "Add an account",
     "Add a model",
     "Add a key",
+    "Add a service",
 ];
 
 /// A button or a dialog that creates and says "Add …": it says "New …" (a dialog's own button

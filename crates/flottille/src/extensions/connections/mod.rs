@@ -111,6 +111,11 @@ pub const EXTENSION: Extension = Extension {
     -- start (JSON: [version, why]), until the user accepts a review or turns it off (#1764).
     ALTER TABLE ext_connections_connections ADD COLUMN changed TEXT;
     ",
+        "
+    -- When it was cut off, for the user who looks at what changed (#2833): none for one cut off
+    -- before this was kept.
+    ALTER TABLE ext_connections_connections ADD COLUMN cut_off_at INTEGER;
+    ",
     ],
     methods: Methods {
         prefix: "connection",
@@ -1423,6 +1428,8 @@ struct Row {
     seen: Option<Listing>,
     seen_for: Option<String>,
     cut_off: Option<String>,
+    /// When it was, in milliseconds: written by the store's own line, never by a change of the row.
+    cut_off_at: Option<i64>,
     signed_out: Option<String>,
     /// The version of its server that changed what its adapter relies on, and why it does not
     /// start.
@@ -1452,8 +1459,8 @@ fn parsed<T: serde::de::DeserializeOwned>(text: Option<String>) -> Option<T> {
 fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
     let found = tables
         .query_row(
-            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed \
-             FROM ext_connections_connections WHERE name = ?1",
+            "SELECT pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed, \
+             cut_off_at FROM ext_connections_connections WHERE name = ?1",
             [name],
             |row| {
                 Ok((
@@ -1465,20 +1472,24 @@ fn row_in(tables: &Connection, name: &str) -> Result<Option<Row>> {
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, Option<String>>(6)?,
                     row.get::<_, Option<String>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
                 ))
             },
         )
         .optional()?;
     Ok(found.map(
-        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed)| Row {
-            pin: parsed(pin),
-            pinned_for,
-            settings: serde_json::from_str(&settings).unwrap_or_default(),
-            seen: parsed(seen),
-            seen_for,
-            cut_off,
-            signed_out,
-            changed: parsed(changed),
+        |(pin, pinned_for, settings, seen, seen_for, cut_off, signed_out, changed, cut_off_at)| {
+            Row {
+                pin: parsed(pin),
+                pinned_for,
+                settings: serde_json::from_str(&settings).unwrap_or_default(),
+                seen: parsed(seen),
+                seen_for,
+                cut_off,
+                cut_off_at,
+                signed_out,
+                changed: parsed(changed),
+            }
         },
     ))
 }
@@ -1531,11 +1542,13 @@ fn write_row_if(
         tables.execute(
             "INSERT INTO ext_connections_connections \
              (name, pin, pinned_for, settings, seen, seen_for, cut_off, accepted_at, signed_out, \
-             changed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
+             changed, cut_off_at) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, iif(?7 IS NULL, NULL, ?11)) \
              ON CONFLICT (name) DO UPDATE SET pin = ?2, pinned_for = ?3, settings = ?4, \
              seen = ?5, seen_for = ?6, cut_off = ?7, accepted_at = coalesce(?8, accepted_at), \
-             signed_out = ?9, changed = ?10",
+             signed_out = ?9, changed = ?10, \
+             cut_off_at = CASE WHEN ?7 IS NULL THEN NULL WHEN cut_off IS ?7 THEN cut_off_at \
+             ELSE ?11 END",
             params![
                 name,
                 text(&row.pin),
@@ -1549,6 +1562,7 @@ fn write_row_if(
                 row.changed
                     .as_ref()
                     .map(|changed| serde_json::to_string(changed).expect("JSON")),
+                flottille_core::store::now_ms(),
             ],
         )?;
         let event = match event {
@@ -2782,6 +2796,7 @@ fn connection_json(daemon: &Daemon, declaration: &Declaration, on: bool) -> Valu
                     || row.pinned_for.as_deref() != Some(&declaration.digest())))
     );
     entry["cut_off"] = json!(row.cut_off);
+    entry["cut_off_at"] = json!(row.cut_off_at);
     entry["signed_out"] = json!(row.signed_out);
     entry["running"] = json!(client::running(daemon, &declaration.name));
     entry["failing"] = json!(failing(daemon, declaration));
