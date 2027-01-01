@@ -1018,6 +1018,8 @@ fn space_behind_an_open_dialog_answers_nothing(cx: &mut TestAppContext) {
         stops.push(on);
     }
     assert!(stops.len() > 3, "its fields and its modes");
+    // The first is its cross, which Space would press: its name is next.
+    t.tab(false);
     t.press("space");
     t.tab(true);
     assert!(within(&mut t), "Shift+Tab too");
