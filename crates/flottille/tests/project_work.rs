@@ -372,11 +372,11 @@ fn a_bot_s_task_names_its_piece_and_says_it_waits_for_the_user() {
     );
     assert!(!added.error, "{}", added.text);
 
-    let pieces = pieces_once(&user, "the piece of the task", |pieces| {
-        pieces.len() == 1 && pieces[0]["state"] == "waiting_for_you"
-    });
+    let waits = |pieces: &[Value]| pieces.len() == 1 && pieces[0]["state"] == "waiting_for_you";
+    let pieces = pieces_once(&user, "the piece of the task", waits);
 
     let piece = &pieces[0];
+    assert_eq!(piece["asks"], Value::Null, "it only says that it waits");
     // The key it holds is not said twice.
     assert_eq!(piece["title"], "Sign in again", "{piece}");
     assert_eq!(
@@ -391,4 +391,77 @@ fn a_bot_s_task_names_its_piece_and_says_it_waits_for_the_user() {
         String::from_utf8_lossy(&ran.stdout),
         "Waiting for you\n  Sign in again (#5, api #12)\n"
     );
+    assert_eq!(
+        work(&user)["bots"],
+        json!([{"id": bot, "name": "Ada", "machine": null, "open": 1}])
+    );
+
+    // What it asks is answered on its own card.
+    let question = json!({"question": "Keep the old sign-in?\nTwo people use it."});
+    let asked = mcp.call("ask", question);
+    assert!(!asked.error, "{}", asked.text);
+    let pieces = pieces_once(&user, "what it asks", |pieces| {
+        waits(pieces) && !pieces[0]["asks"].is_null()
+    });
+    assert_eq!(
+        pieces[0]["asks"],
+        json!({"agent": bot, "machine": null, "text": "Keep the old sign-in?"})
+    );
+}
+
+#[test]
+fn the_bots_of_a_project_are_those_that_cover_it_who_has_work_there_first() {
+    let user = user();
+    let other = user.path("work/other");
+    user.git_init(&other);
+    std::fs::write(other.join("README.md"), "other\n").unwrap();
+    user.git(&other, &["add", "."]);
+    user.git(&other, &["commit", "--quiet", "-m", "start"]);
+    user.call("project.add", json!({"folder": other, "name": "other"}))
+        .unwrap();
+    for (name, scope) in [
+        ("Ada", json!("all")),
+        ("Bea", json!(["other"])),
+        ("Cleo", json!(["app"])),
+    ] {
+        let look = json!({"colour": "#3b82f6"});
+        user.call(
+            "bot.create",
+            json!({"name": name, "look": look, "scope": scope}),
+        )
+        .unwrap();
+    }
+    let named = || {
+        let work = work(&user);
+        let bots = work["bots"].as_array().unwrap().iter();
+        bots.map(|bot| {
+            (
+                bot["name"].as_str().unwrap().to_owned(),
+                bot["open"].clone(),
+            )
+        })
+        .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        named(),
+        [("Ada".into(), json!(0)), ("Cleo".into(), json!(0))]
+    );
+
+    let listed = user.call("bot.list", json!({})).unwrap();
+    let bots = listed["bots"].as_array().unwrap();
+    let cleo = bots.iter().find(|bot| bot["name"] == "Cleo").unwrap();
+    let cleo = cleo["id"].as_str().unwrap();
+    let opened = user.received_requests("session/new").len();
+    user.call("bot.send", json!({"bot": cleo, "message": "hello"}))
+        .unwrap();
+    let (url, authorization) = server_of(&user, opened);
+    let added = Mcp::initialize(&url, &authorization).call(
+        "bot_task",
+        json!({"action": "add", "title": "Sign in again", "ticket": "https://github.com/acme/api/issues/5"}),
+    );
+    assert!(!added.error, "{}", added.text);
+
+    eventually("who has work there comes first", || {
+        named() == [("Cleo".into(), json!(1)), ("Ada".into(), json!(0))]
+    });
 }
