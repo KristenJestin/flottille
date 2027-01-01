@@ -86,7 +86,7 @@ impl Shell {
         }
         self.hidden_serial += 1;
         self.hidden_changed(window, cx);
-        if hide && self.selected == Some(Selection::Bot(id.to_owned())) {
+        if hide && self.shows_bot(id) {
             self.leave_bot_page(next, window, cx);
         }
         let name = self
@@ -217,7 +217,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(Selection::Bot(id)) = self.selected.clone()
+        if let Some(Selection::Bot(id) | Selection::BotSessions(id)) = self.selected.clone()
             && self.is_bot_hidden(&id)
             && !before.contains(&id)
         {

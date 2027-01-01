@@ -423,6 +423,7 @@ no device calls a `local` one over a link (`docs/remote.md`, "Roles").
 | `bot.show` | read |
 | `bot.notebook` | read |
 | `bot.tasks` | read |
+| `bot.sessions` | read |
 | `bot.coming` | read |
 | `bot.past` | read |
 | `bot.listens` | read |
@@ -4507,6 +4508,39 @@ request held for them), as its own window says it; `model` the model it runs on 
 (`{"key", "url"}`), `null` when it has none. A session of another machine is drawn from the ghost
 this machine keeps of it, as that machine's own tree says it. Read only: the bot makes and moves its
 tasks with `bot_task`, and no method changes one for the user.
+
+#### `bot.sessions`
+
+`{"bot"}` → `{"bot", "counts", "sessions": […], "more"}`: every session of a bot of this machine
+(`docs/bots.md`, "All its sessions"), those it launched or took for a task, on any machine, ended ones
+included, in the order a client shows them.
+
+```json
+{"bot": "3f9a1c2b7d04",
+ "counts": {"waiting_for_you": 0, "at_work": 1, "at_rest": 0, "done": 1},
+ "sessions": [
+   {"id": "7c1d2e3f4a5b", "title": "Fix the login redirect", "group": "at_work", "state": "working",
+    "needs_you": false, "machine": null, "project": "atlas",
+    "task": {"id": 12, "title": "Fix the login redirect"}, "at": 1799046000000},
+   {"id": "0b9a8c7d6e5f", "title": "Names of the stations", "group": "done", "state": "ended",
+    "needs_you": false, "machine": "server", "project": "atlas", "task": null, "at": 1798786800000}],
+ "more": false}
+```
+
+- `group` is the part of the list it is in, and the list is in their order: `waiting_for_you` (a question
+  or a held request of its waits for the user), `at_work` (a turn runs), `at_rest`, `done` (it ended or
+  failed, `state` saying which). In each, the last `at` first. `counts` counts them all.
+- `at` is its last exchange, or its end; for one of another machine that ended, when its bot last heard
+  of it.
+- `title` is the one every client shows (`shown_title`), the one it was launched with while nothing says its
+  work, `""` when it has none either.
+- `task` is the task it is for, an open one before one that is over, `null` for none.
+- `machine` is the name of the other machine it runs on, `null` for this one. One its machine lists no
+  more and never said ended is at rest, `state` `unknown`.
+- The run of a routine is not listed (`routine.list` has it), unless it waits for the user.
+- `more` says that the last ones were left out, more than one answer holds.
+
+A daemon of before refuses it as an unknown method: a client then shows the sessions it knows of.
 
 #### `bot.coming`
 

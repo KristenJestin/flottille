@@ -97,7 +97,7 @@ impl Shell {
         let main = self.main.read(cx);
         Some(match self.selected.as_ref()? {
             Selection::Session(id) => format!("session:{id}"),
-            Selection::Bot(id) => format!("bot:{id}"),
+            Selection::Bot(id) | Selection::BotSessions(id) => format!("bot:{id}"),
             Selection::Project(name) => format!("project:{name}"),
             Selection::Settings => {
                 let at = main.settings_frame().read(cx).at(cx);
@@ -312,6 +312,8 @@ impl Shell {
         match (&visit.machine, &visit.selection) {
             // One of this machine asked for already is read again with every read.
             (None, Selection::Session(id)) if self.seen.wants(id) => true,
+            // Made again as it is gone back to.
+            (_, Selection::BotSessions(id)) => self.snapshot.bot(id).is_some(),
             (machine, selection) if *machine == self.front => {
                 self.page_of(selection, cx) != Page::Empty
             }
@@ -466,7 +468,7 @@ impl Shell {
             }
         }
         // So are a bot's, whose page is its conversation, on whichever machine it runs.
-        if let Selection::Bot(id) = &selection
+        if let Selection::Bot(id) | Selection::BotSessions(id) = &selection
             && let Some(session) = self.bot_session(id)
         {
             self.read_session(&session);
@@ -530,6 +532,9 @@ impl Shell {
         if self.selected == Some(Selection::Settings) && selection != Selection::Settings {
             self.settings.update(cx, |page, cx| page.leave(cx));
         }
+        if let Selection::BotSessions(id) = &selection {
+            self.hold_bot_sessions(id, window, cx);
+        }
         let page = self.page_of(&selection, cx);
         // A session of this machine the read left out (one that ended before those "Ended"
         // lists) is read for its page, which shows once it is (#1744).
@@ -546,6 +551,7 @@ impl Shell {
         self.show_page(page, window, cx);
         self.say_reading(cx);
         self.refresh_project(cx);
+        self.read_bot_sessions(cx);
     }
 
     /// What the front machine's pages read once, the first time one of them is shown: the parts
@@ -588,6 +594,7 @@ impl Shell {
                 },
                 _ => Page::Empty,
             },
+            Selection::BotSessions(id) => self.bot_sessions_page(id, cx),
             Selection::Settings => Page::Settings,
             // A dialog over the page, never a page.
             Selection::WhatsNew => Page::Empty,

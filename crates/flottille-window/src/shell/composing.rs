@@ -60,7 +60,13 @@ impl Shell {
                 found.map(|session| session.project.clone())
             }
             // A bot has no project: the first shown is the dialog's.
-            Some(Selection::Bot(_) | Selection::Settings | Selection::WhatsNew) | None => None,
+            Some(
+                Selection::Bot(_)
+                | Selection::BotSessions(_)
+                | Selection::Settings
+                | Selection::WhatsNew,
+            )
+            | None => None,
         }
         // A hidden project's page can be open (a notification opens it), and no session starts
         // there; nor in one that is gone, its page still there.
