@@ -961,6 +961,11 @@ impl Row {
                         }
                         let grew = markdown.bytes != piece.len();
                         markdown.bytes = piece.len();
+                        let language = super::markdown::language(piece);
+                        if markdown.language != language {
+                            markdown.language = language;
+                            cx.notify();
+                        }
                         (markdown.state.clone(), grew)
                     });
                     self.parsed += if grew { piece.len() } else { 0 };
@@ -983,6 +988,7 @@ impl Row {
                         page,
                         draws: crate::drawn_blocks::may_draw(piece),
                         bytes: piece.len(),
+                        language: super::markdown::language(piece),
                         pictures,
                         paths,
                         offset,

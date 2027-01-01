@@ -1056,8 +1056,6 @@ pub fn compacted_text(data: &Value) -> String {
 pub struct Summary {
     /// Its thoughts, calls and deliveries.
     pub steps: usize,
-    /// The kinds of its calls and deliveries, in the order they were first used.
-    pub kinds: Vec<String>,
     pub failed: usize,
     /// The calls refused for their input and made again right.
     pub retried: usize,
@@ -1082,18 +1080,11 @@ impl Summary {
             start = start.min(at);
             end = end.max(at);
         };
-        let mut thought = false;
-        let kind = |kinds: &mut Vec<String>, name: &str| {
-            if !kinds.iter().any(|k| k == name) {
-                kinds.push(name.to_owned());
-            }
-        };
         for (block, &at) in blocks.iter().zip(times) {
             seen(at);
             match block {
                 Block::Thought { since, until, .. } => {
                     summary.steps += 1;
-                    thought = true;
                     seen(*since);
                     if let Some(at) = until {
                         seen(*at);
@@ -1102,7 +1093,6 @@ impl Summary {
                 Block::Steps { calls } => {
                     for call in calls.iter().filter(|call| !call.hidden()) {
                         summary.steps += 1;
-                        kind(&mut summary.kinds, &call.name);
                         summary.calls += 1;
                         if let Some(by) = &call.allowed_by {
                             match summary.allowed.iter_mut().find(|(seen, _)| seen == by) {
@@ -1121,31 +1111,22 @@ impl Summary {
                         }
                     }
                 }
-                Block::Notice { kind: name, .. } => {
-                    summary.steps += 1;
-                    kind(&mut summary.kinds, name);
-                }
-                Block::Report { .. } => {
-                    summary.steps += 1;
-                    kind(&mut summary.kinds, "report");
-                }
+                Block::Notice { .. } | Block::Report { .. } => summary.steps += 1,
                 _ => {}
             }
-        }
-        if summary.kinds.is_empty() && thought {
-            summary.kinds.push("thought".into());
         }
         summary.ms = (summary.running.is_none() && start <= end).then(|| end - start);
         summary
     }
 }
 
-/// A call that runs, as a group's line names it: a command by its line, else the tool.
+/// A call that runs, as a group's line names it: a command by its line, another by what it does, never
+/// by its tool's raw name.
 fn running(call: &Call) -> String {
     let input: Option<Value> = serde_json::from_str(&call.args).ok();
     match input.as_ref().and_then(|input| input["line"].as_str()) {
         Some(line) => format!("running {line}"),
-        None => format!("running {}", call.name),
+        None => crate::session::step_said(call).unwrap_or_else(|| say!("steps.working").into()),
     }
 }
 
@@ -5789,7 +5770,7 @@ mod tests {
         assert!(calls[1].hidden());
         assert!(!is_hidden(&c.blocks()[0]), "the read is still a step");
         let said = Summary::of(c.blocks(), c.times());
-        assert_eq!((said.steps, said.kinds), (1, vec!["fs_read".to_owned()]));
+        assert_eq!(said.steps, 1);
         c.apply(&event(
             4,
             "agent.tool_call",

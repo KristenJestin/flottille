@@ -74,6 +74,7 @@ pub use reply::{
 };
 pub use requests::Asker;
 pub use row::parts::{HIDE_ITS_WORK, SEE_ITS_WORK};
+pub(crate) use row::steps::said as step_said;
 pub(crate) use row::thumbnails;
 pub use row::{ApprovalCard, RemoteMark, Row, SubAgent, command_chips};
 pub use sending::{AGENT_ENDED, AGENT_FAILED, NEVER_READ, NOT_INTERRUPTED, NOT_SENT_LINE, RETRY};

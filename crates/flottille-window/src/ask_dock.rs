@@ -310,7 +310,7 @@ impl AskDock {
     }
 
     /// Whether anything waits.
-    fn waits(&self, cx: &App) -> bool {
+    pub(crate) fn waits(&self, cx: &App) -> bool {
         !self.cards.is_empty()
             || (self.held.as_ref()).is_some_and(|(held, _)| held.read(cx).waits())
     }
@@ -428,7 +428,7 @@ impl AskDock {
     }
 
     /// Whether a card shows, one on its way in or out included.
-    fn is_open(&self, cx: &App) -> bool {
+    pub(crate) fn is_open(&self, cx: &App) -> bool {
         let now = cx.background_executor().now();
         self.waits(cx) || self.open.is_running(now)
     }

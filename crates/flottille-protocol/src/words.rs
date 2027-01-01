@@ -633,6 +633,15 @@ pub fn task_put_back_message(title: &str) -> String {
     format!("Put the task \"{title}\" back in your tasks.")
 }
 
+/// What the user hands a ticket with, to a bot of its project or to a new session.
+pub fn ticket_given(project: &str, key: &str, title: &str, url: Option<&str>) -> String {
+    let asked = format!("Take the ticket {key} of {project}: {title}");
+    match url {
+        Some(url) => format!("{asked}\n{url}"),
+        None => asked,
+    }
+}
+
 /// What the Tasks section of a bot's rail says when it has no open task, and under a task that
 /// has no session yet.
 pub const NO_OPEN_TASK: &str = "No open task.";

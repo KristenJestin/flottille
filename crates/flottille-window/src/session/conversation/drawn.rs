@@ -44,8 +44,8 @@ impl ConversationView {
         .into_any_element()
     }
 
-    /// A group's line: how many steps, their kinds, how many failed and how long it took, or
-    /// the step running now; a click unfolds its rows.
+    /// A group's line: how many steps and how long they took, how many failed, or the step running
+    /// now; a click unfolds its rows.
     fn render_group_line(
         &mut self,
         segment: usize,
@@ -56,7 +56,7 @@ impl ConversationView {
             return div().into_any_element();
         };
         // A request that waits for the user before any step ran (a launch held for them): the
-        // line says what the session waits for, not `0 steps · 0.0s`.
+        // line says what the session waits for, not `0 steps, 0.0s`.
         let deciding = group.summary.steps == 0
             && group
                 .needs
@@ -84,22 +84,15 @@ impl ConversationView {
         );
         let said = SharedString::from(pieces.join(" · "));
         let turn = turning(id("-chevron"), open, window, cx);
-        // The kinds and the running step are what can be long: they are cut with an ellipsis,
-        // whole in a tooltip. The count, the failures and the time keep their room.
+        // The running step is what can be long: it is cut with an ellipsis, whole in a tooltip. The
+        // count, the time and the failures keep their room.
         let running = group.summary.running.clone();
-        let kinds = (!group.summary.kinds.is_empty()).then(|| group.summary.kinds.join(", "));
         let shown: Vec<AnyElement> = pieces
             .into_iter()
             .enumerate()
             .map(|(n, piece)| {
                 let lead = if n == 0 { "" } else { " · " };
-                let part = if running.as_ref() == Some(&piece) {
-                    Some("running")
-                } else if n == 1 && kinds.as_ref() == Some(&piece) {
-                    Some("kinds")
-                } else {
-                    None
-                };
+                let part = (running.as_ref() == Some(&piece)).then_some("running");
                 let counted = [(&failed, "-failed", p.fail), (&retried, "-retried", p.mute)]
                     .into_iter()
                     .find(|(said, ..)| said.as_ref() == Some(&piece))

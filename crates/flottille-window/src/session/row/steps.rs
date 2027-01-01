@@ -92,6 +92,11 @@ fn sentence(call: &Call) -> Option<String> {
     })
 }
 
+/// What a step does, in one sentence; none for a tool it has no words for.
+pub(crate) fn said(call: &Call) -> Option<String> {
+    sentence(call).map(|said| said.replace(WHAT, &what(call)))
+}
+
 /// What a step is of: its file, the line it ran, the words it looked for.
 fn what(call: &Call) -> String {
     if let Some(path) = &call.path {

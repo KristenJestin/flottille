@@ -1860,6 +1860,11 @@ English. Screens of the milestone "The window":
   session (the confirmation of the session page, counting the agents that end) and, on an ended
   session whose agent can resume, Resume, with no need to open the session first. A session is
   started in a place from the project page (each place's "New session here");
+- a project's page as its work (#2711, [`projects.md`](projects.md), "Its work"): its picture, its name and
+  its folder, New session and its settings; then what waits for the user, what is under way, what is to do
+  (the first five) and what was done lately, a piece a line, and at the side who works here and what comes.
+  A piece opens in the panel a session opens in over its bot's page, with the card of what waits for an
+  answer. It reaches the user with everything it leads to (#2712); until then a project's page is this:
 - a project page: a header with its name, its folder (relative to `~`), Settings and New workspace
   (its two buttons), and a chip per repository with the branch its checkout is on (none for a
   project of one repository); under it **New session**, which opens **the dialog that starts a
@@ -2195,8 +2200,8 @@ English. Screens of the milestone "The window":
   the kit has one;
 - a session page: the root's conversation, live (messages, the user's own as selectable as the agent's, thoughts collapsed (their head says how long the thinking lasted, from the event before it
   to the one after it, and no time when it lasted less than a tenth of a second), what it did
-  between two messages, folded to one line that says how many steps, which, how many failed, who let
-  them through and how long it took; open, it is **one line for each step, which opens alone** (#2686):
+  between two messages, folded to one line that says how many steps and how long they took, how many failed, who let
+  them through; open, it is **one line for each step, which opens alone** (#2686):
   `Read src/a.rs`, `Searched for waitFor`, `Changed src/a.rs +4 −2`. A step opens on what it was
   asked and the start of what it answered (2,000 characters at most), a file it made on its lines, an edit on its
   diff; files read one after the other are one line, `Read 6 files`, which opens on a line for each.
