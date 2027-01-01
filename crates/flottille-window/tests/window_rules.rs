@@ -201,6 +201,7 @@ fn no_result_of_an_action_is_a_line_under_a_form() {
 const SAID: &[(&str, usize, &str)] = &[
     ("about.rs", 1, "the other machines have it later"),
     ("all_settings.rs", 1, "the other machines have it later"),
+    ("ask_dock.rs", 1, "a machine is back, and who still waits"),
     (
         "attachments.rs",
         2,

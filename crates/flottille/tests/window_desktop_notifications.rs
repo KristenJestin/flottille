@@ -121,20 +121,20 @@ fn what_rings_before_the_window_follows_the_events_is_the_desktop_s(cx: &mut Tes
         since.elapsed() > Duration::from_millis(500)
     });
 
-    let first = held_number(mcp.call("fs_read", json!({"path": ".env"})));
+    held_number(mcp.call("fs_read", json!({"path": ".env"})));
 
     // The window would never hear of it: it is on the desktop.
     let told = server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{first} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
 
     // Once it follows them, what rings is its toast's.
     follows.store(true, Ordering::SeqCst);
     until(&shell, cx, "the window says it is focused", |_| {
         presence(&user)["focused"] == true
     });
-    let second = held_number(mcp.call("fs_read", json!({"path": ".env"})));
+    held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "its toast", |cx| {
-        label("toast-1", cx).is_some_and(|said| said.starts_with(&format!("Request #{second}")))
+        label("toast-1", cx).is_some_and(|said| said.starts_with("Read “.env”?"))
     });
     assert_eq!(server.notified().len(), 1);
 }
@@ -198,7 +198,7 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
     // The call whole, and why the gate held it: what Allow allows is what the toast says.
     let said = label("toast-1", cx).unwrap_or_default();
     assert!(
-        said.starts_with(&format!("Request #{number} waits for you Read .env")),
+        said.starts_with("Read “.env”?") && said.contains(".env"),
         "{said}"
     );
     let reasons = pending(&user)[0]["reasons"].clone();
@@ -206,8 +206,11 @@ fn with_the_window_focused_the_notification_is_a_toast_not_a_system_one(cx: &mut
         let reason = reason.as_str().unwrap();
         assert!(said.contains(reason), "{reason}: {said}");
     }
-    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Deny"));
-    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Allow"));
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("No"));
+    assert_eq!(
+        label("toast-1-action-2", cx).as_deref(),
+        Some("Let it read")
+    );
     // The desktop is told nothing, and the sound plays, once, in the daemon.
     eventually("the sound", || desktop::played(&played) == ["double-tap"]);
     assert!(server.notified().is_empty(), "{:?}", server.notified());
@@ -255,7 +258,7 @@ fn the_toast_of_a_request_too_long_to_read_whole_offers_deny_and_open_only(
     until(&shell, cx, "the toast", |cx| has("toast-1", cx));
     settle(cx);
 
-    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Deny"));
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("No"));
     assert!(!has("toast-1-action-2", cx), "no Allow beside Deny");
     assert!(has("toast-1-open", cx), "a click opens the session");
     cx.update(|window, cx| window.click("toast-1-action", cx));
@@ -317,13 +320,19 @@ fn a_toast_opens_its_session_on_a_click(cx: &mut TestAppContext) {
     });
     settle(cx);
 
-    held_number(mcp.call("fs_read", json!({"path": ".env"})));
+    let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the toast", |cx| has("toast-1-open", cx));
     settle(cx);
     cx.update(|window, cx| window.click("toast-1-open", cx));
 
-    until(&shell, cx, "the session's page opens", |cx| {
-        shell.read_with(cx, |s, cx| s.main().read(cx).session_page().is_some())
+    until(&shell, cx, "the session's page opens on its card", |cx| {
+        shell.read_with(cx, |s, cx| {
+            let page = s.main().read(cx).session_page().cloned();
+            page.is_some_and(|page| page.read(cx).waiting().read(cx).pointed() == Some(number))
+        })
+    });
+    until(&shell, cx, "the card", |cx| {
+        has(format!("allow-{number}"), cx)
     });
     until_folded(&shell, cx, "the toast left", |cx| !has("toast-1", cx));
 }
@@ -388,14 +397,12 @@ fn a_request_of_another_machine_is_a_toast_answered_there(cx: &mut TestAppContex
     let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
     until(&shell, cx, "the toast", |cx| has("toast-1", cx));
     let said = label("toast-1", cx).unwrap_or_default();
-    assert!(
-        said.starts_with(&format!(
-            "Request #{number} waits for you · server Read .env"
-        )),
-        "{said}"
+    assert!(said.starts_with("Read “.env”? · server"), "{said}");
+    assert_eq!(label("toast-1-action", cx).as_deref(), Some("No"));
+    assert_eq!(
+        label("toast-1-action-2", cx).as_deref(),
+        Some("Let it read")
     );
-    assert_eq!(label("toast-1-action", cx).as_deref(), Some("Deny"));
-    assert_eq!(label("toast-1-action-2", cx).as_deref(), Some("Allow"));
     settle(cx);
     cx.update(|window, cx| window.click("toast-1-action", cx));
     until(&shell, cx, "the request was denied", |_| {
@@ -443,15 +450,12 @@ fn nothing_is_toasted_for_the_session_the_window_shows(cx: &mut TestAppContext) 
     });
 
     held_number(open_mcp.call("fs_read", json!({"path": ".env"})));
-    let other = held_number(other_mcp.call("fs_read", json!({"path": ".env"})));
+    held_number(other_mcp.call("fs_read", json!({"path": ".env"})));
 
     // The other's toast is the first the window drew: the open session's rang nothing.
     until(&shell, cx, "the toast", |cx| has("toast-1", cx));
     let said = label("toast-1", cx).unwrap_or_default();
-    assert!(
-        said.starts_with(&format!("Request #{other} waits for you Read .env")),
-        "{said}"
-    );
+    assert!(said.starts_with("Read “.env”?"), "{said}");
     assert!(!has("toast-2", cx));
 }
 

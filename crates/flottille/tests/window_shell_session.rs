@@ -41,7 +41,7 @@ const CATALOGUE: &str = "\n[commands.server]\nline = \"./server.sh\"\nserve = tr
 const USED: u64 = 82_000;
 const SIZE: u64 = 200_000;
 
-fn user() -> User {
+pub(crate) fn user() -> User {
     user_with(json!([
         {"when": "lead the work", "do": [
             {"usage": {"used": USED, "size": SIZE}}, {"say": "On it."}]},
@@ -114,7 +114,7 @@ fn start(user: &User, project: &str, message: &str) -> String {
 
 /// The project `app`, its ready workspace `w` with the scripts and a `.env`, and a lead the user
 /// started there, its first turn ended: the lead's id and its MCP session.
-fn lead(user: &User) -> (String, Mcp) {
+pub(crate) fn lead(user: &User) -> (String, Mcp) {
     project(user, "app");
     let file = user.project_file("app");
     let mut text = std::fs::read_to_string(&file).unwrap();
@@ -280,7 +280,7 @@ fn session_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Ses
         .expect("a session's page is open")
 }
 
-fn open_session<'a>(
+pub(crate) fn open_session<'a>(
     user: &User,
     agent: &str,
     width: f32,
@@ -315,7 +315,7 @@ fn blocks(page: &Entity<SessionPage>, cx: &mut VisualTestContext) -> Vec<Block> 
 /// Holds a read of `.env` as the lead, and waits for its card in the rail: its number.
 fn hold(shell: &Entity<Shell>, mcp: &Mcp, cx: &mut VisualTestContext) -> u64 {
     let number = held_number(mcp.call("fs_read", json!({"path": ".env"})));
-    until(shell, cx, "the card is in the rail", |cx| {
+    until(shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);
@@ -446,9 +446,7 @@ fn an_ended_session_says_so_in_the_bar_that_replaces_the_composer_and_not_in_its
 }
 
 #[gpui_kit::test]
-fn a_request_leaves_a_neutral_line_where_it_happened_that_shows_its_card_in_the_rail(
-    cx: &mut TestAppContext,
-) {
+fn a_request_leaves_a_neutral_line_where_it_happened_that_shows_its_card(cx: &mut TestAppContext) {
     let user = user();
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
@@ -461,51 +459,27 @@ fn a_request_leaves_a_neutral_line_where_it_happened_that_shows_its_card_in_the_
         rect(format!("approval-line-{number}"), cx).origin.x < rail.origin.x,
         "the line is in the conversation"
     );
-    let mut waiting: Vec<String> = said_within("session-page", cx)
+    // Its card says it, and nothing else of the page.
+    let said: Vec<String> = said_within("session-page", cx)
         .into_iter()
-        .filter(|label| label.contains("Waiting for you"))
+        .map(|label| label.to_lowercase())
+        .filter(|label| label.contains("needs you") || label.contains("waiting for you"))
         .collect();
-    // The section's heading and the words drawn in it, which a client is told once.
-    waiting.dedup();
-    assert_eq!(
-        waiting,
-        vec!["Waiting for you".to_owned()],
-        "no amber line in the conversation says it"
-    );
+    assert!(said.is_empty(), "{said:?}");
 
     cx.update(|window, cx| window.click(format!("approval-line-{number}"), cx));
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert_eq!(
         waiting.read_with(cx, |w, _| w.pointed()),
         Some(number),
-        "its card is lit in the rail"
+        "its card is lit"
     );
-}
-
-#[gpui_kit::test]
-fn needs_you_is_said_once_on_the_session_page_by_the_waiting_section_s_title(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let (lead, mcp) = lead(&user);
-    let (shell, cx) = open_session(&user, &lead, 1440., cx);
-    hold(&shell, &mcp, cx);
-    let mut said: Vec<String> = said_within("session-page", cx)
-        .into_iter()
-        .filter(|label| {
-            let label = label.to_lowercase();
-            label.contains("needs you") || label.contains("waiting for you")
-        })
-        .collect();
-    // The section's heading and the words drawn in it, which a client is told once.
-    said.dedup();
-    assert_eq!(said, vec!["Waiting for you".to_owned()]);
 }
 
 // ── The rail ─────────────────────────────────────────────────────────────────────────────────
 
 #[gpui_kit::test]
-fn the_rail_reads_agents_workspace_runs_then_waiting_for_you_at_the_very_bottom(
+fn the_rail_reads_agents_workspace_then_runs_and_what_waits_is_above_the_field(
     cx: &mut TestAppContext,
 ) {
     let user = user();
@@ -521,20 +495,14 @@ fn the_rail_reads_agents_workspace_runs_then_waiting_for_you_at_the_very_bottom(
     let agents = rect("rail-agents", cx);
     let workspace = rect("rail-workspace", cx);
     let runs = rect("rail-runs", cx);
-    let waiting = rect("rail-waiting", cx);
+    let waiting = rect("ask-dock", cx);
     assert!(
-        agents.origin.y < workspace.origin.y
-            && workspace.origin.y < runs.origin.y
-            && runs.origin.y < waiting.origin.y,
-        "Agents, Workspace, Runs, Waiting: {agents:?} {workspace:?} {runs:?} {waiting:?}"
+        agents.origin.y < workspace.origin.y && workspace.origin.y < runs.origin.y,
+        "Agents, Workspace, Runs: {agents:?} {workspace:?} {runs:?}"
     );
     assert!(
-        rail.bottom() - waiting.bottom() < px(24.),
-        "Waiting for you is pinned at the bottom: {waiting:?} in {rail:?}"
-    );
-    assert!(
-        waiting.origin.y - runs.bottom() > px(60.),
-        "pinned, not following the sections above: {runs:?} {waiting:?}"
+        waiting.right() <= rail.origin.x && waiting.bottom() <= rect("reply", cx).origin.y,
+        "{waiting:?} beside {rail:?}"
     );
     ok(mcp.call("run_status", json!({"run": server, "action": "stop"})));
 }
@@ -549,7 +517,7 @@ fn a_waiting_card_says_what_the_call_does_apart_from_the_agent_s_reason(cx: &mut
         "run",
         json!({"line": line, "why": "The checks run online."}),
     ));
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);
@@ -586,7 +554,7 @@ fn a_waiting_card_says_it_can_be_undone_when_it_is_certain(cx: &mut TestAppConte
     let path = user.path("elsewhere.md");
     let args = json!({"path": path.to_str().unwrap(), "content": "x\n"});
     let number = held_number(mcp.call("fs_write", args));
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);
@@ -605,9 +573,7 @@ fn a_waiting_card_says_it_can_be_undone_when_it_is_certain(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_waiting_card_says_the_call_on_one_line_and_its_class_and_reason_on_the_next(
-    cx: &mut TestAppContext,
-) {
+fn a_waiting_card_says_the_call_and_keeps_why_it_was_held_in_its_details(cx: &mut TestAppContext) {
     let user = user();
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
@@ -616,18 +582,19 @@ fn a_waiting_card_says_the_call_on_one_line_and_its_class_and_reason_on_the_next
         label(format!("approval-call-{number}"), cx).as_deref(),
         Some(r#"fs_read {"path":".env"}"#)
     );
-    let call = rect(format!("approval-call-{number}"), cx);
-    let class = rect(format!("approval-class-{number}"), cx);
-    let reason = rect(format!("approval-reason-{number}"), cx);
-    assert!(call.bottom() <= class.top(), "the call, then its class");
+    let details = format!("approval-details-{number}");
+    let height = rect(format!("approval-{number}"), cx).size.height;
     assert!(
-        (class.center().y - reason.center().y).abs() < px(2.),
-        "the class and the reason on one line"
+        !has(format!("approval-reason-{number}"), cx),
+        "no line of its class"
     );
+    cx.update(|window, cx| window.click(details, cx));
+    settle(cx);
     assert!(
-        !has(format!("approval-base-{number}"), cx),
-        "the rest is in Details"
+        label(format!("approval-why-{number}"), cx).is_some_and(|why| !why.is_empty()),
+        "why it was held"
     );
+    assert!(rect(format!("approval-{number}"), cx).size.height > height);
 }
 
 #[gpui_kit::test]
@@ -657,7 +624,7 @@ fn a_task_s_request_of_a_version_that_kept_no_line_shows_it_once_asked_again(
     user.asked_again(number);
 
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
 
@@ -667,10 +634,7 @@ fn a_task_s_request_of_a_version_that_kept_no_line_shows_it_once_asked_again(
     assert!(!has(format!("approval-call-{number}"), cx));
 }
 
-// 1440 px is enough: the card has the rail's own width (`RAIL`), in the rail of a wide window
-// and in the drawer a narrow one opens, so the window's width does not decide where its text
-// breaks. The line the conversation keeps for the request is at the window's width: its test
-// is below, in a narrow one.
+// The card is as wide as the field: in a wide window, then in a narrow one.
 #[gpui_kit::test]
 fn a_long_call_stays_inside_its_waiting_card(cx: &mut TestAppContext) {
     let user = user();
@@ -681,11 +645,14 @@ fn a_long_call_stays_inside_its_waiting_card(cx: &mut TestAppContext) {
         json!({"path": format!(".env/{}/{}", guard::UNBROKEN, guard::SPACED)}),
     );
     let number = held_number(held);
-    until(&shell, cx, "the card is in the rail", |cx| {
+    until(&shell, cx, "the card is above the field", |cx| {
         has(format!("allow-{number}"), cx)
     });
     settle(cx);
     cx.update(|window, cx| window.click(format!("approval-details-{number}"), cx));
+    settle(cx);
+    guard::assert_stays_inside(&shell, cx, format!("approval-{number}"));
+    cx.simulate_resize(size(px(guard::NARROW), px(800.)));
     settle(cx);
     guard::assert_stays_inside(&shell, cx, format!("approval-{number}"));
 }
@@ -742,9 +709,9 @@ fn waiting_for_you_folds_away_when_nothing_waits(cx: &mut TestAppContext) {
     let user = user();
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
-    assert!(!has("rail-waiting", cx), "nothing waits: no section");
+    assert!(!has("ask-dock-stack", cx), "nothing waits");
     let number = hold(&shell, &mcp, cx);
-    assert!(has("rail-waiting", cx));
+    assert!(has("ask-dock-stack", cx));
 
     cx.update(|window, cx| window.click(format!("deny-{number}"), cx));
     until(&shell, cx, "the card leaves", |cx| {
@@ -752,7 +719,7 @@ fn waiting_for_you_folds_away_when_nothing_waits(cx: &mut TestAppContext) {
         !has(format!("allow-{number}"), cx)
     });
     settle(cx);
-    assert!(!has("rail-waiting", cx), "the section folded away");
+    assert!(!has("ask-dock-stack", cx), "the stack folded away");
 }
 
 #[gpui_kit::test]
@@ -1236,7 +1203,7 @@ fn a_card_s_error_unfolds_and_fades_in(cx: &mut TestAppContext) {
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
     let number = hold(&shell, &mcp, cx);
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     let before = rect(format!("approval-{number}"), cx).size.height;
 
     waiting.update(cx, |w, cx| {
@@ -1278,7 +1245,7 @@ fn a_card_s_error_folds_and_fades_out_when_it_goes(cx: &mut TestAppContext) {
     let (lead, mcp) = lead(&user);
     let (shell, cx) = open_session(&user, &lead, 1440., cx);
     let number = hold(&shell, &mcp, cx);
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     waiting.update(cx, |w, cx| {
         w.answered(
             flottille_window::session::RequestKey::page(number),
@@ -1329,14 +1296,14 @@ fn a_card_pointed_at_from_the_conversation_slides_into_view(cx: &mut TestAppCont
         .map(|path| held_number(mcp.call("fs_read", json!({"path": path}))))
         .collect();
     let last = *numbers.last().unwrap();
-    until(&shell, cx, "every card is in the rail", |cx| {
+    until(&shell, cx, "every card is above the field", |cx| {
         has(format!("allow-{last}"), cx)
     });
     settle(cx);
-    let waiting = session_page(&shell, cx).read_with(cx, |p, cx| p.waiting(cx));
+    let waiting = session_page(&shell, cx).read_with(cx, |p, _| p.waiting().clone());
     assert_eq!(waiting.read_with(cx, |w, _| w.scrolled()), px(0.));
     // The cards end where the section does: nothing is drawn under them.
-    let section = rect("rail-waiting", cx);
+    let section = rect("ask-dock-stack", cx);
     assert!(
         rect(format!("approval-{last}"), cx).bottom() > section.bottom(),
         "the last card is below the fold"

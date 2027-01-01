@@ -95,7 +95,7 @@ impl SessionPage {
         if let Some(removal) = &mut self.removal {
             removal.open = false;
         }
-        let waiting = self.waiting(cx);
+        let waiting = self.waiting.clone();
         // The card answers through the page, which is being updated now.
         cx.defer(move |cx| {
             waiting.update(cx, |waiting, cx| {

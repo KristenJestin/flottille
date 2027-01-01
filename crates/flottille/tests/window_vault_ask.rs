@@ -378,7 +378,7 @@ fn the_card_of_a_vault_ask_opens_the_vault_form_prefilled(cx: &mut TestAppContex
 }
 
 /// What a card says of the entry once "Details" is open must not push Dismiss and New entry out
-/// of the rail's sight: the user answers from the card without scrolling to the buttons.
+/// of sight: the user answers from the card without scrolling to the buttons.
 #[gpui_kit::test]
 fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAppContext) {
     let user = user();
@@ -394,7 +394,7 @@ fn the_buttons_of_a_card_stay_in_sight_once_its_details_are_open(cx: &mut TestAp
             let found = window.try_find(id.clone());
             assert!(
                 found.is_some_and(|found| found.visible()),
-                "{id} is in the rail's sight with Details open"
+                "{id} is in sight with Details open"
             );
         }
     });
@@ -962,7 +962,7 @@ fn a_vault_ask_is_a_card_of_waiting_for_you_not_of_the_conversation(cx: &mut Tes
         label(format!("vault-ask-{number}-dismiss"), cx).as_deref(),
         Some("Dismiss")
     );
-    assert!(has("rail-waiting", cx), "the section is shown");
+    assert!(has("ask-dock", cx), "above the field");
 
     // The conversation holds no card of it: no line of the card, no button.
     let at = ask_row(&page, cx).expect("the conversation records the ask");
@@ -1038,10 +1038,7 @@ fn dismissing_a_vault_ask_leaves_the_card_and_says_it_in_the_conversation(cx: &m
         line_of(&session_page(&shell, cx), cx).as_deref(),
         Some("asked for the vault entry jira-time · dismissed")
     );
-    assert!(
-        !has("rail-waiting", cx),
-        "nothing waits: the section folds away"
-    );
+    assert!(!has("ask-dock", cx), "nothing waits: the stack folds away");
     std::fs::write(user.path("fake/release"), "").unwrap();
 }
 
@@ -1157,7 +1154,7 @@ fn the_card_of_a_proposal_shows_before_and_after_and_accept_applies_it(cx: &mut 
             Some(said)
         );
     }
-    // No new entry is offered: the entry exists. The three buttons fit in the rail's card.
+    // No new entry is offered: the entry exists. The three buttons fit in the card.
     assert!(!has(format!("vault-ask-{number}-add"), cx));
     cx.update(|window, _| {
         for part in ["dismiss", "edit", "accept", "details"] {
@@ -1166,7 +1163,7 @@ fn the_card_of_a_proposal_shows_before_and_after_and_accept_applies_it(cx: &mut 
                 window
                     .try_find(id.clone())
                     .is_some_and(|found| found.visible()),
-                "{id} is in the rail's sight"
+                "{id} is in sight"
             );
         }
     });

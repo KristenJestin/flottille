@@ -102,6 +102,28 @@ pub const WORK_OVER: Pixels = px(1180.);
 /// A session opened over its bot's page: how wide its panel is, and the most of the page it takes.
 pub const PANEL: Pixels = px(720.);
 pub const PANEL_MOST: f32 = 0.92;
+/// The card of what waits for the user, above the field.
+pub mod asked {
+    use gpui_kit::{Pixels, px};
+
+    /// The seat of the icon of its kind, how round it is, that icon, and how much of the orange is
+    /// behind it.
+    pub const SEAT: Pixels = px(38.);
+    pub const CORNER: Pixels = px(11.);
+    pub const ICON: Pixels = px(20.);
+    pub const TINT: f32 = 0.14;
+    /// Between that seat and the words, and where what is under them starts.
+    pub const BESIDE: Pixels = px(13.);
+    pub const INSET: Pixels = px(38. + 13.);
+    /// The sign beside "Can be undone", and the one of a machine that is off.
+    pub const UNDO: Pixels = px(15.);
+    pub const OFF: Pixels = px(17.);
+    /// The share of the text's ink in the thin rule between two voices.
+    pub const RULE: f32 = 0.09;
+    /// The least a line of words keeps before what is beside it goes under it.
+    pub const LINE: Pixels = px(220.);
+}
+
 /// The list at the left: its bots, the user's sessions, the projects.
 pub mod list {
     use gpui_kit::{Pixels, px};

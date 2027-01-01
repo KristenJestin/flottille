@@ -631,6 +631,8 @@ data class Notice(
     val placeholder: String = "",
     /** The question of [session] they answer; 0 for a bot's message, which they are sent back to. */
     val question: Long = 0,
+    /** The words of Allow, those of the request's card; empty from a runner of before. */
+    val button: String = "",
 )
 
 /** A notice the runner dismissed: answered or seen elsewhere. */

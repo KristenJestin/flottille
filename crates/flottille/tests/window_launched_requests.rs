@@ -127,6 +127,8 @@ fn until(
     let deadline = Instant::now() + Duration::from_secs(25);
     loop {
         shell.update_in(cx, |shell, window, cx| shell.poll(window, cx));
+        // What folds away gives its room back: the stack over the field, to the conversation.
+        cx.executor().advance_clock(Duration::from_millis(16));
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
@@ -390,8 +392,8 @@ fn an_approval_held_by_a_led_session_of_another_project_is_shown_and_answerable(
     });
     open(&shell, &lead, cx);
 
-    // The card waits in the pilot's rail, named with the led session.
-    until(&shell, cx, "the card in the pilot's rail", |cx| {
+    // The card waits above the pilot's field, named with the led session.
+    until(&shell, cx, "the card above the pilot's field", |cx| {
         present(cx, format!("allow-{number}"))
     });
     settle(cx);

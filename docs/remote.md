@@ -2259,12 +2259,12 @@ recreated.
   the window shows: a command's line, else the tool and its arguments, computed in the core, never
   summarised by the app), what the judge said, **every** reason it was held and every agent that
   forwarded it, which agent of the tree asked (`asked by the conversation · #4`), how much of it is
-  missing when its machine cut it, with **Show all**, **Allow** (**Remove…** for a removal that would lose
+  missing when its machine cut it, with **Show all**, the action (**Remove…** for a removal that would lose
   what it lists, confirmed on the words it shows) and
-  **Deny**, and, for a base request, the tag `Always asks` and the window's own warning (the first
+  **No**, and, for a base request, the tag `Always asks` and the window's own warning (the first
   message of a session to another says what it leaves, not the generic one). Those sentences are
   the window's, shared in `flottille-protocol` (`words`), never written twice. **A proposal to
-  write a connection** (the tool `connections`, kind `action`) has **Deny** only and says to open
+  write a connection** (the tool `connections`, kind `action`) has **No** only and says to open
   it on a computer, as the window never offers Allow on it: what it would write is read in its
   dialog. An answer the machine refuses because the request is decided already or gone (or the ask
   is answered) is said on the card, which then folds; any other refusal (a link that ended, a time
@@ -2578,10 +2578,10 @@ core reads what each notice is about and the app draws it.
 - **The notifications**: on a channel of their own (high importance; "Notification sound" below),
   one per notice, tagged with its machine and numbered with the runner's number, drawn once for the
   life of the process (a notice swiped away or tapped is not drawn again), removed once dismissed.
-  Its title is the row's, its text the machine and the excerpt; it is private on the lock screen,
-  which shows the title and the machine, never the excerpt. A tap opens its session through the
+  Its title is the row's, a request's what it does, as its card says it (the row's `deed`), its text the machine and the excerpt; it is private on the lock screen,
+  which shows the title and the machine, never the excerpt, nor what a request does (`A request waits for you`). A tap opens its session through the
   app's own `OpenSession` (#826). **Its buttons are what the runner says it offers** (`offers` of the
-  row, #2323): **Allow**, on the call said whole, which the notification then shows, and **Deny**; a
+  row, #2323): what the request does, in the words of its card, on the call said whole, which the notification then shows, and **No**; a
   question's choices, a button each; a written answer to a question or a reply to a bot's message,
   written in the notification (`RemoteInput`). Android shows three buttons at most: a question of
   four choices is only opened, and the written answer comes after the choices when there is room.

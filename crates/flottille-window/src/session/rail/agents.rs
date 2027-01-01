@@ -396,7 +396,9 @@ pub(super) fn bot_agent_row(row: BotAgentRow, window: &mut Window, cx: &mut App)
 
 /// The machine of a launch of another machine, `None` when it runs here, and its launch as the
 /// page shows it.
-pub(super) fn remote_launch(remote: &crate::model::RemoteAgent) -> (Option<String>, Launch) {
+pub(in crate::session) fn remote_launch(
+    remote: &crate::model::RemoteAgent,
+) -> (Option<String>, Launch) {
     (
         (!remote.here).then(|| remote.machine.clone()),
         Launch {

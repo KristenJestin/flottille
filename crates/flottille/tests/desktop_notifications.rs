@@ -160,11 +160,8 @@ fn a_request_sends_a_desktop_notification_with_allow_and_deny() {
     let notification = &told[0];
     assert_eq!(notification.app_name, "Flottille");
     assert_eq!(notification.app_icon, "flottille");
-    assert_eq!(
-        notification.summary,
-        format!("Request #{number} waits for you")
-    );
-    assert!(notification.body.contains("Read .env"), "{notification:?}");
+    assert_eq!(notification.summary, "Read “.env”?");
+    assert!(notification.body.contains("\n.env\n"), "{notification:?}");
     assert!(notification.body.contains("app"), "{notification:?}");
     // Allow is offered on what the user reads whole: the call and every reason the gate held
     // it for, uncut.
@@ -177,8 +174,8 @@ fn a_request_sends_a_desktop_notification_with_allow_and_deny() {
         );
     }
     assert!(!notification.body.contains('…'), "{notification:?}");
-    assert_eq!(notification.label_of("allow"), Some("Allow"));
-    assert_eq!(notification.label_of("deny"), Some("Deny"));
+    assert_eq!(notification.label_of("allow"), Some("Let it read"));
+    assert_eq!(notification.label_of("deny"), Some("No"));
     assert!(
         notification.label_of("default").is_some(),
         "{notification:?}"
@@ -233,7 +230,7 @@ fn allow_from_the_notification_of_a_request_asked_again_is_to_its_new_words() {
     std::fs::write(desk.user.path("shared.txt"), "shared\n").unwrap();
     let line = format!("cat {}", desk.user.path("shared.txt").display());
     let number = held_number(desk.mcp.call("run", json!({"line": line})));
-    desk.server.wait_for(1);
+    let first = desk.server.wait_for(1)[0].clone();
     // Another reason to hold it comes before the user allows it.
     let file = desk.user.project_file("app");
     let text = std::fs::read_to_string(&file).unwrap();
@@ -250,12 +247,7 @@ fn allow_from_the_notification_of_a_request_asked_again_is_to_its_new_words() {
 
     // It rings again, and its Allow is to what it says now.
     let told = desk.server.wait_for(2);
-    assert_eq!(
-        told[1].summary,
-        format!("Request #{number} waits for you"),
-        "{:?}",
-        told[1]
-    );
+    assert_eq!(told[1].summary, first.summary, "{:?}", told[1]);
     assert!(told[1].body.contains("changed since"), "{:?}", told[1]);
     desk.server.invoke(told[1].id, "allow");
     eventually("the request was decided", || pending(&desk.user).is_empty());
@@ -359,15 +351,18 @@ fn with_the_window_focused_the_daemon_tells_it_and_sends_no_system_notification(
     assert_eq!(rang["in"], "window", "{rang}");
     assert_eq!(rang["kind"], "request", "{rang}");
     assert_eq!(rang["request"], number, "{rang}");
-    assert_eq!(rang["title"], format!("Request #{number} waits for you"));
-    assert_eq!(rang["excerpt"], "Read .env");
+    assert_eq!(rang["title"], "Read “.env”?");
+    assert!(
+        rang["whole"].as_str().unwrap().contains("\n.env\n"),
+        "{rang}"
+    );
     assert_eq!(rang["needs_you"], true);
     // The window then goes away: the next is the desktop's.
     window.tell(false, None);
-    let second = held(&desk.mcp);
+    held(&desk.mcp);
     let told = desk.server.wait_for(1);
     assert_eq!(told.len(), 1, "{told:?}");
-    assert_eq!(told[0].summary, format!("Request #{second} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
 }
 
 #[test]
@@ -378,14 +373,14 @@ fn with_the_window_unfocused_or_closed_it_is_a_system_notification() {
     let (_, other_mcp) = root(&desk.user, "hello again");
     let window = Window::open(&desk.user, false, Some(&desk.root));
 
-    let first = held(&desk.mcp);
+    held(&desk.mcp);
     let told = desk.server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{first} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
 
     drop(window);
-    let second = held(&other_mcp);
+    held(&other_mcp);
     let told = desk.server.wait_for(2);
-    assert_eq!(told[1].summary, format!("Request #{second} waits for you"));
+    assert_eq!(told[1].summary, "Read “.env”?");
 }
 
 #[test]
@@ -635,11 +630,7 @@ fn a_request_s_command_keeps_its_asterisks() {
         held_number(desk.mcp.call("run", json!({"line": line})));
 
         let told = desk.server.wait_for(at + 1);
-        assert!(
-            told[at].body.contains("\nRun cat '**all**' "),
-            "{:?}",
-            told[at]
-        );
+        assert!(told[at].body.contains("\ncat '**all**' "), "{:?}", told[at]);
     }
 }
 
@@ -652,7 +643,7 @@ fn a_request_too_long_to_read_whole_offers_deny_and_open_but_no_allow() {
 
     let told = desk.server.wait_for(1);
     assert_eq!(told[0].label_of("allow"), None, "{:?}", told[0]);
-    assert_eq!(told[0].label_of("deny"), Some("Deny"), "{:?}", told[0]);
+    assert_eq!(told[0].label_of("deny"), Some("No"), "{:?}", told[0]);
     assert_eq!(told[0].label_of("default"), Some("Open"), "{:?}", told[0]);
 
     // An Allow the notification did not offer, said anyway, answers nothing.
@@ -677,7 +668,7 @@ fn a_write_whose_content_the_notification_does_not_show_offers_no_allow() {
 
     let told = desk.server.wait_for(1);
     assert_eq!(told[0].label_of("allow"), None, "{:?}", told[0]);
-    assert_eq!(told[0].label_of("deny"), Some("Deny"), "{:?}", told[0]);
+    assert_eq!(told[0].label_of("deny"), Some("No"), "{:?}", told[0]);
 }
 
 #[test]
@@ -697,7 +688,7 @@ fn with_the_sandbox_gap_open_no_allow_is_offered() {
 
     let told = server.wait_for(1);
     assert_eq!(told[0].label_of("allow"), None, "{:?}", told[0]);
-    assert_eq!(told[0].label_of("deny"), Some("Deny"), "{:?}", told[0]);
+    assert_eq!(told[0].label_of("deny"), Some("No"), "{:?}", told[0]);
 }
 
 #[test]
@@ -859,10 +850,10 @@ fn a_focus_that_is_not_told_again_counts_as_away() {
     let _window = Window::open(&user, true, None);
     user.call("test.advance", json!({"ms": 120_000})).unwrap();
 
-    let number = held(&mcp);
+    held(&mcp);
 
     let told = server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{number} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
 }
 
 #[test]
@@ -872,7 +863,7 @@ fn a_toast_the_window_could_not_show_goes_to_the_desktop() {
     };
     let watch = desk.user.watch(&[]);
     let _window = Window::open(&desk.user, true, None);
-    let number = held(&desk.mcp);
+    held(&desk.mcp);
     let events = watch.until(|event| event["name"] == "notification.rang");
     let id = events.last().unwrap()["data"]["id"].clone();
     assert!(desk.server.notified().is_empty());
@@ -883,7 +874,7 @@ fn a_toast_the_window_could_not_show_goes_to_the_desktop() {
         .unwrap();
 
     let told = desk.server.wait_for(1);
-    assert_eq!(told[0].summary, format!("Request #{number} waits for you"));
+    assert_eq!(told[0].summary, "Read “.env”?");
     // Its sound played once, with the toast that was not drawn.
     std::thread::sleep(Duration::from_millis(300));
     assert_eq!(desktop::played(&desk.played), ["double-tap"]);

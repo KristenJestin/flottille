@@ -4130,8 +4130,9 @@ A notification is:
   "needs_you": true,
   "request": 3,
   "words": "a1b2c3",
-  "whole": "Read .env\nit reads a file that holds secrets",
-  "offers": {"allow": true, "deny": true}
+  "deed": {"title": "Read “.env”?", "does": "The agent sees what is there. Nothing is changed.\n.env"},
+  "whole": "The agent sees what is there. Nothing is changed.\n.env\nit reads a file that holds secrets",
+  "offers": {"allow": true, "deny": true, "button": "Let it read"}
 }
 ```
 
@@ -4145,8 +4146,10 @@ the kinds that wait for the user's answer (`request`, `question`, `vault`), `fal
 that tell: the daemon says it, so no client keeps a list of kinds. `request` is the number of the
 request a `request` row is about, absent on every other row, and `words` those of that request while
 it waits, which an Allow given from the row gives back: what a client answers from the row (the
-phone's Allow), never another request of the same session; `whole` is its call and why it was held,
-when both can be said uncut; on a `question` row, the question and what its choices are described
+phone's Allow), never another request of the same session; `deed` is the title of its
+card ("A request's deed"), and its effect over the start of its call, in whose words it rings on every machine, absent from a request of before;
+`whole` is that effect, its call and why it was held,
+when they can be said uncut; on a `question` row, the question and what its choices are described
 by, so. `question` is the number of the question a `question` row is about
 (`questions[].seq` of `agent.tree`), absent on every other row: an answer from the row is
 `agent.answer` with it and the row's `session`. `link` is an `incident` row's incident page, absent
@@ -4160,6 +4163,8 @@ not offered is absent, and `{}` is only opened:
 
 - `allow` and `deny`: a request's (`approval.approve` with `words`, `approval.deny`). `allow` only
   with `whole`, which the client then shows: what is allowed is what is read.
+  `button` is the word of Allow, the action its card names (`Put it online`), absent from a request
+  of before; Deny is said `No`.
 - `choices`: a question's, each a button by its label, which answers it (`agent.answer`,
   `{"choices": [label]}`): one question alone with one choice to make, at most four of at most 24
   characters, none named as a button of Flottille's, and only with `whole`, which the client shows.

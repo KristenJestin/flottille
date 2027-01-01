@@ -936,9 +936,12 @@ fn a_held_upload_says_its_file_its_page_and_why_in_the_request_card(cx: &mut Tes
 
     let (shell, cx) = window(&user, cx);
     open(&shell, cx, &id);
-    let reason = format!("approval-reason-{number}");
-    until(&shell, cx, "the request's card", |cx| present(cx, &reason));
+    let details = format!("approval-details-{number}");
+    until(&shell, cx, "the request's card", |cx| present(cx, &details));
     settle(cx);
+    cx.update(|window, cx| window.click(details, cx));
+    settle(cx);
+    let reason = format!("approval-why-{number}");
     let said = label(cx, reason).unwrap();
     for word in [
         "photo.png",

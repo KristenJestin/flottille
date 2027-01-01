@@ -1,6 +1,6 @@
 //! A request for a vault entry (`docs/vault.md`, "Asking the user for an entry"): an agent needs
 //! an entry the vault lacks and asked the user to add it. It waits on the user, so its card is in
-//! the rail's "Waiting for you" (`waiting.rs`), the one place that says the user is needed; the
+//! the stack above the field (`waiting.rs`), the one place that says the user is needed; the
 //! conversation only records it, in one quiet line (`line`) that says it was asked and, later, how
 //! it ended.
 //!
@@ -65,7 +65,7 @@ fn renamed(ask: &VaultAsk) -> Option<String> {
 }
 
 /// The conversation's record of a request: one quiet line, with no button, that fades in. While
-/// the request waits it says so, the card being in the rail; once answered, how it ended.
+/// the request waits it says so, the card being above the field; once answered, how it ended.
 pub fn line(at: usize, ask: &VaultAsk, p: Palette) -> AnyElement {
     let said = SharedString::from(ask.said());
     let id = |part: &str| ElementId::Name(format!("row-{at}-vault-ask-{part}").into());
@@ -280,13 +280,15 @@ pub fn details(key: &RequestKey, ask: &VaultAsk, source: String, p: Palette) -> 
 
 /// Dismiss and New entry, or for a proposed edit Dismiss, Edit and Accept: the card's buttons,
 /// in the place and kind the other cards have theirs. New entry and Edit open the vault's form
-/// over the page; Dismiss and Accept are sent once, every button disabled while one runs. Each
+/// over the page; Dismiss and Accept are sent once, every button disabled while one runs, and
+/// while its machine is `off`. Each
 /// goes to the ask's own `machine` (`None`: this one), whose vault keeps the secret
 /// (`docs/vault.md`), as a request of the page's own machine does ("Machines are one").
 pub fn buttons(
     key: &RequestKey,
     machine: Option<String>,
     ask: &VaultAsk,
+    off: bool,
     shell: WeakEntity<Shell>,
     cx: &gpui_kit::App,
 ) -> Vec<Button> {
@@ -294,9 +296,10 @@ pub fn buttons(
     let entry = prefilled(ask);
     let rename = renamed(ask);
     let (why, host, connection) = (ask.why.clone(), ask.host.clone(), ask.connection.clone());
-    let answering = shell
-        .upgrade()
-        .is_some_and(|shell| shell.read(cx).is_answering_on(&machine, number));
+    let answering = off
+        || shell
+            .upgrade()
+            .is_some_and(|shell| shell.read(cx).is_answering_on(&machine, number));
     let dismiss = Button::quiet(part(key, "dismiss"), "Dismiss")
         .disabled(answering)
         .on_click({
@@ -354,14 +357,17 @@ pub fn buttons(
             });
         return vec![dismiss, edit, accept(shell, machine)];
     }
-    let add = Button::primary(part(key, "add"), "New entry").on_click(move |_, window, cx| {
-        let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
-        let (machine, connection) = (machine.clone(), connection.clone());
-        shell
-            .update(cx, |shell, cx| {
-                shell.add_asked_vault_entry_on(machine, entry, why, host, connection, window, cx)
-            })
-            .ok();
-    });
+    let add = Button::primary(part(key, "add"), "New entry")
+        .disabled(off)
+        .on_click(move |_, window, cx| {
+            let (entry, why, host) = (entry.clone(), why.clone(), host.clone());
+            let (machine, connection) = (machine.clone(), connection.clone());
+            shell
+                .update(cx, |shell, cx| {
+                    shell
+                        .add_asked_vault_entry_on(machine, entry, why, host, connection, window, cx)
+                })
+                .ok();
+        });
     vec![dismiss, add]
 }

@@ -3,7 +3,7 @@
 use crate::state::Status;
 use std::collections::HashSet;
 
-use gpui_kit::{App, AppContext as _, Context, Entity};
+use gpui_kit::{App, AppContext as _, Context, Entity, Window};
 
 use super::SessionPage;
 use super::launched::session_of;
@@ -13,8 +13,38 @@ use super::waiting::{Origin, RequestKey};
 use super::words::name_of;
 use crate::conversation::{Block, VaultAsk};
 use crate::session_link::Request;
-use flottille_protocol::deeds::Who;
+use crate::waiting::HeldAsk;
+use flottille_protocol::deeds::{Who, asks, says};
 use flottille_protocol::words::{forwarded, judged, sentences, source as source_line};
+
+/// Who asks on a card, when it is not the agent whose page it is on: never said by a name alone,
+/// which could pass for Flottille's.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Asker {
+    /// Its name as the phrases have it, which opens it; empty when they say none.
+    pub name: String,
+    /// `The session “Export” says`, over its reason, and `… asks` when it gave none.
+    pub says: String,
+    pub asks: String,
+    agent: String,
+    origin: Origin,
+}
+
+impl Asker {
+    fn new(who: Who, title: &str, agent: &str, origin: &Origin) -> Asker {
+        let (says, title) = (says(who), title.trim());
+        Asker {
+            name: match says.contains(&format!("“{title}”")) {
+                true => title.to_owned(),
+                false => String::new(),
+            },
+            asks: asks(who),
+            says,
+            agent: agent.to_owned(),
+            origin: origin.clone(),
+        }
+    }
+}
 
 impl SessionPage {
     /// The questions of the agent shown the user may answer: the root's to the user, or those an
@@ -110,8 +140,7 @@ impl SessionPage {
         });
     }
 
-    /// Brings the rail's "Waiting for you" up to the requests that wait for the user, in the order
-    /// they were asked.
+    /// Brings the stack above the field up to the requests that wait for the user.
     fn sync_waiting(&self, cx: &mut Context<Self>) {
         // The tree's own, then those of each launch of another machine, as asked on each machine.
         let mut keys: Vec<(u64, RequestKey)> = self
@@ -138,13 +167,16 @@ impl SessionPage {
             .filter(|card| card.decision.is_none())
             .collect();
         // The tree's own requests for a vault entry, then those of each launch of another machine.
-        let mut asks: Vec<(RequestKey, VaultAsk, String)> = self
+        let held = |key: RequestKey, ask: &VaultAsk| HeldAsk {
+            source: self.said_name(&ask.agent),
+            asker: self.who_asks(&ask.agent, &key.origin),
+            ask: ask.clone(),
+            key,
+        };
+        let mut asks: Vec<HeldAsk> = self
             .vault_asks
             .iter()
-            .map(|ask| {
-                let key = RequestKey::page(ask.seq);
-                (key, ask.clone(), self.said_name(&ask.agent))
-            })
+            .map(|ask| held(RequestKey::page(ask.seq), ask))
             .collect();
         let mut seen = HashSet::new();
         for watch in self.watches.values() {
@@ -154,16 +186,124 @@ impl SessionPage {
                     number: ask.seq,
                 };
                 if seen.insert(key.clone()) {
-                    asks.push((key, ask.clone(), self.said_name(&ask.agent)));
+                    asks.push(held(key, ask));
                 }
             }
         }
-        let waiting = self.waiting(cx);
+        let waiting = self.waiting.clone();
         waiting.update(cx, |waiting, cx| {
             waiting.set(cards, cx);
             waiting.set_asks(asks, cx);
         });
         self.sight_waiting(cx);
+    }
+
+    /// Who an agent that asks is, when it is not the one whose page this is: a session it leads, or
+    /// an agent within a session, never said by an id.
+    fn who_asks(&self, agent: &str, origin: &Origin) -> Option<Asker> {
+        if *origin == Origin::Page && agent == self.opened.id {
+            return None;
+        }
+        let watch = self.watch_with(agent, origin);
+        let (tree, root) = match watch {
+            Some(watch) => (&watch.tree, watch.agent.as_str()),
+            None => (&self.tree, self.opened.id.as_str()),
+        };
+        let launched = watch.filter(|watch| watch.agent == agent);
+        let known = launched.is_some() || tree.iter().any(|a| a.id == agent);
+        let title = match known {
+            true => self.said_name(agent),
+            false => String::new(),
+        };
+        let session = session_of(tree, root, agent);
+        let is_session = match launched {
+            Some(watch) => !watch.child,
+            None => session == agent,
+        };
+        let who = match is_session || !known {
+            true => Who::Session(&title),
+            false => {
+                // The page's own agents, those of a launch to help it among them, are for it.
+                let own = session == root && watch.is_none_or(|watch| watch.child);
+                let of = match own {
+                    true => self.bot_name().unwrap_or(&self.opened.title).to_owned(),
+                    false => self.said_name(session),
+                };
+                return Some(Asker::new(Who::Helper(&title, &of), &title, agent, origin));
+            }
+        };
+        Some(Asker::new(who, &title, agent, origin))
+    }
+
+    /// The launch of another machine whose tree there holds `agent`.
+    fn watch_with(&self, agent: &str, origin: &Origin) -> Option<&super::runs::Watch> {
+        let Origin::Machine(machine) = origin else {
+            return None;
+        };
+        self.watches_of(machine)
+            .find(|w| w.agent == agent || w.tree.iter().any(|a| a.id == agent))
+    }
+
+    /// The name on a card was clicked: the conversation of who asks is shown, as its row in the
+    /// rail shows it: a session of a bot's over the bot's page, any other in the page. An agent
+    /// within a launch of another machine is shown by that launch.
+    pub(crate) fn open_asker(
+        &mut self,
+        asker: &Asker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((session, machine)) = self.led_by_the_bot(asker) {
+            let (shell, agent) = (self.shell.clone(), asker.agent.clone());
+            window.defer(cx, move |window, cx| {
+                shell
+                    .update(cx, |shell, cx| {
+                        shell.open_led(&session, machine.as_deref(), &agent, window, cx)
+                    })
+                    .ok();
+            });
+            return;
+        }
+        if asker.origin == Origin::Page {
+            return self.select(&asker.agent, cx);
+        }
+        let Some(launch) = self
+            .watch_with(&asker.agent, &asker.origin)
+            .map(|watch| watch.agent.clone())
+        else {
+            return;
+        };
+        let remote = self.remote(cx);
+        let Some(remote) = remote.iter().find(|remote| remote.agent == launch) else {
+            return;
+        };
+        let (machine, launch) = super::rail::agents::remote_launch(remote);
+        let (shell, page) = (self.shell.clone(), cx.entity());
+        // The shell shows it on this page, which is being updated.
+        cx.defer(move |cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    shell.show_launch(&page, machine, launch, cx)
+                })
+                .ok();
+        });
+    }
+
+    /// The session `asker` is, or is an agent of, and its machine, when this is the page of the bot
+    /// that leads it.
+    fn led_by_the_bot(&self, asker: &Asker) -> Option<(String, Option<String>)> {
+        self.bot.as_ref()?;
+        match &asker.origin {
+            Origin::Page => {
+                let root = self.opened.id.as_str();
+                let session = session_of(&self.tree, root, &asker.agent);
+                (session != root).then(|| (session.to_owned(), self.machine.clone()))
+            }
+            Origin::Machine(machine) => {
+                let watch = self.watch_with(&asker.agent, &asker.origin)?;
+                (!watch.child).then(|| (watch.agent.clone(), machine.clone()))
+            }
+        }
     }
 
     /// The sessions and the children this tree started on other machines, those of an agent of
@@ -291,9 +431,11 @@ impl SessionPage {
         if request.is_none() && decision.is_none() {
             return None;
         }
+        let who = request.and_then(|r| self.who_asks(&r.agent, &key.origin));
         Some(ApprovalCard {
             key: key.clone(),
             number,
+            at: request.map_or(0, |r| r.created_at),
             tool: request.map(|r| r.tool.clone()).unwrap_or_default(),
             base: request.is_some_and(|r| r.base),
             judgement: request
@@ -305,13 +447,13 @@ impl SessionPage {
             stated: request.and_then(|r| r.stated.clone()),
             said: request.and_then(|r| {
                 let reason = flottille_protocol::deeds::reason(&r.call)?;
-                let title = self.said_name(&r.agent);
-                let who = match r.agent == self.opened.id {
-                    true => self.bot_name().map_or(Who::Agent, Who::Bot),
-                    false => Who::Session(&title),
+                let says = match &who {
+                    Some(who) => who.says.clone(),
+                    None => says(self.bot_name().map_or(Who::Agent, Who::Bot)),
                 };
-                Some((flottille_protocol::deeds::says(who), reason.to_owned()))
+                Some((says, reason.to_owned()))
             }),
+            who,
             call: request.map(Request::call_line),
             why: request.map(|r| {
                 let forwards: Vec<String> = r
