@@ -87,6 +87,7 @@ pub struct LimitBar {
     read: Option<u64>,
     spinner: Entity<StateIcon>,
     folding: Option<Task<()>>,
+    raised: bool,
 }
 
 /// `menu` with an entry for each of `places` the session may go to (#2573), each named by `prefix`;
@@ -193,6 +194,20 @@ impl LimitBar {
             read: None,
             spinner: cx.new(|cx| StateIcon::new(status, cx)),
             folding: None,
+            raised: false,
+        }
+    }
+
+    /// Whether its page is a panel, whose ground is raised.
+    pub(crate) fn set_raised(&mut self, raised: bool, cx: &mut Context<Self>) {
+        self.raised = raised;
+        cx.notify();
+    }
+
+    fn palette(&self, cx: &gpui_kit::App) -> gpui_design_system::Palette {
+        match self.raised {
+            true => crate::design::on_raised(palette(cx)),
+            false => palette(cx),
         }
     }
 
@@ -406,7 +421,7 @@ impl LimitBar {
 
     /// What waits, unfolded: who or what each thing is from, its first words and when it came.
     fn waiting_list(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
+        let p = self.palette(cx);
         let clock = clock_now();
         let mut rows = Vec::new();
         for row in self.waiting.rows() {
@@ -490,7 +505,7 @@ impl LimitBar {
     }
 
     fn drawn(&self, line: &Line, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let p = palette(cx);
+        let p = self.palette(cx);
         let quiet = fade("limit-quiet", line.quiet, PANEL, window, cx);
         let over = fade("limit-over", line.over, PANEL, window, cx);
         let tone = mix(p.pend, p.ok, over);

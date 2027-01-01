@@ -39,6 +39,13 @@ pub(super) struct Pages {
     read: bool,
 }
 
+impl Pages {
+    /// How a page of this machine follows it, and its providers.
+    pub(super) fn ways(&self) -> (Follow, Providers) {
+        (self.follow.clone(), self.providers.clone())
+    }
+}
+
 /// What was read of another machine for its projects' pages, by a link of its own.
 pub(super) struct Copied {
     pub(super) seen: Arc<Seen>,
@@ -251,7 +258,7 @@ impl Shell {
 
     /// The page shown and those kept, drawn again: each asks again what it waits for.
     pub(super) fn draw_pages_again(&self, cx: &mut Context<Self>) {
-        let pages: Vec<_> = (self.session_page.iter())
+        let pages: Vec<_> = (self.open_pages())
             .chain(self.kept_pages.values())
             .cloned()
             .collect();
@@ -441,7 +448,7 @@ impl Shell {
             self.apply(update, window, cx);
         }
         // Nothing turns the clock between two polls: what an agent wrote does not wait for a tick.
-        for page in self.session_page.iter().chain(self.kept_pages.values()) {
+        for page in self.open_pages().chain(self.kept_pages.values()) {
             page.update(cx, |page, cx| page.take_pieces(cx));
         }
     }

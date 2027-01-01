@@ -30,6 +30,12 @@ impl ConversationView {
     /// Puts its items in `column`, the page's.
     pub(in crate::session) fn set_column(&mut self, column: Column, cx: &mut Context<Self>) {
         if self.column != column {
+            let raised = column == Column::Panel;
+            if raised != (self.column == Column::Panel) {
+                for row in &self.rows {
+                    row.update(cx, |row, cx| row.set_raised(raised, cx));
+                }
+            }
             self.column = column;
             self.loading
                 .update(cx, |loading, cx| loading.set_column(column, cx));

@@ -1078,6 +1078,8 @@ impl ConversationView {
     /// one as any other (`crate::inline_pictures`).
     fn read_pictures(&mut self, page: &SessionPage, cx: &mut Context<Self>) {
         self.pictures.view_with(&page.viewer);
+        self.pictures.of_machine(page.machine());
+        self.paths.of_machine(page.machine());
         // Once the turn ended, a picture never said is not awaited any more.
         if self.pictures.wait(self.model.writing()) {
             self.rows_writing("![", cx);
@@ -1095,7 +1097,7 @@ impl ConversationView {
             }
             cx.notify();
         }
-        let connect = crate::shown_files::connect(cx);
+        let connect = page.files(cx);
         for crate::inline_pictures::ToRead { src, link, mime } in to_read {
             let seq = link.seq;
             let Some(connect) = connect.clone() else {

@@ -244,6 +244,8 @@ impl SessionPage {
             this._launched_reply = Some(cx.observe(&reply, |this, _, cx| {
                 this.launched_sent(cx);
             }));
+            let raised = this.over.is_some();
+            reply.update(cx, |reply, cx| reply.set_raised(raised, cx));
             this.launched_reply = Some(reply);
             cx.notify();
         });

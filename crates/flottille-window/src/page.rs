@@ -1,5 +1,6 @@
 //! The main area: the page of what is open, a project's ([`ProjectPage`]) or a session's
-//! ([`SessionPage`]).
+//! ([`SessionPage`]). A session a bot launched opens over its bot's page, in a panel at its right:
+//! both pages are drawn and live (#2685).
 
 use crate::a11y::Told as _;
 use crate::design::Scale as _;
@@ -7,20 +8,24 @@ use crate::state::Status;
 use std::cell::Cell;
 use std::rc::Rc;
 
-use gpui_design_system::{Modal, Type, palette, presence_of, space};
+use gpui_design_system::motion::PANEL;
+use gpui_design_system::{Afloat, Modal, Type, fade, palette, presence_of, space};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AppContext as _, Context, Entity, InteractiveElement, IntoElement, ParentElement, Pixels,
-    Render, SharedString, Size, Styled, TestSupportExt as _, WeakEntity, Window, canvas, div, px,
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement, IntoElement,
+    MouseButton, MouseDownEvent, NavigationDirection, ParentElement, Pixels, Render, SharedString,
+    Size, Styled, Task, TestSupportExt as _, WeakEntity, Window, canvas, div, px, size,
 };
 
 use crate::composer::Composer;
+use crate::history::Way;
 use crate::model::Place;
 use crate::no_bot::NoBot;
 use crate::progress::ProgressPage;
 use crate::project::{NewWorkspace, ProjectPage};
 use crate::project_settings::ProjectSettingsPage;
 use crate::services::ServicesPage;
-use crate::session::SessionPage;
+use crate::session::{Panel, SessionPage};
 use crate::settings::SettingsPage;
 use crate::settings::frame::Frame;
 use crate::shell::{Layout, Shell};
@@ -59,8 +64,15 @@ pub struct MainArea {
     shell: WeakEntity<Shell>,
     /// The open project's page.
     project: Option<Entity<ProjectPage>>,
-    /// The open session's page.
+    /// The open session's page, in the panel while a bot's page is under it.
     session: Option<Entity<SessionPage>>,
+    /// The page of the bot that launched the open session, which stays under its panel.
+    under: Option<Entity<SessionPage>>,
+    /// The session whose panel was closed, drawn while it slides away.
+    left_panel: Option<Entity<SessionPage>>,
+    panel_gone: Option<Task<()>>,
+    /// The panel's own focus: what has it as the panel opens.
+    panel_focus: FocusHandle,
     /// The settings page, one for the window's life: it follows the providers while closed too.
     settings: Entity<SettingsPage>,
     /// The page of the settings, while they are one rather than a modal (`settings/frame.rs`).
@@ -107,7 +119,7 @@ impl MainArea {
         settings: Entity<SettingsPage>,
         services: Entity<ServicesPage>,
         settings_frame: Option<Entity<Frame<SettingsPage>>>,
-        _: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Self {
         Self {
             page: Page::Empty,
@@ -115,6 +127,10 @@ impl MainArea {
             shell,
             project: None,
             session: None,
+            under: None,
+            left_panel: None,
+            panel_gone: None,
+            panel_focus: cx.focus_handle(),
             settings,
             settings_frame,
             project_settings: None,
@@ -136,10 +152,44 @@ impl MainArea {
         }
     }
 
-    /// What the page shown has for itself: a session's page places its parts by it.
-    fn set_sheet(&mut self, sheet: Size<Pixels>, cx: &mut Context<Self>) {
-        if let Some(page) = &self.session {
-            page.update(cx, |page, cx| page.set_sheet(sheet, cx));
+    /// The room of the page changed: what is in it is placed again, and the panel, which the main
+    /// area draws itself.
+    fn measured(&mut self, cx: &mut Context<Self>) {
+        self.lay_out(cx);
+        if self.under.is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Gives the session's page shown, and the bot's under it, the room each has for itself: they
+    /// place their parts by it.
+    fn lay_out(&self, cx: &mut Context<Self>) {
+        let (Some(session), sheet) = (&self.session, self.sheet.get()) else {
+            return;
+        };
+        // In its panel a session's page is never wide: its rail is its drawer.
+        let inside = match self.layout {
+            Layout::Wide => Layout::Medium,
+            layout => layout,
+        };
+        let give =
+            |page: &Entity<SessionPage>, layout, width: Option<Pixels>, cx: &mut Context<Self>| {
+                page.update(cx, |page, cx| {
+                    page.set_layout(layout, cx);
+                    if let (Some(width), Some(sheet)) = (width, sheet) {
+                        page.set_sheet(size(width, sheet.height), cx);
+                    }
+                });
+            };
+        let room = sheet.map(|sheet| sheet.width);
+        match &self.under {
+            None => give(session, self.layout, room, cx),
+            Some(under) => {
+                let panel = room.map(Panel::of);
+                let leaves = panel.zip(room).map(|(panel, room)| panel.leaves(room));
+                give(under, self.layout, leaves, cx);
+                give(session, inside, panel.map(|panel| panel.width), cx);
+            }
         }
     }
 
@@ -304,13 +354,36 @@ impl MainArea {
         self.session.as_ref()
     }
 
+    /// The page of the bot under the session shown, while that one is in the panel.
+    pub fn under_page(&self) -> Option<&Entity<SessionPage>> {
+        self.under.as_ref()
+    }
+
+    pub(crate) fn panel_focus(&self) -> &FocusHandle {
+        &self.panel_focus
+    }
+
+    /// The panel closed: its page is drawn while it slides away, then let go.
+    fn let_panel_go(&mut self, cx: &mut Context<Self>) {
+        self.panel_gone = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PANEL * 2).await;
+            this.update(cx, |this, cx| {
+                this.left_panel = None;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Shows `page`; a project's page gets that project's composer and new workspace form, a
-    /// session's page and a project's settings page are the ones given.
+    /// session's page and a project's settings page are the ones given, and so is the bot's page
+    /// the session's opens over, `under`.
     pub fn show(
         &mut self,
         page: Page,
         forms: Option<(Entity<Composer>, Entity<NewWorkspace>)>,
         session: Option<Entity<SessionPage>>,
+        under: Option<Entity<SessionPage>>,
         project_settings: Option<Entity<ProjectSettingsPage>>,
         cx: &mut Context<Self>,
     ) {
@@ -385,19 +458,34 @@ impl MainArea {
             }
             _ => None,
         };
-        self.session = match &page {
-            Page::Session { .. } => session,
-            _ => None,
+        let (session, under) = match &page {
+            Page::Session { .. } => (session, under),
+            _ => (None, None),
         };
-        if let Some(session) = &self.session {
-            let (layout, sheet) = (self.layout, self.sheet.get());
+        let (was, was_under) = (
+            std::mem::replace(&mut self.session, session),
+            std::mem::replace(&mut self.under, under),
+        );
+        // The bot's page is shown alone again: the panel leaves it.
+        let closed = self.under.is_none() && was_under.is_some() && was_under == self.session;
+        self.left_panel = was.filter(|_| closed);
+        if closed {
+            self.let_panel_go(cx);
+        }
+        if let Some(session) = self.session.clone() {
+            let over = self
+                .under
+                .as_ref()
+                .and_then(|under| under.read(cx).bot_name())
+                .map(|name| SharedString::from(name.to_owned()));
             session.update(cx, |page, cx| {
-                page.set_layout(layout, cx);
-                if let Some(sheet) = sheet {
-                    page.set_sheet(sheet, cx);
+                if over.is_some() {
+                    page.arrive(cx);
                 }
+                page.set_over(over, cx);
             });
         }
+        self.lay_out(cx);
         self.page = page;
         cx.notify();
     }
@@ -415,9 +503,7 @@ impl MainArea {
             if let Some(page) = &self.project {
                 page.update(cx, |page, cx| page.set_narrow(layout == Layout::Narrow, cx));
             }
-            if let Some(page) = &self.session {
-                page.update(cx, |page, cx| page.set_layout(layout, cx));
-            }
+            self.lay_out(cx);
             self.settings
                 .update(cx, |page, cx| page.set_narrow(layout == Layout::Narrow, cx));
             self.services
@@ -455,8 +541,7 @@ impl Render for MainArea {
                 if sheet.replace(Some(bounds.size)) != Some(bounds.size) {
                     let main = main.clone();
                     cx.defer(move |cx| {
-                        main.update(cx, |main, cx| main.set_sheet(bounds.size, cx))
-                            .ok();
+                        main.update(cx, |main, cx| main.measured(cx)).ok();
                     });
                 }
             },
@@ -470,6 +555,11 @@ impl Render for MainArea {
             }
             false => self.no_bot_page = None,
         }
+        // Asked on each frame, whatever the page: a panel that opens slides in from a closed one.
+        let under = self.under.is_some();
+        let panel_shown = fade("session-panel-open", under, PANEL, window, cx);
+        let sessions =
+            matches!(self.page, Page::Session { .. }).then(|| self.session_layer(panel_shown, cx));
         let veil = crate::loading::veil(waiting, &p, window, cx);
         let root = div()
             .id("main")
@@ -513,7 +603,7 @@ impl Render for MainArea {
                     }),
             ),
             Page::Project { .. } => page.children(self.project.clone()),
-            Page::Session { .. } => page.children(self.session.clone()),
+            Page::Session { .. } => page.children(sessions),
             // A modal, never the page under it.
             Page::ProjectSettings { .. } => page,
             Page::Settings => page.children(self.settings_frame.clone()).child(said),
@@ -540,6 +630,86 @@ impl Render for MainArea {
 }
 
 impl MainArea {
+    /// The session shown; or the page of the bot that launched it with the session in its panel,
+    /// which slides in from the right, and away: beside the bot's page, whose room eases, or over
+    /// it (`session/column.rs`).
+    fn session_layer(&self, shown: f32, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let p = palette(cx);
+        let open = self.under.is_some();
+        let (page, panel) = match &self.under {
+            Some(under) => (Some(under), self.session.as_ref()),
+            None => (self.session.as_ref(), self.left_panel.as_ref()),
+        };
+        // The page under is drawn in the one place, the panel there or not: what its elements keep
+        // between frames stays theirs.
+        let layer = |page: Option<Entity<SessionPage>>, width: Option<Pixels>| {
+            let under = div().id("session-under").h_full().children(page);
+            div().size_full().relative().child(match width {
+                Some(width) => under.w(width).test_support(),
+                None => under.w_full().test_support(),
+            })
+        };
+        let panel = panel.filter(|_| open || shown > 0.);
+        let (Some(panel), Some(sheet)) = (panel, self.sheet.get()) else {
+            return layer(page.cloned(), None);
+        };
+        let place = Panel::of(sheet.width);
+        let taken = match place.beside {
+            true => place.width * shown,
+            false => px(0.),
+        };
+        let turned = self.shell.clone();
+        let goes = |way: Way| {
+            let shell = self.shell.clone();
+            move |_: &MouseDownEvent, window: &mut Window, cx: &mut App| {
+                cx.stop_propagation();
+                shell.update(cx, |shell, cx| shell.go(way, window, cx)).ok();
+            }
+        };
+        layer(page.cloned(), Some(sheet.width - taken)).child(
+            div()
+                .id("session-panel")
+                .track_focus(&self.panel_focus)
+                // Nothing under it is pointed at, the window's root neither: what the root does of a
+                // press or of the wheel is done here.
+                .occlude()
+                .on_scroll(move |_, window, cx| {
+                    turned
+                        .update(cx, |shell, cx| shell.wheel_turned(window, cx))
+                        .ok();
+                })
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Back),
+                    goes(Way::Back),
+                )
+                .on_mouse_down(
+                    MouseButton::Navigate(NavigationDirection::Forward),
+                    goes(Way::Forward),
+                )
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .right_0()
+                .w(place.width * shown)
+                .bg(p.card)
+                .when(!place.beside, |d| {
+                    d.shadow(crate::design::shadow(Afloat::Detail, &p))
+                })
+                // What it holds keeps its width: it comes from the right, whole.
+                .child(
+                    div().size_full().overflow_hidden().child(
+                        div()
+                            .w(place.width)
+                            .h_full()
+                            .border_l_1()
+                            .border_color(p.line)
+                            .child(panel.clone()),
+                    ),
+                )
+                .test_support(),
+        )
+    }
+
     /// A project's settings left are kept while their modal folds out, then let go: what they
     /// hold goes with them, a dialog left open in them too, which would otherwise hold this
     /// machine's update back for ever (`dialogs`), never drawn again.

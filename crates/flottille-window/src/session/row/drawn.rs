@@ -1258,7 +1258,8 @@ impl Row {
             // lost. Nothing opens until the click.
             Block::Links { links } => {
                 let open: Open = Rc::new(crate::tunnels::open_shown);
-                self.links.draw(self.at, links, &open, cx)
+                let machine = self.home.machine.as_ref();
+                self.links.draw(self.at, links, machine, &open, cx)
             }
             // A time not logged for want of the project's vault entry: the line, and the way to
             // the project's Settings where the user chooses one.

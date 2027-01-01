@@ -985,6 +985,9 @@ pub struct CommandList {
     picker: Option<Entity<Menu>>,
     /// The tunnels held to the runs, each said under its run.
     tunnels: TunnelLines,
+    /// The machine of the session's page it is in (`None` in it: this one); unsaid for the pages
+    /// that are always those of the machine shown.
+    of: Option<Option<String>>,
     renders: usize,
 }
 
@@ -1011,8 +1014,18 @@ impl CommandList {
             tasks: Vec::new(),
             picker: None,
             tunnels: TunnelLines::default(),
+            of: None,
             renders: 0,
         }
+    }
+
+    /// Its page is of `machine`, whichever is shown: two pages may be at once (#2685).
+    pub(crate) fn of_machine(&mut self, machine: Option<String>) {
+        self.of = Some(machine);
+    }
+
+    fn machine(&self, cx: &App) -> Option<String> {
+        (self.of.clone()).unwrap_or_else(|| crate::machines::shown_machine(cx))
     }
 
     /// The project's tasks, offered by Run a task: the section stays for them when nothing ran.
@@ -1380,7 +1393,8 @@ impl Render for CommandList {
         let reduce = cx.reduce_motion();
         self.running.sync(running, at, reduce);
         self.ended.sync(ended, at, reduce);
-        self.tunnels.sync(cx);
+        let machine = self.machine(cx);
+        self.tunnels.sync(machine, cx);
         let ended_count = self.ended.len();
         if ended_count > 0 {
             self.ended_said = ended_count;
@@ -1623,6 +1637,8 @@ pub struct CommandPanel {
     /// The run whose restart was asked, until the new run has taken its place: Stop and Restart
     /// wait, so that a second click starts nothing.
     restarting: Option<String>,
+    /// As [`CommandList`]'s.
+    of: Option<Option<String>>,
 }
 
 /// An output drawn in a scrolling box: the lines there when it was first read are drawn as they
@@ -1664,7 +1680,17 @@ impl CommandPanel {
             modal: Feed::new(None),
             collapsed_at: None,
             restarting: None,
+            of: None,
         }
+    }
+
+    /// As [`CommandList::of_machine`].
+    pub(crate) fn of_machine(&mut self, machine: Option<String>) {
+        self.of = Some(machine);
+    }
+
+    fn machine(&self, cx: &App) -> Option<String> {
+        (self.of.clone()).unwrap_or_else(|| crate::machines::shown_machine(cx))
     }
 
     /// Whether the command is seen large.
@@ -2310,7 +2336,7 @@ impl Render for CommandPanel {
         facts.push(Fact {
             id: "machine",
             key: "Machine",
-            value: crate::machines::shown_machine(cx).unwrap_or_else(|| "this PC".to_owned()),
+            value: self.machine(cx).unwrap_or_else(|| "this PC".to_owned()),
         });
         let command = Fact {
             id: "command",

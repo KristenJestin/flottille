@@ -160,11 +160,22 @@ pub struct Reply {
     quotes: crate::quotes::Quotes,
     /// What the daemon keeps of the draft, and the wait before it is written.
     keeping: Keeping,
+    /// Its page is a session's panel, whose ground is raised.
+    raised: bool,
     renders: usize,
     _subscriptions: Vec<Subscription>,
 }
 
 impl Reply {
+    pub(super) fn set_raised(&mut self, raised: bool, cx: &mut Context<Self>) {
+        if self.raised != raised {
+            self.raised = raised;
+            self.limit
+                .update(cx, |limit, cx| limit.set_raised(raised, cx));
+            cx.notify();
+        }
+    }
+
     /// Makes the composer the bot `name`'s: its messages go with `bot.send`, and its field says
     /// whom it writes to.
     pub fn to_bot(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -281,6 +292,7 @@ impl Reply {
             limit,
             left: HashMap::new(),
             activity: None,
+            raised: false,
             renders: 0,
             _subscriptions: subscriptions,
         };
@@ -786,7 +798,10 @@ impl Render for Reply {
         let focus = fade("reply-focus", self.focused, HOVER, window, cx);
         self.renders += 1;
         crate::timings::built::<Self>(cx);
-        let p = palette(cx);
+        let p = match self.raised {
+            true => crate::design::on_raised(palette(cx)),
+            false => palette(cx),
+        };
         let can_send = (self.has_text || !self.attached.is_empty() || !self.quotes.is_empty())
             && !self.sending;
         let squeeze = fade(

@@ -22,6 +22,8 @@ pub(crate) enum Column {
     /// A session's: in the middle, a space on each side, less in a narrow window.
     #[default]
     Session,
+    /// A session's in its panel, over its bot's page: the same, on the ground of the panel.
+    Panel,
     /// A bot's: its face beside it, so that the talk leaves it room at its left. `narrow` when
     /// the page is.
     Bot { narrow: bool },
@@ -38,7 +40,7 @@ impl Column {
     /// What it keeps at its left and at its right, at least.
     fn sides(self) -> (Pixels, Pixels) {
         match self {
-            Self::Session => (px(0.), px(0.)),
+            Self::Session | Self::Panel => (px(0.), px(0.)),
             Self::Bot { narrow: false } => (BESIDE, AFTER),
             Self::Bot { narrow: true } => (NARROW_BESIDE, NARROW_AFTER),
         }
@@ -46,7 +48,7 @@ impl Column {
 
     fn widest(self) -> Pixels {
         match self {
-            Self::Session => SESSION,
+            Self::Session | Self::Panel => SESSION,
             Self::Bot { .. } => design::TALK,
         }
     }
@@ -61,9 +63,9 @@ impl Column {
     /// The space inside it on each side of what it holds.
     pub(crate) fn inset(self, window: &Window) -> Pixels {
         match self {
-            Self::Session if window.viewport_size().width < px(crate::shell::NARROW) => space::LG,
-            Self::Session => space::XXL,
             Self::Bot { .. } => px(0.),
+            _ if window.viewport_size().width < px(crate::shell::NARROW) => space::LG,
+            _ => space::XXL,
         }
     }
 
@@ -71,14 +73,14 @@ impl Column {
     pub(crate) fn frame(self, window: &Window) -> Div {
         let frame = div().px(self.inset(window));
         match self {
-            Self::Session => frame.w_full().max_w(SESSION).mx_auto(),
+            Self::Session | Self::Panel => frame.w_full().max_w(SESSION).mx_auto(),
             Self::Bot { .. } => frame.w(design::TALK).min_w_0(),
         }
     }
 
     /// `frame` where [`place`](Self::place) says, in the whole width it is given.
     pub(crate) fn set(self, frame: impl IntoElement) -> Div {
-        if self == Self::Session {
+        if !matches!(self, Self::Bot { .. }) {
             return div().w_full().child(frame);
         }
         let (before, after) = self.sides();
@@ -111,6 +113,33 @@ impl WorkPlace {
             // Its parts are beside each other there: a narrow page has no room for them.
             sheet if sheet.height >= design::WORK_OVER && sheet.width > NARROW => Self::Over,
             _ => Self::Bubble,
+        }
+    }
+}
+
+/// The panel of a session opened over its bot's page, in the room the two have.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Panel {
+    pub(crate) width: Pixels,
+    /// It stands at the right of the bot's page, which keeps the rest of the room; else over it.
+    pub(crate) beside: bool,
+}
+
+impl Panel {
+    pub(crate) fn of(room: Pixels) -> Self {
+        let width = design::PANEL.min(room * design::PANEL_MOST);
+        Self {
+            width,
+            // What is left is a page where the bot's talk and its face have their room.
+            beside: room - width >= NARROW,
+        }
+    }
+
+    /// The width of the bot's page, in `room`.
+    pub(crate) fn leaves(self, room: Pixels) -> Pixels {
+        match self.beside {
+            true => room - self.width,
+            false => room,
         }
     }
 }
@@ -154,5 +183,20 @@ mod tests {
         assert_eq!(place(1079., 1179.), WorkPlace::Bubble);
         assert_eq!(place(561., 1180.), WorkPlace::Over);
         assert_eq!(place(560., 1180.), WorkPlace::Bubble);
+    }
+
+    #[test]
+    fn a_session_stands_beside_its_bot_s_page_while_that_page_keeps_its_room() {
+        let place = |room: f32| {
+            let panel = Panel::of(px(room));
+            let (width, left) = (panel.width, panel.leaves(px(room)));
+            (f32::from(width), panel.beside, f32::from(left))
+        };
+        assert_eq!(place(1648.), (720., true, 928.));
+        assert_eq!(place(1280.), (720., true, 560.));
+        assert_eq!(place(1279.), (720., false, 1279.));
+        assert_eq!(place(1168.), (720., false, 1168.));
+        // A narrow window still shows that the bot is there.
+        assert_eq!(place(500.), (460., false, 500.));
     }
 }

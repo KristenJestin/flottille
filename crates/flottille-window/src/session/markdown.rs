@@ -55,6 +55,7 @@ impl MarkdownText {
                     offset: 0,
                     depth: 0,
                     run: None,
+                    raised: false,
                     renders: 0,
                 })
             })
@@ -128,6 +129,8 @@ pub struct MarkdownPiece {
     /// It is a shell block of an agent's reply, which the user may run (#2140).
     pub(crate) run: Option<crate::run_block::RunBlock>,
     /// How many times it was drawn.
+    /// Its page is on a raised ground: a session's panel.
+    pub(super) raised: bool,
     pub(super) renders: usize,
 }
 
@@ -194,7 +197,10 @@ impl Render for MarkdownPiece {
         let scope = self.scope;
         // The scope is set where the view paints: a piece drawn again alone paints without its
         // row around it.
-        let p = palette(cx);
+        let p = match self.raised {
+            true => crate::design::on_raised(palette(cx)),
+            false => palette(cx),
+        };
         let ink = if self.muted { p.mute } else { p.text };
         let highlighter = self.highlighter(ink, window, cx);
         let mut style = markdown_style(&p, self.muted);
@@ -265,7 +271,7 @@ impl Render for MarkdownPiece {
                     });
                 match self.pictures.clone() {
                     Some(pictures) => {
-                        let machine = crate::machines::shown_machine(cx);
+                        let machine = pictures.machine();
                         view.markdown_block_parser(crate::inline_pictures::figure_of)
                             .markdown_block_renderer(
                                 crate::inline_pictures::FIGURE,

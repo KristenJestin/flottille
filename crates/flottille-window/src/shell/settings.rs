@@ -286,8 +286,7 @@ impl Shell {
         // offers what its own machine does (#1784).
         let machine = self.pages_machine();
         let pages: Vec<Entity<SessionPage>> = self
-            .session_page
-            .iter()
+            .open_pages()
             .chain(self.kept_pages.values())
             .filter(|page| page.read(cx).machine() == machine.as_deref())
             .cloned()

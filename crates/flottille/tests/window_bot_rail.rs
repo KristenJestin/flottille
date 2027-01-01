@@ -668,8 +668,10 @@ fn a_task_unfolds_to_its_sessions_and_a_click_on_one_opens_it(cx: &mut TestAppCo
     assert!(said.starts_with("Login · "), "{said}");
 
     click(&shell, cx, task_session_id(id, &session));
+    // Over the bot's (#2685).
     until(&shell, cx, "the session's page", |cx| {
-        !present(cx, "bot-header")
+        present(cx, "session-panel")
+            && present(cx, "bot-header")
             && shell.read_with(cx, |s, cx| {
                 s.main()
                     .read(cx)
