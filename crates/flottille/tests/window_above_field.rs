@@ -524,7 +524,13 @@ fn a_led_session_and_an_agent_of_a_session_are_named_and_opened_from_their_card(
     });
     settle(&shell, cx);
     cx.update(|window, cx| window.within("session-panel").click("deny-1", cx));
-    until(&shell, cx, "it leaves both", |cx| !present(cx, "deny-1"));
+    until(&shell, cx, "it leaves both", |cx| {
+        cx.update(|window, _| {
+            ["session-panel", "session-under"]
+                .iter()
+                .all(|page| window.within(*page).try_find("deny-1").is_none())
+        })
+    });
     assert!(!waits(&user, 1) && waits(&user, 2) && waits(&user, 3));
 }
 

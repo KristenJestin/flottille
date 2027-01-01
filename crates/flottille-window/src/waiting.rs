@@ -1433,6 +1433,7 @@ impl Waiting {
 
     /// `allows`, the action, on a card that needs files: Try again once a step failed, its word
     /// fading as it changes. A device that may only view signs no share: it is off, and says why.
+    #[allow(clippy::too_many_arguments)]
     fn allow_button(
         &self,
         key: &RequestKey,
