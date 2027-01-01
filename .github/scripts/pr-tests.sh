@@ -291,9 +291,9 @@ fi
 
 # The test files that name what the change touches, whatever `Tests:` forgot (#2849). Two bounds: a
 # word held by more than `named_everywhere` files says nothing, and no more than `named_most` files
-# are added, five minutes of the runner at the median (docs/releases.md, "What CI checks").
+# are added, three minutes of the runner at the median (docs/releases.md, "What CI checks").
 named_everywhere=10
-named_most=12
+named_most=6
 
 # The words of the changed lines (added or removed) of the sources and the sentences, as the tests
 # would hold them, one a line: a string is looked for with its quotes, so that `"new-session"` is not

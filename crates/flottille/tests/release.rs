@@ -7322,26 +7322,27 @@ fn a_word_found_everywhere_selects_nothing_and_is_said() {
     );
     // One file less, and it says something.
     let (files, said) = named_files(&tests[1..], &changed, "");
-    assert_eq!(files.len(), 10, "{said}");
+    assert_eq!(files.len(), 6, "{said}");
+    assert!(!said.contains("held by more than"), "{said}");
 }
 
 #[test]
 fn past_the_bound_the_files_left_out_are_in_the_summary() {
-    // Eight files hold one word, six another: the rarer word is the more precise.
+    // Eight files hold one word, four another: the rarer word is the more precise.
     let mut tests = files_holding("common", 8, "click(\"list-edge\")");
-    tests.extend(files_holding("rare", 6, "click(\"list-head\")"));
+    tests.extend(files_holding("rare", 4, "click(\"list-head\")"));
     let tests: Vec<(&str, &str)> = tests.iter().map(|(n, t)| (&**n, &**t)).collect();
     let changed = SOURCE
         .replace("list-edge", "list-side")
         .replace("list-head", "list-top");
     let (files, said) = named_files(&tests, &changed, "");
-    assert_eq!(files.len(), 12, "{said}");
-    assert_eq!(files.iter().filter(|f| f.starts_with("rare")).count(), 6);
+    assert_eq!(files.len(), 6, "{said}");
+    assert_eq!(files.iter().filter(|f| f.starts_with("rare")).count(), 4);
     let left = said
-        .split_once("**Left out**, past 12 files")
+        .split_once("**Left out**, past 6 files")
         .expect("what was left out is said")
         .1;
-    for file in ["common_06", "common_07"] {
+    for file in ["common_02", "common_07"] {
         assert!(!files.contains(&file.to_owned()), "{files:?}");
         assert!(
             left.contains(&format!("- `{file}`: `\"list-edge\"`")),
@@ -7349,7 +7350,7 @@ fn past_the_bound_the_files_left_out_are_in_the_summary() {
         );
     }
     assert!(
-        said.contains("added by what the change touches: 12; left out: 2."),
+        said.contains("added by what the change touches: 6; left out: 6."),
         "{said}"
     );
 }
