@@ -4499,6 +4499,8 @@ pub fn after_turn(daemon: &Arc<Daemon>, id: &str, stop_reason: &str) {
         crate::bot_talk::follow(daemon, &agent.id, crate::bot_talk::Now::Ended);
         remind_integrated(daemon, &agent);
         crate::routines::turn_ended(daemon, &agent, stop_reason);
+        // Last: what the lines above sent it makes it go on.
+        crate::notifications::turn_ended(daemon, id, stop_reason);
         return;
     }
     if agent.reported_at.is_some() {

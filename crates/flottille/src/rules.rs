@@ -3,6 +3,9 @@
 //! one per project (the `rules` key of the project's file), the project's replacing the others.
 //! What the gate enforces is not here: it is fixed (`roles/base.md`).
 //!
+//! The bots have a text of their own (`bot-rules.md`), in place of the one for every project, which
+//! stays the sessions'. While the user wrote none, a bot follows the sessions' as it always did.
+//!
 //! The text is read when an agent is created and frozen in its instructions, so a change reaches
 //! the agents created after it.
 
@@ -35,6 +38,8 @@ pub enum Source {
     /// The rules of all machines, while this machine has none of its own (`docs/remote.md`,
     /// "Settings for all machines").
     All,
+    /// The user's own for their bots.
+    Bots,
 }
 
 impl Source {
@@ -43,6 +48,7 @@ impl Source {
             Source::Default => "default",
             Source::Global => "global",
             Source::All => "all",
+            Source::Bots => "bots",
         }
     }
 }
@@ -72,12 +78,16 @@ pub struct Cuts {
 
 /// The user's rules for all projects; none while the file is absent.
 pub fn global(paths: &Paths) -> Result<Option<String>, Failure> {
-    match std::fs::read_to_string(paths.rules()) {
+    written(&paths.rules())
+}
+
+fn written(file: &std::path::Path) -> Result<Option<String>, Failure> {
+    match std::fs::read_to_string(file) {
         Ok(text) => Ok(Some(text)),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(Failure::new(
             "unavailable",
-            format!("{}: {error}", paths.rules().display()),
+            format!("{}: {error}", file.display()),
         )),
     }
 }
@@ -116,6 +126,29 @@ pub fn effective(paths: &Paths, project: &Project) -> Rules {
         eprintln!("flottille daemon: rules: {cut}");
     }
     rules
+}
+
+/// The rules a bot works by in `place`, its own folder: the user's for their bots, else those of the
+/// sessions.
+pub fn of_bots(paths: &Paths, place: &Project) -> Rules {
+    match written(&paths.bot_rules()) {
+        Ok(None) => effective(paths, place),
+        Ok(Some(text)) => {
+            let (shared, cut) = limited(&text, "the rules of your bots");
+            if let Some(cut) = cut {
+                eprintln!("flottille daemon: rules: {cut}");
+            }
+            Rules {
+                shared,
+                source: Source::Bots,
+                ..Rules::default()
+            }
+        }
+        Err(failure) => {
+            eprintln!("flottille daemon: rules: {}", failure.message);
+            effective(paths, place)
+        }
+    }
 }
 
 /// `effective`, with why each text was cut when it was.
@@ -239,6 +272,9 @@ pub fn check(text: &str) -> Result<(), String> {
 #[serde(deny_unknown_fields)]
 struct Which {
     project: Option<String>,
+    /// The rules of the bots, which no project has.
+    #[serde(default)]
+    bots: bool,
 }
 
 #[derive(Deserialize)]
@@ -252,6 +288,9 @@ struct Append {
 #[serde(deny_unknown_fields)]
 struct Set {
     project: Option<String>,
+    /// The rules of the bots: `text` alone goes with it.
+    #[serde(default)]
+    bots: bool,
     /// Left out on a project: its text is kept.
     text: Option<String>,
     /// What was added from the memory, as the user edited it; empty removes it. Left out: kept.
@@ -265,7 +304,10 @@ struct Set {
 pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failure> {
     match method {
         "rules.show" => {
-            let Which { project } = serde_json::from_value(params)?;
+            let Which { project, bots } = serde_json::from_value(params)?;
+            if bots {
+                return of_bots_alone(project.is_none(), || show_bots(daemon));
+            }
             show(daemon, project.as_deref())
         }
         "rules.append" => {
@@ -276,10 +318,20 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
         "rules.set" => {
             let Set {
                 project,
+                bots,
                 text,
                 added,
                 alone,
             } = serde_json::from_value(params)?;
+            if bots {
+                let alone = project.is_none() && added.is_none() && alone.is_none();
+                return of_bots_alone(alone, || {
+                    let text = text.ok_or_else(|| Failure::refused("rules.set needs text"))?;
+                    check(&text).map_err(Failure::refused)?;
+                    write(daemon, &daemon.paths.bot_rules(), &text)?;
+                    show_bots(daemon)
+                });
+            }
             if let Some(added) = added {
                 set_added(daemon, project.as_deref(), &added)?;
                 if text.is_none() && alone.is_none() {
@@ -302,35 +354,25 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
                             "alone is a project's: the rules for all projects have no such switch",
                         ));
                     }
-                    std::fs::create_dir_all(&daemon.paths.config).map_err(|e| {
-                        Failure::new(
-                            "unavailable",
-                            format!("{}: {e}", daemon.paths.config.display()),
-                        )
-                    })?;
-                    crate::providers::write_in_place(&daemon.paths.rules(), &text)
-                        .map_err(|e| Failure::new("unavailable", format!("rules.md: {e}")))?;
-                    announce(daemon, None)?;
+                    write(daemon, &daemon.paths.rules(), &text)?;
                 }
                 (None, None) => return Err(Failure::refused("rules.set needs text")),
             }
             show(daemon, project.as_deref())
         }
         "rules.reset" => {
-            let Which { project } = serde_json::from_value(params)?;
+            let Which { project, bots } = serde_json::from_value(params)?;
+            if bots {
+                return of_bots_alone(project.is_none(), || {
+                    remove(daemon, &daemon.paths.bot_rules())?;
+                    show_bots(daemon)
+                });
+            }
             match &project {
                 Some(name) => {
                     reset_project(daemon, name)?;
                 }
-                None => {
-                    match std::fs::remove_file(daemon.paths.rules()) {
-                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(Failure::new("unavailable", format!("rules.md: {e}")));
-                        }
-                        _ => {}
-                    }
-                    announce(daemon, None)?;
-                }
+                None => remove(daemon, &daemon.paths.rules())?,
             }
             show(daemon, project.as_deref())
         }
@@ -339,6 +381,53 @@ pub fn call(daemon: &Daemon, method: &str, params: Value) -> Result<Value, Failu
             format!("unknown method `{method}`"),
         )),
     }
+}
+
+/// What `answer` says of the bots' rules, when nothing else was named with them (`alone`).
+fn of_bots_alone(
+    alone: bool,
+    answer: impl FnOnce() -> Result<Value, Failure>,
+) -> Result<Value, Failure> {
+    match alone {
+        true => answer(),
+        false => Err(Failure::refused(
+            "the rules of the bots are one text: no project, no addition, no switch",
+        )),
+    }
+}
+
+/// Writes one of the user's own texts, and says it changed.
+fn write(daemon: &Daemon, file: &std::path::Path, text: &str) -> Result<(), Failure> {
+    std::fs::create_dir_all(&daemon.paths.config)
+        .and_then(|()| crate::providers::write_in_place(file, text))
+        .map_err(|e| Failure::new("unavailable", format!("{}: {e}", file.display())))?;
+    announce(daemon, None)
+}
+
+/// Removes one, and says it changed: what stands under it holds again.
+fn remove(daemon: &Daemon, file: &std::path::Path) -> Result<(), Failure> {
+    match std::fs::remove_file(file) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(Failure::new(
+            "unavailable",
+            format!("{}: {e}", file.display()),
+        )),
+        _ => announce(daemon, None),
+    }
+}
+
+/// `show` for the bots: `text` is theirs with `source` `bots`, else the sessions' they follow, with
+/// where it comes from.
+fn show_bots(daemon: &Daemon) -> Result<Value, Failure> {
+    let mut shown = show(daemon, None)?;
+    if let Some(text) = written(&daemon.paths.bot_rules())? {
+        let (text, cut) = limited(&text, "the rules of your bots");
+        shown["text"] = text.into();
+        shown["source"] = Source::Bots.word().into();
+        shown["cut"] = cut.into();
+        // What was copied from the memory is the sessions'.
+        shown["added"] = "".into();
+    }
+    Ok(shown)
 }
 
 /// Adds `text` to what was added to the rules of `project`, or to those for every project, after
@@ -486,6 +575,25 @@ mod tests {
             !DEFAULT.starts_with('#'),
             "the heading is added around them"
         );
+    }
+
+    #[test]
+    fn a_bot_works_by_its_own_text_and_by_the_sessions_while_there_is_none() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = Paths {
+            runtime: dir.path().join("runtime"),
+            state: dir.path().join("state"),
+            config: dir.path().join("config"),
+            data: dir.path().join("data"),
+        };
+        std::fs::create_dir_all(&paths.config).unwrap();
+        let place = Project::new("", dir.path().join("bot"), Vec::new(), &paths.data);
+        assert_eq!(of_bots(&paths, &place).shared, DEFAULT);
+        std::fs::write(paths.rules(), "Name branches.").unwrap();
+        assert_eq!(of_bots(&paths, &place).shared, "Name branches.");
+        std::fs::write(paths.bot_rules(), "Be brief.").unwrap();
+        assert_eq!(of_bots(&paths, &place).shared, "Be brief.");
+        assert_eq!(effective(&paths, &place).shared, "Name branches.");
     }
 
     #[test]

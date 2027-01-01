@@ -25,8 +25,14 @@ use crate::projects::Failure;
 /// The rows given at once when the client names no limit.
 const LAST: usize = 100;
 
+/// A session of the user's ended its turn with nothing of it left going (`turn_ended`).
+const DONE: &str = "agent.done";
+
+/// The most of its last message kept with [`DONE`]: a notification says the start of it.
+const DONE_TEXT: usize = 2_000;
+
 /// The events the centre makes rows of, or resolves them with: a request held for the user and
-/// its answer, a question and what answers it, a report, a failure, a pause, a vault entry asked
+/// its answer, a question and what answers it, a report, a session that is done, a failure, a pause, a vault entry asked
 /// for, what the daemon says of a run's agent folders and of a message dropped, an outside
 /// service's incident and its end.
 const EVENTS: &[&str] = &[
@@ -42,6 +48,7 @@ const EVENTS: &[&str] = &[
     "agent.ended",
     "agent.failed",
     "agent.reported",
+    DONE,
     crate::bot_tell::TOLD,
     "vault.asked",
     "vault.ask_answered",
@@ -605,6 +612,35 @@ fn session(daemon: &Daemon, id: Option<&str>) -> Option<String> {
     (!agent.is_child() && !is_led(&agent)).then_some(agent.id)
 }
 
+/// At the end of a turn of a session the user launched: says that it is done ([`DONE`]), once, when
+/// nothing of it goes on, it did not say so itself (its report, its question) and its page is not in
+/// front of the user. Decided here, once all that ends with a turn was done, and not as the event of
+/// the turn is read: by then its next turn may have begun. A bot is no session, one a bot leads is
+/// its bot's to tell of, and a routine's run ends by its result.
+pub fn turn_ended(daemon: &Daemon, id: &str, stop_reason: &str) {
+    if matches!(stop_reason, "cancelled" | "interrupted" | "failed")
+        || session(daemon, Some(id)).is_none()
+        || crate::bots::is_bot(daemon, id)
+        || crate::bot_sessions::asked_or_reported(daemon, id)
+    {
+        return;
+    }
+    let Ok(Some(agent)) = daemon.read(|store| store.agent(id)) else {
+        return;
+    };
+    if agent.routine.is_some()
+        || !crate::going_on::is_done(daemon, &agent)
+        || crate::presence::in_sight(daemon, id)
+    {
+        return;
+    }
+    let last = crate::tree::last_messages(daemon, id)
+        .pop()
+        .unwrap_or_default();
+    let text = crate::mcp::cut(&last, DONE_TEXT);
+    crate::agents::record(daemon, id, DONE, json!({"text": text}), false);
+}
+
 /// A session another agent started and still leads, on this machine or another (its leader stood
 /// in for here): not one handed to the user, nor one they detached.
 fn is_led(agent: &Agent) -> bool {
@@ -741,6 +777,15 @@ fn note(
             )?,
             None => Vec::new(),
         },
+        DONE => add(
+            daemon,
+            event,
+            "report",
+            format!("event:{}", event.seq),
+            agent,
+            "Is done",
+            notification::message(data["text"].as_str().unwrap_or_default()),
+        )?,
         // What a bot tells the user is its message to them: the rest of its turns rings nothing.
         // Told while its page is in front in a focused window, on whichever machine, it is read as
         // it arrives.
@@ -1553,6 +1598,150 @@ mod tests {
             .into_iter()
             .map(|row| (row.kind, row.session, row.excerpt))
             .collect()
+    }
+
+    /// The turn of `agent` ended well, with what it says last.
+    fn ends_its_turn(daemon: &Daemon, agent: &str, last: &str) {
+        says(
+            daemon,
+            agent,
+            "agent.prompted",
+            json!({"agent": agent, "text": "Go on", "deliveries": []}),
+        );
+        says(
+            daemon,
+            agent,
+            "agent.message",
+            json!({"agent": agent, "text": last}),
+        );
+        is_idle(daemon, agent);
+        turn_ended(daemon, agent, "end_turn");
+    }
+
+    fn is_idle(daemon: &Daemon, agent: &str) {
+        daemon
+            .write(|store| {
+                let change = flottille_core::store::AgentChange {
+                    state: Some(flottille_core::agent::AgentState::Idle),
+                    ..Default::default()
+                };
+                let (_, event) = store.change_agent(agent, change, None)?;
+                Ok(((), event))
+            })
+            .unwrap();
+    }
+
+    fn done(agent: &str, last: &str) -> (String, Option<String>, String) {
+        ("report".to_owned(), Some(agent.to_owned()), last.to_owned())
+    }
+
+    #[test]
+    fn a_session_done_with_no_report_says_it_once_for_each_time_it_was_given_work() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+
+        ends_its_turn(&daemon, "a", "Login fixed.");
+        keep(&daemon);
+        assert_eq!(kept(&daemon), [done("a", "Login fixed.")]);
+
+        ends_its_turn(&daemon, "a", "Logout too.");
+        keep(&daemon);
+        assert_eq!(kept(&daemon).len(), 2, "{:?}", kept(&daemon));
+    }
+
+    #[test]
+    fn a_session_that_reported_is_not_said_done_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+
+        says(
+            &daemon,
+            "a",
+            "agent.prompted",
+            json!({"agent": "a", "text": "Go on", "deliveries": []}),
+        );
+        reports(&daemon, "a", "Login fixed.");
+        is_idle(&daemon, "a");
+        turn_ended(&daemon, "a", "end_turn");
+        keep(&daemon);
+
+        assert_eq!(kept(&daemon), [done("a", "Login fixed.")]);
+    }
+
+    #[test]
+    fn a_led_session_done_says_it_to_its_leader_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        a_lead_chain(&daemon);
+        keep(&daemon);
+
+        ends_its_turn(&daemon, "b", "Prototype ready.");
+        keep(&daemon);
+
+        assert!(kept(&daemon).is_empty(), "{:?}", kept(&daemon));
+    }
+
+    #[test]
+    fn a_turn_cut_or_failed_is_not_the_end_of_a_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+        is_idle(&daemon, "a");
+
+        for stop in ["cancelled", "interrupted", "failed"] {
+            turn_ended(&daemon, "a", stop);
+        }
+        keep(&daemon);
+
+        assert!(kept(&daemon).is_empty(), "{:?}", kept(&daemon));
+    }
+
+    #[test]
+    fn a_session_with_something_going_on_is_not_done() {
+        // A message queued for it.
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+        crate::deliveries::queue(&daemon, "a", "user", None, "And the logout?");
+        ends_its_turn(&daemon, "a", "Login fixed.");
+        keep(&daemon);
+        assert!(kept(&daemon).is_empty(), "queued: {:?}", kept(&daemon));
+
+        // A request the user holds.
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+        held(&daemon);
+        ends_its_turn(&daemon, "a", "I wait for you.");
+        keep(&daemon);
+        assert!(
+            kept(&daemon).iter().all(|(kind, ..)| kind == "request"),
+            "held: {:?}",
+            kept(&daemon)
+        );
+
+        // A child at work; once it is over, the next end is said.
+        let dir = tempfile::tempdir().unwrap();
+        let daemon = a_daemon(dir.path());
+        keep(&daemon);
+        let mut child = crate::daemon::tests::an_agent("c");
+        child.parent = Some("a".into());
+        child.depth = 1;
+        daemon
+            .write(|store| {
+                let event = store.create_agent(&child, ("agent.created", json!({})))?;
+                Ok(((), Some(event)))
+            })
+            .unwrap();
+        ends_its_turn(&daemon, "a", "My helper works.");
+        keep(&daemon);
+        assert!(kept(&daemon).is_empty(), "child: {:?}", kept(&daemon));
+        is_idle(&daemon, "c");
+        ends_its_turn(&daemon, "a", "All is there.");
+        keep(&daemon);
+        assert_eq!(kept(&daemon), [done("a", "All is there.")]);
     }
 
     #[test]

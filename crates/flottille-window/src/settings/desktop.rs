@@ -16,7 +16,7 @@ use crate::sentences::say;
 
 /// Why Omarchy cannot be chosen here, in the window's words: the kit's when its theme cannot be
 /// used, ours when this is not an Omarchy desktop.
-fn omarchy_refused(cx: &gpui_kit::App) -> Option<String> {
+pub(super) fn omarchy_refused(cx: &gpui_kit::App) -> Option<String> {
     let why = appearance::refused(crate::OMARCHY, cx)?;
     Some(match appearance::fallback(crate::OMARCHY, cx) {
         Some(_) => why,

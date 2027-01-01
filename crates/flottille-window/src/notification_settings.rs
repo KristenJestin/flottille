@@ -11,8 +11,8 @@
 use std::collections::BTreeMap;
 
 use flottille_core::notification_settings::{
-    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUNDS, group_label, kind_of, label,
-    may_be_off, next_morning, sound_label,
+    DAYS, DEFAULT_SOUND, DESKTOP_SOUND, KINDS, NO_SOUND, SOUND_KINDS, SOUNDS, group_label, kind_of,
+    label, may_be_off, next_morning, sound_for, sound_label,
 };
 use gpui_design_system::{
     CheckState, Checkbox, Field, Section, Segmented, Select, SelectOption, Skeleton, Switch, Toast,
@@ -131,9 +131,13 @@ impl Shown {
         }
     }
 
-    /// What a kind does by default, `centre` for a kind the daemon did not say.
+    /// What a kind does by default, `centre` for a kind the daemon did not say; a daemon of before
+    /// says none for a bot's message, which is a report there.
     pub fn level(&self, kind: &str) -> &str {
-        self.kinds.get(kind).map_or("centre", String::as_str)
+        self.kinds
+            .get(kind)
+            .or_else(|| self.kinds.get(kind_of(kind)))
+            .map_or("centre", String::as_str)
     }
 
     /// What a project sets for a kind itself, if it does.
@@ -143,7 +147,76 @@ impl Shown {
 
     /// Whether a kind rings with its sound.
     pub fn sounds(&self, kind: &str) -> bool {
-        self.sound_kinds.get(kind).copied().unwrap_or(true)
+        self.sound_kinds
+            .get(kind)
+            .or_else(|| self.sound_kinds.get(kind_of(kind)))
+            .copied()
+            .unwrap_or(true)
+    }
+
+    /// What a kind does when it comes, in one word: its sound, else [`SILENT`], [`KEPT`] or [`OFF`].
+    pub fn heard_as(&self, kind: &str) -> &str {
+        match self.level(kind) {
+            "ring" => {}
+            "off" => return OFF,
+            _ => return KEPT,
+        }
+        let own = self.sound_own.get(kind).map(String::as_str);
+        let sound = own.unwrap_or_else(|| sound_for(&self.choice, kind));
+        match self.sound_on && self.sounds(kind) && sound != NO_SOUND {
+            true => sound,
+            false => SILENT,
+        }
+    }
+
+    /// What is asked of the daemon for `kind` to do `heard`, a word of [`Self::heard_as`]. The
+    /// other kinds go on as they are: with the sound off for all, only this one has one again, and a
+    /// bot's message, which does as a report until it is chosen for, keeps what it does.
+    pub fn hears(&self, kind: &str, heard: &str) -> Value {
+        let mut kinds = BTreeMap::new();
+        let mut sounds = BTreeMap::new();
+        // A daemon of before knows no level of its own for a bot's message.
+        if kind == "report" && self.kinds.contains_key("told") {
+            kinds.insert("told", self.level("told"));
+            sounds.insert("told", self.sounds("told"));
+        }
+        let mut patch = json!({});
+        match heard {
+            OFF => _ = kinds.insert(kind, "off"),
+            KEPT => _ = kinds.insert(kind, "centre"),
+            SILENT => {
+                kinds.insert(kind, "ring");
+                sounds.insert(kind, false);
+            }
+            sound => {
+                kinds.insert(kind, "ring");
+                if !self.sound_on {
+                    sounds.extend(SOUND_KINDS.iter().map(|kind| (*kind, false)));
+                    patch["sound"]["on"] = true.into();
+                }
+                sounds.insert(kind, true);
+                patch["sound"]["own"] = json!({kind: sound});
+                patch["sound"]["preview"] = true.into();
+            }
+        }
+        patch["kinds"] = json!(kinds);
+        if !sounds.is_empty() {
+            patch["sound"]["kinds"] = json!(sounds);
+        }
+        patch
+    }
+
+    /// The choice of [`Dnd`] that holds at `now`.
+    pub fn dnd(&self, now: u64) -> Dnd {
+        match self.dnd_until {
+            _ if !self.dnd_on => Dnd::Off,
+            None => Dnd::UntilOff,
+            // It is over, and the daemon was not asked since.
+            Some(until) if until <= now => Dnd::Off,
+            Some(until) if until == next_morning(now) => Dnd::Tomorrow,
+            Some(until) if until <= now + HOUR_MS => Dnd::Hour,
+            Some(_) => Dnd::Day,
+        }
     }
 
     /// Whether a kind of `SOUND_KINDS` is ever heard: it rings, by default or in a project, and
@@ -190,6 +263,23 @@ impl Shown {
             (false, _) => say!("settings.notifications.dnd.off").to_owned(),
         }
     }
+}
+
+/// What a kind does when it rings with no sound, when it is only kept, and when it is not even kept:
+/// the words of [`Shown::heard_as`] beside the names of the sounds.
+pub const SILENT: &str = "silent";
+pub const KEPT: &str = "kept";
+pub const OFF: &str = "off";
+
+/// How long Do not disturb lasts, as the page of the settings offers it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Dnd {
+    Off,
+    Hour,
+    Tomorrow,
+    /// Until the morning of a day: a holiday.
+    Day,
+    UntilOff,
 }
 
 /// The words of a level.
@@ -254,6 +344,8 @@ pub struct NotificationSettings {
     problem: Option<SharedString>,
     /// How long Do not disturb lasts when it is turned on: the choice of [`how_long`].
     how_long: usize,
+    /// The page of the settings asks which day Do not disturb ends on.
+    pub(crate) choosing_day: bool,
 }
 
 impl NotificationSettings {
@@ -264,6 +356,7 @@ impl NotificationSettings {
             shown: None,
             problem: None,
             how_long: 0,
+            choosing_day: false,
         }
     }
 
@@ -341,6 +434,47 @@ impl NotificationSettings {
         );
     }
 
+    /// What a kind does when it comes, a word of [`Shown::heard_as`]; a sound is heard once.
+    pub fn set_heard(&mut self, kind: &str, heard: &str, cx: &mut Context<Self>) {
+        if let Some(shown) = &self.shown {
+            self.write(shown.hears(kind, heard), cx);
+        }
+    }
+
+    /// Plays once what `kind` rings with, and changes nothing: its own sound is chosen again, or the
+    /// default's when it has none.
+    pub fn listen(&mut self, kind: &str, cx: &mut Context<Self>) {
+        let own = (self.shown.as_ref()).and_then(|shown| shown.sound_own.get(kind));
+        let own = own.map_or(DEFAULT_SOUND, String::as_str).to_owned();
+        self.set_own_sound(kind, &own, cx);
+    }
+
+    /// How loud every sound is, heard once.
+    pub fn set_volume_heard(&mut self, volume: u64, cx: &mut Context<Self>) {
+        self.write(json!({"sound": {"volume": volume, "preview": true}}), cx);
+    }
+
+    /// Do not disturb for one of [`Dnd`]; a day is asked first, and chosen by [`Self::set_dnd_day`].
+    pub fn set_dnd(&mut self, dnd: Dnd, cx: &mut Context<Self>) {
+        self.choosing_day = dnd == Dnd::Day;
+        let now = crate::shell::now_ms();
+        match dnd {
+            Dnd::Off => self.write(dnd_patch(false, 0, now), cx),
+            Dnd::Hour => self.write(dnd_patch(true, 1, now), cx),
+            Dnd::Tomorrow => self.write(dnd_patch(true, 2, now), cx),
+            Dnd::UntilOff => self.write(dnd_patch(true, 0, now), cx),
+            Dnd::Day => {}
+        }
+        cx.notify();
+    }
+
+    /// Do not disturb until `until`, the morning of the day chosen.
+    pub fn set_dnd_day(&mut self, until: u64, cx: &mut Context<Self>) {
+        self.choosing_day = false;
+        self.write(json!({"do_not_disturb": {"on": true, "until": until}}), cx);
+        cx.notify();
+    }
+
     /// Do not disturb, turned on for the length chosen, or off.
     pub fn set_do_not_disturb(&mut self, on: bool, cx: &mut Context<Self>) {
         self.write(dnd_patch(on, self.how_long, crate::shell::now_ms()), cx);
@@ -396,7 +530,7 @@ fn card(name: &str, cx: &App) -> impl ParentElement + IntoElement {
 /// A section's controls once the daemon said them: its skeleton fades into them, and when the
 /// daemon cannot say them, the skeleton folds away and why unfolds in their place. Controls that
 /// come after such a line unfold in turn.
-fn waiting(
+pub(crate) fn waiting(
     section: &'static str,
     view: &NotificationSettings,
     content: impl IntoElement,
@@ -946,5 +1080,119 @@ pub fn day_label(day: &str) -> &'static str {
         "fri" => say!("days.fri"),
         "sat" => say!("days.sat"),
         _ => say!("days.sun"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What the daemon says before anything is chosen, with what `change` makes of it.
+    fn shown(change: impl FnOnce(&mut Shown)) -> Shown {
+        let level = |kind: &&str| match *kind {
+            "request" | "question" | "report" | "told" | "failure" => "ring",
+            _ => "centre",
+        };
+        let mut shown = Shown {
+            kinds: (SOUND_KINDS.iter())
+                .map(|kind| ((*kind).to_owned(), level(kind).to_owned()))
+                .collect(),
+            sound_on: true,
+            volume: 100,
+            choice: DEFAULT_SOUND.into(),
+            ..Shown::default()
+        };
+        change(&mut shown);
+        shown
+    }
+
+    #[test]
+    fn a_kind_says_its_sound_or_that_it_has_none_or_no_message() {
+        let now = shown(|_| {});
+        assert_eq!(now.heard_as("told"), "message");
+        assert_eq!(now.heard_as("report"), "complete");
+        assert_eq!(now.heard_as("routine"), KEPT);
+
+        // What a version of before kept: one sound for all, one of its own, a kind off, one silent.
+        let before = shown(|shown| {
+            shown.choice = "celesta".into();
+            shown.sound_own.insert("request".into(), "bell".into());
+            shown.kinds.insert("routine".into(), "off".into());
+            shown.sound_kinds.insert("failure".into(), false);
+        });
+        assert_eq!(before.heard_as("question"), "celesta");
+        assert_eq!(before.heard_as("request"), "bell");
+        assert_eq!(before.heard_as("routine"), OFF);
+        assert_eq!(before.heard_as("failure"), SILENT);
+        assert_eq!(
+            shown(|shown| shown.sound_on = false).heard_as("request"),
+            SILENT
+        );
+        assert_eq!(
+            shown(|shown| shown.choice = NO_SOUND.into()).heard_as("request"),
+            SILENT
+        );
+    }
+
+    #[test]
+    fn one_kind_chosen_leaves_the_others_as_they_are() {
+        let now = shown(|_| {});
+        assert_eq!(
+            now.hears("routine", "chime"),
+            json!({"kinds": {"routine": "ring"},
+                "sound": {"own": {"routine": "chime"}, "kinds": {"routine": true}, "preview": true}})
+        );
+        assert_eq!(
+            now.hears("routine", OFF),
+            json!({"kinds": {"routine": "off"}})
+        );
+        assert_eq!(
+            now.hears("request", SILENT),
+            json!({"kinds": {"request": "ring"}, "sound": {"kinds": {"request": false}}})
+        );
+        // A bot's message is a report until it is chosen for: it is, as the reports change.
+        assert_eq!(
+            now.hears("report", KEPT),
+            json!({"kinds": {"report": "centre", "told": "ring"}, "sound": {"kinds": {"told": true}}})
+        );
+        // No sound for any: the one chosen is the only one that has one.
+        let silent = shown(|shown| shown.sound_on = false);
+        let asked = silent.hears("request", "bell");
+        assert_eq!(asked["sound"]["on"], true);
+        for kind in SOUND_KINDS {
+            assert_eq!(asked["sound"]["kinds"][*kind], *kind == "request", "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_daemon_of_before_is_never_asked_for_a_level_of_a_bot_s_message() {
+        let before = shown(|shown| _ = shown.kinds.remove("told"));
+        assert_eq!(before.level("told"), "ring");
+        assert_eq!(
+            before.hears("report", KEPT),
+            json!({"kinds": {"report": "centre"}})
+        );
+    }
+
+    #[test]
+    fn do_not_disturb_says_which_of_its_choices_holds() {
+        let now = 1_800_000_000_000;
+        let held = |on: bool, until: Option<u64>| {
+            shown(|shown| {
+                shown.dnd_on = on;
+                shown.dnd_until = until;
+            })
+            .dnd(now)
+        };
+        assert_eq!(held(false, None), Dnd::Off);
+        assert_eq!(held(true, None), Dnd::UntilOff);
+        assert_eq!(held(true, Some(next_morning(now))), Dnd::Tomorrow);
+        assert_eq!(
+            held(true, Some(next_morning(now) + 4 * 24 * HOUR_MS)),
+            Dnd::Day
+        );
+        assert_eq!(held(true, Some(now + HOUR_MS / 2)), Dnd::Hour);
+        // Over, though nobody turned it off.
+        assert_eq!(held(true, Some(now - 1)), Dnd::Off);
     }
 }

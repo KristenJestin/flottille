@@ -137,6 +137,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
     }
     match method {
         "bot.create" => {
+            crate::bot_starts::fill(daemon, &mut params);
             let made = create(daemon, serde_json::from_value(params)?)?;
             // Its digest waits for its first message (`docs/memory.md`, "A bot's memory").
             if let Some(id) = made["bot"]["id"].as_str() {
@@ -218,6 +219,7 @@ pub async fn call(daemon: Arc<Daemon>, method: &str, mut params: Value) -> Answe
             Ok(json!({"bot": shown}))
         }
         "bot.set" => set(daemon, serde_json::from_value(params)?).await,
+        "bot.starts" | "bot.set_starts" => crate::bot_starts::call(daemon, method, params),
         // Proposed, and nothing written: `bot.set` takes what the user keeps of it.
         "bot.suggest_models" => {
             let asked: Suggest = serde_json::from_value(params)?;
@@ -970,7 +972,7 @@ fn models_asked(asked: Value, had: &Models) -> Result<Models, Failure> {
 
 /// Has the lists of `models` and the former settings say the same usual model: the lists `said` lead,
 /// the others follow.
-fn settle_lines(models: &mut Models, said: (bool, bool)) {
+pub(crate) fn settle_lines(models: &mut Models, said: (bool, bool)) {
     let mut led = models.clone();
     led.lead_former();
     if said.0 {
@@ -988,7 +990,7 @@ fn settle_lines(models: &mut Models, said: (bool, bool)) {
 
 /// The model `model` as `provider` lists it, once `provider` can run now on `account` (the active one
 /// when none is named) and offers it with `effort`; why not, said as for a session.
-fn checked_on(
+pub(crate) fn checked_on(
     daemon: &Daemon,
     provider: &str,
     account: Option<&str>,
@@ -1014,7 +1016,7 @@ fn checked_on(
 
 /// Checks the models of what a bot launches, those of a provider they name and that are not what they
 /// were (`had`): one its provider does not offer would fail every launch, unsaid.
-fn launched_checked(
+pub(crate) fn launched_checked(
     daemon: &Daemon,
     models: &mut Models,
     account: Option<&str>,
@@ -2330,11 +2332,11 @@ pub fn sessions(daemon: &Daemon, grant: &crate::mcp::Grant, args: Value) -> crat
     Outcome::Done(crate::mcp::masked(&text, &grant.place))
 }
 
-/// Its instructions, in `place`, its own folder: the user's global rules, which no project's
+/// Its instructions, in `place`, its own folder: the user's rules for their bots, which no project's
 /// add to.
 fn instructions(daemon: &Daemon, bot: &Bot, place: &Project) -> String {
     roles::bot_instructions(
-        &crate::rules::effective(&daemon.paths, place),
+        &crate::rules::of_bots(&daemon.paths, place),
         &crate::about::effective(daemon),
         &place.folder,
         &bot.role,
@@ -3259,15 +3261,18 @@ pub async fn create_tool(daemon: &Arc<Daemon>, grant: &Grant, args: Value) -> Ou
     // A whole face: only a bot of before has no temper.
     let style = look.style().over(&FaceStyle::plain());
     let look = look.with_style(style);
-    let params = json!({
+    let mut params = json!({
         "name": asked.name,
         "look": look,
         "role": crate::mcp::masked(&asked.instructions, &grant.place),
         "scope": asked.scope.unwrap_or_else(|| creator.scope.clone()),
         "mode": asked.mode.unwrap_or_else(|| creator.mode.as_str().to_owned()),
-        "models": {"bot": asked.model, "bot_effort": asked.effort,
-            "bot_provider": asked.provider},
     });
+    // Named none, it starts as the user said a new bot does.
+    if asked.model.is_some() || asked.effort.is_some() || asked.provider.is_some() {
+        params["models"] = json!({"bot": asked.model, "bot_effort": asked.effort,
+            "bot_provider": asked.provider});
+    }
     let made = match Box::pin(call(daemon.clone(), "bot.create", params)).await {
         Ok(made) => made,
         Err(failure) => return Outcome::Refused(format!("refused: {}", failure.message)),

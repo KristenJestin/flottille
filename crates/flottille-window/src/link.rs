@@ -1089,7 +1089,8 @@ fn settings_changed(event: &Event) -> Option<Update> {
             judge: true,
             project: None,
         },
-        "rules.changed" => Update::TextChanged {
+        // What a new bot starts with is read beside what every bot is told.
+        "rules.changed" | "bot.starts_changed" => Update::TextChanged {
             judge: false,
             project: text("project"),
         },

@@ -308,6 +308,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.set", Drive),
     // The models it could be given: proposed, never set.
     ("bot.suggest_models", Read),
+    ("bot.starts", Read),
+    ("bot.set_starts", Drive),
     ("bot.send", Drive),
     ("bot.remove", Drive),
     ("approval.list", Read),

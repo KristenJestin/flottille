@@ -38,7 +38,7 @@ fn state(user: &User, id: &str) -> String {
 }
 
 /// A root of `app` whose first turn ended: its id and its MCP session.
-fn root(user: &User, message: &str) -> (String, Mcp) {
+fn launched(user: &User, message: &str) -> (String, Mcp) {
     let opened = user.received_requests("session/new").len();
     let answer = user
         .call("agent.run", json!({"project": "app", "message": message}))
@@ -47,6 +47,11 @@ fn root(user: &User, message: &str) -> (String, Mcp) {
     let (url, authorization) = server_of(user, opened);
     eventually("its first turn", || state(user, &id) == "idle");
     (id, Mcp::initialize(&url, &authorization))
+}
+
+/// [`launched`], with nothing said of its end: these tests look at what comes after.
+fn root(user: &User, message: &str) -> (String, Mcp) {
+    user.end_unsaid(|| launched(user, message))
 }
 
 /// The number of the request a held call answered with.
@@ -104,6 +109,67 @@ fn asking(user: &User) -> (String, Mcp) {
     ]}));
     project(user);
     root(user, "ask")
+}
+
+#[test]
+fn the_end_of_a_session_is_said_once() {
+    let user = User::with_fake_agent();
+    project(&user);
+
+    let (id, _) = launched(&user, "hello");
+
+    let row = titled(&user, "Is done");
+    assert_eq!(row["kind"], "report", "{row}");
+    assert_eq!(row["session"], id.as_str(), "{row}");
+    assert!(row["read_at"].is_null(), "{row}");
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(rows(&user, json!({})).len(), 1);
+}
+
+#[test]
+fn the_end_of_a_session_whose_page_is_in_front_is_not_said() {
+    let user = User::with_fake_agent();
+    project(&user);
+    let (id, _) = launched(&user, "hello");
+    titled(&user, "Is done");
+    let watch = user.watch(&[]);
+    let _window = common::desktop::Window::open(&user, true, Some(&id));
+
+    user.call("agent.send", json!({"agent": id, "message": "and more"}))
+        .unwrap();
+
+    watch.until(|event| event["name"] == "agent.turn_ended" && event["data"]["agent"] == id);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(rows(&user, json!({})).len(), 1);
+}
+
+#[test]
+fn a_session_that_asks_is_said_to_ask_and_not_to_be_done() {
+    let user = User::with_fake_agent();
+    // The answer first: what gives it names the question.
+    user.fake_script(json!({"turns": [
+        {"when": "Postgres", "do": [{"say": "Postgres it is."}]},
+        {"when": "ask", "do": [
+            {"mcp": {"tool": "ask_user", "arguments": {"question": "Which database?"}}},
+            {"say": "Waiting."}]}
+    ]}));
+    project(&user);
+    let (id, _) = launched(&user, "ask");
+
+    titled(&user, "Asks you a question");
+    std::thread::sleep(Duration::from_millis(500));
+    let said = rows(&user, json!({}));
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    let asked = user.call("agent.tree", json!({"agent": id})).unwrap()["agents"][0]["questions"][0]
+        ["seq"]
+        .clone();
+    user.call(
+        "agent.answer",
+        json!({"agent": id, "question": asked, "answers": [{"text": "Postgres"}]}),
+    )
+    .unwrap();
+    titled(&user, "Is done");
 }
 
 #[test]
@@ -195,7 +261,7 @@ fn opening_the_session_marks_its_notifications_read() {
 
 #[test]
 fn a_request_answered_elsewhere_is_resolved_in_the_centre() {
-    let user = User::with_fake_agent();
+    let user = User::with_fake_agent().without_reports();
     project(&user);
     let (_, mcp) = root(&user, "hello");
     let number = held(&user, &mcp);
@@ -405,7 +471,9 @@ fn the_command_line_lists_and_marks_every_notification_read() {
 
 #[test]
 fn notifications_older_than_thirty_days_are_dropped() {
-    let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
+    let user = User::with_fake_agent()
+        .with_env("FLOTTILLE_TEST_CLOCK", "1")
+        .without_reports();
     project(&user);
     let (_, mcp) = root(&user, "hello");
     let number = held(&user, &mcp);

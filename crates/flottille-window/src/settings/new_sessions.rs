@@ -5,7 +5,7 @@ use gpui_design_system::{
     space, toast,
 };
 use gpui_kit::{
-    Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    AnyElement, App, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
     TestSupportExt as _, div, px,
 };
 
@@ -51,7 +51,7 @@ impl SettingsPage {
 
     /// The mode new sessions start in as the page shows it: the one asked for while the daemon
     /// has not listed it, else what the machine keeps (Auto until it said).
-    fn new_session_mode_shown(&self) -> &str {
+    pub(super) fn new_session_mode_shown(&self) -> &str {
         self.new_session_mode_pending
             .as_deref()
             .or(self.providers.new_session_mode.as_deref())
@@ -138,10 +138,9 @@ impl SettingsPage {
         Some((name, model, effort))
     }
 
-    /// "New sessions": the provider, model and effort a session starts on, from the same model
-    /// choice as everywhere. Left alone, each is what the provider proposes, selected and marked.
-    pub(super) fn new_sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
+    /// The provider, model and effort a session starts on, from the same model choice as everywhere.
+    /// Left alone, each is what the provider proposes, selected and marked.
+    pub(super) fn new_session_choice(&self, cx: &mut Context<Self>) -> ModelChoice {
         let shown = self.new_session_shown();
         let chosen = match &shown {
             Some((provider, model, _)) => self.providers.chosen(provider, model.as_deref()),
@@ -153,8 +152,7 @@ impl SettingsPage {
             say!("settings.new_sessions.start_on"),
             chosen,
         );
-        let choice = self
-            .dressed(choice)
+        self.dressed(choice)
             .follows()
             .models(self.providers.model_entries())
             .effort(
@@ -174,8 +172,13 @@ impl SettingsPage {
                 };
                 this.update(cx, |this, cx| this.choose_new_session(chosen, cx))
                     .ok();
-            });
-        let notice = presence_of(
+            })
+    }
+
+    /// What new sessions start on is no longer offered: said while it is so.
+    pub(super) fn new_session_notice(&self, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        presence_of(
             "new-sessions-fallback-line",
             self.new_session_fallback().map(SharedString::from),
             move |said| {
@@ -189,11 +192,14 @@ impl SettingsPage {
                     .test_support()
                     .into_any_element()
             },
-        );
-        // The mode: one visible label, the state said once by the choice; the note under it is
-        // there only while Full is chosen, and unfolds and folds away with its gap.
-        let shown_mode = self.new_session_mode_shown().to_owned();
-        let mode = Segmented::new(
+        )
+        .into_any_element()
+    }
+
+    /// The mode a new session starts in.
+    pub(super) fn new_session_modes(&self, cx: &mut Context<Self>) -> Segmented {
+        let shown_mode = self.new_session_mode_shown();
+        Segmented::new(
             "new-sessions-mode",
             say!("settings.new_sessions.mode"),
             modes(),
@@ -211,7 +217,36 @@ impl SettingsPage {
                 this.update(cx, |this, cx| this.choose_new_session_mode(mode, cx))
                     .ok();
             }
-        });
+        })
+    }
+
+    /// What Full lends, said only while it is chosen: it unfolds and folds away with its gap.
+    pub(super) fn full_note(&self, cx: &App) -> AnyElement {
+        let p = palette(cx);
+        presence_of(
+            "new-sessions-full-note-line",
+            (self.new_session_mode_shown() == "full")
+                .then(|| SharedString::from(say!("settings.new_sessions.full_lends"))),
+            move |said| {
+                div()
+                    .id("new-sessions-full-note")
+                    .reads(said.clone())
+                    .text_detail()
+                    .text_color(p.wait_ink())
+                    .child(said)
+                    .test_support()
+                    .into_any_element()
+            },
+        )
+        .space(space::MD)
+        .into_any_element()
+    }
+
+    /// "New sessions": what a session starts on, and its mode, under one visible label each.
+    pub(super) fn new_sessions_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx);
+        let (choice, notice) = (self.new_session_choice(cx), self.new_session_notice(cx));
+        let (mode, full_note) = (self.new_session_modes(cx), self.full_note(cx));
         let mode_row = div()
             .flex()
             .items_center()
@@ -242,22 +277,6 @@ impl SettingsPage {
                     ),
             )
             .child(mode);
-        let full_note = presence_of(
-            "new-sessions-full-note-line",
-            (shown_mode == "full")
-                .then(|| SharedString::from(say!("settings.new_sessions.full_lends"))),
-            move |said| {
-                div()
-                    .id("new-sessions-full-note")
-                    .reads(said.clone())
-                    .text_detail()
-                    .text_color(p.wait_ink())
-                    .child(said)
-                    .test_support()
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
         let card = div()
             .id("new-sessions")
             .p(space::LG)
