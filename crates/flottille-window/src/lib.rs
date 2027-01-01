@@ -73,6 +73,7 @@ pub mod modals;
 pub mod mode;
 pub mod model;
 mod model_choice;
+mod month;
 pub mod new_session;
 pub mod no_bot;
 mod not_ready;

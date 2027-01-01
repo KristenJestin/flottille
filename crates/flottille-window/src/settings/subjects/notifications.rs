@@ -21,13 +21,13 @@ use gpui_kit::{
 };
 use jiff::ToSpan as _;
 use jiff::civil::Date;
-use jiff::tz::TimeZone;
 
 use super::groups;
 use super::usage::figures::day_said;
 use crate::a11y::Told as _;
-use crate::design::{BUTTON, SELECT, Scale as _, WIDE_SELECT};
+use crate::design::{BUTTON, MONTH, SELECT, Scale as _, WIDE_SELECT};
 use crate::machines_page::MachinesSection;
+use crate::month::{day_of, month};
 use crate::notification_settings::{
     Dnd, KEPT, NotificationSettings, OFF, SILENT, Shown, day_label, times, waiting,
 };
@@ -349,14 +349,6 @@ fn dnd_said(shown: &Shown, now: u64, today: Date) -> String {
     }
 }
 
-/// The day `at` is, on the machine's clock.
-fn day_of(at: u64) -> Date {
-    jiff::Timestamp::from_second((at / 1000) as i64)
-        .unwrap_or_default()
-        .to_zoned(TimeZone::system())
-        .date()
-}
-
 fn first_card(
     shown: &Shown,
     choosing: bool,
@@ -451,7 +443,7 @@ fn first_card(
         .into_any_element()
 }
 
-/// Which day Do not disturb ends on: that morning.
+/// Which day Do not disturb ends on: that morning, chosen on a small month.
 fn day_line(
     shown: &Shown,
     choosing: bool,
@@ -461,36 +453,29 @@ fn day_line(
 ) -> impl IntoElement + use<> {
     let until = (shown.dnd_until.filter(|_| !choosing)).map(day_of);
     // From the day after tomorrow: tomorrow is a choice of its own.
-    let mut days: Vec<Date> = (2..=DAYS_AHEAD)
-        .map(|ahead| today.saturating_add(ahead.days()))
-        .collect();
-    if let Some(until) = until
-        && !days.contains(&until)
-    {
-        days.push(until);
-        days.sort();
-    }
-    let chosen = until.and_then(|until| days.iter().position(|day| *day == until));
-    let options = days
-        .iter()
-        .map(|day| SelectOption::new(SharedString::from(day.to_string()), day_said(*day)));
-    let select = Select::new("notify-day", options, chosen.unwrap_or_default())
-        .width(WIDE_SELECT)
-        .searchable(say!("settings.subjects.notifications.dnd.find_day"))
-        .when(chosen.is_none(), |select| {
-            select.mixed(say!("settings.subjects.notifications.dnd.choose_day"))
-        });
+    let first = today.saturating_add(2.days());
+    let last = today.saturating_add(DAYS_AHEAD.days());
+    let first = until.map_or(first, |until| until.min(first));
+    let last = until.map_or(last, |until| until.max(last));
     let to = view.clone();
-    let select = select.on_choose(move |at, _, cx| {
-        if let Some(until) = morning_of(&days[at].to_string()) {
-            tell(&to, cx, |view, cx| view.set_dnd_day(until, cx));
-        }
-    });
-    setting(
+    let label = say!("settings.subjects.notifications.dnd.last_day");
+    let month = month(
         "notify-day",
-        say!("settings.subjects.notifications.dnd.last_day"),
+        label,
+        until,
+        today,
+        (first, last),
+        move |day, _, cx| {
+            if let Some(until) = morning_of(&day.to_string()) {
+                tell(&to, cx, |view, cx| view.set_dnd_day(until, cx));
+            }
+        },
+    );
+    setting(
+        "notify-day-setting",
+        label,
         Some(say!("settings.subjects.notifications.dnd.last_day_line").into()),
-        select,
+        div().flex_none().w(MONTH).child(month),
         cx,
     )
 }

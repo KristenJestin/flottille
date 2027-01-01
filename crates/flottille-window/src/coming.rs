@@ -1,21 +1,29 @@
 //! What is coming (`docs/bots.md`, "What is coming"). Beside a bot's talk, the next three of the
 //! dates it keeps and of its routines together, by their hour, then how many more, which opens them
-//! all (`coming/dialogs.rs`), in two parts: its dates, then what comes back, each with its rhythm. In
+//! all in the panel of what is behind the bot (`coming/up.rs`): its dates, each at its day, then what
+//! comes back. What is planned and changed there is a form over the page (`coming/dialogs.rs`). In
 //! the rail of a session's page, the dates its agent keeps, each with its Remove, which asks first.
 //! The agent sets them, in the conversation; without any, the section is not there.
 
+mod asks;
 mod dialogs;
+mod up;
 
-pub use dialogs::{ALL, CHANGE, COMES_BACK, ComingDialogs, all_id};
+pub use asks::{Act, Then};
+pub(crate) use asks::{Asked, say_refused};
+pub use dialogs::{CHANGE, ComingDialogs, PLAN, ROUTINE};
+pub use up::{
+    ALL, ALL_DATES, COMES_BACK, ComingUp, EMPTY, FIRST_PLAN, PLAN_BUTTON, ROUTINE_REMOVAL, all_id,
+};
 
 use gpui_design_system::{
     Button, Confirm, Group, Icon, Item, ListRow, Listing, Palette, Placement, ScrollArea, changing,
     icon, palette, presence, presence_of, space, tipped_when_cut,
 };
 use gpui_kit::{
-    AnyElement, App, AppContext as _, Context, ElementId, Entity, InteractiveElement, IntoElement,
-    ParentElement, Render, ScrollHandle, SharedString, Styled, TestSupportExt as _, WeakEntity,
-    Window, div, px,
+    AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, InteractiveElement,
+    IntoElement, ParentElement, Render, ScrollHandle, SharedString, Styled, TestSupportExt as _,
+    WeakEntity, Window, div, px,
 };
 use jiff::tz::{Offset, TimeZone};
 use serde_json::Value;
@@ -23,7 +31,7 @@ use serde_json::Value;
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, step};
 use crate::message_times;
-use crate::routines::next_said;
+use crate::routines::{Event, next_said};
 use crate::sentences::{say, say_count};
 use crate::session::{RAIL_LIST_MAX, SessionPage};
 use crate::shell::now_ms;
@@ -62,18 +70,92 @@ pub struct ComingRow {
     pub rest: String,
     /// The whole text of a date, as its change takes it up.
     pub why: String,
-    /// The days a routine comes back on (`every day`), none for a date the agent keeps.
-    pub days: Option<String>,
-    /// The other machine the routine runs on.
-    pub machine: Option<String>,
     /// Its hour passed while nothing could wake the bot, which is at it now.
     pub late: bool,
+}
+
+/// A routine of a bot's, as its daemon lists it among what comes back.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Comes {
+    pub id: String,
+    pub name: String,
+    /// `every day 07:00`, empty for one that runs on an event.
+    schedule: String,
+    /// Its next run: none for one on an event, or paused.
+    at: Option<u64>,
+    event: Option<Event>,
+    pub paused: bool,
+    /// The other machine it runs on, as the bot's machine names it.
+    pub machine: Option<String>,
+}
+
+impl Comes {
+    fn of(value: &Value) -> Option<Comes> {
+        let text = |value: &Value| value.as_str().map(str::to_owned);
+        Some(Comes {
+            id: text(&value["routine"])?,
+            name: shown(value["name"].as_str().unwrap_or_default()),
+            schedule: text(&value["schedule"]).unwrap_or_default(),
+            at: value["at"].as_u64(),
+            event: Event::of(&value["event"]),
+            paused: value["paused"] == true,
+            machine: text(&value["machine"]),
+        })
+    }
+
+    /// When it comes back, at its side: its days, or `When` for what runs on an event. The days are
+    /// the daemon's words, those a schedule is written with.
+    pub fn rhythm(&self) -> &'static str {
+        if self.event.is_some() {
+            return say!("coming.rhythm.when");
+        }
+        let days = self.schedule.rsplit_once(' ').map_or("", |(days, _)| days);
+        match days.trim_end_matches('s') {
+            "weekday" => say!("coming.rhythm.weekdays"),
+            "weekend" => say!("coming.rhythm.weekends"),
+            "monday" => say!("coming.rhythm.mondays"),
+            "tuesday" => say!("coming.rhythm.tuesdays"),
+            "wednesday" => say!("coming.rhythm.wednesdays"),
+            "thursday" => say!("coming.rhythm.thursdays"),
+            "friday" => say!("coming.rhythm.fridays"),
+            "saturday" => say!("coming.rhythm.saturdays"),
+            "sunday" => say!("coming.rhythm.sundays"),
+            _ => say!("coming.rhythm.every"),
+        }
+    }
+
+    /// Its hour: of its next run on this machine's clocks, else the one it is written with.
+    pub fn hour(&self) -> Option<String> {
+        match self.at {
+            Some(at) => Some(message_times::clock(at)),
+            None => (self.schedule.rsplit_once(' ')).map(|(_, hour)| hour.to_owned()),
+        }
+    }
+
+    /// What is said under its name: that it is paused, else what it runs on, and its machine.
+    pub fn said(&self) -> Option<String> {
+        let state = match (self.paused, &self.event) {
+            (true, _) => Some(say!("coming.paused").to_owned()),
+            (false, Some(event)) => Some(event.said()),
+            (false, None) => None,
+        };
+        match (state, &self.machine) {
+            (Some(state), Some(machine)) => {
+                Some(say!("coming.state_there", state = state, machine = machine))
+            }
+            (None, Some(machine)) => Some(say!("coming.there", machine = machine)),
+            (state, None) => state,
+        }
+    }
 }
 
 /// What is coming for an agent, and whose clocks the hours it is asked are read on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Coming {
+    /// Its dates, and the next runs of its routines.
     pub rows: Vec<ComingRow>,
+    /// All the routines of a bot, in its daemon's order.
+    pub routines: Vec<Comes>,
     pub zone: TimeZone,
 }
 
@@ -128,14 +210,10 @@ impl Coming {
                 what,
                 rest,
                 why,
-                days: None,
-                machine: None,
                 late,
             })
         };
         let routine = |routine: &Value| {
-            let schedule = routine["schedule"].as_str().unwrap_or_default();
-            let days = schedule.rsplit_once(' ').map_or(schedule, |(days, _)| days);
             Some(ComingRow {
                 key: text(&routine["routine"])?,
                 wake: None,
@@ -143,14 +221,13 @@ impl Coming {
                 what: shown(routine["name"].as_str().unwrap_or_default()),
                 rest: String::new(),
                 why: String::new(),
-                days: Some(days.to_owned()),
-                machine: text(&routine["machine"]),
                 late: false,
             })
         };
         let rows = part("late").filter_map(|wake| date(wake, true));
         let rows = rows.chain(part("wakes").filter_map(|wake| date(wake, false)));
         let rows = rows.chain(part("routines").filter_map(routine)).collect();
+        let routines = part("routines").filter_map(Comes::of).collect();
         let zone = &answer["zone"];
         // A zone this machine does not know by its name is as far from UTC as it is now.
         let named = zone["name"].as_str().and_then(|n| TimeZone::get(n).ok());
@@ -159,7 +236,11 @@ impl Coming {
             Some(TimeZone::fixed(Offset::from_seconds(seconds).ok()?))
         };
         let zone = named.or_else(fixed).unwrap_or_else(TimeZone::system);
-        Coming { rows, zone }
+        Coming {
+            rows,
+            routines,
+            zone,
+        }
     }
 
     /// The wakes among the subscriptions of a session's tree, the next one first.
@@ -174,14 +255,16 @@ impl Coming {
                 what: shown(&row.pull),
                 rest: String::new(),
                 why: row.pull.clone(),
-                days: None,
-                machine: None,
                 late: false,
             })
             .collect();
         rows.sort_by_key(|row| row.at);
         let zone = TimeZone::system();
-        Coming { rows, zone }
+        Coming {
+            rows,
+            routines: Vec::new(),
+            zone,
+        }
     }
 }
 
@@ -206,34 +289,14 @@ impl ComingRow {
         })
     }
 
-    /// `Monday 08:30` at `now`, or `every day, next on Tuesday 07:00`. The days are the daemon's
-    /// words, those a schedule is written with.
+    /// `Monday 08:30` at `now`.
     pub fn when(&self, now: u64) -> String {
-        let at = next_said(self.at, now);
-        let Some(days) = &self.days else {
-            return at;
-        };
-        let often = match days.trim_end_matches('s') {
-            "weekday" => say!("coming.days.weekdays"),
-            "weekend" => say!("coming.days.weekends"),
-            "monday" => say!("coming.days.mondays"),
-            "tuesday" => say!("coming.days.tuesdays"),
-            "wednesday" => say!("coming.days.wednesdays"),
-            "thursday" => say!("coming.days.thursdays"),
-            "friday" => say!("coming.days.fridays"),
-            "saturday" => say!("coming.days.saturdays"),
-            "sunday" => say!("coming.days.sundays"),
-            _ => say!("coming.days.every"),
-        };
-        match &self.machine {
-            Some(machine) => say!(
-                "coming.next_there",
-                often = often,
-                at = at,
-                machine = machine
-            ),
-            None => say!("coming.next", often = often, at = at),
-        }
+        next_said(self.at, now)
+    }
+
+    /// Whether it is a date the agent keeps, and no run of a routine.
+    fn is_date(&self) -> bool {
+        self.wake.is_some() || self.late
     }
 }
 
@@ -320,6 +383,10 @@ pub struct ComingList {
     /// The machine the bot runs on when it is another.
     machine: Option<String>,
     rows: Vec<ComingRow>,
+    /// All the routines of a bot.
+    routines: Vec<Comes>,
+    /// Whether what is coming was read.
+    read: bool,
     /// Whose clocks an hour given to a wake is read on.
     zone: TimeZone,
     listing: Listing<ComingRow>,
@@ -335,6 +402,11 @@ pub struct ComingList {
     asking: bool,
 }
 
+/// What is coming was read again, the same or not: a routine ran, or changed.
+pub struct Heard;
+
+impl EventEmitter<Heard> for ComingList {}
+
 impl ComingList {
     pub fn new(page: WeakEntity<SessionPage>) -> Self {
         Self {
@@ -342,6 +414,8 @@ impl ComingList {
             bot: None,
             machine: None,
             rows: Vec::new(),
+            routines: Vec::new(),
+            read: false,
             zone: TimeZone::system(),
             listing: Listing::default(),
             at_work: None,
@@ -369,6 +443,16 @@ impl ComingList {
         &self.rows
     }
 
+    /// The dates the agent keeps, what came late first.
+    pub fn dates(&self) -> impl Iterator<Item = &ComingRow> {
+        self.rows.iter().filter(|row| row.is_date())
+    }
+
+    /// All the routines of the bot.
+    pub fn routines(&self) -> &[Comes] {
+        &self.routines
+    }
+
     /// The one known by `key`, while it is coming.
     pub fn find(&self, key: &str) -> Option<&ComingRow> {
         self.rows.iter().find(|row| row.key == key)
@@ -387,10 +471,13 @@ impl ComingList {
 
     pub fn set(&mut self, coming: Coming, cx: &mut Context<Self>) {
         self.zone = coming.zone;
+        cx.emit(Heard);
         let rows = coming.rows;
-        if self.rows == rows {
+        if self.read && self.rows == rows && self.routines == coming.routines {
             return;
         }
+        self.read = true;
+        self.routines = coming.routines;
         // Gone meanwhile (it came, or the agent dropped it): there is nothing left to confirm.
         self.asking &= self
             .removing
@@ -688,18 +775,30 @@ mod tests {
                 "machine": null},
             {"routine": "r2", "at": 0, "name": "Pages", "schedule": "mondays 09:00",
                 "machine": "server"},
+            {"routine": "r3", "at": null, "name": "Nightly", "schedule": "", "machine": null,
+                "event": {"kind": "workflow_run", "outcome": "failed"}, "paused": false},
+            {"routine": "r4", "at": null, "name": "Tickets", "schedule": "weekdays 08:30",
+                "event": null, "paused": true, "machine": "server"},
         ], "zone": {"name": null, "offset": 3600}}));
         let rows = &coming.rows;
         assert_eq!(rows[0].key, "sub-1");
         assert_eq!(rows[0].wake.as_deref(), Some("sub-2"));
         assert_eq!(rows[0].what, "The demo");
-        let at = next_said(0, 0);
-        assert_eq!(rows[0].when(0), at);
-        assert_eq!(rows[1].when(0), format!("every day, next on {at}"));
-        assert_eq!(
-            rows[2].when(0),
-            format!("every Monday, next on {at}, on server")
-        );
+        assert_eq!(rows[0].when(0), next_said(0, 0));
+        // All the routines, and among the rows those that have a next run.
+        assert_eq!(rows.len(), 3);
+        let said = |at: usize| {
+            let routine: &Comes = &coming.routines[at];
+            (routine.rhythm(), routine.hour(), routine.said())
+        };
+        let clock = Some(message_times::clock(0));
+        assert_eq!(said(0), ("Every day", clock.clone(), None));
+        assert_eq!(said(1), ("Mondays", clock, Some("On server".into())));
+        let (rhythm, hour, state) = said(2);
+        assert_eq!((rhythm, hour), ("When", None));
+        assert_eq!(state.as_deref(), Some("A workflow run fails"));
+        let paused = Some("Paused, on server".to_owned());
+        assert_eq!(said(3), ("Weekdays", Some("08:30".into()), paused));
         // The hours are read on the clocks of the bot's machine.
         let zone = coming.zone.to_offset(jiff::Timestamp::UNIX_EPOCH);
         assert_eq!(zone.seconds(), 3600);

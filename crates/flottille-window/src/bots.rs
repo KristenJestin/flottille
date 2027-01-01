@@ -6,6 +6,7 @@
 
 pub mod all_sessions;
 mod avatar;
+pub mod behind;
 mod form;
 mod header;
 mod list;
@@ -64,11 +65,6 @@ pub const SHOW_HERE: &str = "Show on this machine";
 pub const NO_BOT_YET: &str = "No bot yet.";
 /// What the Bots section says when this machine hides every bot.
 pub const ALL_HIDDEN: &str = "Every bot is hidden on this machine";
-
-/// The ⋯ menu's entry of a bot's routines: how many it owns.
-pub fn routines_entry(count: usize) -> String {
-    format!("Routines ({count})")
-}
 
 /// The icons a bot may wear: the kit's, by the name the daemon keeps.
 pub const BOT_ICONS: [(&str, &str, Icon); 8] = [
@@ -145,7 +141,7 @@ const BOT_MENU: &str = "bot-menu";
 pub fn bot_settings_entry_id() -> ElementId {
     "bot-menu-settings".into()
 }
-/// All its sessions, in a bot's page's "⋯" (#2689).
+/// Its sessions, in a bot's page's "⋯" (#2689).
 pub fn bot_sessions_entry_id() -> ElementId {
     "bot-menu-sessions".into()
 }
@@ -171,7 +167,8 @@ pub fn bot_default_entry_id() -> ElementId {
 pub fn bot_remove_entry_id() -> ElementId {
     "bot-menu-remove".into()
 }
-pub fn bot_routines_entry_id() -> ElementId {
+/// What is coming for it, in a bot's page's "⋯" (#2690).
+pub fn bot_coming_entry_id() -> ElementId {
     "bot-menu-routines".into()
 }
 /// Hide on this machine, in a bot's page's "⋯" (#2101).
@@ -234,7 +231,6 @@ pub enum Then {
     Providers(String),
     /// `routine.list` of the bot's machine, read for the routines its settings list.
     Routines(String),
-    /// `routine.list` of the bot's machine, read for how many routines it owns, which its menus
-    /// say (#2042).
-    Owned(String),
+    /// What was asked about the routines of this bot, on its page.
+    Coming(String, crate::coming::Then),
 }

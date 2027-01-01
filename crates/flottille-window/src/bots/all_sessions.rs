@@ -1,4 +1,4 @@
-//! All the sessions of a bot (#2689), in the panel over its page, from its "⋯": those that wait for the
+//! All the sessions of a bot (#2689), first of what is behind it (`behind.rs`): those that wait for the
 //! user, those at work, those at rest and those that ended, each with the task it is for or none. What
 //! is listed and in what order is its daemon's (`bot.sessions`); a field finds one by its title, and
 //! one chosen opens in the same panel (`shell/bot_sessions.rs`).
@@ -416,42 +416,6 @@ impl AllSessions {
         let found = |line: &Line| fuzzy::find(query, &line.title, "").is_some();
         (!lines.iter().any(found)).then(|| say!("bot_sessions.not_found").into())
     }
-
-    fn header(&self, cx: &App) -> impl IntoElement + use<> {
-        let shell = self.shell.clone();
-        div()
-            .id("bot-sessions-header")
-            .flex_none()
-            .h(design::HEADER)
-            .pl(space::XL)
-            .pr(step::WIDE)
-            .flex()
-            .items_center()
-            .gap(space::MD)
-            .child(crate::session::before_title(self.name.clone(), cx))
-            .child(
-                div()
-                    .id("bot-sessions-title")
-                    .flex_1()
-                    .text_interface()
-                    .font_weight(design::LABEL)
-                    .reads(say!("bot_page.sessions"))
-                    .child(say!("bot_page.sessions"))
-                    .test_support(),
-            )
-            .child(
-                gpui_design_system::Button::icon(
-                    CLOSE,
-                    gpui_design_system::Icon::Close,
-                    say!("bot_sessions.close"),
-                )
-                .on_click(move |_, window, cx| {
-                    shell
-                        .update(cx, |shell, cx| shell.close_panel(window, cx))
-                        .ok();
-                }),
-            )
-    }
 }
 
 impl Render for AllSessions {
@@ -505,7 +469,6 @@ impl Render for AllSessions {
             .size_full()
             .flex()
             .flex_col()
-            .child(self.header(cx))
             .child(div().flex_1().min_h_0().child(FollowFocus::new(
                 "bot-sessions-focus",
                 &self.scroll,

@@ -1047,6 +1047,12 @@ pub enum Command {
     RemoveWake {
         wake: String,
     },
+    /// Gives the page's agent a wake at `at`, on its machine's clocks; it is told at its next turn.
+    AddWake {
+        agent: String,
+        at: String,
+        why: String,
+    },
     /// Gives a wake of the page's agent another hour (`at`, on its machine's clocks), other words or
     /// both; it is told at its next turn.
     ChangeWake {
@@ -2158,6 +2164,10 @@ pub enum Outcome {
     },
     /// A wake was removed as asked, or the daemon refused with why.
     WakeRemoved {
+        refused: Option<String>,
+    },
+    /// A wake was added as asked, or the daemon refused with why.
+    WakeAdded {
         refused: Option<String>,
     },
     /// A wake was changed as asked, or the daemon refused with why.
@@ -5685,6 +5695,14 @@ fn perform(connect: &Connect, sign: Option<Sign>, command: Command, bounds: Boun
                 Ok(Err(why)) | Err(why) => Some(why),
             };
             Outcome::WakeRemoved { refused }
+        }
+        Command::AddWake { agent, at, why } => {
+            let asked = json!({"agent": agent, "at": at, "why": why});
+            let refused = match ask_alone(connect, "wake.add", asked, bounds.quick) {
+                Ok(Ok(_)) => None,
+                Ok(Err(why)) | Err(why) => Some(why),
+            };
+            Outcome::WakeAdded { refused }
         }
         Command::ChangeWake { wake, at, why } => {
             let mut asked = json!({"wake": wake});

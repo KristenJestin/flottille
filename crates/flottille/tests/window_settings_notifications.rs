@@ -166,11 +166,12 @@ fn nothing_rings_until_the_morning_of_a_day_chosen(cx: &mut TestAppContext) {
         false,
         "nothing is held until a day is chosen"
     );
-    let day = jiff::Zoned::now()
-        .date()
-        .saturating_add(jiff::Span::new().days(10));
-    let date_words = day.strftime("%-d %b").to_string();
-    choose(&shell, "notify-day", &date_words, &day.to_string(), cx);
+    let today = jiff::Zoned::now().date();
+    let day = today.saturating_add(jiff::Span::new().days(10));
+    if day.month() != today.month() {
+        click(&shell, "notify-day-after", cx);
+    }
+    click(&shell, &format!("notify-day-{day}"), cx);
 
     let until_then = morning_of(&day.to_string()).unwrap();
     assert_eq!(local_time(until_then).minute, 8 * 60);

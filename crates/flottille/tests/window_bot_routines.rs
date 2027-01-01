@@ -248,9 +248,7 @@ fn a_routine_row_unfolds_and_opens_the_routine_s_page_which_says_owned_by_the_bo
 }
 
 #[gpui_kit::test]
-fn the_bots_menu_counts_its_routines_and_opens_the_routines_showing_its_own(
-    cx: &mut TestAppContext,
-) {
+fn the_bots_menu_opens_its_own_routines_by_its_id(cx: &mut TestAppContext) {
     let user = user();
     let (bot, mcp) = bot(&user);
     let made = mcp.call(
@@ -265,52 +263,6 @@ fn the_bots_menu_counts_its_routines_and_opens_the_routines_showing_its_own(
             "schedule": "every day 07:00"}),
     )
     .unwrap();
-    let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
-    settle(&shell, cx);
-
-    until(&shell, cx, "its routines counted", |cx| {
-        shell.read_with(cx, |shell, _| shell.bot_routines_count(&bot)) == 1
-    });
-    settle(&shell, cx);
-    click(&shell, cx, flottille_window::bots::bot_menu_id());
-    assert_eq!(
-        label(cx, "bot-menu-routines-label").as_deref(),
-        Some("Routines (1)")
-    );
-    click(&shell, cx, "bot-menu-routines");
-
-    until(&shell, cx, "the Routines showing the bot's", |cx| {
-        present(cx, "routine-Reviews") && present(cx, "routines-only")
-    });
-    settle(&shell, cx);
-    assert!(!present(cx, "routine-Mine"), "the user's own is not shown");
-    assert_eq!(
-        label(cx, "routines-only").as_deref(),
-        Some("Ada's routines")
-    );
-
-    // Show all brings the others back.
-    click(&shell, cx, "routines-show-all");
-    until(&shell, cx, "every routine", |cx| {
-        present(cx, "routine-Mine")
-    });
-    settle(&shell, cx);
-    assert!(!present(cx, "routines-only"));
-}
-
-#[gpui_kit::test]
-fn the_routines_of_a_bot_are_its_own_by_id_not_those_of_a_bot_of_the_same_name(
-    cx: &mut TestAppContext,
-) {
-    let user = user();
-    let (_, mcp) = bot(&user);
-    let made = mcp.call(
-        "routine",
-        json!({"action": "create", "name": "Reviews", "prompt": LIST_REVIEWS,
-            "schedule": "weekdays 08:30"}),
-    );
-    assert!(!made.error, "{}", made.text);
     // Another bot, named Ada too, which owns none.
     let twin = user
         .call(
@@ -321,19 +273,34 @@ fn the_routines_of_a_bot_are_its_own_by_id_not_those_of_a_bot_of_the_same_name(
         .as_str()
         .unwrap()
         .to_owned();
+    let listed = user.call("routine.list", json!({})).unwrap();
+    let id = |name: &str| {
+        let routines = listed["routines"].as_array().unwrap();
+        let found = routines.iter().find(|one| one["name"] == name).unwrap();
+        flottille_window::coming::all_id(found["id"].as_str().unwrap(), "row")
+    };
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(&shell, cx);
 
+    click(&shell, cx, flottille_window::bots::bot_menu_id());
+    click(&shell, cx, flottille_window::bots::bot_coming_entry_id());
+    until(&shell, cx, "its routine", |cx| present(cx, id("Reviews")));
+    settle(&shell, cx);
+    assert!(!present(cx, id("Mine")), "the user's own is not shown");
+    assert!(shell.read_with(cx, |shell, _| shell.snapshot().bot(&bot).is_some()));
+
     shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_routines(&twin, window, cx)
+        shell.open_bot_behind(
+            &twin,
+            flottille_window::bots::behind::Part::Coming,
+            window,
+            cx,
+        )
     });
-    until(&shell, cx, "the Routines showing the twin's", |cx| {
-        present(cx, "routines-only")
+    until(&shell, cx, "nothing for the twin", |cx| {
+        present(cx, flottille_window::coming::EMPTY)
     });
     settle(&shell, cx);
-    assert!(
-        !present(cx, "routine-Reviews"),
-        "the other Ada's routine is not shown"
-    );
+    assert!(!present(cx, id("Reviews")), "the other Ada's is not shown");
 }

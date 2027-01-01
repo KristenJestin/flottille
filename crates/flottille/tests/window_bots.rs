@@ -219,9 +219,9 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
 
     let entries: Vec<Option<String>> = [
         "bot-menu-sessions-label",
+        "bot-menu-routines-label",
         "bot-menu-settings-label",
         "bot-menu-notebook-label",
-        "bot-menu-routines-label",
         "bot-menu-memory-label",
         "bot-menu-done-label",
         "bot-menu-default-label",
@@ -234,10 +234,10 @@ fn the_bots_menu_has_no_stop_or_start(cx: &mut TestAppContext) {
     assert_eq!(
         entries,
         [
-            Some("All its sessions".to_owned()),
+            Some("Sessions".to_owned()),
+            Some("Coming up".to_owned()),
             Some("Settings…".to_owned()),
             Some("Notebook".to_owned()),
-            Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("What was done".to_owned()),
             Some("Mark as default".to_owned()),

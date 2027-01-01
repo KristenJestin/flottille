@@ -133,9 +133,6 @@ pub struct RoutinesTab {
     /// A notification's run to open once the list read after it came: the run's session, its
     /// routine's name, and the read that settles it.
     waiting: Option<(String, String, u64)>,
-    /// The bot whose routines alone the list shows, by its id and its name: its menu's Routines
-    /// asks it (#2042); Show all, or the list opened from elsewhere, shows them all again.
-    only: Option<(String, String)>,
 }
 
 impl RoutinesTab {
@@ -180,7 +177,6 @@ impl RoutinesTab {
             branch: None,
             report: None,
             waiting: None,
-            only: None,
         }
     }
 
@@ -409,26 +405,9 @@ impl RoutinesTab {
     /// Shows the list of the project's routines, read again: the project's group in the sidebar
     /// opens it (#1893).
     pub fn show_list(&mut self, cx: &mut Context<Self>) {
-        self.only = None;
         self.show(Where::List, cx);
         self.status = None;
         self.read(cx);
-        cx.notify();
-    }
-
-    /// Shows the list with only the routines the bot `id`, named `name`, owns, read again: its
-    /// menu asks it.
-    pub fn show_only(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        self.only = Some((id.to_owned(), name.to_owned()));
-        self.show(Where::List, cx);
-        self.status = None;
-        self.read(cx);
-        cx.notify();
-    }
-
-    /// Shows every routine of the project again.
-    fn show_all(&mut self, cx: &mut Context<Self>) {
-        self.only = None;
         cx.notify();
     }
 
@@ -763,16 +742,7 @@ impl RoutinesTab {
     }
 
     fn list(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let only = self.only.clone();
-        let routines: Vec<Routine> = self
-            .routines()
-            .iter()
-            .filter(|routine| {
-                only.as_ref()
-                    .is_none_or(|(id, _)| routine.bot_id.as_deref() == Some(id.as_str()))
-            })
-            .cloned()
-            .collect();
+        let routines = self.routines().to_vec();
         let (now, reduce) = (cx.background_executor().now(), cx.reduce_motion());
         self.rows
             .sync(routines.iter().map(|r| (r.id.clone(), ())), now, reduce);
@@ -814,51 +784,7 @@ impl RoutinesTab {
             _ => None,
         };
         let p = palette(cx);
-        // Whose routines alone are shown, and Show all: it unfolds with the filter and folds away
-        // without it.
-        let shows_all = cx.entity().downgrade();
-        let only_line = presence_of(
-            "routines-only-block",
-            only.map(|(_, name)| SharedString::from(name)),
-            move |bot| {
-                let said = SharedString::from(format!("{bot}'s routines"));
-                let shows_all = shows_all.clone();
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(space::SM)
-                    .text_detail()
-                    .child(
-                        div()
-                            .id("routines-only")
-                            .reads(said.clone())
-                            .text_color(p.mute)
-                            .child(said)
-                            .test_support(),
-                    )
-                    .child(
-                        div()
-                            .id("routines-show-all")
-                            .noted("Show all")
-                            .child(hoverable(
-                                div()
-                                    .id("routines-show-all-link")
-                                    .aria_label("Show all")
-                                    .cursor_pointer()
-                                    .child("Show all")
-                                    .presses(move |_, _, cx| {
-                                        shows_all.update(cx, |tab, cx| tab.show_all(cx)).ok();
-                                    }),
-                                move |d, hover| d.text_color(mix(p.acc_ink(), p.text, hover)),
-                            ))
-                            .test_support(),
-                    )
-                    .into_any_element()
-            },
-        )
-        .space(space::MD);
         let content = stack(space::MD)
-            .child(only_line)
             .child(
                 presence("routines-none-block", empty && failed.is_none(), none).space(space::MD),
             )

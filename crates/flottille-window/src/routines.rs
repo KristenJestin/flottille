@@ -7,7 +7,7 @@
 mod form;
 mod tab;
 
-pub use form::RoutineForm;
+pub use form::{ForBot, RoutineForm};
 pub use tab::{RoutinesTab, Then};
 
 use flottille_core::routine::Schedule;
@@ -139,7 +139,7 @@ fn unhidden(value: &Value) -> Option<String> {
 }
 
 impl Event {
-    fn of(value: &Value) -> Option<Event> {
+    pub(crate) fn of(value: &Value) -> Option<Event> {
         let kind = text(&value["kind"])?;
         Some(Event {
             kind,

@@ -17,9 +17,10 @@ use gpui_kit::{
 use serde_json::Value;
 
 use super::avatar::living;
+use super::behind::Part;
 use super::{
     BOT_MENU, MARK_DEFAULT, MEMORY_ENTRY, NOTEBOOK_ENTRY, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE,
-    SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id, routines_entry,
+    SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id,
 };
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius, step};
@@ -30,14 +31,12 @@ use crate::settings::Reveal;
 use crate::shell::{Selection, Shell};
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
-/// true), the same entries from this one code: all its sessions, its settings, its notebook (read only), its
-/// routines (`routines` of them, which open the Routines showing its own), its
-/// memory, what was done in its scope, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
+/// true), the same entries from this one code: its sessions and what is coming for it, which open what is
+/// behind it, its settings, its notebook (read only), its memory, what was done in its scope, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
     shell: WeakEntity<Shell>,
     bot: &str,
-    routines: usize,
     show_work: bool,
     hidden: bool,
     row: bool,
@@ -70,11 +69,26 @@ pub fn menu(
         };
         menu.entry(
             entry("sessions"),
-            say!("bot_sessions.entry"),
+            say!("behind.sessions"),
             Some(crate::glyphs::SESSION),
             move |window, cx| {
                 sessions
-                    .update(cx, |shell, cx| shell.open_bot_sessions(&s, window, cx))
+                    .update(cx, |shell, cx| {
+                        shell.open_bot_behind(&s, Part::Sessions, window, cx)
+                    })
+                    .ok();
+            },
+        )
+        // The id it has had since it opened the routines alone.
+        .entry(
+            entry("routines"),
+            say!("behind.coming"),
+            Some(Icon::Clock),
+            move |window, cx| {
+                owned
+                    .update(cx, |shell, cx| {
+                        shell.open_bot_behind(&r, Part::Coming, window, cx)
+                    })
                     .ok();
             },
         )
@@ -95,16 +109,6 @@ pub fn menu(
             move |_, cx| {
                 notebook
                     .update(cx, |shell, cx| shell.open_bot_notebook(&n, cx))
-                    .ok();
-            },
-        )
-        .entry(
-            entry("routines"),
-            routines_entry(routines),
-            Some(crate::glyphs::ROUTINES),
-            move |window, cx| {
-                owned
-                    .update(cx, |shell, cx| shell.open_bot_routines(&r, window, cx))
                     .ok();
             },
         )

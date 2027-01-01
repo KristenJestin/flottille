@@ -500,6 +500,11 @@ impl Shell {
                     toast(Toast::failure(say!("coming.not_removed")).detail(why), cx);
                 }
             }
+            Outcome::WakeAdded { refused } => {
+                if let Some(why) = refused {
+                    toast(Toast::failure(say!("coming.not_added")).detail(why), cx);
+                }
+            }
             Outcome::WakeChanged { refused } => {
                 if let Some(why) = refused {
                     toast(

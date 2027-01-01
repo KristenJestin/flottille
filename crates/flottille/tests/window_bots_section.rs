@@ -351,11 +351,11 @@ fn remove_bot_is_a_danger_entry_after_a_line(cx: &mut TestAppContext) {
     // Entries follow each other; the danger one comes after a line between them.
     let default = bounds(cx, "bot-menu-default").unwrap();
     let remove = bounds(cx, "bot-menu-remove").unwrap();
-    let (notebook, routines) = (
+    let (notebook, memory) = (
         bounds(cx, "bot-menu-notebook").unwrap(),
-        bounds(cx, "bot-menu-routines").unwrap(),
+        bounds(cx, "bot-menu-memory").unwrap(),
     );
-    let gap = routines.1 - (notebook.1 + notebook.3);
+    let gap = memory.1 - (notebook.1 + notebook.3);
     assert!(
         remove.1 - (default.1 + default.3) > gap,
         "a line before Remove bot…: {default:?} {remove:?}"
