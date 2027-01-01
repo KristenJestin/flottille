@@ -558,16 +558,17 @@ impl Shell {
                 shell
                     .update(cx, |shell, cx| {
                         let Some((session, name)) = routine.clone() else {
-                            return shell.open(opens.clone(), window, cx);
+                            shell.open(opens.clone(), window, cx);
+                            if let Some(sought) = &sought {
+                                shell.seek_waiting(sought, cx);
+                            }
+                            return;
                         };
                         // Its session may be read after the toast came, even after the click.
                         shell.run_to_open = Some((session.clone(), name));
                         shell.open_run_read(window, cx);
                         if shell.run_to_open.is_some() {
                             shell.seen.want(&session);
-                        }
-                        if let Some(sought) = &sought {
-                            shell.seek_waiting(sought, cx);
                         }
                     })
                     .ok();

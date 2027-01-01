@@ -307,7 +307,7 @@ fn the_toast_of_a_question_has_a_button_for_each_choice_which_answers_it(cx: &mu
 
 #[gpui_kit::test]
 fn a_toast_opens_its_session_on_a_click(cx: &mut TestAppContext) {
-    let user = user().without_reports();
+    let user = user();
     let Some(_bus) = Bus::start(&user) else {
         return;
     };
