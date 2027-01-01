@@ -294,6 +294,8 @@ pub const METHODS: &[(&str, Class)] = &[
     ("bot.notebook", Read),
     // Read only: the tasks are the bot's own tracking, which the user sees and never manages.
     ("bot.tasks", Read),
+    // Every session it launched, those that ended too.
+    ("bot.sessions", Read),
     // Its wakes and its routines' next runs.
     ("bot.coming", Read),
     // What came to it, and what came of it.

@@ -45,6 +45,8 @@ mod window_bot_page;
 mod window_bot_questions;
 #[path = "../window_bot_rail.rs"]
 mod window_bot_rail;
+#[path = "../window_bot_sessions_all.rs"]
+mod window_bot_sessions_all;
 #[path = "../window_bot_talk.rs"]
 mod window_bot_talk;
 #[path = "../window_bot_tasks.rs"]

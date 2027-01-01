@@ -107,6 +107,8 @@ pub const WORK_OVER: Pixels = px(1180.);
 /// A session opened over its bot's page: how wide its panel is, and the most of the page it takes.
 pub const PANEL: Pixels = px(720.);
 pub const PANEL_MOST: f32 = 0.92;
+/// A line of a list in that panel, of one line of text or of two.
+pub const PANEL_LINE: Pixels = px(56.);
 /// What a session changed, beside its talk.
 pub const CHANGE: Pixels = px(520.);
 /// The steps of a session: a line for each.
