@@ -124,14 +124,9 @@ fn said(cx: &mut VisualTestContext, words: &str) -> usize {
     })
 }
 
-/// A bot named Ada, the default one (its page opens), with the look `look`: its id.
-fn made(user: &User, look: Value, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": look, "default": default}),
-        )
-        .unwrap();
+/// A bot named Ada, its page open at start, with the look `look`: its id.
+fn made(user: &User, look: Value, opens: bool) -> String {
+    let made = user.bot_opened(json!({"name": "Ada", "look": look}), opens);
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -239,7 +234,7 @@ fn a_told_message_while_another_page_is_in_front_shows_the_unread_dot_until_its_
     cx: &mut TestAppContext,
 ) {
     let user = user();
-    // Not the default bot: the project's page is in front.
+    // Its page was not left open: the project's page is in front.
     let id = made(&user, face(), false);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its row", |cx| present(cx, bot_row_id(&id)));

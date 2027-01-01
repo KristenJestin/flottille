@@ -1,116 +1,120 @@
-//! The dialog that makes a bot.
+//! The form that makes a bot ([`form`](super::form)), as New bot opens it: with a face and a name
+//! already drawn, and what it holds kept when it is closed, until the application closes.
 
 use std::rc::Rc;
 
-use gpui_design_system::{Button, Field, space};
-use gpui_kit::base::input::{Input, InputEvent, InputState, TextareaState};
+use gpui_design_system::{Button, space};
+use gpui_kit::base::input::{InputEvent, InputState, TextareaState};
 use gpui_kit::{
-    App, AppContext as _, Context, Entity, Focusable as _, IntoElement, ParentElement, Render,
+    App, Bounds, Context, Entity, Focusable as _, IntoElement, ParentElement, Pixels, Render,
     SharedString, Styled as _, Subscription, WeakEntity, Window, div,
 };
 use serde_json::{Value, json};
 
+use super::Then;
 use super::form::{
-    MODE_CHOICES, ModelOffer, ModelPick, ReadThere, See, ask_providers, kept_scope, mode_radios,
-    model_field, providers_of, role_field, scope_fields, starts_on, suggests,
+    Fields, Form, MODES, ModelPick, Proposes, ReadThere, Runs, See, ask_providers, covers_some,
+    names_taken, parts, providers_of, starts_on,
 };
-use super::look::{LookChoice, LookKind, Looks, faces_of, look_row, section, sections};
-use super::models::ModelList;
-use super::{NEW_BOT, ROLE_PLACEHOLDER, Then};
-use crate::commands::{boxed, line_field, problem_line};
+use super::look::{LookChoice, LookKind, Looks, faces_of};
+use crate::commands::problem_line;
+use crate::design;
 use crate::face::Look;
-use crate::face_maker::Maker;
-use crate::not_ready::{not_ready, opens_providers};
+use crate::face_maker::{Act, Maker};
+use crate::not_ready::opens_providers;
 use crate::opening::{For, Opened};
+use crate::sentences::say;
 use crate::shell::Shell;
 
-/// The dialog that makes a bot: a name, a look and its role, an empty field with its placeholder,
-/// and the machine it runs on when there is more than one. The rest has defaults, changed in its
-/// settings.
+const ID: &str = "new-bot";
+
+/// The dialog that makes a bot. Its face and its name are drawn as it opens: an example of what it does
+/// pressed, it can be made.
 pub struct NewBot {
     shell: WeakEntity<Shell>,
     form: Opened,
-    name: Entity<InputState>,
-    role: Entity<TextareaState>,
-    look: LookChoice,
-    maker: Maker,
-    /// "All projects" is on: its scope follows the projects as they are registered.
-    scope_all: bool,
-    /// The projects its scope covers while it is not all.
-    scope: Vec<String>,
-    scope_search: Entity<InputState>,
-    /// The projects added from it, offered before the window reads them.
-    added: Vec<String>,
-    /// Its mode, by its place in [`MODE_CHOICES`]; `None` until one is chosen, the mode of the
-    /// sessions the user starts.
-    mode: Option<usize>,
-    /// The model it runs on and those it may use for its sessions.
-    bot_model: ModelPick,
-    sessions_models: ModelList,
-    /// The account it runs on, `None` for the default one of its provider.
-    account: Option<String>,
+    fields: Fields,
+    /// What it holds was written or chosen before it was closed: it opens on it again.
+    kept: bool,
     /// The machine chosen, by its name; `None` for this one.
     machine: Option<String>,
     there: ReadThere,
     error: Option<SharedString>,
-    _subscriptions: [Subscription; 2],
+    _enter: Subscription,
 }
 
 impl Looks for NewBot {
     fn look(&mut self) -> &mut LookChoice {
-        &mut self.look
+        &mut self.fields.look
     }
     fn maker(&mut self) -> (&mut LookChoice, &mut Maker) {
-        (&mut self.look, &mut self.maker)
+        (&mut self.fields.look, &mut self.fields.maker)
     }
     fn others(&self, cx: &App) -> Vec<Look> {
         faces_of(&self.shell, None, cx)
     }
     fn role(&self, cx: &App) -> String {
-        self.role.read(cx).value().to_string()
+        self.fields.role_said(cx)
     }
     fn said_picture(&mut self, why: Option<String>, _: &mut Context<Self>) {
         self.error = why.map(SharedString::from);
+    }
+    fn surprised(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let taken = names_taken(&self.shell, cx);
+        self.fields.draw_name(&taken, window, cx);
+    }
+}
+
+impl Proposes for NewBot {
+    fn reached(&mut self, at: Bounds<Pixels>, cx: &mut Context<Self>) {
+        self.act(Act::Show(at), cx);
+    }
+    fn ask_models(&mut self, sessions: bool, cx: &mut Context<Self>) {
+        let then = Then::Proposed {
+            bot: None,
+            machine: self.machine.clone(),
+            sessions,
+        };
+        super::ask(
+            &self.shell,
+            "bot.suggest_models",
+            json!({}),
+            then,
+            self.machine.clone(),
+            cx,
+        );
+    }
+}
+
+impl Form for NewBot {
+    fn fields(&mut self) -> &mut Fields {
+        &mut self.fields
+    }
+    fn shell(&self) -> &WeakEntity<Shell> {
+        &self.shell
+    }
+    fn machine_of(&self) -> Option<String> {
+        self.machine.clone()
     }
 }
 
 impl NewBot {
     pub fn new(shell: WeakEntity<Shell>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let name = line_field("for example Ada", window, cx);
-        let role = cx.new(|cx| {
-            let mut field = TextareaState::new(window, cx)
-                .auto_grow(4, 12)
-                .placeholder(ROLE_PLACEHOLDER);
-            gpui_design_system::follow_theme(&mut field, cx);
-            field
+        let fields = Fields::new::<Self>(ID, design::maker::PREVIEW, window, cx);
+        let enter = cx.subscribe_in(&fields.name, window, |this, _, event, _, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.create(cx);
+            }
         });
-        let subscriptions = [
-            cx.subscribe_in(&name, window, |this, _, event, _, cx| {
-                if let InputEvent::PressEnter { .. } = event {
-                    this.create(cx);
-                }
-            }),
-            suggests(&role, cx),
-        ];
         Self {
             shell,
             form: Opened::default(),
-            name,
-            role,
-            look: LookChoice::new(),
-            maker: Maker::new(),
-            scope_all: true,
-            scope: Vec::new(),
-            added: Vec::new(),
-            scope_search: line_field("Add a project…", window, cx),
-            mode: None,
-            bot_model: ModelPick::default(),
-            sessions_models: ModelList::new("new-bot-sessions-model", true),
-            account: None,
+            fields,
+            kept: false,
             machine: None,
             there: ReadThere::default(),
             error: None,
-            _subscriptions: subscriptions,
+            _enter: enter,
         }
     }
 
@@ -119,11 +123,11 @@ impl NewBot {
     }
 
     pub fn name_field(&self) -> &Entity<InputState> {
-        &self.name
+        &self.fields.name
     }
 
     pub fn role_field(&self) -> &Entity<TextareaState> {
-        &self.role
+        &self.fields.role
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -133,7 +137,7 @@ impl NewBot {
     /// The machines a bot can be made on: this one (`None`) first, then the user's other runners,
     /// by their names.
     pub fn machines(&self, cx: &App) -> Vec<(Option<String>, String)> {
-        let mut machines = vec![(None, "This machine".to_owned())];
+        let mut machines = vec![(None, say!("bot_form.runs_on.here").to_owned())];
         if let Some(shell) = self.shell.upgrade()
             && let Some(read) = shell.read(cx).machines().read(cx).machines()
         {
@@ -146,21 +150,15 @@ impl NewBot {
     }
 
     /// Chooses the machine named `name` to make the bot on.
-    pub fn choose_machine(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.set_machine(Some(name.to_owned()), window, cx);
+    pub fn choose_machine(&mut self, name: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.set_machine(Some(name.to_owned()), cx);
     }
 
     /// Its providers are that machine's, and so are its models: none stays chosen.
-    fn set_machine(
-        &mut self,
-        machine: Option<String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn set_machine(&mut self, machine: Option<String>, cx: &mut Context<Self>) {
         if self.machine != machine {
-            self.bot_model = ModelPick::default();
-            self.no_models(window, cx);
-            self.account = None;
+            self.fields.no_models(cx);
+            self.ask_starts(machine.clone(), cx);
         }
         if self.there.on(machine.as_deref())
             && let Some(machine) = &machine
@@ -183,10 +181,48 @@ impl NewBot {
         }
     }
 
+    /// Asks `machine` what the user chose there for a new bot. One of before knows no such thing.
+    fn ask_starts(&self, machine: Option<String>, cx: &mut Context<Self>) {
+        let (params, then) = (json!({"usable": true}), Then::Starts(machine.clone()));
+        super::ask(&self.shell, "bot.starts", params, then, machine, cx);
+    }
+
+    /// `machine` answered what the user chose there for a new bot: it opens on it.
+    pub fn starts_read(
+        &mut self,
+        machine: &Option<String>,
+        answer: &Value,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *machine == self.machine {
+            self.fields.start_on(&answer["models"], window, cx);
+            cx.notify();
+        }
+    }
+
+    /// `machine` answered the models it proposes.
+    pub fn proposed(
+        &mut self,
+        (machine, sessions): (&Option<String>, bool),
+        answer: Result<&Value, String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if *machine != self.machine {
+            return;
+        }
+        let providers = self.there.providers(&self.shell, cx);
+        let own = self.bot_model_shown(&providers).provider;
+        let list = self.fields.list(sessions);
+        list.propose(answer, &own.unwrap_or_default(), &providers, window, cx);
+        cx.notify();
+    }
+
     /// The model it starts on: what is set for new sessions until another is chosen.
     fn bot_model_shown(&self, providers: &crate::providers::Providers) -> ModelPick {
-        if self.bot_model != ModelPick::default() {
-            return self.bot_model.clone();
+        if self.fields.bot_model != ModelPick::default() {
+            return self.fields.bot_model.clone();
         }
         let provider = starts_on(providers);
         let (model, effort) = match &providers.new_session {
@@ -205,7 +241,7 @@ impl NewBot {
     /// The model of the bot as it is asked: the recommended one by its name when another is set for
     /// new sessions, which would be taken for one left alone.
     fn bot_model_asked(&self, providers: &crate::providers::Providers) -> ModelPick {
-        let mut pick = self.bot_model.clone();
+        let mut pick = self.fields.bot_model.clone();
         if let Some(provider) = &pick.provider
             && pick.model.is_none()
             && let Some((name, Some(_), _)) = &providers.new_session
@@ -222,61 +258,13 @@ impl NewBot {
         self.machine.as_deref()
     }
 
-    /// The field that adds a project to its scope.
-    pub fn scope_search(&self) -> &Entity<InputState> {
-        &self.scope_search
-    }
-
-    fn set_all(&mut self, all: bool, cx: &mut Context<Self>) {
-        self.scope_all = all;
-        // Switched off with none chosen, it covers the first project: never none.
-        if !all && self.scope.is_empty() {
-            let first = self
-                .shell
-                .upgrade()
-                .and_then(|shell| shell.read(cx).project_names().into_iter().next());
-            self.scope.extend(first);
-        }
-        cx.notify();
-    }
-
-    fn set_scope(&mut self, projects: Vec<String>, cx: &mut Context<Self>) {
-        if let Some(projects) = kept_scope(projects, cx) {
-            self.scope = projects;
-        }
-        cx.notify();
-    }
-
-    /// A project that is missing, made over this form, on the machine the bot is made on.
-    fn new_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let this = cx.entity().downgrade();
-        let added = move |name: String, cx: &mut App| {
-            this.update(cx, |this, cx| {
-                // While it covers them all, it covers this one.
-                if !this.scope_all && !this.scope.contains(&name) {
-                    this.scope.push(name.clone());
-                }
-                this.added.push(name);
-                cx.notify();
-            })
-            .ok();
-        };
-        let machine = self.machine.clone();
-        crate::add_project::asked_from(self.shell.clone(), machine, added, window, cx);
-    }
-
-    fn set_mode(&mut self, at: usize, cx: &mut Context<Self>) {
-        self.mode = Some(at);
-        cx.notify();
-    }
-
     /// Its mode as chosen, else the one a session the user starts is in.
     fn mode_shown(&self, cx: &App) -> usize {
-        self.mode.unwrap_or_else(|| {
+        self.fields.mode.unwrap_or_else(|| {
             let mode = providers_of(&self.shell, cx).new_session_mode;
-            MODE_CHOICES
+            MODES
                 .iter()
-                .position(|(key, _, _)| Some(*key) == mode.as_deref())
+                .position(|key| Some(*key) == mode.as_deref())
                 .unwrap_or(1)
         })
     }
@@ -285,26 +273,10 @@ impl NewBot {
         // An account is its provider's: another one starts on its default one.
         let providers = self.there.providers(&self.shell, cx);
         if self.bot_model_shown(&providers).provider != model.provider {
-            self.account = None;
+            self.fields.account = None;
         }
-        self.bot_model = model;
+        self.fields.bot_model = model;
         cx.notify();
-    }
-
-    fn set_account(&mut self, account: Option<String>, cx: &mut Context<Self>) {
-        self.account = account;
-        cx.notify();
-    }
-
-    fn sessions_list(&mut self) -> &mut ModelList {
-        &mut self.sessions_models
-    }
-
-    /// None is chosen for its sessions.
-    fn no_models(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let alone = ModelPick::default();
-        self.sessions_models
-            .open(Some(&[]), false, alone, None, window, cx);
     }
 
     /// Takes the picture at `path` for the look: what the picker does with the file chosen.
@@ -312,38 +284,72 @@ impl NewBot {
         self.picked(path.to_owned(), cx);
     }
 
+    /// Opens it, on what it held when it was closed, else afresh.
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.kept {
+            // The names and the faces of the other bots are the shell's, which opens this form.
+            self.empty(window, cx);
+            cx.defer_in(window, |this, window, cx| this.draw(window, cx));
+        }
         self.form.open(());
         self.error = None;
-        self.look = LookChoice::new();
-        self.machine = None;
-        self.there = ReadThere::default();
-        self.scope_all = true;
-        self.scope.clear();
-        self.mode = None;
-        self.bot_model = ModelPick::default();
-        self.no_models(window, cx);
-        self.account = None;
-        self.name
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        self.role
-            .update(cx, |field, cx| field.set_value("", window, cx));
-        self.opens(cx);
-        let focus = self.name.read(cx).focus_handle(cx);
+        self.fields.maker.drawn = true;
+        let focus = self.fields.role.read(cx).focus_handle(cx);
         window.focus(&focus, cx);
         cx.notify();
     }
 
+    /// A bot nobody wrote anything of: another face, another name.
+    fn start_over(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.empty(window, cx);
+        self.draw(window, cx);
+    }
+
+    /// Draws its face, and its name unless one was written since.
+    fn draw(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.surprise(cx);
+        self.surprised(window, cx);
+    }
+
+    /// Nothing written, nothing chosen.
+    fn empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.kept = false;
+        self.error = None;
+        self.machine = None;
+        self.there = ReadThere::default();
+        self.fields.no_models(cx);
+        self.ask_starts(None, cx);
+        let fields = &mut self.fields;
+        fields.scope_all = true;
+        fields.scope.clear();
+        fields.mode = None;
+        fields.look = LookChoice::new();
+        fields.look.mouth = true;
+        fields
+            .role
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        fields
+            .name
+            .update(cx, |field, cx| field.set_value("", window, cx));
+        self.opens(cx);
+        cx.notify();
+    }
+
+    /// Closes it: what the user wrote or chose is kept, unless it is on its way to be made.
     pub fn close(&mut self, cx: &mut Context<Self>) {
+        let touched = self.fields.is_touched(cx) || self.machine.is_some();
+        self.kept = touched && !self.form.is_waiting();
         self.form.close();
         self.closes(Self::is_open, cx);
         cx.notify();
     }
 
-    /// Its look a face and its role written, as the user does it: for a capture.
+    /// Its role written and its face being changed, as the user does it: for a capture.
     pub fn make_a_face(&mut self, role: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.look.choose_kind(LookKind::Face);
-        self.role
+        self.fields.look.choose_kind(LookKind::Face);
+        self.fields.maker.unfolded = true;
+        self.fields
+            .role
             .update(cx, |field, cx| field.set_value(role.to_owned(), window, cx));
         self.suggest(cx);
         cx.notify();
@@ -351,30 +357,20 @@ impl NewBot {
 
     /// What `bot.create` is asked, once the name is there.
     pub fn params(&self, cx: &App) -> Result<Value, &'static str> {
-        let name = self.name.read(cx).value().trim().to_owned();
+        let name = self.fields.name_said(cx);
         if name.is_empty() {
-            return Err("Give the bot a name.");
+            return Err(say!("bot_form.no_name"));
         }
-        let (look, picture) = self.look.params();
-        let role = self.role.read(cx).value().to_string();
+        let (look, picture) = self.fields.look.params();
         let bot_model = self.bot_model_asked(&self.there.providers(&self.shell, cx));
         let mut params = json!({
             "name": name,
             "look": look,
-            "role": role,
-            "mode": MODE_CHOICES[self.mode_shown(cx)].0,
-            "scope": match self.scope_all {
-                true => json!("all"),
-                false => json!(self.scope),
-            },
-            "models": {
-                "bot": bot_model.model,
-                "bot_effort": bot_model.effort,
-                "bot_provider": bot_model.provider,
-            },
+            "role": self.fields.role_said(cx),
+            "mode": MODES[self.mode_shown(cx)],
+            "scope": self.fields.scope_asked(),
+            "models": self.fields.models(&bot_model, cx),
         });
-        self.sessions_models
-            .put(&mut params["models"], "sessions", cx);
         if let Some(picture) = picture {
             params["picture"] = picture.into();
         }
@@ -386,7 +382,7 @@ impl NewBot {
             return;
         }
         // No project to pick (none is registered): said before anything is asked.
-        if !self.scope_all && kept_scope(self.scope.clone(), cx).is_none() {
+        if !covers_some(&self.fields, cx) {
             return;
         }
         match self.params(cx) {
@@ -395,24 +391,16 @@ impl NewBot {
                 cx.notify();
             }
             Ok(params) => {
-                let sent = params["look"]["face"].clone();
-                let shell = self.shell.clone();
-                let machine = self.machine.clone();
                 let then = Then::Created {
-                    sent,
+                    sent: params["look"]["face"].clone(),
                     provider: params["models"]["bot_provider"].as_str().map(str::to_owned),
-                    account: self.account.clone(),
+                    account: self.fields.account.clone(),
                     models: params["models"]["sessions_models"].clone(),
-                    machine: machine.clone(),
+                    machine: self.machine.clone(),
                     asked: self.form.ask(()),
                 };
-                cx.defer(move |cx| {
-                    shell
-                        .update(cx, |shell, cx| {
-                            shell.ask_bot("bot.create", params, then, machine, cx)
-                        })
-                        .ok();
-                });
+                let machine = self.machine.clone();
+                super::ask(&self.shell, "bot.create", params, then, machine, cx);
                 cx.notify();
             }
         }
@@ -427,11 +415,16 @@ impl NewBot {
         cx: &mut Context<Self>,
     ) -> bool {
         if !self.form.answered(asked, refused.is_none()) {
+            // Closed while it was asked, and refused: what it held is still there to go on with.
+            self.kept |= refused.is_some() && !self.form.is_open();
             return false;
         }
         match refused {
             Some(why) => self.error = Some(why.into()),
-            None => self.closes(Self::is_open, cx),
+            None => {
+                self.kept = false;
+                self.closes(Self::is_open, cx);
+            }
         }
         cx.notify();
         true
@@ -441,10 +434,6 @@ impl NewBot {
 impl Render for NewBot {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.entity().downgrade();
-        let look = match self.maker.drawn {
-            true => look_row("new-bot", self, window, cx),
-            false => div().into_any_element(),
-        };
         let providers = self.there.providers(&self.shell, cx);
         let choices = self
             .shell
@@ -452,20 +441,6 @@ impl Render for NewBot {
             .and_then(|shell| shell.read(cx).machines().read(cx).machines().cloned())
             .map(|read| crate::machines::choices(&read))
             .unwrap_or_default();
-        let mut offered = self
-            .shell
-            .upgrade()
-            .map(|shell| shell.read(cx).project_names())
-            .unwrap_or_default();
-        for name in &self.added {
-            if !offered.contains(name) {
-                offered.push(name.clone());
-            }
-        }
-        // Switched off before the projects were read: the first is ticked once they are.
-        if !self.scope_all && self.scope.is_empty() {
-            self.scope.extend(offered.first().cloned());
-        }
         let machine = (choices.len() > 1).then(|| {
             let chosen = choices
                 .iter()
@@ -474,150 +449,68 @@ impl Render for NewBot {
             let names: Vec<Option<String>> =
                 choices.iter().map(|choice| choice.name.clone()).collect();
             let chooses = cx.entity().downgrade();
-            section(
-                "new-bot-machine-section".into(),
-                "Machine",
-                "Where it runs, its conversation and its memory with it.",
-                vec![crate::machines::machine_choice(
-                    "new-bot-machine",
-                    "Machine",
-                    &choices,
-                    chosen,
-                    Some(Box::new(move |at, window, cx| {
-                        let name = names.get(at).cloned().flatten();
-                        chooses
-                            .update(cx, |this, cx| this.set_machine(name, window, cx))
-                            .ok();
-                    })),
-                )],
-                cx,
+            crate::machines::machine_choice(
+                "new-bot-machine",
+                say!("bot_form.runs_on.title"),
+                &choices,
+                chosen,
+                Some(Box::new(move |at, _, cx| {
+                    let name = names.get(at).cloned().flatten();
+                    chooses
+                        .update(cx, |this, cx| this.set_machine(name, cx))
+                        .ok();
+                })),
             )
         });
-        // One under the other: side by side, a model's name would be cut.
-        let bot_model = self.bot_model_shown(&providers);
         let to_providers = opens_providers(self.there.shell_of(&self.shell, cx));
         let closes = cx.entity().downgrade();
-        let leaves = move |window: &mut Window, cx: &mut App| {
+        let see: See = Rc::new(move |window, cx| {
             closes.update(cx, |this, cx| this.close(cx)).ok();
             to_providers(window, cx);
+        });
+        let runs = Runs {
+            bot_model: self.bot_model_shown(&providers),
+            providers,
+            only: None,
+            accounts: true,
+            see,
+            set_model: Self::set_bot_model,
+            said: None,
+            mode: self.mode_shown(cx),
+            machine,
         };
-        let see: See = Rc::new(leaves.clone());
-        let first = model_field(
-            "new-bot-bot-model".into(),
-            "Model of the bot",
-            &bot_model,
-            ModelOffer {
-                providers: &providers,
-                own: None,
-                only: None,
-                see: see.clone(),
-            },
-            Self::set_bot_model,
-            Some((self.account.clone(), Self::set_account)),
+        let body = match self.fields.maker.drawn {
+            true => parts(self, runs, window, cx),
+            false => Vec::new(),
+        };
+        let error = problem_line("new-bot-error", self.error.clone(), space::SM, cx);
+        let dialog = crate::dialogs::modal(
+            "new-bot-dialog",
+            say!("bot_form.new"),
+            self.form.is_open(),
             cx,
-        );
-        let models = vec![
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(first)
-                .child(not_ready("new-bot", &providers, leaves, cx))
-                .into_any_element(),
-            self.sessions_models.field(
-                ModelOffer {
-                    providers: &providers,
-                    own: bot_model.provider.clone(),
-                    only: None,
-                    see,
-                },
-                Self::sessions_list,
-                cx,
+        )
+        .wide()
+        .crossed()
+        .scroll(&self.fields.maker.scroll)
+        .takes_focus()
+        .on_close(move |_, cx| {
+            this.update(cx, |this, cx| this.close(cx)).ok();
+        })
+        .child(div().flex().flex_col().gap(space::XL).children(body))
+        .kept(error);
+        // What it holds is of before: one may want a new one.
+        let dialog = match self.kept {
+            true => dialog.action(
+                Button::quiet("new-bot-start-over", say!("bot_form.start_over"))
+                    .on_click(cx.listener(|this, _, window, cx| this.start_over(window, cx))),
             ),
-        ];
-        let sections_of = vec![
-            section(
-                "new-bot-name-look-section".into(),
-                "Name and look",
-                "How it shows in the sidebar.",
-                vec![
-                    Field::new(
-                        "new-bot-name-field",
-                        "Name",
-                        boxed("new-bot-name", Input::new(&self.name), cx),
-                    )
-                    .into_any_element(),
-                    look,
-                ],
-                cx,
-            ),
-            section(
-                "new-bot-role-section".into(),
-                "Role",
-                "In your own words.",
-                vec![role_field("new-bot", self.role.clone(), cx)],
-                cx,
-            ),
-            section(
-                "new-bot-scope-section".into(),
-                "Scope",
-                "The projects it may act in.",
-                vec![scope_fields(
-                    "new-bot",
-                    self.scope_all,
-                    &self.scope,
-                    &offered,
-                    &self.scope_search,
-                    Self::set_all,
-                    Self::set_scope,
-                    Self::new_project,
-                    cx,
-                )],
-                cx,
-            ),
-            section(
-                "new-bot-mode-section".into(),
-                "Mode",
-                "Applied to the bot and to the sessions it launches.",
-                vec![mode_radios(
-                    "new-bot",
-                    self.mode_shown(cx),
-                    Self::set_mode,
-                    cx,
-                )],
-                cx,
-            ),
-            section(
-                "new-bot-models-section".into(),
-                "Models",
-                "Left alone, each uses the provider's recommended model.",
-                models,
-                cx,
-            ),
-        ];
-        crate::dialogs::modal("new-bot-dialog", NEW_BOT, self.form.is_open(), cx)
-            .sentence(
-                "Someone you talk to: it launches sessions in its scope, follows them and reports \
-                 to you.",
-            )
-            .wide()
-            .scroll(&self.maker.scroll)
-            .takes_focus()
-            .on_close(move |_, cx| {
-                this.update(cx, |this, cx| this.close(cx)).ok();
-            })
-            .child(
-                sections(sections_of.into_iter().chain(machine), cx).child(problem_line(
-                    "new-bot-error",
-                    self.error.clone(),
-                    space::SM,
-                    cx,
-                )),
-            )
-            .action(
-                Button::primary("new-bot-create", "Create")
-                    .disabled(self.form.is_waiting())
-                    .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
-            )
+            false => dialog,
+        };
+        dialog.action(
+            Button::primary("new-bot-create", say!("bot_form.create"))
+                .disabled(self.form.is_waiting())
+                .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+        )
     }
 }

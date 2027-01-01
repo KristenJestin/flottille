@@ -64,15 +64,12 @@ pub(crate) fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, once it told the user where things stand: its id.
+/// The bot Ada, whose page the window opens on, once it told the user where things stand: its id.
 pub(crate) fn told(user: &User) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": "status"}))
         .unwrap();
@@ -178,7 +175,7 @@ pub(crate) fn click(
     settle(shell, cx);
 }
 
-/// The bot's page, open at start as the default one, its conversation read.
+/// The bot's page, open at start, its conversation read.
 pub(crate) fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     let page = shell
@@ -460,14 +457,10 @@ pub(crate) fn a_bot_on_the_server() -> (
     let (hub, pc, server) = pc_and_server_on(Machine::of(telling()), telling());
     add_app(&pc.user);
     add_app(&server.user);
-    let made = server
-        .user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = server.user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     (hub, pc, server, id)
 }

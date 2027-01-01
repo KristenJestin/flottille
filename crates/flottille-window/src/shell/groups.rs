@@ -12,7 +12,7 @@ use crate::actions::Command;
 use crate::arrange::{Arrangement, Change, Listed};
 use crate::group_name::GroupName;
 use crate::kept::Written;
-use crate::sentences::say;
+use crate::sentences::{say, say_count};
 use crate::tree::ProjectNode;
 use crate::tree::{Arranged, ArrangedGroup};
 
@@ -49,6 +49,24 @@ impl Shell {
             .iter()
             .filter(|project| !self.is_hidden(&project.name))
             .map(|project| project.name.clone())
+            .collect()
+    }
+
+    /// The same, each with where its folder is and how many repositories it holds.
+    pub(crate) fn project_lines(&self) -> Vec<(String, String)> {
+        let shown = self.snapshot.projects.iter();
+        let shown = shown.filter(|project| !self.is_hidden(&project.name));
+        shown
+            .map(|project| {
+                let count = project.repositories.len() as u64;
+                let holds = say_count!("new_project.repositories_there", count);
+                let folder = crate::project::home_relative(&project.folder);
+                let line = match folder.is_empty() {
+                    true => holds,
+                    false => format!("{folder} · {holds}"),
+                };
+                (project.name.clone(), line)
+            })
             .collect()
     }
 

@@ -500,13 +500,10 @@ fn a_command_of_a_bot_s_message_runs_in_the_home(cx: &mut TestAppContext) {
     user.fake_script(json!({"turns": [{"when": "show the blocks", "do": [
         {"mcp": {"tool": "tell", "arguments": {"text": REPLY}}}]}]}));
     std::fs::write(user.path("os-release"), "NAME=Test\nID=test\n").unwrap();
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        true,
+    );
     let bot = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call(
         "bot.send",

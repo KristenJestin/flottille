@@ -17,7 +17,7 @@ use gpui_kit::{
 };
 use serde_json::{Value, json};
 
-use super::form::{ModelOffer, ModelPick, model_choice, starts_on};
+use super::form::{ModelOffer, ModelPick, Proposes, model_choice, starts_on};
 use super::models::ModelList;
 use crate::a11y::Told as _;
 use crate::actions::Command;
@@ -36,6 +36,8 @@ pub enum Then {
     Saved,
     /// `bot.suggest_models`.
     Proposed,
+    /// The same, for the list of its sessions alone or of its helpers.
+    ProposedFor { sessions: bool },
 }
 
 pub struct NewBotStarts {
@@ -62,8 +64,8 @@ impl NewBotStarts {
         Self {
             shell,
             own: ModelPick::default(),
-            sessions: ModelList::new("bot-starts-sessions-model", true),
-            helpers: ModelList::new("bot-starts-helpers-model", false),
+            sessions: ModelList::new("bot-starts", true),
+            helpers: ModelList::new("bot-starts", false),
             had: None,
             chosen: false,
             proposed: false,
@@ -98,8 +100,8 @@ impl NewBotStarts {
     fn typed(&self, cx: &gpui_kit::App) -> Value {
         let mut models = json!({"bot": self.own.model, "bot_effort": self.own.effort,
             "bot_provider": self.own.provider});
-        self.sessions.put(&mut models, "sessions", cx);
-        self.helpers.put(&mut models, "helpers", cx);
+        self.sessions.put(&mut models, cx);
+        self.helpers.put(&mut models, cx);
         models
     }
 
@@ -133,6 +135,21 @@ impl NewBotStarts {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if let Then::ProposedFor { sessions } = then {
+            // Once the shell is done: the list reads the providers it holds.
+            cx.defer_in(window, move |this, window, cx| {
+                let answer = answer.as_ref().map_err(Clone::clone);
+                let (own, providers) = (this.own.provider.clone(), this.providers(cx));
+                let own = own.or_else(|| starts_on(&providers)).unwrap_or_default();
+                let list = match sessions {
+                    true => &mut this.sessions,
+                    false => &mut this.helpers,
+                };
+                list.propose(answer, &own, &providers, window, cx);
+                cx.notify();
+            });
+            return;
+        }
         let edited = self.is_edited(cx);
         self.waiting = self.waiting && then == Then::Read;
         match (then, answer) {
@@ -165,6 +182,7 @@ impl NewBotStarts {
                 Toast::failure(say!("settings.subjects.bots.starts.not_proposed")).detail(why),
                 cx,
             ),
+            (Then::ProposedFor { .. }, _) => {}
         }
         cx.notify();
     }
@@ -236,20 +254,20 @@ impl NewBotStarts {
     }
 
     /// The form: its own model, its sessions' and its helpers', then what saves it.
-    fn form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn form(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let p = palette(cx);
         let providers = self.providers(cx);
         let own = self.own.provider.clone().or_else(|| starts_on(&providers));
         let see: super::form::See = Rc::new(crate::not_ready::opens_providers(self.shell.clone()));
-        let offer = || ModelOffer {
+        let offer = ModelOffer {
             providers: &providers,
-            own: own.clone(),
+            own,
             only: None,
-            see: see.clone(),
+            see,
         };
         let name = say!("settings.subjects.bots.starts.own");
         let (id, set) = ("bot-starts-model", Self::set_own);
-        let model = model_choice(id.into(), name, &self.own, offer(), set, None, cx);
+        let model = model_choice(id.into(), name, &self.own, &offer, set, cx);
         let model = model_line(
             "bot-starts-own",
             name,
@@ -257,8 +275,8 @@ impl NewBotStarts {
             model,
             cx,
         );
-        let sessions = self.sessions.field(offer(), Self::sessions_list, cx);
-        let helpers = self.helpers.field(offer(), Self::helpers_list, cx);
+        let sessions = self.sessions.field(&offer, Self::sessions_list, window, cx);
+        let helpers = self.helpers.field(&offer, Self::helpers_list, window, cx);
         let (edited, waiting) = (self.is_edited(cx), self.waiting);
         let save = Button::primary("bot-starts-save", say!("common.save"))
             .disabled(waiting)
@@ -310,8 +328,15 @@ impl NewBotStarts {
     }
 }
 
+impl Proposes for NewBotStarts {
+    fn ask_models(&mut self, sessions: bool, cx: &mut Context<Self>) {
+        let then = Then::ProposedFor { sessions };
+        self.ask("bot.suggest_models", json!({}), then, cx);
+    }
+}
+
 impl Render for NewBotStarts {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.follow(cx);
         let p = palette(cx);
         let known = self.had.is_some();
@@ -339,7 +364,7 @@ impl Render for NewBotStarts {
                 .into_any_element()
         });
         let form = match known {
-            true => self.form(cx),
+            true => self.form(window, cx),
             false => div().into_any_element(),
         };
         SettingsCard::new("bot-starts")

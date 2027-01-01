@@ -95,7 +95,7 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<Elemen
     settle(shell, cx);
 }
 
-/// The window on the page of `Ada`, the default bot, `ab` typed in its composer and the caret
+/// The window on the page of `Ada`, `ab` typed in its composer and the caret
 /// between the two: the composer's field.
 fn writing_to_ada<'a>(
     user: &User,
@@ -105,12 +105,7 @@ fn writing_to_ada<'a>(
     Entity<TextareaState>,
     &'a mut VisualTestContext,
 ) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true);
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let env = Environment {
         os_release: user.path("os-release"),
@@ -296,11 +291,11 @@ fn the_keys_are_back_after_a_bots_settings_closed_by_escape(cx: &mut TestAppCont
 }
 
 #[gpui_kit::test]
-fn the_keys_are_back_after_a_bots_settings_closed_by_cancel(cx: &mut TestAppContext) {
+fn the_keys_are_back_after_a_bots_settings_closed_by_their_cross(cx: &mut TestAppContext) {
     closed_by_its_button(
         bot_settings_entry_id(),
         "bot-settings",
-        "bot-settings-cancel",
+        "bot-settings-close",
         cx,
     );
 }
@@ -433,11 +428,12 @@ fn a_dialog_scrolls_to_the_stop_that_has_the_focus(cx: &mut TestAppContext) {
         })
     };
     assert!(shown(cx), "opened at its top");
-    // Back from its first stop: Create, Cancel, then the last stop of the form.
+    click(&shell, cx, "new-bot-name");
+    // Back from its name: its cross, Create, then the last stop of the form.
+    press(&shell, "shift-tab", cx);
+    assert!(on(cx, "new-bot-dialog-close"));
     press(&shell, "shift-tab", cx);
     assert!(on(cx, "new-bot-create"));
-    press(&shell, "shift-tab", cx);
-    assert!(on(cx, "new-bot-dialog-cancel"));
     assert!(shown(cx), "its buttons are always in sight");
     press(&shell, "shift-tab", cx);
     assert!(!shown(cx), "the form is scrolled to its last stop");
@@ -448,7 +444,7 @@ fn a_dialog_scrolls_to_the_stop_that_has_the_focus(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_keys_are_back_after_new_bot_closed_by_escape_and_by_cancel(cx: &mut TestAppContext) {
+fn the_keys_are_back_after_new_bot_closed_by_escape_and_by_its_cross(cx: &mut TestAppContext) {
     let user = user();
     let (shell, field, cx) = writing_to_ada(&user, cx);
     click(&shell, cx, new_bot_id());
@@ -459,7 +455,7 @@ fn the_keys_are_back_after_new_bot_closed_by_escape_and_by_cancel(cx: &mut TestA
     assert!(cx.update(|window, _| focus.is_focused(window)));
     click(&shell, cx, new_bot_id());
     assert!(dialog(cx, "new-bot-dialog"));
-    click(&shell, cx, "new-bot-dialog-cancel");
+    click(&shell, cx, "new-bot-dialog-close");
     the_keys_are_back(&shell, &field, "new-bot-dialog", cx);
 }
 

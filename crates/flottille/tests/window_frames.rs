@@ -48,11 +48,7 @@ fn user() -> User {
 /// A bot with a face, at rest.
 fn bot(user: &User) {
     let look = json!({"face": {"head": "dome", "colour": "teal", "mouth": true}});
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": look, "default": true}),
-    )
-    .unwrap();
+    user.bot_opened(json!({"name": "Ada", "look": look}), true);
 }
 
 /// A session whose turn goes on until the end of the test: its id.

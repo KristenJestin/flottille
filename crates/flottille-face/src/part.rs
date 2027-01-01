@@ -3,7 +3,7 @@
 
 use std::collections::HashSet;
 
-use super::look::{Eyes, Hair, Look, Outfit, Style, Top, any, hat_of, without_mouth};
+use super::look::{Eyes, Glasses, Hair, Look, Outfit, Style, Top, any, hat_of, without_mouth};
 use super::model::Rng;
 use super::pieces::NEW_PIECES;
 use super::{Head, PALETTE};
@@ -110,32 +110,15 @@ impl Part {
         look
     }
 
-    /// What its pieces are drawn on: the bot's face, without what the other parts put on it but for
-    /// the head and the colour, which are seen under it.
+    /// What its pieces are drawn on: the whole bot, but for what would hide them, the hat over its hair
+    /// and the glasses over its eyes.
     pub fn ground(self, mut look: Look) -> Look {
-        look.style.temper = None;
-        if !matches!(self, Self::Head | Self::Colour) {
-            let Style {
-                eyes,
-                spacing,
-                lashes,
-                hair_colour,
-                hair,
-                ..
-            } = look.style;
-            look.style = Style {
-                eyes,
-                spacing,
-                lashes,
-                hair_colour,
-                // A colour of hair shows on hair alone.
-                hair: match (self, hair) {
-                    (Self::HairColour, Hair::None | Hair::Shaved) => Hair::Short,
-                    (Self::HairColour, hair) => hair,
-                    _ => Hair::None,
-                },
-                ..Style::default()
-            };
+        match self {
+            Self::Hair => look.style.top = Top::None,
+            Self::Eyes | Self::Spacing | Self::Lashes | Self::Brows => {
+                look.style.glasses = Glasses::None;
+            }
+            _ => {}
         }
         // Its own is each piece's: a choice in it draws none of them again.
         self.given(look, 0)
@@ -391,7 +374,7 @@ fn one(r: &mut Rng, hat: Option<Top>, plain: bool) -> Look {
 
 #[cfg(test)]
 mod tests {
-    use super::super::look::{Beard, Glasses, HairColour, Mark, Spacing, Temper};
+    use super::super::look::{Beard, HairColour, Mark, Spacing, Temper};
     use super::*;
 
     const PLAIN: Look = Look {
@@ -457,6 +440,37 @@ mod tests {
         }
         let share = f64::from(plain as u32) / f64::from(all as u32);
         assert!((0.25..0.55).contains(&share), "plain: {share}");
+    }
+
+    #[test]
+    fn each_piece_is_drawn_on_the_whole_bot_less_what_would_hide_it() {
+        let dressed = Look {
+            style: Style {
+                top: Top::Cook,
+                glasses: Glasses::Round,
+                outfit: Outfit::Apron,
+                temper: Some(Temper::Shy),
+                ..PLAIN.style
+            },
+            ..PLAIN
+        };
+        for part in Part::ALL {
+            let style = part.given(part.ground(dressed), 1).style;
+            let hides_hair = part == Part::Hair;
+            let over_eyes = [Part::Eyes, Part::Spacing, Part::Lashes, Part::Brows].contains(&part);
+            if part != Part::Top {
+                assert_eq!(style.top == Top::Cook, !hides_hair, "{part:?}");
+            }
+            if part != Part::Glasses {
+                assert_eq!(style.glasses == Glasses::Round, !over_eyes, "{part:?}");
+            }
+            if part != Part::Outfit {
+                assert_eq!(style.outfit, Outfit::Apron, "{part:?}");
+            }
+            if part != Part::Temper {
+                assert_eq!(style.temper, Some(Temper::Shy), "{part:?}");
+            }
+        }
     }
 
     #[test]

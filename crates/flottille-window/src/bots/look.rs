@@ -1,32 +1,33 @@
-//! How a bot looks, chosen in its two dialogs: its preview, a face, an icon or a picture, and its
-//! colour.
+//! How a bot looks, at the top of its form: the bot as it will be and its name, then what makes its
+//! face, or its icon or its picture, and its colour.
 
 use std::sync::Arc;
 
 use gpui_design_system::color::mix;
 use gpui_design_system::motion::PANEL;
+use gpui_design_system::toast::uncovered;
 use gpui_design_system::{
-    Button, Field, Segmented, Swatch, Swatches, Switch, Toast, Type as _, changed, fade, icon,
-    palette, presence, space, tipped,
+    Button, Field, Icon, Segmented, Swatch, Swatches, Switch, TextStep, Toast, changed, fade,
+    hoverable, icon, palette, presence, presence_of, space, tipped,
 };
-use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::base::input::{Input, InputState};
 use gpui_kit::{
-    AnyElement, App, Context, ElementId, InteractiveElement, IntoElement, ParentElement,
-    SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, WeakEntity, Window,
-    div, img, px,
+    AnyElement, App, Context, ElementId, Entity, Focusable as _, InteractiveElement, IntoElement,
+    ParentElement, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
+    WeakEntity, Window, canvas, div, img, px,
 };
 use serde_json::{Value, json};
 
 use super::BOT_ICONS;
 use super::avatar::{colour_hex, face_shade, hex_of, on_colour};
+use super::form::{Form, Proposes};
 use crate::a11y::Told as _;
 use crate::commands::{spaced, stack};
-use crate::design::{Scale as _, radius};
+use crate::design::{self, Scale as _, radius, step};
 use crate::face::{
-    Expression, Face, FaceSize, Head, Kept, Look, PALETTE, Part, Style, Temper, Top, hat_for,
-    look_of,
+    Expression, Face, Head, Kept, Look, PALETTE, Part, Style, Temper, hat_for, look_of,
 };
-use crate::face_maker::{self, Act, Being, Free, Maker};
+use crate::face_maker::{self, Act, Being, Free, Maker, family_of};
 use crate::machines::{COLOURS, shade};
 use crate::model::{Bot, BotLook};
 use crate::sentences::say;
@@ -43,12 +44,12 @@ pub enum LookKind {
     Picture,
 }
 
-/// The kinds, as the look's segmented control offers them: its key and its words.
-const LOOK_KINDS: [(LookKind, &str, &str); 4] = [
-    (LookKind::Colour, "colour", "Colour"),
-    (LookKind::Face, "face", "Face"),
-    (LookKind::Icon, "icon", "Icon"),
-    (LookKind::Picture, "picture", "Picture"),
+/// The kinds, in the order of the form.
+const LOOK_KINDS: [LookKind; 4] = [
+    LookKind::Colour,
+    LookKind::Face,
+    LookKind::Icon,
+    LookKind::Picture,
 ];
 
 /// A look being chosen: its kind, a colour of the swatches (the custom one after them), an icon
@@ -95,6 +96,11 @@ impl LookChoice {
             },
             ..Self::default()
         }
+    }
+
+    /// The user chose some of it by hand.
+    pub(super) fn is_touched(&self) -> bool {
+        self.kind != LookKind::Face || self.locked != Kept::default()
     }
 
     /// The custom colour, when it is the one chosen.
@@ -244,7 +250,10 @@ impl LookChoice {
             Part::Colour => self.colour = at,
             _ => self.style.wear(part.key(), part.pieces()[at]),
         }
-        self.locked.keep(part);
+        // With the family it is chosen in.
+        for part in family_of(part).1 {
+            self.locked.keep(*part);
+        }
     }
 
     /// Takes any colour, picked in the custom swatch.
@@ -333,7 +342,7 @@ impl LookChoice {
         use base64::Engine as _;
         use flottille_core::images::{MAX_SIDE, Refused, is_picture, thumbnail};
         let bytes = std::fs::read(path)
-            .map_err(|error| format!("{} cannot be read: {error}", path.display()))?;
+            .map_err(|error| say!("bot_form.picture.why", name = path.display(), why = error))?;
         let name = path
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -341,11 +350,13 @@ impl LookChoice {
         let mime = ["image/png", "image/jpeg", "image/gif", "image/webp"]
             .into_iter()
             .find(|mime| is_picture(mime, &bytes))
-            .ok_or_else(|| format!("{name} is not a PNG, JPEG, GIF or WebP"))?;
+            .ok_or_else(|| say!("bot_form.picture.kind", name = name))?;
         let side = flottille_core::bot::PICTURE_SIDE;
         let small = thumbnail(mime, &bytes, (side, side)).map_err(|refused| match refused {
-            Refused::TooLarge => format!("{name} is larger than {MAX_SIDE} px on a side"),
-            Refused::NotAPicture | Refused::Unreadable => format!("{name} cannot be read"),
+            Refused::TooLarge => say!("bot_form.picture.large", name = name, side = MAX_SIDE),
+            Refused::NotAPicture | Refused::Unreadable => {
+                say!("bot_form.picture.unread", name = name)
+            }
         })?;
         self.picture = Some((
             base64::engine::general_purpose::STANDARD.encode(&small),
@@ -378,9 +389,11 @@ pub trait Looks: 'static + Sized {
     fn role(&self, cx: &App) -> String;
 
     /// "Surprise me": another face, with what is locked kept, unlike the user's other bots.
+    /// It makes a face of any look.
     fn surprise(&mut self, cx: &mut Context<Self>) {
         let (others, role) = (self.others(cx), self.role(cx));
         let (choice, maker) = self.maker();
+        choice.choose_kind(LookKind::Face);
         let next = maker
             .surprise
             .next(&choice.drawn(), choice.locked, &others, &role);
@@ -390,6 +403,9 @@ pub trait Looks: 'static + Sized {
         }
         cx.notify();
     }
+
+    /// "Surprise me" was pressed: a new bot draws another name too.
+    fn surprised(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 
     /// What the user does in the grids.
     fn act(&mut self, act: Act, cx: &mut Context<Self>) {
@@ -411,7 +427,19 @@ pub trait Looks: 'static + Sized {
                 }
                 return;
             }
-            Act::Turn(part) => choice.locked.turn(part),
+            Act::Turn(part) => {
+                let kept = choice.locked.has(part);
+                for part in family_of(part).1 {
+                    if choice.locked.has(*part) == kept {
+                        choice.locked.turn(*part);
+                    }
+                }
+            }
+            Act::Family(part) => {
+                maker.family = part;
+                cx.notify();
+                return;
+            }
         }
         maker.nothing_left = false;
         maker.rested = maker.rests.map(|_| {
@@ -500,11 +528,10 @@ pub(crate) fn say_left_out(sent: &Value, answer: &Value, machine: Option<&str>, 
     if let Some(machine) = machine
         && left_out(sent, &bot["look"]["face"])
     {
-        let name = bot["name"].as_str().unwrap_or("The bot");
+        let name = bot["name"].as_str().unwrap_or_default();
         gpui_design_system::toast(
-            Toast::notice(format!("{name} has a part of its face only")).detail(format!(
-                "Update Flottille on {machine} to keep the rest of it."
-            )),
+            Toast::notice(say!("bot_form.kept.face", name = name))
+                .detail(say!("bot_form.kept.face_update", machine = machine)),
             cx,
         );
     }
@@ -522,11 +549,10 @@ pub(crate) fn say_provider_left_out(
     if let (Some(_), Some(machine)) = (provider, machine)
         && bot["models"]["bot_provider"].is_null()
     {
-        let name = bot["name"].as_str().unwrap_or("The bot");
+        let name = bot["name"].as_str().unwrap_or_default();
         gpui_design_system::toast(
-            Toast::notice(format!("{name} runs on the provider of new sessions")).detail(format!(
-                "Update Flottille on {machine} to choose another one."
-            )),
+            Toast::notice(say!("bot_form.kept.provider", name = name))
+                .detail(say!("bot_form.kept.provider_update", machine = machine)),
             cx,
         );
     }
@@ -560,7 +586,7 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
         files: true,
         directories: false,
         multiple: false,
-        prompt: Some("Choose".into()),
+        prompt: Some(say!("bot_form.picture.choose").into()),
     });
     cx.spawn(async move |cx| {
         if let Ok(Ok(Some(paths))) = picked.await
@@ -572,85 +598,20 @@ fn pick_picture<T: Looks>(this: WeakEntity<T>, cx: &mut App) {
     .detach();
 }
 
-/// The side of the look's preview: the avatar as it will be, the hero of its section.
-const PREVIEW: f32 = 128.;
-
-/// The dialog's sections in one column, each under a rule but the first, as the prototype draws
-/// them: what is one thing reads as one.
-pub(super) fn sections(sections: impl IntoIterator<Item = AnyElement>, cx: &App) -> gpui_kit::Div {
-    let line = palette(cx).line;
-    stack(space::LG).children(sections.into_iter().enumerate().map(|(at, section)| {
-        let section = match at {
-            0 => div().child(section),
-            _ => div()
-                .border_t_1()
-                .border_color(line)
-                .pt(space::LG)
-                .child(section),
-        };
-        spaced(space::LG, section)
-    }))
-}
-
-/// One of the dialog's titled sections, held tight as the prototype does: its heading, one line
-/// under it saying what it is for, and what it holds `space::MD` under them, a column of fields
-/// each `space::LG` under the one before. A page's `Section` (a 30 px title row, `MD` under its
-/// sentence) is for a page, not a part of a dialog.
-pub(super) fn section(
-    id: String,
-    title: &'static str,
-    sentence: &'static str,
-    fields: Vec<AnyElement>,
-    cx: &App,
-) -> AnyElement {
-    let p = palette(cx);
-    div()
-        .id(SharedString::from(format!("{id}-block")))
-        .flex()
-        .flex_col()
-        .child(
-            div()
-                .id(SharedString::from(format!("{id}-title")))
-                .reads(title)
-                .text_interface()
-                .semibold()
-                .text_color(p.text)
-                .title_text()
-                .child(title)
-                .test_support(),
-        )
-        .child(
-            div()
-                .id(SharedString::from(format!("{id}-sentence")))
-                .reads(sentence)
-                .mt(space::XS)
-                .text_detail()
-                .text_color(p.mute)
-                .child(sentence)
-                .test_support(),
-        )
-        // Its content as wide as the dialog, never wider: a row of selects shrinks to it.
-        .child(
-            div().mt(space::MD).flex().flex_col().min_w_0().child(
-                stack(space::LG).min_w_0().children(
-                    fields
-                        .into_iter()
-                        .map(|field| spaced(space::LG, field).into_any_element()),
-                ),
-            ),
-        )
-        .test_support()
-        .into_any_element()
-}
-
 /// The look's preview: the avatar as the choice makes it, its face, its icon, its picture or its
 /// colour; a new kind or a new colour fades in where the former one was.
-fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut App) -> AnyElement {
+fn look_preview(
+    scope: &str,
+    choice: &LookChoice,
+    side: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
     let colour = choice.ground();
     let frame = div()
-        .size(px(PREVIEW))
+        .size(px(side))
         .flex_none()
-        .rounded(px(PREVIEW / 4.))
+        .rounded(px(side / 4.))
         .overflow_hidden()
         .flex()
         .items_center()
@@ -664,7 +625,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
                 face_shade(&choice.colour_said()),
                 Expression::Awake,
             )
-            .size(FaceSize::Large)
+            .side(side)
             .mouth(choice.mouth)
             .style(choice.style)
             .view(window, cx),
@@ -675,7 +636,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
                 .bg(face_shade(&choice.colour_said()))
                 .child(
                     icon(BOT_ICONS[choice.icon - 1].2)
-                        .size(px(PREVIEW * 0.5))
+                        .size(px(side * 0.5))
                         .text_color(on_colour()),
                 )
                 .into_any_element(),
@@ -683,7 +644,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
         (LookKind::Picture, Some(image)) => (
             format!("picture:{}", image.id()),
             frame
-                .child(img(image.clone()).size(px(PREVIEW)))
+                .child(img(image.clone()).size(px(side)))
                 .into_any_element(),
         ),
         _ => (
@@ -701,7 +662,7 @@ fn look_preview(scope: &str, choice: &LookChoice, window: &mut Window, cx: &mut 
     div()
         .id(id)
         .flex_none()
-        .size(px(PREVIEW))
+        .size(px(side))
         .opacity(shown)
         .child(drawn)
         .test_support()
@@ -770,7 +731,7 @@ fn icon_tiles<T: Looks>(
         .collect();
     div()
         .id(SharedString::from(format!("{scope}-icon")))
-        .reads("The bot's icon")
+        .reads(say!("bot_form.look.its_icon"))
         .flex()
         .flex_wrap()
         .gap(space::SM)
@@ -779,24 +740,205 @@ fn icon_tiles<T: Looks>(
         .into_any_element()
 }
 
-/// The look: its preview, big, beside its colour, the kind of look (its colour alone, a face,
-/// an icon or a picture: one, never two) and only the chosen kind's control, which unfolds when
-/// the kind is chosen and folds away when another is.
-pub(super) fn look_row<T: Looks>(
-    scope: &str,
-    this: &mut T,
+/// In a field of gpui-kit's own, which says nothing of where it is to the dialog that brings each stop of
+/// the Tab key in sight: this does, as `field` takes the focus. The field's box is `relative`.
+pub(super) fn reached<V: Proposes>(
+    id: String,
+    field: &Entity<InputState>,
     window: &mut Window,
-    cx: &mut Context<T>,
+    cx: &mut Context<V>,
+) -> Option<AnyElement> {
+    let on = field.read(cx).focus_handle(cx).is_focused(window);
+    let had = window.use_keyed_state(SharedString::from(id), cx, |_, _| false);
+    let had = had.update(cx, |had, _| std::mem::replace(had, on));
+    (on && !had).then(|| {
+        let this = cx.entity().downgrade();
+        let shows = move |bounds, _: &mut Window, cx: &mut App| {
+            cx.defer(move |cx| {
+                this.update(cx, |this, cx| this.reached(bounds, cx)).ok();
+            })
+        };
+        canvas(shows, |_, _, _, _| {})
+            .absolute()
+            .inset_0()
+            .into_any_element()
+    })
+}
+
+/// The top of the form: the bot as it will be, its name under it, "Surprise me" and "Change its face",
+/// which unfolds its maker; and the hat its role suggests, put on by a press.
+pub(super) fn stage<V: Form>(this: &mut V, window: &mut Window, cx: &mut Context<V>) -> AnyElement {
+    let fields = this.fields();
+    let (id, name, side) = (fields.id, fields.name.clone(), fields.preview);
+    if !fields.maker.drawn {
+        return div().into_any_element();
+    }
+    fields.maker.glide(window, cx);
+    let (choice, unfolded) = (fields.look.clone(), fields.maker.unfolded);
+    let suggested = fields.maker.hat;
+    let suggested =
+        suggested.filter(|hat| choice.kind == LookKind::Face && choice.style.top != *hat);
+    let nothing_left = fields.maker.nothing_left;
+    let (surprises, opens, hats) = (
+        cx.entity().downgrade(),
+        cx.entity().downgrade(),
+        cx.entity().downgrade(),
+    );
+    let p = palette(cx);
+    let preview = look_preview(id, &choice, side, window, cx);
+    let name_reached = reached(format!("{id}-name-reached"), &name, window, cx);
+    let named = hoverable(
+        div()
+            .id(SharedString::from(format!("{id}-name")))
+            .w_full()
+            .max_w(design::maker::NAME)
+            .px(step::SNUG)
+            .py(step::HAIR)
+            .rounded(radius::CONTROL)
+            .on_step(TextStep::Large)
+            .relative()
+            .child(Input::new(&name))
+            .child(uncovered("uncovered"))
+            .children(name_reached),
+        move |name, over| name.bg(p.card.opacity(over)),
+    );
+    let acts = div()
+        .id(SharedString::from(format!("{id}-face")))
+        .reads(say!("bot_form.face.title"))
+        .flex()
+        .flex_wrap()
+        .justify_center()
+        .gap(space::XS)
+        .child(
+            Button::secondary(
+                format!("{id}-face-surprise"),
+                say!("bot_form.face.surprise"),
+            )
+            .leading(Icon::Lucide("sparkles"))
+            .on_click(move |_, window, cx| {
+                surprises
+                    .update(cx, |this, cx| {
+                        this.surprise(cx);
+                        this.surprised(window, cx);
+                    })
+                    .ok();
+            }),
+        )
+        .child(
+            Button::quiet(format!("{id}-face-change"), say!("bot_form.face.change"))
+                .expanded(unfolded)
+                .leading(match unfolded {
+                    true => Icon::Chevron,
+                    false => Icon::Next,
+                })
+                .on_click(move |_, _, cx| {
+                    opens
+                        .update(cx, |this, cx| {
+                            let maker = this.maker().1;
+                            maker.unfolded = !maker.unfolded;
+                            cx.notify();
+                        })
+                        .ok();
+                }),
+        )
+        .test_support();
+    let none = crate::face_words::nothing_left();
+    let none = div()
+        .id(SharedString::from(format!("{id}-face-nothing-left")))
+        .reads(none)
+        .text_detail()
+        .text_color(p.wait_ink())
+        .child(none)
+        .test_support();
+    let hat = presence_of(
+        SharedString::from(format!("{id}-hat-block")),
+        suggested.map(|hat| {
+            let hat = crate::face_words::piece(Part::Top, hat.name());
+            say!("bot_form.face.hat", hat = hat).into()
+        }),
+        move |said| {
+            let wears = Button::secondary(SharedString::from(format!("{id}-hat")), said).on_click(
+                move |_, _, cx| {
+                    let at = suggested.and_then(|hat| {
+                        let pieces = Part::Top.pieces();
+                        pieces.iter().position(|piece| *piece == hat.name())
+                    });
+                    if let Some(at) = at {
+                        hats.update(cx, |this, cx| this.act(Act::Choose(Part::Top, at), cx))
+                            .ok();
+                    }
+                },
+            );
+            div()
+                .flex()
+                .justify_center()
+                .child(wears)
+                .into_any_element()
+        },
+    )
+    .space(space::MD);
+    // Folded, nothing of the maker is built.
+    let shown = fade(
+        SharedString::from(format!("{id}-maker-unfolded")),
+        unfolded,
+        PANEL,
+        window,
+        cx,
+    );
+    let maker = match unfolded || shown > 0.0 {
+        true => maker(this, &choice, window, cx),
+        false => div().into_any_element(),
+    };
+    div()
+        .id(SharedString::from(format!("{id}-look")))
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(preview)
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_center()
+                        .mt(space::MD)
+                        .child(named),
+                )
+                .child(div().mt(space::MD).child(acts))
+                .child(
+                    presence(
+                        SharedString::from(format!("{id}-face-nothing-left-block")),
+                        nothing_left,
+                        none,
+                    )
+                    .space(space::SM),
+                )
+                .child(hat),
+        )
+        .child(
+            presence(SharedString::from(format!("{id}-maker")), unfolded, maker).space(space::LG),
+        )
+        .test_support()
+        .into_any_element()
+}
+
+/// What changes the look by hand: the families of a face, or its colour and its icon or its picture;
+/// and, under them, what it is shown as, one of these and never two.
+fn maker<V: Form>(
+    this: &mut V,
+    choice: &LookChoice,
+    window: &mut Window,
+    cx: &mut Context<V>,
 ) -> AnyElement {
-    let (choice, maker) = this.maker();
-    maker.glide(window, cx);
-    let (choice, hat, nothing_left) = (&choice.clone(), maker.hat, maker.nothing_left);
-    let rests = maker.rests;
+    let id = this.fields().id;
     let colours_of = cx.entity().downgrade();
     let colours = COLOURS
         .iter()
         .fold(
-            Swatches::new(format!("{scope}-colour"), "The bot's colour"),
+            Swatches::new(format!("{id}-colour"), say!("bot_form.look.its_colour")),
             |swatches, (key, title, _)| swatches.swatch(Swatch::new(*key, *title, shade(key))),
         )
         .chosen(choice.colour)
@@ -830,28 +972,33 @@ pub(super) fn look_row<T: Looks>(
     );
     let kinds_of = cx.entity().downgrade();
     let kinds = Segmented::new(
-        format!("{scope}-look-kind"),
-        "Shown as",
-        LOOK_KINDS.map(|(_, key, words)| (key, words)),
+        format!("{id}-look-kind"),
+        say!("bot_form.look.kind"),
+        [
+            ("colour", say!("bot_form.look.colour")),
+            ("face", say!("bot_form.look.face")),
+            ("icon", say!("bot_form.look.icon")),
+            ("picture", say!("bot_form.look.picture")),
+        ],
         LOOK_KINDS
             .iter()
-            .position(|(kind, _, _)| *kind == choice.kind)
+            .position(|kind| *kind == choice.kind)
             .unwrap_or(0),
     )
     .on_choose(move |at, _, cx| {
         kinds_of
             .update(cx, |this, cx| {
-                this.look().choose_kind(LOOK_KINDS[at].0);
+                this.look().choose_kind(LOOK_KINDS[at]);
                 cx.notify();
             })
             .ok();
     });
-    let icons = icon_tiles(scope, choice, window, cx);
+    let icons = icon_tiles(id, choice, window, cx);
     let picks = cx.entity().downgrade();
     let faint = palette(cx).faint;
     let said: Option<SharedString> = match (&choice.picture, choice.has_picture) {
-        (Some((_, name)), _) => Some(format!("{name}, kept as a 128 px square").into()),
-        (None, true) => Some("Its picture".into()),
+        (Some((_, name)), _) => Some(say!("bot_form.look.picture_kept", name = name).into()),
+        (None, true) => Some(say!("bot_form.look.its_picture").into()),
         (None, false) => None,
     };
     let picture = div()
@@ -859,11 +1006,11 @@ pub(super) fn look_row<T: Looks>(
         .items_center()
         .gap(space::SM)
         .child(
-            Button::secondary(format!("{scope}-picture"), "Upload a picture")
+            Button::secondary(format!("{id}-picture"), say!("bot_form.look.upload"))
                 .on_click(move |_, _, cx| pick_picture(picks.clone(), cx)),
         )
-        .child(gpui_design_system::presence_of(
-            SharedString::from(format!("{scope}-picture-said")),
+        .child(presence_of(
+            SharedString::from(format!("{id}-picture-said")),
             said,
             move |line| {
                 div()
@@ -874,100 +1021,77 @@ pub(super) fn look_row<T: Looks>(
             },
         ));
     let is_face = choice.kind == LookKind::Face;
-    let surprises = cx.entity().downgrade();
-    let face = face_maker::surprise(
-        scope,
-        choice.locked,
-        nothing_left,
-        move |cx| {
-            surprises.update(cx, |this, cx| this.surprise(cx)).ok();
-        },
-        cx,
-    );
-    // The grids fold away with the kind, then nothing of them is built.
-    let unfolded = fade(
-        SharedString::from(format!("{scope}-face-unfolded")),
+    // The grid folds away with the kind, then nothing of it is built.
+    let shown = fade(
+        SharedString::from(format!("{id}-face-unfolded")),
         is_face,
         PANEL,
         window,
         cx,
     );
-    let families = match is_face || unfolded > 0.0 {
-        true => face_families(scope, choice, rests, hat, window, cx),
+    let families = match is_face || shown > 0.0 {
+        true => families(this, choice, window, cx),
         false => div().into_any_element(),
     };
-    let block = |kind: LookKind, name: &str, label: &'static str, control: AnyElement| {
+    let block = |name: &str, there: bool, label: &'static str, control: AnyElement| {
         presence(
-            SharedString::from(format!("{scope}-{name}-block")),
-            choice.kind == kind,
-            Field::new(format!("{scope}-{name}-field"), label, control),
+            SharedString::from(format!("{id}-{name}-block")),
+            there,
+            Field::new(format!("{id}-{name}-field"), label, control),
         )
         .space(space::LG)
     };
-    let narrow = face_maker::narrow(window);
-    let column = stack(space::LG)
-        .when(!narrow, |column| column.flex_1())
+    stack(space::LG)
         .min_w_0()
-        // A face's colour is one of its grids.
         .child(
             presence(
-                SharedString::from(format!("{scope}-colour-block")),
-                !is_face,
-                Field::new(format!("{scope}-colour-field"), "Colour", colours),
-            )
-            .space(space::LG),
-        )
-        .child(spaced(
-            space::LG,
-            Field::new(format!("{scope}-look-kind-field"), "Shown as", kinds),
-        ))
-        .child(block(LookKind::Face, "face", "Face", face))
-        .child(block(LookKind::Icon, "icon", "Icon", icons))
-        .child(block(
-            LookKind::Picture,
-            "picture",
-            "Picture",
-            picture.into_any_element(),
-        ));
-    let hero = div()
-        .flex()
-        .map(|hero| match narrow {
-            true => hero.flex_col().items_center(),
-            false => hero.items_start(),
-        })
-        .gap(space::LG)
-        .child(look_preview(scope, choice, window, cx))
-        .child(column);
-    div()
-        .id(SharedString::from(format!("{scope}-look")))
-        .flex()
-        .flex_col()
-        .child(hero)
-        .child(
-            presence(
-                SharedString::from(format!("{scope}-face-families-block")),
+                SharedString::from(format!("{id}-face-families-block")),
                 is_face,
                 families,
             )
             .space(space::LG),
         )
-        .test_support()
+        .child(block(
+            "icon",
+            choice.kind == LookKind::Icon,
+            say!("bot_form.look.icon"),
+            icons,
+        ))
+        .child(block(
+            "picture",
+            choice.kind == LookKind::Picture,
+            say!("bot_form.look.picture"),
+            picture.into_any_element(),
+        ))
+        // A face's colour is one of its families, and a picture has none.
+        .child(block(
+            "colour",
+            matches!(choice.kind, LookKind::Colour | LookKind::Icon),
+            say!("bot_form.look.colour"),
+            colours.into_any_element(),
+        ))
+        .child(spaced(
+            space::LG,
+            Field::new(
+                format!("{id}-look-kind-field"),
+                say!("bot_form.look.kind"),
+                div().flex().child(kinds),
+            ),
+        ))
         .into_any_element()
 }
 
-/// A face's grids, one a family (in the colour `rests` while another is being picked), and under them the mouth: on or off, the preview's grows in or
-/// out.
-fn face_families<T: Looks>(
-    scope: &str,
+/// A face's families, one shown at a time; the mouth is with what the face has on it.
+fn families<V: Form>(
+    this: &mut V,
     choice: &LookChoice,
-    rests: Option<u32>,
-    hat: Option<Top>,
     window: &mut Window,
-    cx: &mut Context<T>,
+    cx: &mut Context<V>,
 ) -> AnyElement {
+    let (id, maker) = (this.fields().id, &this.fields().maker);
     let being = Being {
         look: choice.drawn(),
-        rests,
+        rests: maker.rests,
         locked: choice.locked,
         free: Free {
             colour: choice
@@ -976,29 +1100,34 @@ fn face_families<T: Looks>(
                 .and_then(gpui_design_system::color::parse_hex),
             chosen: choice.custom_chosen().is_some(),
         },
-        hat,
+        hat: maker.hat,
+        family: maker.family,
     };
+    let on_a_face = maker.family == Part::Mark;
     let acts = cx.entity().downgrade();
     let on_act = move |act, cx: &mut App| {
         acts.update(cx, |this, cx| this.act(act, cx)).ok();
     };
-    let families = face_maker::families(scope, being, on_act, window, cx);
+    let family = face_maker::family(id, being, on_act, window, cx);
     let mouths_of = cx.entity().downgrade();
-    let mouth =
-        Switch::new(format!("{scope}-mouth"), choice.mouth, "Mouth").on_click(move |_, _, cx| {
-            mouths_of
-                .update(cx, |this, cx| {
-                    let look = this.look();
-                    look.mouth = !look.mouth;
-                    cx.notify();
-                })
-                .ok();
-        });
+    let mouth = Switch::new(
+        format!("{id}-mouth"),
+        choice.mouth,
+        say!("bot_form.face.mouth"),
+    )
+    .on_click(move |_, _, cx| {
+        mouths_of
+            .update(cx, |this, cx| {
+                let look = this.look();
+                look.mouth = !look.mouth;
+                cx.notify();
+            })
+            .ok();
+    });
     div()
         .flex()
         .flex_col()
-        .gap(space::LG)
-        .children(families)
-        .child(mouth)
+        .child(family)
+        .child(presence(format!("{id}-mouth-block"), on_a_face, mouth).space(space::LG))
         .into_any_element()
 }

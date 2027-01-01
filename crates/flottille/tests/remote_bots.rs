@@ -124,13 +124,11 @@ fn a_message_waiting_for_the_bot_while_its_machine_is_off_is_answered_once_it_is
         .user
         .call(
             "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
+            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}),
         )
         .unwrap();
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
-    eventually("pc lists the server's default bot", || {
-        listed(&pc, &id).is_some_and(|bot| bot["default"] == true)
-    });
+    eventually("pc lists the server's bot", || listed(&pc, &id).is_some());
 
     // A long turn, and a message that waits behind it on the bot's machine.
     let sent = pc.on("server", &["bot", "send", "Ada", "think long"]);

@@ -48,16 +48,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, its work shown: what woke it and the reports
+/// The bot Ada, whose page the window opens on, its work shown: what woke it and the reports
 /// it reads are its work (#2048), which its page hides otherwise: its id.
 fn made(user: &User) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.set", json!({"bot": id, "show_work": true}))
         .unwrap();
@@ -194,7 +191,7 @@ fn state_in(
     })
 }
 
-/// The bot's page, open at start as the default one.
+/// The bot's page, open at start.
 fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
@@ -531,11 +528,15 @@ fn the_report_card_names_its_session_by_title_and_opens_it(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
-fn a_new_bot_s_page_says_what_to_write_and_folds_it_away_at_the_first_message(
+fn the_page_of_a_bot_made_before_it_said_hello_says_what_to_write_until_the_first_message(
     cx: &mut TestAppContext,
 ) {
     let user = user();
     let id = made(&user);
+    let store = rusqlite::Connection::open(user.path("state/flottille/flottille.db")).unwrap();
+    let plain =
+        "UPDATE events SET data = json_remove(data, '$.greeting') WHERE name = 'bot.created'";
+    assert_eq!(store.execute(plain, []).unwrap(), 1);
     let (shell, cx) = window(&user, cx);
     let page = its_page(&shell, cx);
     until(&shell, cx, "the empty state", |cx| present(cx, "bot-empty"));

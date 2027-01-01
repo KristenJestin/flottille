@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use super::avatar::living;
 use super::{
-    BOT_MENU, MARK_DEFAULT, MEMORY_ENTRY, NOTEBOOK_ENTRY, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE,
-    SHOW_WORK, bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id, routines_entry,
+    BOT_MENU, MEMORY_ENTRY, NOTEBOOK_ENTRY, REMOVE_BOT, SETTINGS_ENTRY, SHOW_HERE, SHOW_WORK,
+    bot_page_avatar_id, bot_page_machine_id, bot_row_menu_id, routines_entry,
 };
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius, step};
@@ -30,9 +30,9 @@ use crate::settings::Reveal;
 use crate::shell::{Selection, Shell};
 
 /// The menu of a bot: its page's ⋯ (`row` false) or its row's, which a right click opens (`row`
-/// true), the same entries from this one code: all its sessions, its settings, its notebook (read only), its
-/// routines (`routines` of them, which open the Routines showing its own), its
-/// memory, what was done in its scope, Show its work (`show_work`), Mark as default, and Remove bot… as the danger entry,
+/// true), the same entries from this one code: all its sessions, its settings, its notebook (read
+/// only), its routines (`routines` of them, which open the Routines showing its own), its
+/// memory, what was done in its scope, Show its work (`show_work`), and Remove bot… as the danger entry,
 /// after a line; no Stop, no Start.
 pub fn menu(
     shell: WeakEntity<Shell>,
@@ -51,8 +51,7 @@ pub fn menu(
     let (work, w) = (shell.clone(), bot.to_owned());
     let (done, d) = (shell.clone(), bot.to_owned());
     let (sessions, s) = (shell.clone(), bot.to_owned());
-    let (settings, notebook, owned, memory, default, hide, remove) = (
-        shell.clone(),
+    let (settings, notebook, owned, memory, hide, remove) = (
         shell.clone(),
         shell.clone(),
         shell.clone(),
@@ -61,7 +60,7 @@ pub fn menu(
         shell,
     );
     let id = |_: ()| bot.to_owned();
-    let (a, n, r, m, b, h, c) = (id(()), id(()), id(()), id(()), id(()), id(()), id(()));
+    let (a, n, r, m, h, c) = (id(()), id(()), id(()), id(()), id(()), id(()));
     cx.new(|cx| {
         let menu = Menu::new(ElementId::Name(prefix.clone().into()), "Bot actions", cx);
         let menu = match row {
@@ -137,11 +136,6 @@ pub fn menu(
                     .ok();
             },
         )
-        .entry(entry("default"), MARK_DEFAULT, None, move |_, cx| {
-            default
-                .update(cx, |shell, cx| shell.mark_default_bot(&b, cx))
-                .ok();
-        })
         // This machine's view alone, as a project's row has it (#2101); a bot hidden, its page
         // opened from a notification or the switcher, is shown again from the same entry.
         .entry(

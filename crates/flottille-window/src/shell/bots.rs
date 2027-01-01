@@ -11,6 +11,7 @@ use super::{Selection, Shell, now_ms};
 use crate::actions::Command;
 use crate::chosen::{Chosen, LISTED_WITHIN};
 use crate::kept::Written;
+use crate::sentences::say;
 use crate::session::{Opened, SessionPage, Works, WorksIn};
 
 /// A bot's status as its row's mark shows it: the state it follows, and its icon.
@@ -55,7 +56,7 @@ impl Shell {
     }
 
     /// The bots as the last read says them: their rows, their states, their pictures, the open
-    /// page's header, and the default bot, opened as the window opens.
+    /// page's header.
     pub(super) fn sync_bots(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let bots = self.snapshot.bots.clone();
         self.bot_statuses
@@ -108,17 +109,6 @@ impl Shell {
         }
         self.say_crew(cx);
         self.say_no_bot(cx);
-        // The default bot opens at start; with no bot, the window opens as it did, and so it does
-        // when this machine hides it. A window started again on a page (an update) opens on that
-        // page, never on the default bot (#2143).
-        if !std::mem::replace(&mut self.default_bot_opened, true)
-            && self.reopen.is_none()
-            && let Some(bot) = bots
-                .iter()
-                .find(|bot| bot.default && !self.is_bot_hidden(&bot.id))
-        {
-            self.open(Selection::Bot(bot.id.clone()), window, cx);
-        }
         if let Some(made) = self.bot_to_open.clone()
             && bots.iter().any(|bot| bot.id == made)
         {
@@ -196,6 +186,19 @@ impl Shell {
     pub(super) fn bot_changed(&mut self, id: &str, cx: &mut Context<Self>) {
         self.bots_asked.remove(id);
         self.read_bots(cx);
+        self.bot_touched(id, cx);
+    }
+
+    /// The bot `id` is not what it was: its settings, when they are open, are told what it is now.
+    pub(super) fn bot_touched(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(bot) = self.snapshot.bot(id) else {
+            return;
+        };
+        if self.bot_settings.read(cx).bot_id() == Some(id) {
+            let (params, machine) = (serde_json::json!({"bot": id}), bot.machine.clone());
+            let then = crate::bots::Then::Again(id.to_owned());
+            self.ask_bot("bot.show", params, then, machine, cx);
+        }
     }
 
     /// The bots as the switcher finds them: those of every machine, each with its role. All of
@@ -606,6 +609,9 @@ impl Shell {
                 false => serde_json::Value::Null,
             });
         }
+        if key == crate::kept::PAGE {
+            return Some(serde_json::json!(self.page_kept));
+        }
         if let Some(bot) = crate::kept::rail_bot(key) {
             let open = self.rails.get(bot).copied().unwrap_or(true);
             return Some(serde_json::json!(open));
@@ -871,21 +877,6 @@ impl Shell {
         }
     }
 
-    pub fn mark_default_bot(&mut self, id: &str, cx: &mut Context<Self>) {
-        let machine = self.snapshot.bot(id).and_then(|bot| bot.machine.clone());
-        self.ask_bot(
-            "bot.set",
-            serde_json::json!({"bot": id, "default": true}),
-            crate::bots::Then::Set(
-                id.to_owned(),
-                serde_json::Value::Null,
-                crate::opening::For::no_form(()),
-            ),
-            machine,
-            cx,
-        );
-    }
-
     /// Asks its machine to remove `bot`: what opens after it (the next bot's page, the one before
     /// it for the last) is taken now; with no other bot, the first project's opens.
     /// `asked`: the confirmation it is asked from.
@@ -1040,7 +1031,10 @@ impl Shell {
                     dialog.answered(&asked, refused.clone(), cx)
                 });
                 if let Some(why) = refused.filter(|_| !open) {
-                    toast(Toast::failure("The bot was not created").detail(why), cx);
+                    toast(
+                        Toast::failure(say!("bot_form.failed.created")).detail(why),
+                        cx,
+                    );
                 }
                 if let Ok(made) = &answer
                     && let Some(id) = made["bot"]["id"].as_str()
@@ -1073,10 +1067,7 @@ impl Shell {
             crate::bots::Then::ShowWork(id) => {
                 self.bot_work_answered(id, refused.is_none(), window, cx);
                 if let Some(why) = refused {
-                    toast(
-                        Toast::failure("Its work could not be shown").detail(why),
-                        cx,
-                    );
+                    toast(Toast::failure(say!("bot_form.failed.work")).detail(why), cx);
                 }
             }
             crate::bots::Then::Set(id, sent, asked) => {
@@ -1084,11 +1075,17 @@ impl Shell {
                     settings.answered(&asked, refused.clone(), cx)
                 });
                 match refused {
-                    Some(why) if !open => {
-                        toast(Toast::failure("The bot was not changed").detail(why), cx)
-                    }
+                    Some(why) if !open => toast(
+                        Toast::failure(say!("bot_form.failed.changed")).detail(why),
+                        cx,
+                    ),
                     Some(_) => {}
                     None => {
+                        // Closed before it was saved, its changes are kept no more.
+                        if !open {
+                            self.bot_settings
+                                .update(cx, |settings, _| settings.forget(&id));
+                        }
                         let machine = self.snapshot.bot(&id).and_then(|bot| bot.machine.clone());
                         // Whether its settings are still open or not.
                         if let Ok(set) = &answer {
@@ -1102,10 +1099,15 @@ impl Shell {
                     settings.answered(&asked, refused.clone(), cx)
                 });
                 if let Some(why) = refused.clone().filter(|_| !open) {
-                    toast(Toast::failure("The bot was not removed").detail(why), cx);
+                    toast(
+                        Toast::failure(say!("bot_form.failed.removed")).detail(why),
+                        cx,
+                    );
                 }
                 let asked = self.bot_removals.remove(&id);
                 if refused.is_none() {
+                    self.bot_settings
+                        .update(cx, |settings, _| settings.forget(&id));
                     self.forget_bot_rail(&id);
                     // Its page gives way to the next bot's, else to the first project's.
                     if self.shows_bot(&id) {
@@ -1156,10 +1158,50 @@ impl Shell {
                         }
                     }
                     (Err(why), _) => toast(
-                        Toast::failure("The bot's settings could not be read").detail(why),
+                        Toast::failure(say!("bot_form.failed.settings")).detail(why),
                         cx,
                     ),
                     (Ok(_), None) => {}
+                }
+            }
+            crate::bots::Then::Again(id) => {
+                let machine = self.snapshot.bot(&id).map(|bot| bot.machine.clone());
+                // Not read: what is open is saved as it would have been.
+                if let (Ok(shown), Some(machine)) = (answer, machine)
+                    && let Some(mut bot) = crate::model::Bot::of(&shown["bot"])
+                {
+                    bot.machine = machine;
+                    self.bot_settings
+                        .update(cx, |settings, cx| settings.said_now(bot, cx));
+                }
+            }
+            crate::bots::Then::Proposed {
+                bot,
+                machine,
+                sessions,
+            } => {
+                // Once the shell is done: the form reads the providers it holds.
+                match bot {
+                    None => self.new_bot.update(cx, |_, cx| {
+                        cx.defer_in(window, move |dialog, window, cx| {
+                            let answer = answer.as_ref().map_err(Clone::clone);
+                            dialog.proposed((&machine, sessions), answer, window, cx)
+                        })
+                    }),
+                    Some(bot) => self.bot_settings.update(cx, |_, cx| {
+                        cx.defer_in(window, move |settings, window, cx| {
+                            let answer = answer.as_ref().map_err(Clone::clone);
+                            settings.proposed((&bot, &machine, sessions), answer, window, cx)
+                        })
+                    }),
+                }
+            }
+            crate::bots::Then::Starts(machine) => {
+                // Not read, it opens as with nothing chosen.
+                if let Ok(starts) = answer {
+                    self.new_bot.update(cx, |dialog, cx| {
+                        dialog.starts_read(&machine, &starts, window, cx)
+                    });
                 }
             }
             crate::bots::Then::Projects(bot) => match answer {
@@ -1172,8 +1214,6 @@ impl Shell {
                         .filter(|name| !self.is_hidden(name))
                         .map(str::to_owned)
                         .collect();
-                    // Its scope may name a project of any machine of the user's.
-                    let everywhere = self.project_names();
                     // The routines it owns are its machine's.
                     self.ask_bot(
                         "routine.list",
@@ -1185,12 +1225,11 @@ impl Shell {
                     let picture = self.bot_pictures.get(&bot.id).cloned();
                     self.bot_settings.update(cx, |settings, cx| {
                         settings.open(*bot, projects, window, cx);
-                        settings.offer_in_scope(everywhere);
                         settings.show_picture(picture, cx);
                     });
                 }
                 Err(why) => toast(
-                    Toast::failure("The bot's settings could not be read").detail(why),
+                    Toast::failure(say!("bot_form.failed.settings")).detail(why),
                     cx,
                 ),
             },
@@ -1207,7 +1246,7 @@ impl Shell {
                         .update(cx, |notebook, cx| notebook.show(&name, &text, cx));
                 }
                 Err(why) => toast(
-                    Toast::failure("The bot's notebook could not be read").detail(why),
+                    Toast::failure(say!("bot_form.failed.notebook")).detail(why),
                     cx,
                 ),
             },

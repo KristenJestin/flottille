@@ -119,14 +119,11 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<Elemen
 }
 
 /// A bot named `name` with the face `head` in `colour`: its id.
-fn made(user: &User, name: &str, head: &str, colour: &str, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"face": {"head": head, "colour": colour}},
-                "default": default}),
-        )
-        .unwrap();
+fn made(user: &User, name: &str, head: &str, colour: &str, opens: bool) -> String {
+    let made = user.bot_opened(
+        json!({"name": name, "look": {"face": {"head": head, "colour": colour}}}),
+        opens,
+    );
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -276,7 +273,7 @@ fn png() -> String {
 #[gpui_kit::test]
 fn a_face_an_icon_and_a_picture_have_the_same_seat_in_a_row_of_60_px(cx: &mut TestAppContext) {
     let user = user();
-    // The first is the default bot, whose row is the chosen one.
+    // The first is the one whose page is open, whose row is the chosen one.
     let mut ids = vec![made(&user, "Ada", "tall-pill", "teal", true)];
     for (name, look, picture) in [
         (
@@ -462,22 +459,56 @@ fn bots_at_rest_are_pictures_in_the_list(cx: &mut TestAppContext) {
     stay_pictures(&shell, &ids, cx);
 }
 
+/// New bot, what makes its look unfolded, on a face with nothing worn and no mouth: the one it opens
+/// with is drawn by chance.
+fn new_bot_on_a_plain_face(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
+    until(shell, cx, "the Bots section", |cx| {
+        present(cx, flottille_window::bots::new_bot_id())
+    });
+    click(shell, cx, flottille_window::bots::new_bot_id());
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    dialog.update(cx, |dialog, cx| {
+        let look = dialog.look();
+        look.mouth = false;
+        look.style = flottille_window::face::Style {
+            temper: Some(flottille_window::face::Temper::Calm),
+            ..Default::default()
+        };
+        look.choose(flottille_window::face::Part::Colour, 6);
+        cx.notify();
+    });
+    click(shell, cx, "new-bot-face-change");
+}
+
+/// The family `family` of the maker of the form `scope`.
+fn family(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str, family: &str) {
+    click(shell, cx, format!("{scope}-face-family-{family}"));
+}
+
+/// The settings of the bot `id`, what makes its look unfolded.
+fn its_settings(shell: &Entity<Shell>, id: &str, cx: &mut VisualTestContext) {
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open_bot_settings(id, window, cx)
+    });
+    until(shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-face")
+    });
+    settle(shell, cx);
+    click(shell, cx, "bot-settings-face-change");
+}
+
 #[gpui_kit::test]
 fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
+    new_bot_on_a_plain_face(&shell, cx);
     assert!(
         present(cx, "new-bot-look-kind-face"),
         "the look offers a face"
     );
-    assert!(!present(cx, "new-bot-face-preview"), "none chosen yet");
-    // The kind, a tile and the swatches, clicked.
-    click(&shell, cx, "new-bot-look-kind-face");
+    // A tile of each family, clicked.
     click(&shell, cx, "new-bot-face-head-hexagon");
+    family(&shell, cx, "new-bot", "colour");
     click(&shell, cx, "new-bot-face-colour-orange");
     assert!(present(cx, "new-bot-face-preview"), "the face chosen shows");
     assert_eq!(head_drawn("new-bot-face-preview".into()), Some("hexagon"));
@@ -485,6 +516,7 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     let drawn = head_colour("new-bot-face-preview".into()).unwrap();
     assert!(near(drawn, orange), "in orange: {drawn:?}");
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -497,13 +529,7 @@ fn new_bot_and_its_settings_choose_a_head_and_a_colour_of_the_palette(cx: &mut T
     });
 
     // Its settings open on its face, and change its head alone, clicked.
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_settings(&id, window, cx)
-    });
-    until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-face")
-    });
-    settle(&shell, cx);
+    its_settings(&shell, &id, cx);
     assert_eq!(
         head_drawn("bot-settings-face-preview".into()),
         Some("hexagon")
@@ -526,22 +552,12 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     let (shell, cx) = window(&user, cx);
     // The mouth is under the grids of the face.
     cx.simulate_resize(size(px(1280.), px(2400.)));
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
-    assert!(
-        !present(cx, "new-bot-mouth"),
-        "no mouth to give without a face"
-    );
-    click(&shell, cx, "new-bot-look-kind-face");
+    new_bot_on_a_plain_face(&shell, cx);
     click(&shell, cx, "new-bot-face-head-dome");
-    assert!(present(cx, "new-bot-mouth"), "the mouth, beside the head");
-    assert_eq!(
-        seen("new-bot-face-preview-mouth"),
-        Some(0.0),
-        "none by default"
-    );
+    assert!(!present(cx, "new-bot-mouth"), "with what is on the face");
+    family(&shell, cx, "new-bot", "on-face");
+    assert!(present(cx, "new-bot-mouth"));
+    assert_eq!(seen("new-bot-face-preview-mouth"), Some(0.0), "none yet");
     click(&shell, cx, "new-bot-mouth");
     assert_eq!(
         seen("new-bot-face-preview-mouth"),
@@ -549,6 +565,7 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
         "the preview shows it, grown in"
     );
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -564,13 +581,8 @@ fn new_bot_and_its_settings_turn_a_mouth_on_and_off_and_the_preview_shows_it(
     });
 
     // Its settings open with the mouth on, and turn it off.
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_settings(&id, window, cx)
-    });
-    until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-face")
-    });
-    settle(&shell, cx);
+    its_settings(&shell, &id, cx);
+    family(&shell, cx, "bot-settings", "on-face");
     assert!(present(cx, "bot-settings-mouth"), "the mouth, on");
     assert_eq!(seen("bot-settings-face-preview-mouth"), Some(1.0));
     click(&shell, cx, "bot-settings-mouth");
@@ -601,11 +613,7 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
     let user = user();
     let picture = png_file(&user, 64);
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
-    click(&shell, cx, "new-bot-look-kind-face");
+    new_bot_on_a_plain_face(&shell, cx);
     click(&shell, cx, "new-bot-face-head-egg");
     assert!(present(cx, "new-bot-face-preview"));
 
@@ -616,6 +624,7 @@ fn a_picture_chosen_takes_the_place_of_a_face(cx: &mut TestAppContext) {
     assert_eq!(chosen.face, 0, "the face picker says none");
     assert!(!present(cx, "new-bot-face-preview"), "the face folded away");
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -806,12 +815,9 @@ fn chosen(cx: &mut VisualTestContext, id: &str) -> Option<bool> {
 fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
-    click(&shell, cx, "new-bot-look-kind-face");
+    new_bot_on_a_plain_face(&shell, cx);
     click(&shell, cx, "new-bot-face-head-egg");
+    family(&shell, cx, "new-bot", "colour");
     pick_custom(&shell, cx, "new-bot-face", "#12ab34");
     assert_eq!(chosen(cx, "new-bot-face-colour-custom"), Some(true));
     assert_eq!(chosen(cx, "new-bot-face-colour-blue"), Some(false));
@@ -824,6 +830,7 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     let drawn = head_colour("new-bot-face-preview".into()).unwrap();
     assert!(near(drawn, shade), "{drawn:?} is {shade:?}");
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -839,13 +846,8 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
     assert!(near(drawn, shade), "its row: {drawn:?}");
 
     // Its settings open on the custom colour, and pick another.
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_settings(&id, window, cx)
-    });
-    until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-face-colour-custom")
-    });
-    settle(&shell, cx);
+    its_settings(&shell, &id, cx);
+    family(&shell, cx, "bot-settings", "colour");
     assert_eq!(chosen(cx, "bot-settings-face-colour-custom"), Some(true));
     until(&shell, cx, "the toast gone", |cx| !present(cx, "toast-1"));
     pick_custom(&shell, cx, "bot-settings-face", "#a0c4ff");
@@ -862,10 +864,8 @@ fn new_bot_and_its_settings_pick_a_custom_colour_for_a_face(cx: &mut TestAppCont
 fn a_plain_colour_look_takes_a_custom_colour(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
+    new_bot_on_a_plain_face(&shell, cx);
+    click(&shell, cx, "new-bot-look-kind-colour");
     pick_custom(&shell, cx, "new-bot", "#7a3e9d");
     assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
     // A colour of the palette chosen: the custom one is not, and still holds its colour.
@@ -883,6 +883,7 @@ fn a_plain_colour_look_takes_a_custom_colour(cx: &mut TestAppContext) {
     assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
     assert_eq!(chosen(cx, "new-bot-colour-teal"), Some(false));
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");
@@ -892,13 +893,7 @@ fn a_plain_colour_look_takes_a_custom_colour(cx: &mut TestAppContext) {
     until(&shell, cx, "its row", |cx| {
         present(cx, flottille_window::bots::bot_row_id(&id))
     });
-    shell.update_in(cx, |shell, window, cx| {
-        shell.open_bot_settings(&id, window, cx)
-    });
-    until(&shell, cx, "the settings", |cx| {
-        present(cx, "bot-settings-colour-custom")
-    });
-    settle(&shell, cx);
+    its_settings(&shell, &id, cx);
     assert_eq!(chosen(cx, "bot-settings-colour-custom"), Some(true));
     // A colour of the palette chosen again: the custom one is not, and the look is the palette's.
     click(&shell, cx, "bot-settings-colour-teal");
@@ -941,14 +936,12 @@ fn a_face_of_a_free_colour_draws_its_rules_shade_in_light_and_dark_themes(cx: &m
 fn an_icon_takes_a_custom_colour_in_the_rules_shade(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
-    until(&shell, cx, "the Bots section", |cx| {
-        present(cx, flottille_window::bots::new_bot_id())
-    });
-    click(&shell, cx, flottille_window::bots::new_bot_id());
+    new_bot_on_a_plain_face(&shell, cx);
     click(&shell, cx, "new-bot-look-kind-icon");
     pick_custom(&shell, cx, "new-bot", "#0a1f44");
     assert_eq!(chosen(cx, "new-bot-colour-custom"), Some(true));
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");

@@ -1,6 +1,6 @@
-//! The maker of a bot's face (#2458, `docs/bots.md`, "New bot"), in New bot and in a bot's settings:
-//! a grid of options a family, each drawn on the bot's own face; the hat a role suggests first; the
-//! padlocks; "Surprise me", unlike the bots of every machine. On GPUI's test platform in front of a
+//! The maker of a bot's face (#2458, #2696, `docs/bots.md`, "Choosing a face"), in New bot and in a bot's
+//! settings: eight families, one shown at a time, each tile the whole bot with one piece changed; the
+//! hat a role suggests first; "Keep"; "Surprise me", unlike the bots of every machine. On GPUI's test platform in front of a
 //! real daemon, or two with their hub, each with its own temporary HOME and XDG folders. No window
 //! opens on a screen.
 
@@ -16,7 +16,9 @@ use flottille_window::Shell;
 use flottille_window::bots::Looks as _;
 use flottille_window::device::Device;
 use flottille_window::face::seen::{families_drawn, picture, pictures_drawn, seen};
-use flottille_window::face::{Mark, Part, Temper, Top};
+use flottille_window::face::{
+    Beard, Eyes, Glasses, Hair, HairColour, Mark, Outfit, Part, Spacing, Style, Temper, Top,
+};
 use flottille_window::face_words::{nothing_left, piece};
 use flottille_window::link::{Connect, Sign};
 use gpui_design_system::omarchy::Environment;
@@ -224,18 +226,64 @@ fn created(user: &User) -> Value {
 
 fn named_ada(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     click(shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(shell, cx);
 }
 
-/// New bot, its look a face.
+/// A face with nothing worn, nothing of it kept: New bot draws one by chance.
+const PLAIN: Style = Style {
+    eyes: Eyes::Round,
+    top: Top::None,
+    mark: Mark::None,
+    spacing: Spacing::Normal,
+    lashes: false,
+    brows: false,
+    hair: Hair::None,
+    hair_colour: HairColour::Brown,
+    glasses: Glasses::None,
+    beard: Beard::None,
+    outfit: Outfit::None,
+    temper: Some(Temper::Calm),
+};
+
+/// New bot, what makes its face unfolded, on a plain one.
 fn open_on_a_face(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     open_new_bot(shell, cx);
-    click(shell, cx, "new-bot-look-kind-face");
+    let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
+    dialog.update(cx, |dialog, cx| {
+        dialog.look().style = PLAIN;
+        cx.notify();
+    });
+    change_its_face(shell, cx, "new-bot");
 }
 
-/// The option `name` of `family` in the form `scope`, clicked.
+fn change_its_face(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str) {
+    click(shell, cx, &format!("{scope}-face-change"));
+}
+
+/// The family the part `part` is chosen in, by its key.
+fn family_of(part: &str) -> &str {
+    match part {
+        "spacing" | "lashes" | "brows" => "eyes",
+        "hair_colour" => "hair",
+        "glasses" | "beard" => "mark",
+        family => family,
+    }
+}
+
+/// The family `family` shown in the form `scope`.
+fn show(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str, family: &str) {
+    if !shown(cx, &format!("{scope}-face-{family}-grid")) {
+        let family = if family == "mark" { "on-face" } else { family };
+        click(shell, cx, &format!("{scope}-face-family-{family}"));
+    }
+}
+
+/// The option `<part>-<piece>` in the form `scope`, clicked in its family.
 fn choose(shell: &Entity<Shell>, cx: &mut VisualTestContext, scope: &str, option: &str) {
+    let part = option.split('-').next().unwrap();
+    show(shell, cx, scope, family_of(part));
     click(shell, cx, &format!("{scope}-face-{option}"));
 }
 
@@ -272,7 +320,6 @@ fn make_ada(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
             "{option} ringed"
         );
     }
-    click(shell, cx, "new-bot-mouth");
     named_ada(shell, cx);
     click(shell, cx, "new-bot-create");
 }
@@ -314,7 +361,7 @@ fn a_bot_is_made_with_the_face_chosen_on_another_machine(cx: &mut TestAppContext
 }
 
 #[gpui_kit::test]
-fn each_option_is_drawn_on_the_bot_s_own_face(cx: &mut TestAppContext) {
+fn eight_families_each_tile_the_whole_bot_with_one_piece_changed(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
@@ -322,49 +369,69 @@ fn each_option_is_drawn_on_the_bot_s_own_face(cx: &mut TestAppContext) {
         "head-dome",
         "colour-teal",
         "eyes-half",
-        "top-cat",
-        "mark-muzzle",
+        "top-cook",
+        "glasses-round",
+        "outfit-apron",
     ] {
         choose(&shell, cx, "new-bot", option);
     }
-    for family in Part::ALL {
-        for (at, name) in family.pieces().into_iter().enumerate() {
-            let label_said = piece(family, name);
-            let id = format!("new-bot-face-{}-{name}", family.key());
-            assert_eq!(label(cx, &id).as_deref(), Some(label_said), "{id}");
+    let whole = being(&shell, cx).style;
+    let mut families = 0;
+    for part in Part::ALL {
+        let family = family_of(part.key());
+        families += usize::from(family == part.key());
+        show(&shell, cx, "new-bot", family);
+        for (at, name) in part.pieces().into_iter().enumerate() {
+            let id = format!("new-bot-face-{}-{name}", part.key());
+            assert_eq!(label(cx, &id).as_deref(), Some(piece(part, name)), "{id}");
+            // A colour is shown alone.
+            if matches!(part, Part::Colour | Part::HairColour) {
+                assert!(shown(cx, &id), "{id}");
+                continue;
+            }
             let (look, builds, _) =
                 picture(format!("{id}-face")).unwrap_or_else(|| panic!("{id} drawn"));
-            assert_eq!(family.given(look, at), look, "{id} has its option");
-            let mut own = look;
-            // The bot's own face, whose other grids' things are not on it.
-            if family != Part::Head {
-                assert_eq!(own.head.name(), "dome", "{id}");
+            assert_eq!(part.given(look, at), look, "{id} has its piece");
+            if part != Part::Head {
+                assert_eq!(look.head.name(), "dome", "{id}");
             }
-            if family != Part::Colour {
-                let teal = Part::Colour.pieces().iter().position(|n| *n == "teal");
-                assert_eq!(Part::Colour.chosen(&own), teal, "{id}");
+            let teal = Part::Colour.pieces().iter().position(|n| *n == "teal");
+            assert_eq!(Part::Colour.chosen(&look), teal, "{id}");
+            // All it wears is on it, but what would hide the piece.
+            let over_eyes = family == "eyes";
+            if part != Part::Top {
+                let hat = [Top::Cook, Top::None][usize::from(part == Part::Hair)];
+                assert_eq!(look.style.top, hat, "{id}");
             }
-            if family != Part::Eyes {
-                assert_eq!(own.style.eyes.name(), "half", "{id}");
+            if part != Part::Glasses {
+                let glasses = [whole.glasses, Glasses::None][usize::from(over_eyes)];
+                assert_eq!(look.style.glasses, glasses, "{id}");
             }
-            if matches!(family, Part::Head | Part::Colour) {
-                assert_eq!(
-                    (own.style.top, own.style.mark),
-                    (Top::Cat, Mark::Muzzle),
-                    "{id}"
-                );
-            } else {
-                own = family.given(own, 0);
-                assert_eq!(
-                    (own.style.top, own.style.mark),
-                    (Top::None, Mark::None),
-                    "{id}"
-                );
+            if part != Part::Outfit {
+                assert_eq!(look.style.outfit, Outfit::Apron, "{id}");
             }
-            // A choice draws again what it changes alone.
             assert!(builds <= 6, "{id}: {builds}");
         }
     }
+    assert_eq!(families, 8);
+}
+
+#[gpui_kit::test]
+fn the_tempers_have_larger_tiles_with_their_names_gloomy_among_them(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, cx);
+    open_on_a_face(&shell, cx);
+    let side = |cx: &mut VisualTestContext, id: &str| f32::from(bounds(cx, id).unwrap().size.width);
+    let head = side(cx, "new-bot-face-head-egg");
+    choose(&shell, cx, "new-bot", "temper-gloomy");
+    assert!(side(cx, "new-bot-face-temper-gloomy") > head + 30.);
+    assert_eq!(
+        label(cx, "new-bot-face-temper-gloomy").as_deref(),
+        Some("Gloomy")
+    );
+    named_ada(&shell, cx);
+    click(&shell, cx, "new-bot-create");
+    assert_eq!(face(&created(&user))["temper"], "gloomy");
 }
 
 fn write(shell: &Entity<Shell>, cx: &mut VisualTestContext, role: &str) {
@@ -389,6 +456,7 @@ fn the_hat_of_the_role_comes_first_as_the_role_is_written(cx: &mut TestAppContex
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
+    show(&shell, cx, "new-bot", "top");
     let (none, cook) = ("new-bot-face-top-none", "new-bot-face-top-cook");
     assert!(before(cx, none, cook), "nothing suggested yet");
     write(&shell, cx, "Keeps the recipes");
@@ -398,6 +466,11 @@ fn the_hat_of_the_role_comes_first_as_the_role_is_written(cx: &mut TestAppContex
         "Suggested"
     );
     assert_eq!(selected(cx, none), Some(true), "it is not put on by itself");
+    assert_eq!(
+        label(cx, "new-bot-hat").as_deref(),
+        Some("Chef's hat, for this work?"),
+        "offered under its name too"
+    );
     write(&shell, cx, "Watches over the household budget");
     let banker = "new-bot-face-top-banker";
     assert!(before(cx, banker, none) && before(cx, none, cook));
@@ -431,11 +504,9 @@ fn surprise_me_keeps_what_is_locked_and_makes_no_twin_of_a_bot_of_another_machin
     // All of it but its head and its temper is chosen, and locked: they are not enough to tell the
     // two apart.
     let told = |option: &&str| !option.starts_with("head") && !option.starts_with("temper");
+    // What is chosen keeps its whole family.
     for option in CHOSEN.iter().filter(|option| told(option)) {
         choose(&shell, cx, "new-bot", option);
-    }
-    for family in ["lashes", "brows", "beard"] {
-        click(&shell, cx, &format!("new-bot-face-{family}-lock"));
     }
     let was = being(&shell, cx);
     click(&shell, cx, "new-bot-face-surprise");
@@ -447,6 +518,7 @@ fn surprise_me_keeps_what_is_locked_and_makes_no_twin_of_a_bot_of_another_machin
     assert_eq!(being(&shell, cx).style, was.style);
 
     // Its colour let go: another face each time, with the rest as it was.
+    show(&shell, cx, "new-bot", "colour");
     click(&shell, cx, "new-bot-face-colour-lock");
     assert!(!shown(cx, "new-bot-face-nothing-left"), "folded away");
     let mut seen = vec![was.clone()];
@@ -469,23 +541,27 @@ fn a_choice_made_by_hand_locks_itself(cx: &mut TestAppContext) {
     let id = made(&user, "Grace", json!({"face": chosen_face()}));
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
-    let keeps = |cx: &mut VisualTestContext| label(cx, "new-bot-face-keeps").unwrap();
-    assert_eq!(keeps(cx), "Nothing is locked: everything changes.");
+    // What "Keep" has on, in New bot and in the settings.
+    let keeps = |cx: &mut VisualTestContext, scope: &str, family: &str| {
+        let part = Part::of(family).unwrap();
+        let (new, set) = shell.read_with(cx, |shell, _| {
+            (
+                shell.new_bot_dialog().clone(),
+                shell.bot_settings_dialog().clone(),
+            )
+        });
+        match scope {
+            "new-bot" => new.update(cx, |dialog, _| dialog.look().locked.has(part)),
+            _ => set.update(cx, |dialog, _| dialog.look().locked.has(part)),
+        }
+    };
+    assert!(!keeps(cx, "new-bot", "eyes"), "nothing is kept at first");
     choose(&shell, cx, "new-bot", "eyes-sleepy");
-    assert_eq!(
-        label(cx, "new-bot-face-eyes-lock").as_deref(),
-        Some("Eyes, locked: “Surprise me” keeps it")
-    );
-    assert_eq!(
-        label(cx, "new-bot-face-mark-lock").as_deref(),
-        Some("Mark, open: “Surprise me” may change it")
-    );
-    assert_eq!(keeps(cx), "Keeps what is locked: eyes.");
+    assert!(keeps(cx, "new-bot", "eyes"));
+    assert!(!keeps(cx, "new-bot", "mark"));
+    show(&shell, cx, "new-bot", "eyes");
     click(&shell, cx, "new-bot-face-eyes-lock");
-    assert_eq!(
-        label(cx, "new-bot-face-eyes-lock").as_deref(),
-        Some("Eyes, open: “Surprise me” may change it")
-    );
+    assert!(!keeps(cx, "new-bot", "eyes"), "let go");
     shell.update(cx, |shell, cx| {
         shell
             .new_bot_dialog()
@@ -495,10 +571,13 @@ fn a_choice_made_by_hand_locks_itself(cx: &mut TestAppContext) {
 
     // In a bot's settings, the head and the colour it is known by start locked.
     open_settings(&shell, &id, cx);
-    assert_eq!(
-        label(cx, "bot-settings-face-keeps").as_deref(),
-        Some("Keeps what is locked: head, colour.")
-    );
+    change_its_face(&shell, cx, "bot-settings");
+    for family in Part::ALL.map(Part::key) {
+        if family_of(family) == family {
+            let known_by = ["head", "colour"].contains(&family);
+            assert_eq!(keeps(cx, "bot-settings", family), known_by, "{family}");
+        }
+    }
     click(&shell, cx, "bot-settings-face-surprise");
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "another face saved", |_| {
@@ -537,6 +616,7 @@ fn a_temper_under_the_pointer_shows_its_habits(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
+    show(&shell, cx, "new-bot", "temper");
     let grumpy = "new-bot-face-temper-grumpy";
     assert!(
         bounds(cx, &format!("{grumpy}-live")).is_none(),
@@ -612,7 +692,11 @@ fn the_grids_cost_no_frame_at_rest_and_nothing_once_closed(cx: &mut TestAppConte
     };
     let first = builds(cx);
     cx.update(|window, _| window.reset_layout_stats());
-    for _ in 0..625 {
+    // Each face moves when its chance says: ten seconds of them, more while few did.
+    for frame in 0..2500 {
+        if frame >= 625 && builds(cx) - first > 10. {
+            break;
+        }
         step(&shell, cx);
     }
     let frames = cx.update(|window, _| window.layout_stats().frames) as f32;
@@ -624,7 +708,8 @@ fn the_grids_cost_no_frame_at_rest_and_nothing_once_closed(cx: &mut TestAppConte
     );
     // Not for a face that moves: once in about a hundred frames GPUI Fast draws what scrolls anew,
     // the dialog's body here.
-    let whole = (drawn(cx).1 - open.1) as usize / Part::ALL.len();
+    // One family alone is there, of one grid.
+    let whole = (drawn(cx).1 - open.1) as usize;
     assert!(
         whole <= 3,
         "the grids drawn {whole} times in {frames} frames"
@@ -661,13 +746,20 @@ fn the_name_chosen_stands_on_its_title_s_line_and_every_grid_has_the_same_gaps(
     let mut gaps = Vec::new();
     for family in Part::ALL {
         let id = |part: &str| format!("new-bot-face-{}-{part}", family.key());
-        let title = bounds(cx, &id("family-label")).expect("its title");
-        let name = bounds(cx, &id("said")).expect("the name of what is chosen");
-        assert!(
-            (f32::from(title.bottom()) - f32::from(name.bottom())).abs() < 0.5,
-            "{}: {title:?} and {name:?}",
-            family.key()
-        );
+        show(&shell, cx, "new-bot", family_of(family.key()));
+        // The main grid of a family is named by the choice over it.
+        if family_of(family.key()) != family.key() {
+            let title = bounds(cx, &id("family-label")).expect("its title");
+            let name = bounds(cx, &id("said")).expect("the name of what is chosen");
+            assert!(
+                (f32::from(title.bottom()) - f32::from(name.bottom())).abs() < 0.5,
+                "{}: {title:?} and {name:?}",
+                family.key()
+            );
+        }
+        if family == Part::Temper {
+            continue;
+        }
         let mut tops: Vec<f32> = Vec::new();
         for option in family.pieces() {
             let top = f32::from(bounds(cx, &id(option)).expect("an option").top());
@@ -689,11 +781,14 @@ fn the_grids_stay_inside_a_small_window_and_a_tall_one(cx: &mut TestAppContext) 
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
-    for (width, height) in [(480., 900.), (800., 600.), (1280., 2400.)] {
-        cx.simulate_resize(size(px(width), px(height)));
+    for family in Part::ALL {
+        cx.simulate_resize(size(px(1280.), px(2400.)));
         settle(&shell, cx);
-        let dialog = bounds(cx, "new-bot-dialog").expect("the dialog");
-        for family in Part::ALL {
+        show(&shell, cx, "new-bot", family_of(family.key()));
+        for (width, height) in [(480., 900.), (800., 600.), (1280., 2400.)] {
+            cx.simulate_resize(size(px(width), px(height)));
+            settle(&shell, cx);
+            let dialog = bounds(cx, "new-bot-dialog").expect("the dialog");
             for name in family.pieces() {
                 let id = format!("new-bot-face-{}-{name}", family.key());
                 let b = bounds(cx, &id).unwrap_or_else(|| panic!("{id} at {width}"));
@@ -714,8 +809,11 @@ fn a_bot_that_is_a_face_again_wears_what_it_wore(cx: &mut TestAppContext) {
         .unwrap();
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
+    change_its_face(&shell, cx, "bot-settings");
     click(&shell, cx, "bot-settings-look-kind-face");
+    show(&shell, cx, "bot-settings", "top");
     assert_eq!(selected(cx, "bot-settings-face-top-cook"), Some(true));
+    show(&shell, cx, "bot-settings", "temper");
     assert_eq!(selected(cx, "bot-settings-face-temper-shy"), Some(true));
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "a face again", |_| {
@@ -756,6 +854,7 @@ fn a_face_looked_away_from_keeps_its_head(cx: &mut TestAppContext) {
     let id = made(&user, "Grace", json!({"face": chosen_face()}));
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
+    change_its_face(&shell, cx, "bot-settings");
     click(&shell, cx, "bot-settings-look-kind-icon");
     click(&shell, cx, "bot-settings-look-kind-face");
     assert_eq!(selected(cx, "bot-settings-face-head-egg"), Some(true));
@@ -772,6 +871,7 @@ fn a_hat_saved_takes_back_nothing_changed_elsewhere(cx: &mut TestAppContext) {
         json!({"bot": id, "look": {"face": {"head": "dome", "colour": "red"}}}),
     )
     .unwrap();
+    change_its_face(&shell, cx, "bot-settings");
     choose(&shell, cx, "bot-settings", "top-cat");
     click(&shell, cx, "bot-settings-save");
     until(&shell, cx, "the hat saved", |_| {
@@ -793,6 +893,7 @@ fn the_option_the_arrows_choose_comes_in_sight(cx: &mut TestAppContext) {
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
+    show(&shell, cx, "new-bot", "top");
     for (width, height) in [(1280., 640.), (480., 560.)] {
         cx.simulate_resize(size(px(width), px(height)));
         settle(&shell, cx);
@@ -808,7 +909,7 @@ fn the_option_the_arrows_choose_comes_in_sight(cx: &mut TestAppContext) {
             cx.update(|window, cx| window.press(key, cx));
             settle(&shell, cx);
             let option = bounds(cx, &format!("new-bot-face-top-{}", option.name())).unwrap();
-            let above = bounds(cx, "new-bot-dialog-sentence").unwrap().bottom();
+            let above = bounds(cx, "new-bot-dialog-title").unwrap().bottom();
             let below = bounds(cx, "new-bot-create").unwrap().top();
             assert!(
                 option.top() >= above && option.bottom() <= below,
@@ -829,6 +930,7 @@ fn a_colour_being_picked_draws_the_options_again_once_it_rests(cx: &mut TestAppC
     let user = user();
     let (shell, cx) = window(&user, cx);
     open_on_a_face(&shell, cx);
+    show(&shell, cx, "new-bot", "eyes");
     let builds = || picture("new-bot-face-eyes-half-face").unwrap().1;
     let first = builds();
     let dialog = shell.read_with(cx, |shell, _| shell.new_bot_dialog().clone());
@@ -857,6 +959,7 @@ fn a_piece_taken_off_in_the_settings_is_gone(cx: &mut TestAppContext) {
     let id = made(&user, "Grace", json!({"face": chosen_face()}));
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
+    change_its_face(&shell, cx, "bot-settings");
     choose(&shell, cx, "bot-settings", "hair-none");
     choose(&shell, cx, "bot-settings", "spacing-normal");
     click(&shell, cx, "bot-settings-save");
@@ -879,6 +982,7 @@ fn a_part_not_kept_is_said_with_the_settings_closed(cx: &mut TestAppContext) {
     );
     let (shell, cx) = window_of(&pc, cx);
     open_settings(&shell, &id, cx);
+    change_its_face(&shell, cx, "bot-settings");
     choose(&shell, cx, "bot-settings", "top-cat");
     let save = ElementId::Name("bot-settings-save".into());
     cx.update(|window, cx| window.click(save, cx));
@@ -906,6 +1010,7 @@ fn a_form_that_changes_a_face_keeps_the_pieces_the_window_does_not_draw(cx: &mut
     let id = made(&user, "Grace", json!({"face": look}));
     let (shell, cx) = window(&user, cx);
     open_settings(&shell, &id, cx);
+    change_its_face(&shell, cx, "bot-settings");
     // Drawn as the new head nearest to it, as in its row.
     assert_eq!(selected(cx, "bot-settings-face-head-pill"), Some(true));
     choose(&shell, cx, "bot-settings", "top-cap");

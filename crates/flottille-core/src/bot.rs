@@ -43,8 +43,6 @@ pub struct Bot {
     pub scope: Scope,
     /// The machine it runs on, by its name; `None` for this one.
     pub machine: Option<String>,
-    /// The bot the window opens at start: one at most.
-    pub default: bool,
     /// The days an open task goes without movement before it wakes the bot, and again at each
     /// such period while it still does not move.
     #[serde(default = "stale_days")]
@@ -956,6 +954,78 @@ pub fn name_refusal(name: &str) -> Option<String> {
         .then(|| "a bot's name is one line".to_owned())
 }
 
+/// How long a sentence of a role may be to be offered whole as a first message.
+const ROUTINE_MAX: usize = 160;
+
+/// The first sentence of a role that gives the bot a routine: one that says how often (`every Friday`,
+/// `chaque matin`, `daily`). Its page offers it as its first message (`docs/bots.md`, "Made, it says
+/// hello").
+pub fn routine_said(role: &str) -> Option<String> {
+    const OFTEN: [&str; 5] = ["hourly", "daily", "nightly", "weekly", "monthly"];
+    const EACH: [&str; 5] = ["every", "each", "chaque", "les", "par"];
+    const TIMES: [&str; 34] = [
+        "hour",
+        "day",
+        "morning",
+        "evening",
+        "night",
+        "weekday",
+        "week",
+        "month",
+        "monday",
+        "tuesday",
+        "wednesday",
+        "thursday",
+        "friday",
+        "saturday",
+        "sunday",
+        "heure",
+        "jour",
+        "matin",
+        "soir",
+        "nuit",
+        "semaine",
+        "mois",
+        "lundi",
+        "mardi",
+        "mercredi",
+        "jeudi",
+        "vendredi",
+        "samedi",
+        "dimanche",
+        "minute",
+        "afternoon",
+        "noon",
+        "midi",
+        "weekend",
+    ];
+    let says = |sentence: &str| {
+        let words = sentence.to_lowercase();
+        let words: Vec<&str> = words
+            .split(|letter: char| !letter.is_alphanumeric())
+            .filter(|word| !word.is_empty())
+            .collect();
+        let time = |word: &str| {
+            TIMES.contains(&word)
+                || word
+                    .strip_suffix('s')
+                    .is_some_and(|one| TIMES.contains(&one))
+        };
+        words.iter().any(|word| OFTEN.contains(word))
+            // `every day`, `every 2 hours`, `tous les lundis`.
+            || words.windows(2).any(|two| EACH.contains(&two[0]) && time(two[1]))
+            || words.windows(3).any(|three| {
+                EACH.contains(&three[0])
+                    && three[1].chars().all(|digit| digit.is_ascii_digit())
+                    && time(three[2])
+            })
+    };
+    role.split_inclusive(['.', '!', '?', '\n', ';'])
+        .map(str::trim)
+        .find(|sentence| sentence.chars().count() <= ROUTINE_MAX && says(sentence))
+        .map(str::to_owned)
+}
+
 /// A bot's task (`docs/bots.md`, "Its tasks"): its own tracking of a piece of work under way, to its
 /// end, which the user sees and never manages. It belongs to the bot that made it, alone.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -1099,6 +1169,31 @@ impl Bot {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_routine_is_the_sentence_of_a_role_that_says_how_often() {
+        let said = |role: &str| routine_said(role);
+        assert_eq!(
+            said("Keeps the recipe site running. Every Friday, say what changed."),
+            Some("Every Friday, say what changed.".to_owned())
+        );
+        for role in [
+            "A weekly report of the garden",
+            "Looks at the queue every 2 hours",
+            "Chaque matin, lis les tickets",
+            "Fais le point tous les lundis",
+        ] {
+            assert_eq!(said(role).as_deref(), Some(role));
+        }
+        for role in [
+            "",
+            "Reviews each pull request",
+            "Answers every question, and asks me first",
+            "Lit les tickets du projet",
+        ] {
+            assert_eq!(said(role), None, "{role}");
+        }
+    }
 
     #[test]
     fn a_face_of_before_becomes_the_nearest_new_one() {

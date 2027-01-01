@@ -212,6 +212,11 @@ const SAID: &[(&str, usize, &str)] = &[
         3,
         "a machine of an older version left something out",
     ),
+    (
+        "bots/settings.rs",
+        1,
+        "closed with changes that are not saved",
+    ),
     ("browsers.rs", 1, "copied"),
     ("claude.rs", 1, "what was left out, or nothing to import"),
     ("done.rs", 1, "copied"),
@@ -1793,7 +1798,7 @@ const CLICKED: &str = "the user's own click";
 
 /// The functions that close by hand and may: the file, the function, the code, and why. Another
 /// line of the same function is refused.
-const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
+const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
     (
         "services/page.rs",
         "leave_settings",
@@ -1915,7 +1920,6 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 42] = [
         "self.editing = None;",
         "a new routine, as the form opens",
     ),
-    ("bots/settings.rs", "save", "self.close(cx);", CLICKED),
     (
         "browsers.rs",
         "set",

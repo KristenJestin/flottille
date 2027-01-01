@@ -101,7 +101,6 @@ pub struct Bot {
     pub scope: Option<Vec<String>>,
     /// Its machine when it is another; `None` for the one read.
     pub machine: Option<String>,
-    pub default: bool,
     /// The model it runs on; `None` for its provider's default.
     pub bot_model: Option<String>,
     pub sessions_model: Option<String>,
@@ -243,7 +242,6 @@ impl Bot {
             mode: text("mode").unwrap_or_default(),
             scope: scope_of(&value["scope"]),
             machine: text("machine"),
-            default: value["default"] == true,
             bot_model: value["models"]["bot"].as_str().map(str::to_owned),
             sessions_model: value["models"]["sessions"].as_str().map(str::to_owned),
             helpers_model: value["models"]["helpers"].as_str().map(str::to_owned),

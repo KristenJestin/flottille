@@ -525,11 +525,10 @@ fn a_session_of_a_bot_s_dialog_opens_with_the_dialog_closed(cx: &mut TestAppCont
     let said = common::mcp::Mcp::initialize(&url, &authorization)
         .call("report", json!({"text": "The export is in."}));
     assert!(!said.error, "{}", said.text);
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true, "scope": ["app"]}),
-    )
-    .unwrap();
+    user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "scope": ["app"]}),
+        true,
+    );
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     click(&shell, cx, "bot-menu");
@@ -585,12 +584,11 @@ fn what_could_not_be_read_is_said_in_the_tab(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_bots_menu_opens_what_was_done_in_its_scope(cx: &mut TestAppContext) {
     let user = user();
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true,
+    user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"},
             "scope": ["app"]}),
-    )
-    .unwrap();
+        true,
+    );
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     click(&shell, cx, "bot-menu");

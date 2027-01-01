@@ -284,6 +284,9 @@ pub struct Folds {
     /// The user closed the list at the left to its faces (#2680). Read from a key of its own
     /// ([`LIST_CLOSED`]), which a window of before does not know and does not erase.
     pub closed: bool,
+    /// The page the window was left on, as [`Shell::page_name`](crate::Shell::page_name) names it. Read
+    /// from a key of its own ([`PAGE`]).
+    pub page: Option<String>,
     /// The questions whose card the user folded, by the agent that asks and the ask's number
     /// (#2329). Read from keys of their own too (`ask-folded:<agent>:<ask>`).
     pub asks: HashSet<(String, u64)>,
@@ -295,6 +298,9 @@ pub struct Folds {
 /// The key of the window's state that keeps that the list at the left is closed to its faces: there
 /// only while it is.
 pub const LIST_CLOSED: &str = "list-closed";
+
+/// The key of the window's state that keeps the page it was left on, which it opens on (#2696).
+pub const PAGE: &str = "page";
 
 /// The key of the window's state that keeps that the line of the limit near `limit` is closed.
 pub fn limit_key(limit: &str) -> String {
@@ -364,6 +370,7 @@ impl Folds {
             ended: state["sidebar"]["ended"].as_bool(),
             by_machine: state["sidebar"]["by_machine"].as_bool().unwrap_or(false),
             closed: state[LIST_CLOSED].as_bool().unwrap_or(false),
+            page: state[PAGE].as_str().map(str::to_owned),
             machines: flags("machines"),
             on_machines: flags("on_machines"),
             rails: state

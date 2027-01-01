@@ -1112,6 +1112,22 @@ impl User {
         self.call_within(method, params, Duration::from_secs(10))
     }
 
+    /// The window was left on the page of the bot `id`: it opens on it.
+    pub fn left_on(&self, id: &str) {
+        let value = format!("bot:{id}");
+        self.call("window.set", json!({"key": "page", "value": value}))
+            .unwrap();
+    }
+
+    /// A bot made by `bot.create`, its answer; `opens`, the window opens on its page.
+    pub fn bot_opened(&self, params: Value, opens: bool) -> Value {
+        let made = self.call("bot.create", params).unwrap();
+        if opens {
+            self.left_on(made["bot"]["id"].as_str().unwrap());
+        }
+        made
+    }
+
     /// `call`, for a method that may take longer than its 10 seconds to answer: each wait on the
     /// socket lasts `within`, and a daemon that is still working is waited for again.
     pub fn call_within(

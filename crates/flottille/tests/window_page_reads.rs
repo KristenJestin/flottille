@@ -234,13 +234,10 @@ fn session(user: &User) -> String {
 
 /// The bot Ada, the default one: its page opens with the window.
 fn bot(user: &User) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 

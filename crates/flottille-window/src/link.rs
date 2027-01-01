@@ -161,6 +161,8 @@ pub enum Update {
     /// The settings of the bot of that id changed on its machine, from any client: its picture and
     /// its role are read again.
     BotChanged(String),
+    /// The bot of that id, of another machine, is not what it was there.
+    BotTouched(String),
     /// A program's own sign-in or sign-out moved (`signin.changed`): whose it is, its state and,
     /// when it failed, Flottille's sentence of why; never what the program printed.
     ProgramSignIn {
@@ -1123,7 +1125,11 @@ fn settings_changed(event: &Event) -> Option<Update> {
         "notifications.settings_changed" => Update::NotificationSettingsChanged,
         "vault.changed" => Update::VaultChanged,
         "key.changed" => Update::KeysChanged,
-        "bot.updated" => Update::BotChanged(event.data["bot"]["id"].as_str()?.to_owned()),
+        // One of another machine is named alone.
+        "bot.updated" => match event.data["bot"].as_str() {
+            Some(id) => Update::BotTouched(id.to_owned()),
+            None => Update::BotChanged(event.data["bot"]["id"].as_str()?.to_owned()),
+        },
         "signin.changed" => Update::ProgramSignIn {
             login: crate::actions::Login {
                 program: text("program").unwrap_or_default(),
@@ -2427,8 +2433,12 @@ mod tests {
         );
         let told = event("bot.updated", json!({"machine": "server"}));
         assert_eq!(settings_changed(&told), None);
-        let one = event("bot.updated", json!({"machine": "server", "bot": "b1"}));
-        assert_eq!(settings_changed(&one), None);
+        // One of another machine is named, never told whole.
+        let one = event("bot.updated", json!({"machine": "server", "bot": "b2"}));
+        assert_eq!(
+            settings_changed(&one),
+            Some(Update::BotTouched("b2".into()))
+        );
     }
 
     #[test]

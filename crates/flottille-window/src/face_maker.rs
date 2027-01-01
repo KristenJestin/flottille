@@ -1,25 +1,26 @@
-//! The maker of a bot's face (`docs/bots.md`, "New bot"): one grid of options a family, each
-//! option the bot's own face with that option on it, a padlock a family, and "Surprise me", which
-//! changes what is not locked. New bot and a bot's settings hold one under the look's preview.
+//! The maker of a bot's face (`docs/bots.md`, "Choosing a face"), which "Change its face" unfolds in
+//! its form: eight families, one shown at a time, each tile the whole bot with one piece of it changed;
+//! "Keep", which has "Surprise me" leave the family as it is.
 //!
-//! A family is a view of its own, so that a hover draws its grid again and nothing around it, and
-//! its options are pictures kept until the face under them changes ([`Picture`]). Only the preview lives, and the temper under
-//! the pointer, which shows its habits.
+//! A grid is a view of its own, so that a hover draws it again and nothing around it, and its tiles are
+//! pictures kept until the face under them changes ([`Picture`]). Only the preview lives, and the temper
+//! under the pointer, which shows its habits.
 //!
-//! What moves: the ring and the fill of the option chosen (`PANEL`), a hover (`HOVER`), the ring of
-//! the keyboard (`HOVER`), the hat a role suggests, which slides to the first place while the others
-//! make room, and its word (`PANEL`), the name beside a family's title, a padlock that opens or closes
-//! and its ground (`PANEL`), and a temper that wakes under the pointer (`HOVER`).
+//! What moves: the marker of the family chosen, whose grids fade in, the ring and the fill of the tile
+//! chosen (`PANEL`), a hover (`HOVER`), the ring of the keyboard (`HOVER`), the hat a role suggests,
+//! which slides to the first place while the others make room, and its word (`PANEL`), the name of what
+//! is chosen, a padlock that opens or closes (`PANEL`), and a temper that wakes under the pointer
+//! (`HOVER`).
 
 use std::hash::{BuildHasher as _, Hasher as _};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use gpui_design_system::TextStep;
 use gpui_design_system::color::{hex, mix};
 use gpui_design_system::motion::{HOVER, Motion, PANEL};
 use gpui_design_system::{
-    Button, Field, Swatches, Type as _, changing, fade, icon, palette, presence, selectable, space,
+    Button, Field, Segmented, Swatches, Type as _, changing, enter, fade, icon, palette,
+    selectable, space,
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -30,16 +31,32 @@ use gpui_kit::{
 };
 
 use crate::a11y::Told as _;
-use crate::design::{self, Scale as _, radius};
+use crate::design::{self, Scale as _, maker, radius, step};
 use crate::face::{Expression, Face, Kept, Look, Part, Picture, Shuffle, Style, Top};
-use crate::face_words::{self, piece, title};
+use crate::face_words::{piece, title};
+use crate::sentences::say;
 
-/// The side of an option, that of its face, and that of an option in a narrow window.
-const TILE: f32 = 60.;
-const FACE: f32 = 48.;
-const NARROW_TILE: f32 = 54.;
-/// A window this narrow has the smaller options, and the preview over what is beside it.
-const NARROW: f32 = 520.;
+/// The families, in the order of the form: what each is known by, and all that is chosen in it.
+pub(crate) const FAMILIES: [(Part, &[Part]); 8] = [
+    (Part::Head, &[Part::Head]),
+    (Part::Colour, &[Part::Colour]),
+    (
+        Part::Eyes,
+        &[Part::Eyes, Part::Spacing, Part::Lashes, Part::Brows],
+    ),
+    (Part::Hair, &[Part::Hair, Part::HairColour]),
+    (Part::Top, &[Part::Top]),
+    (Part::Mark, &[Part::Mark, Part::Glasses, Part::Beard]),
+    (Part::Outfit, &[Part::Outfit]),
+    (Part::Temper, &[Part::Temper]),
+];
+
+/// The family `part` is chosen in.
+pub(crate) fn family_of(part: Part) -> (Part, &'static [Part]) {
+    let its = FAMILIES.iter().find(|(_, parts)| parts.contains(&part));
+    *its.expect("every part is in a family")
+}
+
 /// What the kit's wide dialog is, at most, what the window keeps around it, and what the dialog
 /// puts around its body.
 const DIALOG: f32 = 640.;
@@ -47,16 +64,8 @@ const MARGIN: f32 = 48.;
 const AROUND: f32 = design::DIALOG_AROUND;
 /// How long a colour being picked has not moved once it rests.
 pub(crate) const RESTED: Duration = Duration::from_millis(80);
-/// The side of a padlock, and of its drawing.
-const LOCK: f32 = 28.;
+/// The side of a padlock's drawing.
 const LOCK_GLYPH: f32 = 16.;
-/// The line of a field's label, as the kit draws it.
-const LINE: f32 = design::line_of(TextStep::Detail);
-
-/// Whether the window is narrow for the form.
-pub(crate) fn narrow(window: &Window) -> bool {
-    window.viewport_size().width < px(NARROW)
-}
 
 /// What a form keeps for its maker, beside the look being chosen.
 pub struct Maker {
@@ -73,6 +82,9 @@ pub struct Maker {
     glide: Option<Glide>,
     /// The form is open, or still closing: nothing of it is built otherwise.
     pub drawn: bool,
+    /// The maker is unfolded, and the family it shows.
+    pub unfolded: bool,
+    pub family: Part,
 }
 
 impl Maker {
@@ -87,6 +99,8 @@ impl Maker {
             scroll: ScrollHandle::new(),
             glide: None,
             drawn: false,
+            unfolded: false,
+            family: Part::Head,
         }
     }
 
@@ -157,8 +171,10 @@ pub enum Act {
     Free,
     /// A free colour picked.
     Picked(Hsla),
-    /// Its padlock pressed.
+    /// "Keep" pressed.
     Turn(Part),
+    /// Another family is looked at.
+    Family(Part),
 }
 
 type OnAct = Rc<dyn Fn(Act, &mut App)>;
@@ -178,7 +194,8 @@ struct Props {
     ground: Look,
     chosen: Option<usize>,
     hat: Option<Top>,
-    locked: bool,
+    /// Whether "Surprise me" keeps it; none for what comes under the main one of its family.
+    locked: Option<bool>,
     free: Free,
     columns: usize,
     tile: f32,
@@ -193,16 +210,18 @@ pub(crate) struct Being {
     pub free: Free,
     /// The hat its role suggests.
     pub hat: Option<Top>,
+    /// The family shown.
+    pub family: Part,
 }
 
-/// The families of the face `being` of the form `scope`, one a line.
-pub(crate) fn families(
+/// The family shown of the face `being` of the form `scope`, under the choice of it.
+pub(crate) fn family(
     scope: &str,
     being: Being,
     on_act: impl Fn(Act, &mut App) + 'static,
     window: &mut Window,
     cx: &mut App,
-) -> Vec<AnyElement> {
+) -> AnyElement {
     let on_act: OnAct = Rc::new(on_act);
     let Being {
         look,
@@ -210,36 +229,63 @@ pub(crate) fn families(
         locked,
         free,
         hat,
+        family,
     } = being;
-    let tile = if narrow(window) { NARROW_TILE } else { TILE };
+    let (_, parts) = family_of(family);
     let width = f32::from(window.viewport_size().width);
     let body = (width - MARGIN).min(DIALOG) - AROUND;
-    let gap = f32::from(space::XS);
-    let columns = ((body + gap) / (tile + gap)).floor().max(1.) as usize;
-    let mut drawn = Vec::new();
-    for family in Part::ALL {
+    let gap = f32::from(step::TIGHT);
+    let grids = parts.iter().map(|part| {
+        let tile = match part {
+            Part::Temper => maker::LARGE_TILE,
+            _ => maker::TILE,
+        };
         let props = Props {
             scope: scope.to_owned().into(),
-            part: family,
-            ground: family.ground(Look {
+            part: *part,
+            ground: part.ground(Look {
                 colour: rests.unwrap_or(look.colour),
                 ..look
             }),
-            chosen: family
+            chosen: part
                 .chosen(&look)
-                .filter(|_| family != Part::Colour || !free.chosen),
-            hat: hat.filter(|_| family == Part::Top),
-            locked: locked.has(family),
-            free: match family {
+                .filter(|_| *part != Part::Colour || !free.chosen),
+            hat: hat.filter(|_| *part == Part::Top),
+            locked: (*part == family).then(|| locked.has(family)),
+            free: match part {
                 Part::Colour => free,
                 _ => Free::default(),
             },
-            columns,
+            columns: ((body + gap) / (tile + gap)).floor().max(1.) as usize,
             tile,
         };
-        drawn.push(FamilyView::entity(props, &on_act, window, cx).into_any_element());
-    }
-    drawn
+        PartView::entity(props, &on_act, window, cx)
+    });
+    let grids: Vec<_> = grids.collect();
+    let chosen = FAMILIES.iter().position(|(main, _)| *main == family);
+    let turns = on_act.clone();
+    let families = Segmented::optional(
+        SharedString::from(format!("{scope}-face-family")),
+        say!("face.families"),
+        FAMILIES.map(|(main, _)| match main {
+            // `-mark` is the id of what slides under the one chosen.
+            Part::Mark => ("on-face", title(main)),
+            _ => (main.key(), title(main)),
+        }),
+        chosen,
+    )
+    .on_choose(move |at, _, cx| turns(Act::Family(FAMILIES[at].0), cx));
+    div()
+        .flex()
+        .flex_col()
+        .gap(space::MD)
+        .child(div().flex().child(families))
+        .child(enter(
+            SharedString::from(format!("{scope}-face-{}-grids", family.key())),
+            0,
+            div().flex().flex_col().gap(space::MD).children(grids),
+        ))
+        .into_any_element()
 }
 
 /// The hat that is the piece `at` of `part`, when it is one.
@@ -251,8 +297,9 @@ fn hat_at(part: Part, at: usize) -> Option<Top> {
     Some(style.top).filter(|top| top.is_new_hat())
 }
 
-/// A family: its title, the name of the option chosen or pointed at, its padlock and its grid.
-struct FamilyView {
+/// A part of a family: its title or its "Keep", the name of the option chosen or pointed at, and its
+/// grid.
+struct PartView {
     props: Props,
     on_act: OnAct,
     focus: FocusHandle,
@@ -267,7 +314,7 @@ struct FamilyView {
     _focused: [Subscription; 2],
 }
 
-impl FamilyView {
+impl PartView {
     /// The view of a part, kept while it is drawn, as a face's is ([`Face::entity`]).
     fn entity(props: Props, on_act: &OnAct, window: &mut Window, cx: &mut App) -> Entity<Self> {
         let key = format!("{}-face-{}-view", props.scope, props.part.key());
@@ -361,12 +408,26 @@ impl FamilyView {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let Props { part, ground, .. } = self.props;
+        let Props {
+            part, ground, tile, ..
+        } = self.props;
+        if let Some(hue) = hue(part, at) {
+            let side = tile * maker::HUE;
+            return div()
+                .size(px(side))
+                .rounded(px(side * maker::HUE_ROUND))
+                .bg(hue)
+                .into_any_element();
+        }
         let look = part.given(ground, at);
+        let side = match part {
+            Part::Temper => maker::LARGE_FACE,
+            _ => maker::FACE,
+        };
         let picture = Picture::entity(
             ElementId::Name(format!("{id}-face").into()),
             look,
-            FACE,
+            side,
             window,
             cx,
         );
@@ -387,7 +448,7 @@ impl FamilyView {
                 hex(look.colour),
                 Expression::Awake,
             );
-            face.side(FACE)
+            face.side(side)
                 .mouth(look.mouth)
                 .style(look.style)
                 .eager()
@@ -400,9 +461,10 @@ impl FamilyView {
             .into_any_element()
     }
 
-    /// The padlock: the kit's icon button, the two padlocks drawn over it.
-    fn padlock(&self, id: SharedString, window: &mut Window, cx: &mut App) -> AnyElement {
-        let Props { part, locked, .. } = self.props;
+    /// "Keep": the kit's quiet button, the two padlocks drawn over the room of its icon.
+    fn keep(&self, locked: bool, window: &mut Window, cx: &mut App) -> AnyElement {
+        let (part, scope) = (self.props.part, &self.props.scope);
+        let id = SharedString::from(format!("{scope}-face-{}-lock", part.key()));
         let p = palette(cx);
         let shut = fade(
             SharedString::from(format!("{id}-shut")),
@@ -411,42 +473,34 @@ impl FamilyView {
             window,
             cx,
         );
-        // Its accessible name too, which says whose it is.
-        let tip = match locked {
-            true => "locked: “Surprise me” keeps it",
-            false => "open: “Surprise me” may change it",
-        };
-        let tip = format!("{}, {tip}", title(part));
         let on_act = self.on_act.clone();
         let ink = mix(p.mute, p.text, shut);
         // The open one gives way to the closed one as it locks.
-        let side = px((LOCK - LOCK_GLYPH) / 2.);
         let drawn = |glyph, seen: f32| {
             icon(glyph)
                 .absolute()
-                .top(side)
-                .left(side)
                 .size(px(LOCK_GLYPH))
                 .text_color(ink.opacity(seen))
         };
-        let open = drawn(crate::glyphs::OPEN, 1.0 - shut);
-        let closed = drawn(crate::glyphs::LOCK, shut);
         div()
-            .relative()
+            .flex()
             .flex_none()
-            .size(px(LOCK))
-            .rounded(radius::CONTROL)
-            .border_1()
-            .border_color(mix(Hsla::transparent_black(), p.line2, shut))
-            .bg(mix(Hsla::transparent_black(), p.sel, shut))
+            .items_center()
             .child(
-                div().absolute().top(px(-1.)).left(px(-1.)).child(
-                    Button::icon(id, crate::glyphs::BLANK, tip)
-                        .on_click(move |_, _, cx| on_act(Act::Turn(part), cx)),
-                ),
+                div()
+                    .relative()
+                    .flex_none()
+                    .size(px(LOCK_GLYPH))
+                    .child(drawn(crate::glyphs::OPEN, 1.0 - shut))
+                    .child(drawn(crate::glyphs::LOCK, shut)),
             )
-            .child(open)
-            .child(closed)
+            .child(
+                Button::quiet(id, say!("face.keep"))
+                    .ghost()
+                    .chosen(locked)
+                    .tooltip(say!("face.keep_line"))
+                    .on_click(move |_, _, cx| on_act(Act::Turn(part), cx)),
+            )
             .into_any_element()
     }
 
@@ -467,6 +521,7 @@ impl FamilyView {
             tile,
             ..
         } = self.props;
+        let large = part == Part::Temper;
         let on = chosen == Some(at);
         // Where the keyboard is: the option chosen, the first while none is.
         let holds = on || (chosen.is_none() && self.order[0] == at);
@@ -487,13 +542,18 @@ impl FamilyView {
         let mut option = div()
             .id(SharedString::from(id.clone()))
             .relative()
-            .size(px(tile))
+            .w(px(tile))
+            .when(!large, |option| option.h(px(tile)))
+            .when(large, |option| option.pb(space::SM))
             .flex()
+            .flex_col()
             .items_center()
             .justify_center()
             .rounded(radius::CARD)
             .border_2()
-            .child(face);
+            .child(face)
+            // Its button says it already.
+            .children(large.then(|| div().text_detail().text_color(p.mute).child(label)));
         if !on {
             let on_act = self.on_act.clone();
             option = option
@@ -505,7 +565,7 @@ impl FamilyView {
             .aria_label(label)
             .aria_selected(on)
             .aria_toggled(if on { Toggled::True } else { Toggled::False })
-            .when(suggested, |d| d.aria_description("Suggested"))
+            .when(suggested, |d| d.aria_description(say!("face.suggested")))
             // The first, for a reader, while none is chosen. Only in the group the keyboard is in:
             // a window has one, and the focus may be on the dialog around every group.
             .when(holds && self.focus.is_focused(window), |d| {
@@ -538,7 +598,7 @@ impl FamilyView {
                     .child(
                         div()
                             .id(id)
-                            .noted("Suggested")
+                            .noted(say!("face.suggested"))
                             .px(space::XS)
                             .rounded(radius::CONTROL)
                             .bg(p.acc)
@@ -547,7 +607,7 @@ impl FamilyView {
                             .semibold()
                             .whitespace_nowrap()
                             .flex_none()
-                            .child("Suggested")
+                            .child(say!("face.suggested"))
                             .test_support(),
                     )
             });
@@ -598,13 +658,13 @@ impl FamilyView {
         let Props { columns, tile, .. } = self.props;
         let by = |was: usize, is: usize, gap| (was as f32 - is as f32) * (tile + f32::from(gap));
         (
-            by(was % columns, is % columns, space::XS) * left,
-            by(was / columns, is / columns, space::SM) * left,
+            by(was % columns, is % columns, step::TIGHT) * left,
+            by(was / columns, is / columns, step::SNUG) * left,
         )
     }
 }
 
-impl Render for FamilyView {
+impl Render for PartView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         #[cfg(feature = "test-support")]
         crate::face::seen::note_family();
@@ -631,7 +691,7 @@ impl Render for FamilyView {
         // The name of what is pointed at, else of what is chosen.
         let said: SharedString = match self.pointed.or(chosen) {
             Some(at) => options[at].1.into(),
-            None if free.chosen => "Custom".into(),
+            None if free.chosen => say!("face.custom").into(),
             None => "".into(),
         };
         let said_id = id("said");
@@ -645,14 +705,13 @@ impl Render for FamilyView {
                 .test_support()
                 .into_any_element()
         });
-        let padlock = self.padlock(id("lock"), window, cx);
         let tiles: Vec<AnyElement> = self
             .order
             .clone()
             .into_iter()
             .map(|at| self.option(at, options[at], lit, window, cx))
             .collect();
-        let width = columns as f32 * (tile + f32::from(space::XS)) - f32::from(space::XS);
+        let width = columns as f32 * (tile + f32::from(step::TIGHT)) - f32::from(step::TIGHT);
         let grid = div()
             .id(id("grid"))
             .role(Role::RadioGroup)
@@ -661,9 +720,9 @@ impl Render for FamilyView {
             .max_w(px(width))
             .flex()
             .flex_wrap()
-            .gap_x(space::XS)
+            .gap_x(step::TIGHT)
             // Room for a hat's word, which hangs under it, and the same in every grid.
-            .gap_y(space::SM)
+            .gap_y(step::SNUG)
             .children(tiles)
             .test_support()
             // After `test_support`, which tells a test only of a focus given from there on.
@@ -673,17 +732,17 @@ impl Render for FamilyView {
             let (chooses, picks) = (self.on_act.clone(), self.on_act.clone());
             div()
                 .id(id("any"))
-                .noted("Custom")
+                .noted(say!("face.custom"))
                 .flex()
                 .items_center()
                 .gap(space::XS)
                 .text_detail()
                 .text_color(p.mute)
-                .child("Custom")
+                .child(say!("face.custom"))
                 .child(
                     Swatches::new(
                         SharedString::from(format!("{scope}-face-colour")),
-                        "Any other colour",
+                        say!("face.any_colour"),
                     )
                     .chosen(usize::from(!free.chosen))
                     .on_choose(move |_, _, cx| chooses(Act::Free, cx))
@@ -700,83 +759,72 @@ impl Render for FamilyView {
             .gap(space::XS)
             .child(grid)
             .children(custom);
+        // The main one of its family is named by the choice over it: the name of its piece, and "Keep".
+        if let Some(locked) = self.props.locked {
+            let keep = self.keep(locked, window, cx);
+            return div()
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(said)
+                        .child(keep),
+                )
+                .child(control)
+                .into_any_element();
+        }
         // The name comes after the title, which the field draws: the same one, unseen, keeps its room.
         let name = div()
             .absolute()
-            // The padlock's line is taller than the title's, which is in its middle.
-            .top(px((LOCK - LINE) / 2.))
+            .top_0()
             .left_0()
             .flex()
             .gap(space::SM)
             .text_detail()
-            .child(div().medium().opacity(0.).child(title(part)))
+            .child(
+                div()
+                    .font_weight(design::LABEL)
+                    .opacity(0.)
+                    .child(title(part)),
+            )
             .child(said);
         // The kit's field brings the grid in sight as the Tab key comes to it.
         div()
             .relative()
-            .child(
-                Field::new(id("family"), title(part), control).trailing(
-                    // On a line of the title's, as the field sets what trails its label.
-                    div()
-                        .flex()
-                        .items_center()
-                        .text_detail()
-                        .child("\u{200b}")
-                        .child(padlock),
-                ),
-            )
+            .child(Field::new(id("family"), title(part), control))
             .child(name)
+            .into_any_element()
     }
 }
 
-/// "Surprise me", what it keeps, and that nothing new is left when it is so.
-pub(crate) fn surprise(
-    scope: &str,
-    locked: Kept,
-    nothing_left: bool,
-    on_press: impl Fn(&mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let p = palette(cx);
-    let line = move |id: SharedString, text: SharedString, ink: Hsla| {
-        div()
-            .id(id)
-            .reads(text.clone())
-            .text_detail()
-            .text_color(ink)
-            .child(text)
-            .test_support()
-    };
-    let keeps = SharedString::from(format!("{scope}-face-keeps"));
-    let said = changing(
-        SharedString::from(format!("{scope}-face-keeping")),
-        face_words::keeps(locked),
-        move |said| line(keeps, said, p.mute).into_any_element(),
-    );
-    div()
-        .id(SharedString::from(format!("{scope}-face")))
-        .reads("The bot's face")
-        .flex()
-        .flex_col()
-        .child(
-            div().flex().child(
-                Button::secondary(format!("{scope}-face-surprise"), "Surprise me")
-                    .on_click(move |_, _, cx| on_press(cx)),
-            ),
-        )
-        .child(div().pt(space::SM).child(said))
-        .child(
-            presence(
-                SharedString::from(format!("{scope}-face-nothing-left-block")),
-                nothing_left,
-                line(
-                    format!("{scope}-face-nothing-left").into(),
-                    face_words::nothing_left().into(),
-                    p.wait_ink(),
-                ),
-            )
-            .space(space::XS),
-        )
-        .test_support()
-        .into_any_element()
+/// The colour of the piece `at` of a part that is one.
+fn hue(part: Part, at: usize) -> Option<Hsla> {
+    match part {
+        Part::Colour => Some(hex(crate::face::PALETTE[at].1)),
+        Part::HairColour => Some(hex(crate::face::hair_shade(part.pieces()[at]))),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn eight_families_hold_every_part_once() {
+        let held: Vec<Part> = (FAMILIES.iter())
+            .flat_map(|(_, parts)| parts.iter().copied())
+            .collect();
+        for part in Part::ALL {
+            assert_eq!(held.iter().filter(|own| **own == part).count(), 1);
+            assert!(family_of(part).1.contains(&part));
+        }
+        assert_eq!(FAMILIES.len(), 8);
+        for (main, parts) in FAMILIES {
+            assert_eq!(parts[0], main);
+        }
+    }
 }

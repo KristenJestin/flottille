@@ -438,7 +438,8 @@ pub struct LightBot {
     #[serde(rename = "home", default, skip_serializing_if = "String::is_empty")]
     pub home_of_before: String,
     pub mode: String,
-    /// The bot the windows open at start.
+    /// A machine of before requires it, for the bot its windows opened on: said false, read by none
+    /// here (#2696).
     pub default: bool,
     /// Its page shows its work beside what it tells: said only when on, so that a machine of
     /// before still reads the list of a bot that never turned it on.

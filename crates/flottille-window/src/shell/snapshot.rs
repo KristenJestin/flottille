@@ -325,8 +325,11 @@ impl Shell {
                     )
                 });
                 self.list_as_kept(folds.closed, window, cx);
+                if !std::mem::replace(&mut self.kept_read, true) {
+                    self.page_as_kept(folds.page.clone());
+                    self.reopen_now(window, cx);
+                }
                 self.kept = folds;
-                self.kept_read = true;
                 // A bot's rail waits for it to draw its sections.
                 for page in self.open_pages().cloned().collect::<Vec<_>>() {
                     let rail = page.read(cx).rail().clone();
@@ -377,6 +380,7 @@ impl Shell {
             Update::VaultChanged => self.actions.send(Command::Vault),
             Update::KeysChanged => self.actions.send(Command::FeatureKeys),
             Update::BotChanged(id) => self.bot_changed(&id, cx),
+            Update::BotTouched(id) => self.bot_touched(&id, cx),
             Update::ProgramSignIn { login, state, why } => {
                 let section = self.settings.read(cx).sign_in().clone();
                 section.update(cx, |section, cx| section.changed(&login, &state, why, cx));

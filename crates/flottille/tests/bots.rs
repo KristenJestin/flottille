@@ -352,26 +352,83 @@ fn a_picture_look_is_kept_as_a_128_px_square_and_never_given_to_the_agent() {
 }
 
 #[test]
-fn one_bot_at_most_is_the_default() {
+fn a_default_bot_a_client_of_before_says_is_read_and_ignored() {
     let user = user();
     project(&user, "app");
-    let first = bot(&user, "Ada");
-    let second = bot(&user, "Grace");
-
-    user.call("bot.set", json!({"bot": first, "default": true}))
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "default": true}),
+        )
         .unwrap();
-    let default_of = |user: &User| -> Vec<String> {
-        listed(user)
-            .into_iter()
-            .filter(|bot| bot["default"] == true)
-            .map(|bot| bot["id"].as_str().unwrap().to_owned())
-            .collect()
-    };
-    assert_eq!(default_of(&user), std::slice::from_ref(&first));
-
-    user.call("bot.set", json!({"bot": second, "default": true}))
+    for default in [json!(true), json!(false)] {
+        user.call(
+            "bot.set",
+            json!({"bot": made["bot"]["id"], "default": default, "role": "Keeps the app."}),
+        )
         .unwrap();
-    assert_eq!(default_of(&user), [second]);
+    }
+    let listed = listed(&user);
+    assert_eq!(listed[0]["role"], "Keeps the app.");
+    assert!(listed[0].get("default").is_none(), "{}", listed[0]);
+
+    // The command says that it is gone, and changes nothing.
+    for flag in ["--default", "--not-default"] {
+        let why = refused(&user, &["bot", "set", "Ada", "--role", "Another.", flag]);
+        assert!(why.contains("the page it was left on"), "{why}");
+    }
+    assert_eq!(self::listed(&user)[0]["role"], "Keeps the app.");
+}
+
+/// What the page greets the user with: the facts its first event holds.
+fn greeting(user: &User, id: &str) -> Value {
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    let first = shown["events"][0].clone();
+    assert_eq!(first["name"], "bot.created");
+    first["data"]["greeting"].clone()
+}
+
+#[test]
+fn a_bot_made_says_hello_with_no_model_run_and_the_agent_is_never_sent_it() {
+    let user = user();
+    project(&user, "app");
+    let routine = "Every Friday, say what changed in the greenhouse.";
+    let made = user
+        .call(
+            "bot.create",
+            json!({"name": "Ada", "look": {"colour": "#3b82f6"}, "scope": ["app"],
+                "role": format!("Keeps the greenhouse. {routine}")}),
+        )
+        .unwrap();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
+    assert_eq!(
+        greeting(&user, &id),
+        json!({"role": true, "scope": ["app"], "routine": routine})
+    );
+    assert_eq!(
+        greeting(&user, &bot(&user, "Grace")),
+        json!({"role": false, "scope": "all", "routine": null})
+    );
+    // No model was run for it.
+    assert!(user.received_requests("session/new").is_empty());
+
+    talked_to(&user, &id);
+    // All its agent was ever sent: its role is there as its instructions, the greeting nowhere.
+    let sent = std::fs::read_to_string(user.path("fake/received.jsonl")).unwrap();
+    assert!(sent.contains("Keeps the greenhouse."));
+    for word in [
+        "greeting",
+        "Hello, I am",
+        "Where do we start",
+        "What would you do first",
+    ] {
+        assert!(!sent.contains(word), "the agent was sent {word:?}");
+    }
+    // Nor is it kept as something it said.
+    let shown = user.call("agent.show", json!({"agent": id})).unwrap();
+    let said = shown["events"].as_array().unwrap();
+    let held = |event: &&Value| event.to_string().contains("\"greeting\"");
+    assert_eq!(said.iter().filter(held).count(), 1);
 }
 
 #[test]

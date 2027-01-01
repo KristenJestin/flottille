@@ -127,9 +127,7 @@ fn a_created_bot_says_once_who_created_it_on_its_page(cx: &mut TestAppContext) {
         .as_str()
         .unwrap()
         .to_owned();
-    // Its page opens at start, as the default bot's.
-    user.call("bot.set", json!({"bot": nova, "default": true}))
-        .unwrap();
+    user.left_on(&nova);
 
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the line and the first message", |cx| {
@@ -148,11 +146,9 @@ fn a_bot_asked_for_is_read_whole_on_its_card(cx: &mut TestAppContext) {
     let user = user();
     let mcp = ada(&user);
     let bot = user.call("bot.list", json!({})).unwrap()["bots"][0]["id"].clone();
-    user.call(
-        "bot.set",
-        json!({"bot": bot, "mode": "ask", "default": true}),
-    )
-    .unwrap();
+    user.call("bot.set", json!({"bot": bot, "mode": "ask"}))
+        .unwrap();
+    user.left_on(bot.as_str().unwrap());
     let held = mcp.call(
         "bot_create",
         json!({"name": "Nova", "instructions": "Watch the nightly build."}),

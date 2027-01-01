@@ -37,15 +37,12 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, once it answered its first message: its id and its MCP session.
+/// The bot Ada, whose page the window opens on, once it answered its first message: its id and its MCP session.
 pub(crate) fn bot(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))

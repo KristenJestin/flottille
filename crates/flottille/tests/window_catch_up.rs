@@ -74,15 +74,12 @@ fn idle(user: &User, id: &str) -> bool {
     user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
 }
 
-/// The bot Ada, the default one, once it greeted the user: its id.
+/// The bot Ada, whose page the window opens on, once it greeted the user: its id.
 fn greeted(user: &User) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
         .unwrap();
@@ -258,7 +255,7 @@ fn a_message_written_in_the_window_after_the_daemon_restarts_shows_the_bots_answ
     });
 }
 
-/// The bot's page, open at start as the default one, its greeting shown.
+/// The bot's page, open at start, its greeting shown.
 fn bot_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     let page = shell

@@ -65,13 +65,8 @@ fn add(user: &User, name: &str) {
 }
 
 /// The bot `name` made on `user`'s machine: its id.
-fn made(user: &User, name: &str, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": default}),
-        )
-        .unwrap();
+fn made(user: &User, name: &str, opens: bool) -> String {
+    let made = user.bot_opened(json!({"name": name, "look": {"colour": "#4f8cf7"}}), opens);
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -507,7 +502,7 @@ fn the_server_s_window_still_shows_a_bot_the_pc_hides(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn a_hidden_default_bot_does_not_open_at_start(cx: &mut TestAppContext) {
+fn the_page_of_a_bot_hidden_since_does_not_open_at_start(cx: &mut TestAppContext) {
     let user = user();
     let ada = made(&user, "Ada", true);
     user.call("bot.hide", json!({"bot": ada})).unwrap();

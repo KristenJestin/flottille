@@ -2,7 +2,7 @@
 //! heading the Projects heading with a "+" (New bot), one row per bot with its avatar, its name,
 //! its state and how many sessions it launched are open; the dialog that makes one; and the
 //! settings of a bot, from its page's "⋯" or its row's menu: role, mode, models,
-//! scope, look, Mark as default and Remove bot…. There is no Stop and no Start: a bot is always on.
+//! scope, look and Remove bot…. There is no Stop and no Start: a bot is always on.
 
 pub mod all_sessions;
 mod avatar;
@@ -22,7 +22,7 @@ pub use avatar::{
     one_of_many, option, page_face_id, row_face_id, same_pictures, status_mark,
 };
 pub(crate) use avatar::{say_listening, say_reaction, speaks};
-pub use form::{PICK_A_PROJECT, TAKEN_NEXT, moves_to};
+pub use form::{moves_to, pick_a_project};
 pub(crate) use header::{beside_field, header, off_card, works};
 pub use header::{menu, picture_of};
 pub(crate) use list::machine_heading;
@@ -32,31 +32,25 @@ pub(crate) use look::{say_left_out, say_models_left_out, say_provider_left_out};
 pub use new::NewBot;
 pub use notebook::{BotMemory, BotNotebook};
 pub use sessions::BotSessions;
-pub use settings::{BotSettings, NO_ROUTINES};
+pub use settings::BotSettings;
 pub use starts::{NewBotStarts, Then as StartsThen};
 
 use gpui_design_system::Icon;
-use gpui_kit::ElementId;
+use gpui_kit::{App, ElementId, WeakEntity};
 use serde_json::Value;
 
 use crate::model::Bot;
 use crate::opening::For;
+use crate::shell::Shell;
 
-/// The placeholder of a new bot's role, which starts empty.
-pub const ROLE_PLACEHOLDER: &str = "What this bot may do alone, and what it asks you first";
-/// "New bot", at the end of the section.
-pub const NEW_BOT: &str = "New bot";
-/// "All projects", the scope that follows the projects as they are registered.
+/// What a page says of a bot that works in every project.
 pub const ALL_PROJECTS: &str = "All projects";
-/// What the role's field says under it: what no role changes.
-pub const GATE_STAYS_YOURS: &str = "Requests of the gate stay yours whatever the role says.";
 /// The ⋯ menu's entries of a bot's page.
 pub const SETTINGS_ENTRY: &str = "Settings…";
 pub const NOTEBOOK_ENTRY: &str = "Notebook";
 pub const MEMORY_ENTRY: &str = "Memory";
 /// The switch of the ⋯ menu that shows the bot's work beside what it tells the user.
 pub const SHOW_WORK: &str = "Show its work";
-pub const MARK_DEFAULT: &str = "Mark as default";
 pub const REMOVE_BOT: &str = "Remove bot…";
 /// The entry of a bot's menus that shows it again, while this machine hides it.
 pub const SHOW_HERE: &str = "Show on this machine";
@@ -165,9 +159,6 @@ pub fn bot_work_entry_id() -> ElementId {
 pub fn bot_row_work_entry_id(id: &str) -> ElementId {
     ElementId::Name(format!("{}-work", bot_row_menu_id(id)).into())
 }
-pub fn bot_default_entry_id() -> ElementId {
-    "bot-menu-default".into()
-}
 pub fn bot_remove_entry_id() -> ElementId {
     "bot-menu-remove".into()
 }
@@ -194,6 +185,26 @@ pub fn bot_page_machine_id(id: &str) -> ElementId {
 /// The heading of a machine's bots, while the projects are shown by machine.
 pub fn bots_machine_id(machine: &str) -> ElementId {
     ElementId::Name(format!("bots-machine-{machine}").into())
+}
+
+/// Asks the machine of a bot (`None`: the one in front) a `bot.*` method once the form that asks is
+/// drawn: the shell, which carries it, may be what updates that form.
+fn ask(
+    shell: &WeakEntity<Shell>,
+    method: &'static str,
+    params: Value,
+    then: Then,
+    machine: Option<String>,
+    cx: &mut App,
+) {
+    let shell = shell.clone();
+    cx.defer(move |cx| {
+        shell
+            .update(cx, |shell, cx| {
+                shell.ask_bot(method, params, then, machine, cx)
+            })
+            .ok();
+    });
 }
 
 /// What an answer of the daemon about bots is for.
@@ -223,6 +234,17 @@ pub enum Then {
     Shown(String),
     /// `bot.show` of this bot on its machine, read to open its settings.
     Settings(String),
+    /// The same, read again while they are open: it may have been changed elsewhere.
+    Again(String),
+    /// `bot.suggest_models` of `machine`, for the sessions' list of this bot's settings or for its
+    /// helpers', of New bot with no `bot`.
+    Proposed {
+        bot: Option<String>,
+        machine: Option<String>,
+        sessions: bool,
+    },
+    /// `bot.starts` of this machine (`None`: this one), what New bot opens on.
+    Starts(Option<String>),
     /// `project.list` of the bot's machine, the projects its settings offer; the bot as it was
     /// read.
     Projects(Box<Bot>),

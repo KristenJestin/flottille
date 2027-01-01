@@ -59,14 +59,13 @@ fn user() -> User {
     user
 }
 
-/// The bot Ada, the default one, with a face: its id.
+/// The bot Ada, whose page the window opens on, with a face: its id.
 fn made(user: &User) -> String {
-    user.call(
-        "bot.create",
+    user.bot_opened(
         json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
-            "mode": "full", "default": true}),
-    )
-    .unwrap()["bot"]["id"]
+            "mode": "full"}),
+        true,
+    )["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -153,7 +152,7 @@ fn label(cx: &mut VisualTestContext, id: impl Into<gpui_kit::ElementId>) -> Opti
     })
 }
 
-/// The bot's page, open at start as the default one.
+/// The bot's page, open at start.
 fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);

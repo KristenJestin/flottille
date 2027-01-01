@@ -54,16 +54,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, in Full, once it answered its first message:
+/// The bot Ada, whose page the window opens on, in Full, once it answered its first message:
 /// its id and its MCP session.
 fn bot(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -219,7 +216,7 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<gpui_k
     settle(shell, cx);
 }
 
-/// The page of the bot, open at start as the default one, the sections of its rail unfolded.
+/// The page of the bot, open at start, the sections of its rail unfolded.
 fn on_its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
@@ -953,13 +950,14 @@ fn the_bot_s_settings_set_after_how_many_days_a_task_counts_as_not_moving(cx: &m
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&bot, window, cx)
     });
-    until(&shell, cx, "the setting", |cx| {
-        present(cx, "bot-settings-stale-days")
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-more")
     });
     settle(&shell, cx);
+    click(&shell, cx, "bot-settings-more");
     assert_eq!(
-        label(cx, "bot-settings-stale-days-field-label").as_deref(),
-        Some("A task counts as not moving after")
+        label(cx, "bot-settings-stale-days-field-name").as_deref(),
+        Some("A task is stuck after")
     );
 
     click(&shell, cx, "bot-settings-stale-days");

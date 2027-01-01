@@ -198,6 +198,30 @@ fn a_new_bot_starts_with_what_is_proposed_once_it_is_saved(cx: &mut TestAppConte
 }
 
 #[gpui_kit::test]
+fn choose_them_fills_one_list_of_what_a_new_bot_starts_with(cx: &mut TestAppContext) {
+    let user = user();
+    let (shell, cx) = window(&user, "bots", cx);
+    until(&shell, cx, "the form is there", |cx| {
+        present(cx, "bot-starts-sessions-model-choose")
+    });
+    settle(&shell, cx);
+
+    click(&shell, "bot-starts-sessions-model-choose", cx);
+
+    until(&shell, cx, "its sessions have a list", |cx| {
+        present(cx, "bot-starts-sessions-model-for") && present(cx, "bot-starts-save")
+    });
+    settle(&shell, cx);
+    click(&shell, "bot-starts-save", cx);
+    until(&shell, cx, "it is kept", |_| {
+        let models = &asked(&user, "bot.starts")["models"];
+        models["sessions_models"][0]["model"] == "opus"
+            && models["helpers_models"] == json!([])
+            && models["bot"].is_null()
+    });
+}
+
+#[gpui_kit::test]
 fn nothing_chosen_the_page_says_what_flottille_does_by_default(cx: &mut TestAppContext) {
     // As the daemon is for everyone: the others of these tests cut no result.
     let user = user().with_cut_results();

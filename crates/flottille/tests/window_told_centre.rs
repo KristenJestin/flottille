@@ -54,15 +54,12 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada: its id. `default` opens its page when the window starts.
-fn bot(user: &User, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": default}),
-        )
-        .unwrap();
+/// The bot Ada: its id. `opens`: its page is open when the window starts.
+fn bot(user: &User, opens: bool) -> String {
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        opens,
+    );
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 

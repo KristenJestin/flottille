@@ -97,6 +97,23 @@ fn a_model_that_cannot_run_any_more_keeps_no_bot_from_being_made() {
 }
 
 #[test]
+fn what_cannot_run_any_more_is_left_out_of_what_a_form_opens_on() {
+    let user = user(&[CLAUDE, CODEX]);
+    user.call("bot.set_starts", chosen()).unwrap();
+    enable(&user, Some("claude"), &["claude"]);
+
+    let usable = user.call("bot.starts", json!({"usable": true})).unwrap()["models"].clone();
+
+    assert_eq!(usable["bot"], "sonnet", "{usable}");
+    assert_eq!(models(&usable["sessions_models"]), [("claude", "opus")]);
+    // What the user chose is kept whole.
+    assert_eq!(
+        models(&starts(&user)["sessions_models"]),
+        [("claude", "opus"), ("codex", "gpt-large")]
+    );
+}
+
+#[test]
 fn a_model_no_program_offers_is_refused_and_nothing_is_kept() {
     let user = user(&[CLAUDE]);
     let asked = json!({"models": {"bot": "gone", "bot_provider": "claude",

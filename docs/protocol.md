@@ -1761,7 +1761,8 @@ pictures decoded and written off the runtime's threads.
   `"rail:<bot>": <open>`: whether the bot's page has its rail open (open when there is none;
   `docs/bots.md`, "Its rail"), written alone so that no other window's write erases it, and another,
   `"rail-section:<bot>:<section>": <unfolded>` (`tasks`, `agents`, and the groups of its tasks, `tasks-to-do` and the others): whether that section of the rail
-  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. `"list-closed": true`, a key of its own too, is there while the user has closed the list at the
+  is unfolded, as it is when there is none (`tasks-to-do` is folded then). `bot.remove` forgets a bot's. `"page": "bot:<id>"`, a key of its own, is the page the window was left on, which it opens on
+  (`session:<id>`, `project:<name>`, `services`). `"list-closed": true`, a key of its own too, is there while the user has closed the list at the
   left to its faces (`docs/design.md` §10): a window of before 0.8 does not know it, and erases
   nothing of it. A key per question whose
   card the user folded, `"ask-folded:<agent>:<ask>": true`, the ask's number on the machine of the
@@ -4346,7 +4347,7 @@ result:
 ```json
 {"id": "3f9a1c2b7d04", "name": "Ada", "role": "", "look": {"colour": "#4f8cf7"},
  "mode": "ask", "models": {"sessions": null, "helpers": null},
- "scope": ["app", "site"], "machine": null, "default": false, "stale_days": 3,
+ "scope": ["app", "site"], "machine": null, "stale_days": 3,
  "show_work": false, "ceiling": 120000, "apart": false, "account": null, "state": "at_rest", "created_at": 1794900000000, "updated_at": 1794900000000}
 ```
 
@@ -4436,7 +4437,7 @@ its conversation by the bot's id; the others answer `not-found`: a bot is no ses
 
 #### `bot.create`
 
-`{"name", "look", "role"?, "picture"?, "mode"?, "models"?, "scope"?, "default"?}` →
+`{"name", "look", "role"?, "picture"?, "mode"?, "models"?, "scope"?}` →
 `{"bot"}`. `picture` is the picture of a `{"picture": true}` look, in base64. Its role is empty
 when none is given, its scope all projects, its mode the one new sessions start in. It has no
 project: its agent record runs in a folder of its own, `$XDG_DATA_HOME/flottille/bots/<id>/`, made
@@ -4666,8 +4667,9 @@ message for `quotes` alone. The result has
 #### `bot.set`
 
 `{"bot", "name"?, "role"?, "look"?, "picture"?, "mode"?, "models"?, "scope"?,
-"stale_days"?, "show_work"?, "ceiling"?, "apart"?, "account"?, "default"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
-and `ceiling` 20000 at least (`invalid-params` otherwise). `default: true` unmarks the bot that was. A
+"stale_days"?, "show_work"?, "ceiling"?, "apart"?, "account"?}` → `{"bot"}`. Only what is given changes. `stale_days` is 1 to 30
+and `ceiling` 20000 at least (`invalid-params` otherwise). `default`, which a client of before says here
+and in `bot.create`, is read and ignored: no bot is the default one any more. A
 new role is taken by its next turn, on the same conversation, and so is another model of its own.
 Of `models`, a `bot_provider` left out or `null`, and a `sessions_provider` or a `helpers_provider`
 left out, changes none: a client of 0.7.8 or before names none of them. A `sessions_models` or a
@@ -4704,9 +4706,9 @@ takes what the user keeps.
 
 #### `bot.starts`, `bot.set_starts`
 
-The models a new bot starts with (`docs/bots.md`, "What a new bot starts with"). `bot.starts` takes no
-params and answers `{"models": {…}}`, in the form of a bot's own `models`, or `{"models": null}` while the
-user chose none. `bot.set_starts` takes that whole (`null`, or one that says nothing, chooses none again)
+The models a new bot starts with (`docs/bots.md`, "What a new bot starts with"). `bot.starts` takes
+`{"usable"?}` and answers `{"models": {…}}`, in the form of a bot's own `models`, or `{"models": null}` while the
+user chose none; with `usable: true`, without what cannot run any more, as `bot.create` takes them. `bot.set_starts` takes that whole (`null`, or one that says nothing, chooses none again)
 and answers the same; a model its program does not offer is refused, as for a bot. They are kept in
 `new-bot.toml` of the configuration folder, and said changed by `bot.starts_changed`.
 

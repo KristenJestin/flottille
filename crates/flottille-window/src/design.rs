@@ -213,6 +213,25 @@ pub mod list {
     pub const EDGE_LINE: Pixels = px(2.);
 }
 
+/// The form of a bot: the bot as it will be, its name, and the maker of its face.
+pub mod maker {
+    use gpui_kit::{Pixels, px};
+
+    /// The side of the bot as it will be, one that is made and one that is changed.
+    pub const PREVIEW: f32 = 176.;
+    pub const PREVIEW_CHANGED: f32 = 140.;
+    /// The widest its name gets.
+    pub const NAME: Pixels = px(320.);
+    /// The side of a tile and of the face in it; those of the tempers, with room for its name.
+    pub const TILE: f32 = 80.;
+    pub const FACE: f32 = 72.;
+    pub const LARGE_TILE: f32 = 126.;
+    pub const LARGE_FACE: f32 = 104.;
+    /// The share of its tile a colour takes, and how round it is.
+    pub const HUE: f32 = 0.58;
+    pub const HUE_ROUND: f32 = 0.38;
+}
+
 /// The quick switcher (Ctrl K): its lines are the list's own but a bot's.
 pub mod switcher {
     use gpui_kit::{Pixels, px};

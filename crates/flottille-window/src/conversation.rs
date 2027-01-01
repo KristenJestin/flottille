@@ -11,6 +11,7 @@ use flottille_protocol::work::{self, Row};
 use flottille_protocol::{Event, memory_given};
 use serde_json::Value;
 
+use crate::greeting::Greeting;
 use crate::runs::CommandRow;
 use crate::sentences::say;
 
@@ -164,6 +165,12 @@ pub enum Block {
     /// (the id it was first set under), while it is still to come.
     DateSet {
         wake: String,
+    },
+    /// What a bot made says first (`bot.created`): Flottille's words, never one of its messages. It
+    /// `offers` its openings until the user wrote.
+    Greeting {
+        greeting: Greeting,
+        offers: bool,
     },
     /// Its account's usage limit was reached, or its provider refused it alone (`refused`): the
     /// moment, once per wait, and how it was over: when, and whether it went on by itself.
@@ -842,6 +849,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::TaskCard { .. }
         | Block::TaskDropped { .. }
         | Block::DateSet { .. }
+        | Block::Greeting { .. }
         | Block::Limit { .. }
         | Block::Changed { .. }
         | Block::MessageWaits { .. }
@@ -1472,6 +1480,7 @@ impl Conversation {
                 Block::Notice { .. }
                     | Block::TaskDropped { .. }
                     | Block::DateSet { .. }
+                    | Block::Greeting { .. }
                     | Block::Limit { .. }
                     | Block::Changed { .. }
                     | Block::MessageWaits { .. }
@@ -1580,6 +1589,15 @@ impl Conversation {
             "agent.turn_ended" | "agent.died" | "agent.failed" | "agent.ended"
         ) {
             self.writing = false;
+        }
+        // Once the user wrote, what its greeting offered to say is offered no more.
+        if is_user_turn(event)
+            && let Some(at) = (self.blocks.iter())
+                .position(|block| matches!(block, Block::Greeting { offers: true, .. }))
+            && let Block::Greeting { offers, .. } = &mut self.blocks[at]
+        {
+            *offers = false;
+            changes.push(Change::Changed(at));
         }
         changes.extend(self.fold(event));
         if matches!(event.name.as_str(), "agent.tool_call" | "agent.tool_served") {
@@ -1958,6 +1976,13 @@ impl Conversation {
                 }));
                 changes
             }
+            "bot.created" => match Greeting::of(data) {
+                Some(greeting) => self.push(Block::Greeting {
+                    greeting,
+                    offers: true,
+                }),
+                None => Vec::new(),
+            },
             "bot.created_by" => {
                 let mut changes = self.close(Some(event.at));
                 changes.extend(self.push(Block::Notice {

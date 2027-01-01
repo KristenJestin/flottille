@@ -1291,7 +1291,7 @@ fn a_window_opened_again_finds_the_chips_of_its_draft(cx: &mut TestAppContext) {
     );
 }
 
-/// The bot Ada, the default one, once it told the user something: its id.
+/// The bot Ada, whose page the window opens on, once it told the user something: its id.
 fn bot_told(user: &User) -> String {
     let folder = user.path("work/app");
     user.git_init(&folder);
@@ -1300,13 +1300,10 @@ fn bot_told(user: &User) -> String {
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": "status"}))
         .unwrap();

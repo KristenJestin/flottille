@@ -477,7 +477,14 @@ fn the_settings_of_a_bot_with_a_face_open_with_a_screen_reader_on() {
     let dialog = (Role::Dialog, "Grace's settings".to_owned());
     assert_eq!(client.focused(), dialog);
     // In a group, it is on the option chosen there, and on no other group's.
-    for family in ["On the head", "Head", "Colour", "Eyes", "Mark", "Temper"] {
+    client.click(Role::Button, "Change its face");
+    client.settle();
+    for family in ["On the head", "Head", "Colour", "Eyes", "Face", "Temper"] {
+        let families = client.find(Role::RadioGroup, "What to change of its face");
+        let families = client.under(&families);
+        let shown = families.iter().find(|one| one.name == family);
+        client.ask(shown.expect("its family"), Asked::Click, None);
+        client.settle();
         let group = client.find(Role::RadioGroup, family);
         let options = client.under(&group);
         let chosen = options
@@ -526,7 +533,7 @@ fn one_active_descendant_at_most_whatever_page_is_open() {
     });
     client.update(|window, cx| new_bot.update(cx, |d, cx| d.make_a_face("", window, cx)));
     client.settle();
-    client.find(Role::RadioGroup, "Eyes");
+    client.find(Role::RadioGroup, "Head");
     focus_each(&client);
     client.update(|_, cx| new_bot.update(cx, |d, cx| d.close(cx)));
     client.settle();

@@ -72,6 +72,7 @@ impl Shell {
             limits: last.limits.clone(),
             sections: last.sections.clone(),
             closed: last.closed,
+            page: last.page.clone(),
             asks: last.asks.clone(),
             machines: match by_machine {
                 true => self

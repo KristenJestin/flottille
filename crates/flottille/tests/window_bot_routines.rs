@@ -46,15 +46,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The default bot Ada, in Full, once it answered: its id and its MCP session.
+/// The bot Ada, whose page the window opens on, in Full, once it answered: its id and its MCP session.
 fn bot(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"},
-                "mode": "full", "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"},
+                "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
@@ -183,6 +181,7 @@ fn the_bot_s_settings_list_its_routines_with_their_schedule_and_last_result(
     let (shell, cx) = window(&user, cx);
 
     open_settings(&shell, &bot, cx);
+    click(&shell, cx, "bot-settings-more");
 
     let row = "bot-routine-Reviews";
     until(&shell, cx, "its routine's row", |cx| present(cx, row));
@@ -214,6 +213,20 @@ fn a_routine_row_unfolds_and_opens_the_routine_s_page_which_says_owned_by_the_bo
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&bot, window, cx)
     });
+    // "More" is unfolded before they are read: what the daemon answers waits for the next step.
+    let unfolds = |cx: &mut VisualTestContext| {
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.run_until_parked();
+            cx.update(|window, cx| window.simulate_next_frame(cx));
+            cx.run_until_parked();
+        }
+    };
+    until(&shell, cx, "the settings", |cx| {
+        present(cx, "bot-settings-more")
+    });
+    cx.update(|window, cx| window.click("bot-settings-more", cx));
+    unfolds(cx);
 
     let item = ElementId::Name("bot-routine-item-Reviews".into());
     until(&shell, cx, "its row", |cx| present(cx, item.clone()));

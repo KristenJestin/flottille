@@ -42,15 +42,12 @@ fn user() -> User {
     user
 }
 
-/// The bot Ada, the default one, once it told the user where things stand: its id.
+/// The bot Ada, whose page the window opens on, once it told the user where things stand: its id.
 fn bot(user: &User) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": "status"}))
         .unwrap();
@@ -66,7 +63,7 @@ fn bot(user: &User) -> String {
     id
 }
 
-/// The bot's page, open at start as the default one, its conversation read whole.
+/// The bot's page, open at start, its conversation read whole.
 fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     let page = shell

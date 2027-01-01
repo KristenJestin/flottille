@@ -118,14 +118,9 @@ fn shows(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, text: &str
     });
 }
 
-/// A bot named `name`, the default one, so that the window opens on its page: its id.
+/// A bot named `name`, whose page the window opens on: its id.
 fn made(user: &User, name: &str) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(json!({"name": name, "look": {"colour": "#4f8cf7"}}), true);
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
