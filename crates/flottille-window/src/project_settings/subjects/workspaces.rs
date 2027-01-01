@@ -1,18 +1,20 @@
 //! Their workspaces: where the copies of the project go, how their branches are named, what makes one
 //! ready and what undoes it. The steps are views of their own ([`crate::setup`]).
 
-use gpui_design_system::{Button, Select, SelectOption, space};
+use gpui_design_system::{Button, Select, SelectOption, palette, space};
 use gpui_kit::{
-    AnyElement, Context, IntoElement, ParentElement, SharedString, Styled, Window, div,
+    AnyElement, Context, InteractiveElement, IntoElement, ParentElement, SharedString, Styled,
+    TestSupportExt as _, Window, div,
 };
 
 use super::super::{PREFIX_SAVED, ProjectSettingsPage, Typed};
 use super::groups;
-use crate::design::{SELECT, WIDE_SELECT};
+use crate::a11y::Told as _;
+use crate::design::{SELECT, Scale as _, WIDE_SELECT};
 use crate::glyphs;
 use crate::sentences::{say, say_count};
 use crate::settings::Reveal;
-use crate::settings::card::{SettingsCard, setting, told};
+use crate::settings::card::{SettingsCard, setting, setting_over, setting_text};
 use crate::settings::own::Own;
 use crate::settings::subject::{Line, Subject, place};
 use crate::workspaces_folder::{Place, relative_to_home};
@@ -167,10 +169,23 @@ fn prefix(page: &ProjectSettingsPage, cx: &mut Context<ProjectSettingsPage>) -> 
     let edit = Button::secondary("project-prefix-edit", say!("common.change"))
         .disabled(page.branch_prefix.is_none() || page.unread.holds(PREFIX_SAVED, cx))
         .on_click(cx.listener(|this, _, window, cx| this.edit_branch_prefix(window, cx)));
+    let p = palette(cx);
+    let ink = match refused {
+        Some(_) => p.wait_ink(),
+        None => p.mute,
+    };
     let said = refused.unwrap_or_else(|| {
         say!("project_settings.workspaces.prefix_line", branch = example).into()
     });
-    setting(
+    let said = div()
+        .id("project-prefix-hint")
+        .reads(said.clone())
+        .text_detail()
+        .text_color(ink)
+        .child(said)
+        .test_support()
+        .into_any_element();
+    setting_over(
         "project-prefix",
         say!("project_settings.workspaces.prefix"),
         Some(said),
@@ -245,9 +260,9 @@ fn more(rare: &super::super::Rare, cx: &mut Context<ProjectSettingsPage>) -> Any
             limit,
             cx,
         ))
-        .child(told(
+        .child(setting_text(
             "project-variables",
-            Some(say!("project_settings.workspaces.variables").into()),
+            say!("project_settings.workspaces.variables"),
             &variables.join("\n"),
             say!("project_settings.none_yet"),
             true,

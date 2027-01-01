@@ -1255,6 +1255,47 @@ fn the_window_draws_no_frame_at_rest_on_the_settings_of_the_crew_and_what_rings(
 }
 
 #[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_the_settings_of_a_project(cx: &mut TestAppContext) {
+    let user = User::with_fake_agent();
+    idle_session(&user);
+    cx.update(|cx| cx.set_global(flottille_window::settings::frame::SettingsAsPage(true)));
+    let (shell, cx) = window(&user, cx);
+    let shown = |cx: &mut VisualTestContext, id: &str| {
+        let id = id.to_owned();
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    until(&shell, cx, "the settings may be opened", |cx| {
+        shown(cx, "settings")
+    });
+    shell.update_in(cx, |shell, window, cx| {
+        let project = flottille_window::shell::Selection::ProjectSettings("app".into());
+        shell.open(project, window, cx)
+    });
+    until(&shell, cx, "the subjects are listed", |cx| {
+        shown(cx, "project-settings-subject-memory")
+    });
+    settle(&shell, cx);
+    for (subject, drawn) in [
+        ("overview", "notify-project-report-ring"),
+        ("repositories", "repository-base-choice-."),
+        ("tickets", "tracker-choice"),
+        ("works", "project-model"),
+        ("told", "rules-edit-app"),
+        ("workspaces", "add-teardown"),
+        ("runs", "add-task"),
+        ("ends", "project-reviewers-edit"),
+        ("vault", "project-vault-add"),
+        ("memory", "project-memory-on"),
+    ] {
+        let line = format!("project-settings-subject-{subject}");
+        cx.update(|window, cx| window.click(line, cx));
+        until(&shell, cx, subject, |cx| shown(cx, drawn));
+        settle(&shell, cx);
+        assert_eq!(frames_at_rest(&shell, cx), (0, 0), "{subject}");
+    }
+}
+
+#[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_the_usage_of_a_year(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);

@@ -152,7 +152,17 @@ impl Shell {
         }
         let page = page.clone();
         let frame = cx.new(|cx| Frame::new(page, window, cx));
-        frame.update(cx, |frame, cx| frame.take_focus(window, cx));
+        // Made again while it is shown, its machine read anew, it is where it was.
+        let there = self.history.current().filter(
+            |visit| matches!(&visit.selection, Selection::ProjectSettings(shown) if *shown == name),
+        );
+        let there = there.and_then(|visit| visit.subject);
+        frame.update(cx, |frame, cx| {
+            if there.is_some() {
+                frame.stand(there, window, cx);
+            }
+            frame.take_focus(window, cx)
+        });
         cx.subscribe(&frame, |shell, _, went: &Went, _| {
             shell.history.show_subject(went.0)
         })

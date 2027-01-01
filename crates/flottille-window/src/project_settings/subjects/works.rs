@@ -80,7 +80,10 @@ fn draw(
         crate::not_ready::opens_providers(page.shell.clone()),
     )
     .follows()
-    .models(providers.model_entries())
+    // A project keeps no effort: the model's own.
+    .models(
+        (providers.model_entries().into_iter()).map(|model| model.efforts(Vec::<String>::new())),
+    )
     .compact()
     .unlabelled(name)
     .on_choose(move |chosen, _, _, cx| {

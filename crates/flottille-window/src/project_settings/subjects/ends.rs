@@ -16,7 +16,7 @@ use crate::extensions::review;
 use crate::glyphs;
 use crate::project::repository_label;
 use crate::sentences::say;
-use crate::settings::card::{SettingsCard, part, setting, told};
+use crate::settings::card::{SettingsCard, part, setting, setting_text};
 use crate::settings::subject::{Line, Subject, place};
 
 pub static SUBJECT: Subject<ProjectSettingsPage> = Subject::new(
@@ -134,9 +134,9 @@ fn opens(page: &ProjectSettingsPage, cx: &mut Context<ProjectSettingsPage>) -> A
                 cx,
             ));
     }
-    card.line(told(
+    card.line(setting_text(
         "project-template",
-        Some(say!("project_settings.ends.template").into()),
+        say!("project_settings.ends.template"),
         &saved.unwrap_or_default(),
         say!("settings.subjects.no_text"),
         false,

@@ -8,7 +8,7 @@ use gpui_design_system::{
 };
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, Div, ElementId, InteractiveElement, IntoElement, ParentElement, Pixels,
+    AnyElement, App, Div, ElementId, Hsla, InteractiveElement, IntoElement, ParentElement, Pixels,
     RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _,
     Transformation, Window, div, px, radians,
 };
@@ -244,28 +244,6 @@ pub(crate) fn told(
     cx: &App,
 ) -> Div {
     let p = palette(cx);
-    let text = text.trim();
-    let (said, ink) = match text.is_empty() {
-        true => (SharedString::from(none), p.faint),
-        false => (SharedString::from(text.to_owned()), p.text),
-    };
-    let named = part(id, "text");
-    let mono = mono && !text.is_empty();
-    let said = changing(part(id, "text-change"), said, move |said| {
-        div()
-            .id(named)
-            .reads(said.clone())
-            .map(|d| match mono {
-                true => d.mono_code(),
-                false => d.text_interface(),
-            })
-            .text_color(ink)
-            .line_clamp(TOLD)
-            .text_ellipsis()
-            .child(said)
-            .test_support()
-            .into_any_element()
-    });
     div()
         .w_full()
         .py(space::MD)
@@ -277,14 +255,71 @@ pub(crate) fn told(
                 .id(part(id, "label"))
                 .reads(label.clone())
                 .flex_none()
+                .min_w(crate::design::HEADER)
                 .max_w(crate::design::SELECT)
                 .text_detail()
                 .text_color(p.mute)
                 .child(label)
                 .test_support()
         }))
-        .child(div().flex_1().min_w_0().child(said))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(few_lines(id, text, none, mono, p.text, cx)),
+        )
         .child(div().flex_none().child(button))
+}
+
+/// A line of a card whose value is a text: a few lines of it under its name ([`told`]).
+pub(crate) fn setting_text(
+    id: &str,
+    name: &'static str,
+    text: &str,
+    none: &'static str,
+    mono: bool,
+    button: impl IntoElement,
+    cx: &App,
+) -> Div {
+    let ink = palette(cx).mute;
+    let said = few_lines(id, text, none, mono, ink, cx);
+    setting_over(id, name, Some(said), button, cx)
+}
+
+fn few_lines(
+    id: &str,
+    text: &str,
+    none: &'static str,
+    mono: bool,
+    ink: Hsla,
+    cx: &App,
+) -> AnyElement {
+    let p = palette(cx);
+    let text = text.trim();
+    let small = ink != p.text;
+    let (said, ink) = match text.is_empty() {
+        true => (SharedString::from(none), p.faint),
+        false => (SharedString::from(text.to_owned()), ink),
+    };
+    let named = part(id, "text");
+    let mono = mono && !text.is_empty();
+    changing(part(id, "text-change"), said, move |said| {
+        div()
+            .id(named)
+            .reads(said.clone())
+            .map(|d| match (mono, small) {
+                (true, _) => d.mono_code(),
+                (false, true) => d.text_detail(),
+                (false, false) => d.text_interface(),
+            })
+            .text_color(ink)
+            .line_clamp(TOLD)
+            .text_ellipsis()
+            .child(said)
+            .test_support()
+            .into_any_element()
+    })
+    .into_any_element()
 }
 
 /// The lines of a text that are read before "Edit" shows it whole.

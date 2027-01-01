@@ -13,7 +13,7 @@ use super::groups;
 use crate::a11y::Told as _;
 use crate::design::{Scale as _, step};
 use crate::sentences::say;
-use crate::settings::card::{SettingsCard, setting, told};
+use crate::settings::card::{SettingsCard, setting, setting_text};
 use crate::settings::subject::{Line, Subject, place};
 
 pub static SUBJECT: Subject<ProjectSettingsPage> = Subject::new(
@@ -77,9 +77,9 @@ fn draw(
         let lines: Vec<String> = rare.never.iter().map(|words| line_of(words)).collect();
         let edit = Button::secondary("project-never-edit", say!("common.edit"))
             .on_click(cx.listener(|this, _, window, cx| this.type_rare(Typed::Never, window, cx)));
-        told(
+        setting_text(
             "project-never",
-            Some(say!("project_settings.runs.never").into()),
+            say!("project_settings.runs.never"),
             &lines.join("\n"),
             say!("project_settings.runs.never_none"),
             true,

@@ -22,6 +22,9 @@ use crate::design::{Scale as _, step};
 use crate::sentences::say;
 use crate::settings::Reveal;
 
+/// How much of the ink the line under a link takes.
+const UNDER: f32 = 0.22;
+
 pub(crate) type Goes = Rc<dyn Fn(&mut Window, &mut App)>;
 
 pub(crate) struct Own {
@@ -154,6 +157,7 @@ fn link(id: ElementId, words: SharedString, goes: Goes, p: Palette) -> AnyElemen
             .aria_label(words.clone())
             .cursor_pointer()
             .underline()
+            .text_decoration_color(p.text.opacity(UNDER))
             .child(words)
             .presses(move |_, window, cx| goes(window, cx)),
         move |link, t| link.text_color(mix(p.mute, p.text, t)),

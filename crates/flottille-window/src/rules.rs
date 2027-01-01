@@ -841,9 +841,14 @@ impl Render for RulesEditor {
                     .gap(space::XS)
                     .cursor_pointer()
                     .text_detail()
-                    .child(icon(Icon::Chevron).size(px(12.)).with_transformation(
-                        Transformation::rotate(radians(-std::f32::consts::FRAC_PI_2 * turned)),
-                    ))
+                    .child(
+                        icon(Icon::Chevron)
+                            .size(px(12.))
+                            .text_color(p.faint)
+                            .with_transformation(Transformation::rotate(radians(
+                                -std::f32::consts::FRAC_PI_2 * turned,
+                            ))),
+                    )
                     .child(SharedString::from(global_name))
                     .presses(cx.listener(|this, _, _, cx| this.toggle_global(cx))),
                 move |d, t| d.text_color(gpui_design_system::color::mix(p.faint, p.text, t)),

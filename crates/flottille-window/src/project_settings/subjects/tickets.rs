@@ -199,10 +199,7 @@ impl ProjectSettingsPage {
     pub fn take_tickets(&mut self, kind: TrackerKind, window: &mut Window, cx: &mut Context<Self>) {
         match kind {
             TrackerKind::None => self.save_tracker(None, cx),
-            TrackerKind::Jira => {
-                self.open_tracker(window, cx);
-                self.choose_tracker(kind, cx);
-            }
+            TrackerKind::Jira => self.open_tracker(window, cx),
             TrackerKind::Github => match self.github_paths().into_iter().next() {
                 Some(repository) => {
                     self.save_tracker(Some(ProjectTracker::Github { repository }), cx)

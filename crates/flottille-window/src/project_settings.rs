@@ -1561,7 +1561,11 @@ impl ProjectSettingsPage {
         lend_field.update(cx, |f, cx| f.set_value(lend_name, window, cx));
         self.lend_open = false;
         self.lend_use = 0;
-        self.tracker_kind = TrackerKind::of(self.tracker.as_ref());
+        // On the page the others are chosen there: only Jira has a dialog.
+        self.tracker_kind = match self.subject {
+            Some(_) => TrackerKind::Jira,
+            None => TrackerKind::of(self.tracker.as_ref()),
+        };
         self.tracker_repository = match &self.tracker {
             Some(ProjectTracker::Github { repository }) => Some(repository.clone()),
             _ => None,

@@ -273,12 +273,11 @@ fn the_file_changed_by_hand_meanwhile_is_what_the_page_shows(cx: &mut TestAppCon
 
     let file = user.project_file("atlas");
     let text = std::fs::read_to_string(&file).unwrap();
+    let edited = text.replace("branch_prefix = \"atlas\"", "branch_prefix = \"by-hand\"");
+    assert_ne!(edited, text);
     std::fs::write(
         &file,
-        format!(
-            "branch_prefix = \"by-hand\"\nmax_children = 3\n{text}\n[pull_requests]\nreviewers = \
-             [\"alice\"]\n"
-        ),
+        format!("{edited}\n[pull_requests]\nreviewers = [\"alice\"]\n"),
     )
     .unwrap();
 
