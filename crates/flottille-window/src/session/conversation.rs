@@ -262,7 +262,7 @@ enum Key {
 }
 
 /// The space between two items of the conversation, kept between the rows of a group.
-fn row_gap() -> Pixels {
+pub(super) fn row_gap() -> Pixels {
     px(18.)
 }
 
@@ -935,10 +935,15 @@ impl ConversationView {
             }
             _ => None,
         };
+        let date = match &self.model.blocks()[at] {
+            Block::DateSet { wake } => page.coming().read(cx).find(wake).cloned(),
+            _ => None,
+        };
         let bot = page.of_bot();
         row.update(cx, |row, _| {
             row.opens = opens;
             row.task = task;
+            row.date = date;
             row.bot = bot;
         });
         self.rows.push(row);
@@ -1193,6 +1198,27 @@ impl ConversationView {
                     row.task = task;
                     // Put back, or not: its button is dimmed no more.
                     row.putting = false;
+                    cx.notify();
+                });
+                self.card_changed(at, cx);
+            }
+        }
+    }
+
+    /// What is coming for a bot was read again: the card of each date that changed is drawn anew.
+    pub(super) fn dates_changed(
+        &mut self,
+        list: &Entity<crate::coming::ComingList>,
+        cx: &mut Context<Self>,
+    ) {
+        for at in 0..self.rows.len() {
+            let Some(Block::DateSet { wake }) = self.model.blocks().get(at) else {
+                continue;
+            };
+            let date = list.read(cx).find(wake).cloned();
+            if self.rows[at].read(cx).date != date {
+                self.rows[at].update(cx, |row, cx| {
+                    row.date = date;
                     cx.notify();
                 });
                 self.card_changed(at, cx);

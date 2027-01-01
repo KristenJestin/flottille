@@ -613,8 +613,6 @@ pub const NO_OPEN_TASK: &str = "No open task.";
 pub const TASK_NO_SESSION: &str = "No session yet.";
 /// What a task's card says of where the task is, a click away (#2124).
 pub const TASK_IN_THE_RAIL: &str = "in the rail";
-/// What the Agents section of a bot's rail says while none of its agents runs.
-pub const NO_AGENT: &str = "No agent running.";
 
 /// Whom a session or a task waits for, as a line says them: `Maya`, `Maya and Noor`, `Maya, Noor
 /// and Sam`.
@@ -669,16 +667,16 @@ pub fn task_rail_group(state: &str, waits: bool) -> usize {
     }
 }
 
-/// What a bot's rail holds, said by its toggle while it is closed: `2 tasks · 1 agent`, `No task`.
-pub fn rail_counts(tasks: usize, agents: usize) -> String {
+/// What a bot's rail holds, said by its toggle while it is closed: `2 tasks · 1 helper`, `No task`.
+pub fn rail_counts(tasks: usize, helpers: usize) -> String {
     let counted = |n: usize, word: &str| format!("{n} {word}{}", if n == 1 { "" } else { "s" });
     let tasks = match tasks {
         0 => "No task".to_owned(),
         n => counted(n, "task"),
     };
-    match agents {
+    match helpers {
         0 => tasks,
-        n => format!("{tasks} · {}", counted(n, "agent")),
+        n => format!("{tasks} · {}", counted(n, "helper")),
     }
 }
 
@@ -936,9 +934,9 @@ mod task_words {
 
     #[test]
     fn the_rail_s_counts() {
-        assert_eq!(rail_counts(2, 1), "2 tasks · 1 agent");
+        assert_eq!(rail_counts(2, 1), "2 tasks · 1 helper");
         assert_eq!(rail_counts(1, 0), "1 task");
-        assert_eq!(rail_counts(0, 2), "No task · 2 agents");
+        assert_eq!(rail_counts(0, 2), "No task · 2 helpers");
     }
 
     #[test]

@@ -4681,6 +4681,11 @@ fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestA
         json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
     )
     .unwrap();
+    // More than its page lists beside the talk.
+    for n in 1..=6 {
+        let asked = json!({"agent": "Ada", "minutes": n * 2880, "why": "Call Maya. Then Noor."});
+        user.call("wake.add", asked).unwrap();
+    }
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "the bot's page", |cx| {
         cx.update(|window, _| window.try_find("bot-header").is_some())
@@ -4701,6 +4706,8 @@ fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestA
         }
         let shown = cx.update(|window, _| window.try_find("rail-tasks-heading").is_some());
         assert!(shown, "its work is in sight, {place}");
+        let more = cx.update(|window, _| window.try_find(flottille_window::coming::MORE).is_some());
+        assert!(more, "what is coming too, {place}");
         assert_eq!(
             frames_at_rest(&shell, cx),
             (0, 0),

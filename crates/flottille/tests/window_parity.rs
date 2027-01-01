@@ -212,9 +212,13 @@ pub const COMMANDS: &[(&str, Place)] = &[
     ("bot remove", Window(&["bot.remove"])),
     // The section Tasks of its page's rail.
     ("bot tasks", Window(&["bot.tasks"])),
-    // The section Coming up of its page's rail, and the Remove of each date there. Setting and
-    // changing one (`wake.add`, `wake.change`) get their form with the redesign.
-    ("bot coming", Window(&["bot.coming", "subscription.cancel"])),
+    // The section Coming up of its page's rail, and the Change and Remove… of each date, in
+    // the dialog of them all and on its card in the talk. Setting one (`wake.add`) gets its form with
+    // the redesign.
+    (
+        "bot coming",
+        Window(&["bot.coming", "subscription.cancel", "wake.change"]),
+    ),
     // The section Listens to of its page's rail, and the buttons of each row there.
     ("bot listens", Window(&["bot.listens"])),
     ("bot listen pause", Window(&["bot.listen_pause"])),

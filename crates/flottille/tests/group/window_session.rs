@@ -49,6 +49,8 @@ mod window_bot_talk;
 mod window_bot_tasks;
 #[path = "../window_bot_tell.rs"]
 mod window_bot_tell;
+#[path = "../window_bot_work.rs"]
+mod window_bot_work;
 #[path = "../window_browser.rs"]
 mod window_browser;
 #[path = "../window_cards.rs"]

@@ -24,6 +24,21 @@ pub fn brief(at: u64, now: u64) -> String {
     message_times::brief(moment(at), moment(now), twelve_hours())
 }
 
+/// When something is due, read at `now`, on a line of a list.
+pub fn due(at: u64, now: u64) -> String {
+    message_times::due(moment(at), moment(now), twelve_hours())
+}
+
+/// A date in full: `Monday 11 January, 08:30`.
+pub fn in_full(at: u64) -> String {
+    message_times::in_full(moment(at), twelve_hours())
+}
+
+/// The time of day at `at`.
+pub fn clock(at: u64) -> String {
+    message_times::clock(moment(at), twelve_hours())
+}
+
 /// The day it is at `ms`, counted since 1970: what a time says changes with it alone.
 pub fn day(ms: u64) -> i64 {
     moment(ms).day()

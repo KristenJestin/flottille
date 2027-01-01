@@ -160,6 +160,11 @@ pub enum Block {
         title: String,
         reason: String,
     },
+    /// A date its bot set or moved (`bot.date_set`): its card, drawn from the date `wake` as it is now
+    /// (the id it was first set under), while it is still to come.
+    DateSet {
+        wake: String,
+    },
     /// Its account's usage limit was reached, or its provider refused it alone (`refused`): the
     /// moment, once per wait, and how it was over: when, and whether it went on by itself.
     Limit {
@@ -833,6 +838,7 @@ pub fn in_sight(block: &Block) -> bool {
         | Block::Links { .. }
         | Block::TaskCard { .. }
         | Block::TaskDropped { .. }
+        | Block::DateSet { .. }
         | Block::Limit { .. }
         | Block::Changed { .. }
         | Block::MessageWaits { .. }
@@ -1462,6 +1468,7 @@ impl Conversation {
                 page.blocks[at],
                 Block::Notice { .. }
                     | Block::TaskDropped { .. }
+                    | Block::DateSet { .. }
                     | Block::Limit { .. }
                     | Block::Changed { .. }
                     | Block::MessageWaits { .. }
@@ -1991,6 +1998,12 @@ impl Conversation {
                     title: text("title"),
                     reason: text("reason"),
                 }));
+                changes
+            }
+            // A date the bot set: its card.
+            "bot.date_set" => {
+                let mut changes = self.close(Some(event.at));
+                changes.extend(self.push(Block::DateSet { wake: text("wake") }));
                 changes
             }
             // A bot that leads this session now, attached to its task, or gave it back (#2127).

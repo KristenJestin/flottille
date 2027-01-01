@@ -984,8 +984,8 @@ impl Render for SessionRail {
                 cx,
             ));
         }
-        // A bot's rail: its open tasks, its agents, what is coming (#2752) and what it listens to
-        // when there is some (#2365),
+        // A bot's rail: its open tasks, and while there is some, what it did lately, its helpers, what
+        // is coming (#2752), its sessions and what it listens to (#2365),
         // each counted by its heading, all in sight at once (#2124, #2251), and what waits for the
         // user, pinned under them as in a session's (#2327); nothing else of a session's.
         if let Some(tasks) = self.bot.clone() {
@@ -1021,26 +1021,17 @@ impl Render for SessionRail {
                 }
             }
             let count = tasks.read(cx).tasks().open.len();
-            let running = self.bot_agents(cx).len();
-            // Before the tree is read, nothing says that no agent runs.
-            let none = rows.is_empty() && !self.agents.is_empty();
+            let helpers = self.bot_agents(cx).len();
+            // One that ends folds away in its section, which goes with the last.
+            let any_helper = helpers > 0 || !rows.is_empty();
+            // With nothing at all, its tasks say so for the whole.
+            let idle = self.is_idle(cx);
+            tasks.update(cx, |tasks, _| tasks.idle = idle);
             let agents = div()
                 .id(AGENTS_LIST)
                 .w_full()
                 .flex()
                 .flex_col()
-                .child(presence(
-                    "rail-agents-none-shown",
-                    none,
-                    div()
-                        .id("rail-agents-none")
-                        .px(space::SM)
-                        .py(space::XS)
-                        .text_detail()
-                        .text_color(p.faint)
-                        .child(flottille_protocol::words::NO_AGENT)
-                        .test_support(),
-                ))
                 .children(rows)
                 .test_support();
             // Until the window read which sections are folded, none is drawn: one the user folded
@@ -1054,81 +1045,93 @@ impl Render for SessionRail {
             if !known {
                 return div().id("rail").size_full().test_support();
             }
-            use crate::bot_tasks as ids;
-            let mut sections = vec![
-                BotSection {
-                    name: ids::TASKS_SECTION,
-                    heading: ids::TASKS_HEADING,
-                    title: "Tasks",
-                    count,
-                    area: ids::TASKS_AREA,
-                    scroll: &self.tasks_scroll,
-                    list: tasks.into_any_element(),
-                },
-                BotSection {
-                    name: ids::AGENTS_SECTION,
-                    heading: ids::AGENTS_HEADING,
-                    title: "Agents",
-                    count: running,
-                    area: ids::AGENTS_AREA,
-                    scroll: &self.agents_scroll,
-                    list: agents.into_any_element(),
-                },
-            ];
-            // Its sessions are no line of the list at the left: they are here, while it has some.
+            // Each of those that come and go is a section while it holds something: it unfolds with
+            // the first and folds away with the last.
+            let lately = self.lately.clone();
+            let any_lately = !tasks.read(cx).lately().is_empty();
+            let coming = self.dates.clone();
+            let any_coming = !coming.read(cx).rows().is_empty();
             let launched = self.bot_sessions.as_ref().map(|(list, _)| list.clone());
-            let any = launched
+            let any_session = launched
                 .as_ref()
                 .is_some_and(|list| !list.read(cx).is_empty(cx));
-            let launched_there = fade("rail-sessions-there", any, PANEL, window, cx);
-            if let Some(list) = launched.filter(|_| launched_there > 0.) {
-                sections.push(BotSection {
-                    name: crate::bots::sessions::SECTION,
-                    heading: crate::bots::sessions::HEADING,
-                    title: say!("bot_page.sessions"),
-                    count: list.read(cx).rows().len(),
-                    area: crate::bots::sessions::AREA,
-                    scroll: &self.sessions_scroll,
-                    list: list.into_any_element(),
-                });
-            }
-            // What is coming is a section only while something is, as what it listens to is.
-            let coming = self.dates.clone();
-            let count = coming.read(cx).rows().len();
-            let coming_there = fade("rail-coming-there", count > 0, PANEL, window, cx);
-            if coming_there > 0. {
-                sections.push(BotSection {
-                    name: crate::coming::SECTION,
-                    heading: crate::coming::HEADING,
-                    title: say!("coming.title"),
-                    count,
-                    area: crate::coming::AREA,
-                    scroll: &self.coming_scroll,
-                    list: coming.clone().into_any_element(),
-                });
-            }
-            // What it listens to is a section only while it listens to something: it unfolds with
-            // the first and folds away with the last.
             let listens = self.listens.clone();
-            let count = listens.as_ref().map_or(0, |list| list.read(cx).count());
-            let there = fade("rail-listens-there", count > 0, PANEL, window, cx);
-            if let Some(list) = listens.clone().filter(|_| there > 0.) {
-                sections.push(BotSection {
-                    name: crate::listens::SECTION,
-                    heading: crate::listens::HEADING,
-                    title: "Listens to",
-                    count,
-                    area: crate::listens::AREA,
-                    scroll: &self.listens_scroll,
-                    list: list.into_any_element(),
-                });
-            }
+            let heard = listens.as_ref().map_or(0, |list| list.read(cx).count());
+            let mut there = |id: &'static str, there: bool| fade(id, there, PANEL, window, cx);
+            let lately_there = there("rail-lately-there", any_lately);
+            let helpers_there = there("rail-agents-there", any_helper);
+            let coming_there = there("rail-coming-there", any_coming);
+            let sessions_there = there("rail-sessions-there", any_session);
+            let listens_there = there("rail-listens-there", heard > 0);
+            use crate::bot_tasks as ids;
+            let mut sections = vec![BotSection {
+                name: ids::TASKS_SECTION,
+                heading: ids::TASKS_HEADING,
+                title: "Tasks",
+                count,
+                there: 1.,
+                area: ids::TASKS_AREA,
+                scroll: &self.tasks_scroll,
+                list: tasks.into_any_element(),
+            }];
+            sections.extend(lately.map(|list| BotSection {
+                name: crate::bot_lately::SECTION,
+                heading: crate::bot_lately::HEADING,
+                title: say!("bot_page.lately"),
+                count: 0,
+                there: lately_there,
+                area: crate::bot_lately::AREA,
+                scroll: &self.lately_scroll,
+                list: list.into_any_element(),
+            }));
+            sections.push(BotSection {
+                name: ids::AGENTS_SECTION,
+                heading: ids::AGENTS_HEADING,
+                title: say!("bot_page.helpers"),
+                count: helpers,
+                there: helpers_there,
+                area: ids::AGENTS_AREA,
+                scroll: &self.agents_scroll,
+                list: agents.into_any_element(),
+            });
+            sections.push(BotSection {
+                name: crate::coming::SECTION,
+                heading: crate::coming::HEADING,
+                title: say!("coming.title"),
+                count: 0,
+                there: coming_there,
+                area: crate::coming::AREA,
+                scroll: &self.coming_scroll,
+                list: coming.into_any_element(),
+            });
+            // Its sessions are no line of the list at the left: they are here.
+            sections.extend(launched.map(|list| BotSection {
+                name: crate::bots::sessions::SECTION,
+                heading: crate::bots::sessions::HEADING,
+                title: say!("bot_page.sessions"),
+                count: list.read(cx).rows().len(),
+                there: sessions_there,
+                area: crate::bots::sessions::AREA,
+                scroll: &self.sessions_scroll,
+                list: list.into_any_element(),
+            }));
+            sections.extend(listens.clone().map(|list| BotSection {
+                name: crate::listens::SECTION,
+                heading: crate::listens::HEADING,
+                title: "Listens to",
+                count: heard,
+                there: listens_there,
+                area: crate::listens::AREA,
+                scroll: &self.listens_scroll,
+                list: list.into_any_element(),
+            }));
+            sections.retain(|section| section.there > 0.);
             let (place, sheet) = self.stands;
             let surface = match place {
                 WorkPlace::Bubble => p.card,
                 _ => crate::design::work(&p),
             };
-            let mut sections: Vec<_> = sections
+            let sections: Vec<_> = sections
                 .into_iter()
                 .map(|section| {
                     let open = self
@@ -1139,17 +1142,7 @@ impl Render for SessionRail {
                     section.drawn(open, &self.page, &rail, surface, window, cx)
                 })
                 .collect();
-            // Those that come and go, after the two that stay.
-            let comes_and_goes = [launched_there, coming_there, there]
-                .into_iter()
-                .filter(|there| *there > 0.);
-            for (section, there) in sections.iter_mut().skip(2).zip(comes_and_goes) {
-                section.there = there;
-            }
-            let removals = [
-                Some(ComingList::confirm(&coming, cx)),
-                listens.map(|list| ListenList::confirm(&list, cx)),
-            ];
+            let removal = listens.map(|list| ListenList::confirm(&list, cx));
             let stacked = |sections, room| crate::rail_layout::Sections {
                 sections,
                 gap: space::MD,
@@ -1172,23 +1165,33 @@ impl Render for SessionRail {
                     let wide = crate::design::WORK - space::SM * 2.;
                     stacked(sections, Some(size(wide, most.max(px(0.))))).into_any_element()
                 }
-                // Its tasks, its agents, then the rest, beside each other.
+                // Its tasks, what it did lately, then the rest, beside each other.
                 WorkPlace::Over => {
                     let inside = sheet.width - space::LG * 2. - space::SM * 2.;
                     let wide = (inside - space::MD * 2.) / 3.;
                     let most = sheet.height * OVER_SHARE;
                     let mut sections = sections.into_iter();
-                    let columns = [1, 1, usize::MAX].map(|count| {
+                    let lately = usize::from(lately_there > 0.);
+                    // The one that comes and goes takes its room as it does: how many sections each
+                    // holds, how far it is there, and the gap before it.
+                    let columns = [
+                        (1, 1., px(0.)),
+                        (lately, lately_there, space::MD),
+                        (usize::MAX, 1., space::MD),
+                    ];
+                    let columns = columns.map(|(count, there, before)| {
                         let part: Vec<_> = sections.by_ref().take(count).collect();
+                        let part = stacked(part, Some(size(wide, most)));
                         div()
                             .flex_none()
-                            .w(wide)
-                            .child(stacked(part, Some(size(wide, most))))
+                            .w(wide * there)
+                            .ml(before * there)
+                            .overflow_hidden()
+                            .child(div().w(wide).child(part))
                     });
                     div()
                         .flex()
                         .items_start()
-                        .gap(space::MD)
                         .children(columns)
                         .into_any_element()
                 }
@@ -1201,7 +1204,7 @@ impl Render for SessionRail {
                 .flex_col()
                 .p(space::SM)
                 .opacity(shown)
-                .children(removals.into_iter().flatten())
+                .children(removal)
                 .child(sections)
                 .child(div().flex_none().child(self.waiting.clone()))
                 .test_support();

@@ -2,6 +2,7 @@
 
 use crate::a11y::Told as _;
 use crate::design::{self, Scale as _, radius, step};
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -22,6 +23,7 @@ use super::SessionPage;
 use super::column::{Column, WorkPlace};
 use super::row::OfBot;
 use crate::bots::ALL_PROJECTS;
+use crate::coming::ComingDialogs;
 use crate::listens::ListenList;
 use crate::sentences::say;
 
@@ -86,6 +88,13 @@ impl Works {
     }
 }
 
+/// Whether each bot whose page was opened had some work, by its id: a page that opens again stands as
+/// it did until its bot's work is read.
+#[derive(Default)]
+struct HadWork(HashMap<String, bool>);
+
+impl gpui_kit::Global for HadWork {}
+
 impl SessionPage {
     /// Whether a question of the bot whose page this is waits for the user.
     pub fn set_bot_waiting(&mut self, waiting: bool, cx: &mut Context<Self>) {
@@ -133,14 +142,17 @@ impl SessionPage {
         }
         // Its sessions' links open on the machine the bot runs on.
         let machine = head.as_ref().and_then(|head| head.bot.machine.clone());
-        let bot = head.as_ref().map(|head| head.bot.id.clone());
+        let bot = head
+            .as_ref()
+            .map(|head| (head.bot.id.clone(), head.bot.name.clone()));
         self.bot_tasks
             .update(cx, |list, _| list.set_bot(bot, machine.clone()));
         if let Some(head) = &head {
-            self.bot_listens
-                .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));
+            self.bot_listens.update(cx, |list, cx| {
+                list.set_bot(&head.bot.name, machine.clone(), cx)
+            });
             self.coming
-                .update(cx, |list, cx| list.set_bot(&head.bot.name, cx));
+                .update(cx, |list, cx| list.set_bot(&head.bot.name, machine, cx));
         }
         // Once, when it becomes a bot's page: its head is set again at each change of its state.
         if let Some(shown) = head.as_ref().map(|head| head.bot.show_work) {
@@ -170,6 +182,8 @@ impl SessionPage {
         // Its page left, nothing says when what it sent is read: its face is its daemon's alone.
         if at_once && self.bot.is_none() {
             self.make_bubbles(cx);
+            let (page, list) = (cx.entity().downgrade(), self.coming.clone());
+            self.coming_dialogs = Some(cx.new(|cx| ComingDialogs::new(page, list, cx)));
             cx.on_release(|page, cx| crate::bots::say_listening(&page.opened.id, false, cx))
                 .detach();
         }
@@ -233,6 +247,28 @@ impl SessionPage {
         &self.coming
     }
 
+    /// The dialogs of what is coming for the bot whose page this is.
+    pub fn coming_dialogs(&self) -> Option<&Entity<ComingDialogs>> {
+        self.coming_dialogs.as_ref()
+    }
+
+    /// Shows all that is coming for the bot, the date `key` open when one is named: a bubble its work
+    /// is in gives way.
+    pub fn open_coming(&mut self, key: Option<String>, _: &mut Window, cx: &mut Context<Self>) {
+        self.bubble_wanted.set(Some(false));
+        if let Some(dialogs) = &self.coming_dialogs {
+            dialogs.update(cx, |dialogs, cx| dialogs.show(key, cx));
+        }
+        cx.notify();
+    }
+
+    /// Change on the card of a date the bot set.
+    pub fn change_date(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(dialogs) = &self.coming_dialogs {
+            dialogs.update(cx, |dialogs, cx| dialogs.change(key, window, cx));
+        }
+    }
+
     /// What the bot listens to, the last section of its rail.
     pub fn bot_listen_list(&self) -> &Entity<ListenList> {
         &self.bot_listens
@@ -259,12 +295,32 @@ impl SessionPage {
 }
 
 impl SessionPage {
-    /// Whether the bot's rail is open, as the user left it for the bot (a session's is); `None`
-    /// until the window read what the daemon keeps.
+    /// Whether the bot's rail is open: as the user left it for the bot (a session's is), else while
+    /// it has something to show. `None` until the window read what the daemon keeps, or whether the
+    /// bot has work.
     pub(super) fn bot_rail_open(&self, cx: &App) -> Option<bool> {
-        match (&self.bot, self.shell.upgrade()) {
-            (Some(head), Some(shell)) => shell.read(cx).bot_rail_open(&head.bot.id),
-            _ => Some(true),
+        let (Some(head), Some(shell)) = (&self.bot, self.shell.upgrade()) else {
+            return Some(true);
+        };
+        match shell.read(cx).bot_rail_kept(&head.bot.id)? {
+            Some(kept) => Some(kept),
+            None if self.bot_tasks.read(cx).is_read() => Some(!self.rail.read(cx).is_idle(cx)),
+            // As it was the last time its page was open, so that nothing moves as it opens again.
+            None => cx.try_global::<HadWork>()?.0.get(&head.bot.id).copied(),
+        }
+    }
+
+    /// Its work was read again: whether it has some is kept for the next time its page opens.
+    pub(super) fn note_work(&self, cx: &mut Context<Self>) {
+        let read = self.bot_tasks.read(cx).is_read();
+        let Some(bot) = self.bot_id().filter(|_| read).map(str::to_owned) else {
+            return;
+        };
+        let has = !self.rail.read(cx).is_idle(cx);
+        let kept = cx.try_global::<HadWork>().and_then(|had| had.0.get(&bot));
+        if kept != Some(&has) {
+            cx.default_global::<HadWork>().0.insert(bot, has);
+            cx.notify();
         }
     }
 
@@ -501,7 +557,7 @@ impl SessionPage {
     /// The bot's work toggled from its header, where it stands on the page: it closes or opens,
     /// kept for the bot.
     fn toggle_rail(&mut self, cx: &mut Context<Self>) {
-        let open = !self.bot_rail_open(cx).unwrap_or(true);
+        let open = !self.bot_rail_open(cx).unwrap_or(false);
         if let (Some(bot), Some(shell)) = (self.bot_id(), self.shell.upgrade()) {
             shell.update(cx, |shell, cx| shell.set_bot_rail(bot, open, cx));
         }

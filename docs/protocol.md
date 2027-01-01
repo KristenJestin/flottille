@@ -4490,12 +4490,14 @@ tasks with `bot_task`, and no method changes one for the user.
 
 #### `bot.coming`
 
-`{"bot"}` → `{"bot", "wakes": […], "routines": […]}`: what is coming for a bot of this machine, in two
-parts, each the next one first (`docs/bots.md`, "What is coming").
+`{"bot"}` → `{"bot", "late": […], "wakes": […], "routines": […]}`: what is coming for a bot of this
+machine, in two parts, each the next one first (`docs/bots.md`, "What is coming"), and before them what
+came late, which it is at now.
 
 ```json
 {"bot": "3f9a1c2b7d04",
- "wakes": [{"wake": "sub-9e8d7c6b5a40", "number": 1, "at": 1799652600000,
+ "late": [],
+ "wakes": [{"wake": "sub-9e8d7c6b5a40", "first": "sub-9e8d7c6b5a40", "number": 1, "at": 1799652600000,
    "why": "the demo: read notes/demo.md"}],
  "routines": [{"routine": "8c1d2e3f4a5b", "name": "Reviews", "schedule": "every day 07:00",
    "at": 1799046000000, "machine": null}],
@@ -4503,7 +4505,10 @@ parts, each the next one first (`docs/bots.md`, "What is coming").
 ```
 
 - `at` is when, in milliseconds: a routine's is its next run. One with none is not there.
-- `wake` is its id, which `wake.change` and `wake.remove` take; `number` what the bot calls it by.
+- `wake` is its id, which `wake.change` and `wake.remove` take; `number` what the bot calls it by; `first`
+  the id it was first set under, which it keeps as it is changed and `bot.date_set` names.
+- `late` holds the wakes whose hour passed while nothing could wake the bot, as long as the turn that
+  reads them runs: `{"wake", "at", "why"}`, `at` the hour it was for and `why` its first line.
 - `machine` is the name of the other machine the routine runs on, `null` for this one.
 - `zone` is whose clocks an hour given to `wake.add` is read on, the machine's: its name, `null` when it
   has none, and how far east of UTC it is now, in seconds.

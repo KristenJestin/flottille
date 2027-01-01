@@ -505,6 +505,14 @@ impl Shell {
                     toast(Toast::failure(say!("coming.not_removed")).detail(why), cx);
                 }
             }
+            Outcome::WakeChanged { refused } => {
+                if let Some(why) = refused {
+                    toast(
+                        Toast::failure(say!("coming.change.refused")).detail(why),
+                        cx,
+                    );
+                }
+            }
             Outcome::Listened { act, refused } => {
                 if let Some(why) = refused {
                     toast(Toast::failure(act.refused()).detail(why), cx);

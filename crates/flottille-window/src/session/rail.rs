@@ -25,6 +25,7 @@ use super::follow::Opened;
 use super::removal::{Removed, removal_toast};
 use super::waiting::RequestKey;
 use crate::actions::Command;
+use crate::bot_lately::LatelyList;
 use crate::bots::BotSessions;
 use crate::browsers::BrowserList;
 use crate::coming::ComingList;
@@ -347,18 +348,20 @@ pub struct SessionRail {
     /// open at first (#1690).
     agents_open: bool,
     workspace_open: bool,
-    /// A bot's page's rail: its open tasks, its agents, what is coming, then what it listens to,
-    /// and no other section (#2124, #2365, #2752). Which are unfolded is the shell's, which keeps it for the bot
+    /// A bot's page's rail: its open tasks, what it did lately, its helpers, what is coming, its
+    /// sessions, then what it listens to, and no other section (#2124, #2365, #2682, #2752). Which are unfolded is the shell's, which keeps it for the bot
     /// (#2251).
     bot: Option<Entity<crate::bot_tasks::TaskList>>,
     listens: Option<Entity<ListenList>>,
+    lately: Option<Entity<LatelyList>>,
     /// Where a bot's stands on its page, and the room that page has.
     stands: (WorkPlace, Size<Pixels>),
     /// The sessions the bot launched, and what redraws the rail as they change.
     bot_sessions: Option<(Entity<BotSessions>, Subscription)>,
     /// How far its Tasks are scrolled within their height.
     tasks_scroll: ScrollHandle,
-    /// The same of its sessions, of what it listens to, and of what is coming.
+    /// The same of what it did lately, its sessions, what it listens to, and what is coming.
+    lately_scroll: ScrollHandle,
     sessions_scroll: ScrollHandle,
     listens_scroll: ScrollHandle,
     coming_scroll: ScrollHandle,
@@ -486,9 +489,11 @@ impl SessionRail {
             agents_open: true,
             bot: None,
             listens: None,
+            lately: None,
             stands: (WorkPlace::Beside, Size::default()),
             bot_sessions: None,
             tasks_scroll: ScrollHandle::new(),
+            lately_scroll: ScrollHandle::new(),
             sessions_scroll: ScrollHandle::new(),
             listens_scroll: ScrollHandle::new(),
             coming_scroll: ScrollHandle::new(),
@@ -862,7 +867,7 @@ impl SessionRail {
         self.renders
     }
 
-    /// Makes it a bot's rail: its tasks, its agents, then what it listens to.
+    /// Makes it a bot's rail: its tasks, those done lately with them, and what it listens to.
     pub(super) fn set_bot(
         &mut self,
         tasks: Entity<crate::bot_tasks::TaskList>,
@@ -871,6 +876,7 @@ impl SessionRail {
     ) {
         cx.observe(&tasks, |_, _, cx| cx.notify()).detach();
         cx.observe(&listens, |_, _, cx| cx.notify()).detach();
+        self.lately = Some(cx.new(|cx| LatelyList::new(tasks.clone(), cx)));
         self.bot = Some(tasks);
         self.listens = Some(listens);
         cx.notify();
@@ -897,6 +903,18 @@ impl SessionRail {
             });
             cx.notify();
         }
+    }
+
+    /// Whether a bot's holds nothing at all: no task open nor done lately, no helper, no session,
+    /// nothing coming, nothing listened to, nothing that waits for the user.
+    pub(super) fn is_idle(&self, cx: &App) -> bool {
+        let tasks = self.bot.as_ref().map(|tasks| tasks.read(cx));
+        tasks.is_none_or(|tasks| tasks.tasks().open.is_empty() && tasks.lately().is_empty())
+            && self.dates.read(cx).rows().is_empty()
+            && self.bot_agents(cx).is_empty()
+            && (self.listens.as_ref()).is_none_or(|list| list.read(cx).count() == 0)
+            && (self.bot_sessions.as_ref()).is_none_or(|(list, _)| list.read(cx).is_empty(cx))
+            && !self.waiting.read(cx).waits()
     }
 
     /// Whether it is a bot's rail.
@@ -1115,13 +1133,14 @@ impl SessionRail {
 /// `ScrollArea` fades there.
 const SECTION_EDGE: Pixels = px(16.);
 
-/// A section of a bot's rail: its name in what the window keeps, its heading, its list and where
-/// it scrolls.
+/// A section of a bot's rail: its name in what the window keeps, its heading, how many it holds (0
+/// where its heading says none), its list and where it scrolls; how far it is there, 0 to 1.
 struct BotSection<'a> {
     name: &'static str,
     heading: &'static str,
     title: &'static str,
     count: usize,
+    there: f32,
     area: &'static str,
     scroll: &'a ScrollHandle,
     list: AnyElement,
@@ -1154,7 +1173,7 @@ impl BotSection<'_> {
                 .into_any_element(),
             list: div().opacity(unfolded).child(self.list).into_any_element(),
             open: unfolded,
-            there: 1.,
+            there: self.there,
             scroll: self.scroll.clone(),
             area: Box::new(move |space, height| {
                 div()

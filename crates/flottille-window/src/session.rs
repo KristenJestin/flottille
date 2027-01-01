@@ -103,7 +103,7 @@ use gpui_kit::{
 
 use crate::actions::Command;
 use crate::browsers::BrowserList;
-use crate::coming::ComingList;
+use crate::coming::{ComingDialogs, ComingList};
 use crate::conversation::VaultAsk;
 use crate::end_led::LedEnd;
 use crate::exceptions::ExceptionList;
@@ -184,6 +184,8 @@ pub struct SessionPage {
     bot_tasks: Entity<crate::bot_tasks::TaskList>,
     /// What is coming for its agent, in its rail: a bot's, or a session's.
     coming: Entity<ComingList>,
+    /// The dialogs of what is coming for a bot, over its page.
+    coming_dialogs: Option<Entity<ComingDialogs>>,
     /// What it listens to, in its rail too.
     bot_listens: Entity<ListenList>,
     /// The providers as the daemon lists them, to name the model an agent runs on.
@@ -452,6 +454,7 @@ impl SessionPage {
             tree: Vec::new(),
             bot_tasks: cx.new(|_| crate::bot_tasks::TaskList::new(shell.clone())),
             coming,
+            coming_dialogs: None,
             bot_listens: {
                 let page = cx.entity().downgrade();
                 cx.new(|_| ListenList::new(page))
@@ -1294,6 +1297,7 @@ impl Render for SessionPage {
             })
             .child(self.run_drawer.clone())
             .child(self.end_modal(cx))
+            .children(self.coming_dialogs.clone())
             // Under the viewer Show all opens.
             .children(self.removal_dialog(cx))
             .child(self.viewer.clone())

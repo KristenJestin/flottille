@@ -23,7 +23,7 @@ const WORK: &str = "bot-rail-toggle";
 const BUBBLE: &str = "bot-work-menu";
 /// The headings of the work, wherever it stands.
 const TASKS: &str = "rail-tasks-heading";
-const AGENTS: &str = "rail-agents-heading";
+const COMING: &str = "rail-coming-heading";
 
 fn add_project(user: &User, name: &str) {
     let folder = user.path(&format!("work/{name}"));
@@ -62,6 +62,16 @@ fn made(user: &User, name: &str, more: Value) -> String {
 
 fn ada(user: &User) -> String {
     made(user, "Ada", json!({"default": true}))
+}
+
+/// Ada, who has something to do: a date.
+fn ada_with_a_date(user: &User) {
+    let id = ada(user);
+    user.call(
+        "wake.add",
+        json!({"agent": id, "minutes": 2880, "why": "Call Maya"}),
+    )
+    .unwrap();
 }
 
 fn window<'a>(
@@ -466,7 +476,7 @@ fn offline_its_state_is_said_once_over_the_field(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn a_wide_sheet_has_its_work_at_the_right(cx: &mut TestAppContext) {
     let user = user();
-    ada(&user);
+    ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1440., 900.), cx);
     its_page(&shell, cx);
     // The least that has it there.
@@ -482,13 +492,13 @@ fn a_wide_sheet_has_its_work_at_the_right(cx: &mut TestAppContext) {
     // Under the header, which goes over the whole page.
     assert!(work.top() >= bounds(cx, "session-header").bottom());
     assert_eq!(bounds(cx, "session-header").size.width, page.size.width);
-    assert!(present(cx, TASKS) && present(cx, AGENTS));
+    assert!(present(cx, TASKS) && present(cx, COMING));
 }
 
 #[gpui_kit::test]
 fn a_tall_sheet_has_it_over_the_talk(cx: &mut TestAppContext) {
     let user = user();
-    ada(&user);
+    ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1240., 1300.), cx);
     its_empty_page(&shell, cx);
     sheet(&shell, cx, 968., 1300.);
@@ -504,9 +514,9 @@ fn a_tall_sheet_has_it_over_the_talk(cx: &mut TestAppContext) {
         "as tall as what it holds: {work:?}"
     );
     // Its parts are beside each other.
-    let (tasks, agents) = (bounds(cx, TASKS), bounds(cx, AGENTS));
-    assert_eq!(tasks.top(), agents.top());
-    assert!(tasks.right() <= agents.left());
+    let (tasks, coming) = (bounds(cx, TASKS), bounds(cx, COMING));
+    assert_eq!(tasks.top(), coming.top());
+    assert!(tasks.right() <= coming.left());
 
     // Its button folds it away over frames, and gives it back.
     let full = work.size.height;
@@ -533,7 +543,7 @@ fn a_tall_sheet_has_it_over_the_talk(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn any_other_sheet_has_it_in_a_bubble(cx: &mut TestAppContext) {
     let user = user();
-    ada(&user);
+    ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1240., 900.), cx);
     let page = its_page(&shell, cx);
     sheet(&shell, cx, 968., 900.);
@@ -541,7 +551,7 @@ fn any_other_sheet_has_it_in_a_bubble(cx: &mut TestAppContext) {
     let field = bounds(cx, "reply");
 
     click(&shell, cx, WORK);
-    assert!(present(cx, TASKS) && present(cx, AGENTS));
+    assert!(present(cx, TASKS) && present(cx, COMING));
     let (bubble, button) = (bounds(cx, BUBBLE), bounds(cx, WORK));
     assert!(bubble.top() >= button.bottom(), "under its button");
     assert!(
@@ -561,7 +571,7 @@ fn any_other_sheet_has_it_in_a_bubble(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn the_sheet_s_own_size_chooses_the_place_of_its_work(cx: &mut TestAppContext) {
     let user = user();
-    ada(&user);
+    ada_with_a_date(&user);
     let (shell, cx) = window(&user, (1440., 900.), cx);
     its_page(&shell, cx);
     let mut place = |wide: f32, high: f32| {

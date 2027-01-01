@@ -250,11 +250,17 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
         "the line unfolds into the rail: {heights:?}"
     );
 
-    update(&mcp, id, json!({"state": "in_progress"}));
-
-    until(&shell, cx, "the new state", |cx| {
-        label(cx, task_line_id(id)).as_deref() == Some("Fix the login · In progress")
-    });
+    // To another group and back is `window_bot_work.rs`'s: here it changes in its own.
+    let whom = |name: &str| json!({"waits_for": [name], "why": "review of #12"});
+    update(&mcp, id, whom("Maya"));
+    let said = |cx: &mut VisualTestContext, name: &str| {
+        let whole = format!("Fix the login · Waits for {name} · review of #12");
+        label(cx, task_line_id(id)) == Some(whole)
+    };
+    until(&shell, cx, "whom it waits for", |cx| said(cx, "Maya"));
+    settle(&shell, cx);
+    update(&mcp, id, whom("Noor"));
+    until(&shell, cx, "the new state", |cx| said(cx, "Noor"));
     // Its mark fades in from part of the way: drawn halfway between, then whole.
     let mark = gpui_kit::ElementId::Name(format!("bot-task-{id}-mark").into());
     let mut fades = vec![gpui_design_system::seen::seen(mark.clone())];
@@ -267,10 +273,7 @@ fn a_task_s_line_unfolds_as_it_comes_and_its_state_cross_fades(cx: &mut TestAppC
         "the state cross-fades: {fades:?}"
     );
     assert_eq!(fades.last(), Some(&Some(1.0)), "{fades:?}");
-    assert_eq!(
-        label(cx, task_line_id(id)).as_deref(),
-        Some("Fix the login · In progress")
-    );
+    assert!(said(cx, "Noor"));
 }
 
 #[gpui_kit::test]
