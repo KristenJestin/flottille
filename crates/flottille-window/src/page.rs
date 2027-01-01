@@ -79,6 +79,10 @@ pub struct MainArea {
     settings_frame: Option<Entity<Frame<SettingsPage>>>,
     /// The open project's settings page.
     project_settings: Option<Entity<ProjectSettingsPage>>,
+    /// Its frame, while the settings are pages.
+    project_frame: Option<Entity<Frame<ProjectSettingsPage>>>,
+    /// How wide the main area is, which a frame just made is told.
+    width: Pixels,
     /// The services page, one for the window's life.
     services: Entity<ServicesPage>,
     /// Since when Flottille has not answered the window, in ms after the epoch: said in a banner
@@ -134,6 +138,8 @@ impl MainArea {
             settings,
             settings_frame,
             project_settings: None,
+            project_frame: None,
+            width: px(0.),
             services,
             not_answering: None,
             restarting: false,
@@ -312,14 +318,29 @@ impl MainArea {
         self.settings_frame.as_ref()
     }
 
-    /// Whether `page` is a modal over the page, which stays as it is: a project's settings, and
-    /// Settings while they are no page of their own.
-    fn is_modal(&self, page: &Page) -> bool {
-        match page {
-            Page::Settings => self.settings_frame.is_none(),
-            Page::ProjectSettings { .. } => true,
-            _ => false,
+    /// The page of the open project's settings, while they are one.
+    pub fn project_frame(&self) -> Option<&Entity<Frame<ProjectSettingsPage>>> {
+        self.project_frame.as_ref()
+    }
+
+    /// The frame of the settings of the project shown from now on, before they are.
+    pub fn set_project_frame(
+        &mut self,
+        frame: Option<Entity<Frame<ProjectSettingsPage>>>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(frame) = &frame {
+            let width = self.width;
+            frame.update(cx, |frame, cx| frame.set_width(width, cx));
         }
+        self.project_frame = frame;
+    }
+
+    /// Whether `page` is a modal over the page, which stays as it is: the settings, a machine's or a
+    /// project's, while they are no page of their own.
+    fn is_modal(&self, page: &Page) -> bool {
+        matches!(page, Page::Settings | Page::ProjectSettings { .. })
+            && self.settings_frame.is_none()
     }
 
     /// What is shown: the modal open, else the page.
@@ -491,7 +512,11 @@ impl MainArea {
 
     /// How wide the main area is, which says how many columns the settings have.
     pub fn set_width(&mut self, width: gpui_kit::Pixels, cx: &mut Context<Self>) {
+        self.width = width;
         if let Some(frame) = &self.settings_frame {
+            frame.update(cx, |frame, cx| frame.set_width(width, cx));
+        }
+        if let Some(frame) = &self.project_frame {
             frame.update(cx, |frame, cx| frame.set_width(width, cx));
         }
     }
@@ -603,18 +628,21 @@ impl Render for MainArea {
             ),
             Page::Project { .. } => page.children(self.project.clone()),
             Page::Session { .. } => page.children(sessions),
-            // A modal, never the page under it.
-            Page::ProjectSettings { .. } => page,
+            // None while they are a modal, never the page under it.
+            Page::ProjectSettings { .. } => page.children(self.project_frame.clone()),
             Page::Settings => page.children(self.settings_frame.clone()).child(said),
             Page::Services => page.child(self.services.clone()),
         };
         let page = page.children(veil);
         let modal = self.modal_layer(window, cx);
         // A project's settings' own dialogs, after their modal: over it, under the host's.
-        let dialogs = match &self.last_project_settings {
-            Some(settings) if matches!(self.last_modal, Some(Page::ProjectSettings { .. })) => {
+        let dialogs = match (&self.last_project_settings, &self.project_settings) {
+            (Some(settings), _)
+                if matches!(self.last_modal, Some(Page::ProjectSettings { .. })) =>
+            {
                 ProjectSettingsPage::dialogs(settings, window, cx)
             }
+            (None, Some(settings)) => ProjectSettingsPage::dialogs(settings, window, cx),
             _ => Vec::new(),
         };
         root.flex()

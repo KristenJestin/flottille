@@ -539,6 +539,20 @@ heading of a card over a list whose rows come and go. The services of a machine 
 output is read each second while something is unfolded or open, and what did not change draws
 nothing. **[test]** `window_settings_uses.rs`.
 
+**A project's settings are the same page** (#2709): ten subjects of their own, one file each of
+`src/project_settings/subjects/`, in the same frame, which the project's page fills (`Framed`) with
+the way back to the projects over its list.
+
+- **A value that follows every project's, or is the project's own, is drawn one way**:
+  `settings::own::Own`. "As everywhere" under its name leads to its line in Settings; its own, it says
+  "Only here", what it is everywhere, and "Follow it" takes it back. A subject never draws that mark
+  itself.
+- **What few need is under "More"**, the last fold of its subject (`ProjectSettingsPage::more`), and
+  its line unfolds it (`open_more`): nothing a project sets is in its file alone. What is typed there
+  has one dialog (`project_settings/rare.rs`).
+- Its file is the user's to edit by hand: `project.changed` has all of it read again
+  (`read_all`), and what is typed in a dialog open stays.
+
 ## The look
 
 The window's values are in one module, `crates/flottille-window/src/design.rs`: the colours in both

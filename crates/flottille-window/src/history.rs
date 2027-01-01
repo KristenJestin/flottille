@@ -16,7 +16,7 @@ pub struct Visit {
     /// For a project's page, the tab that is a place of its own (Progress or Routines) when it
     /// was the one shown; `None` for Work and the lists.
     pub tab: Option<PageTab>,
-    /// For the page of the settings, the subject shown; `None` on the list of a narrow one.
+    /// For a page of settings, the subject shown; `None` on the list of a narrow one.
     pub subject: Option<&'static str>,
 }
 
@@ -24,6 +24,14 @@ pub struct Visit {
 pub enum Way {
     Back,
     Forward,
+}
+
+/// Whether `selection` is a page of settings, each of whose subjects is a place.
+fn has_subjects(selection: &Selection) -> bool {
+    matches!(
+        selection,
+        Selection::Settings | Selection::ProjectSettings(_)
+    )
 }
 
 #[derive(Debug, Default)]
@@ -74,17 +82,17 @@ impl History {
         });
     }
 
-    /// The user went to `subject` in the settings: each is a place of its own.
+    /// The user went to `subject` in the settings, a machine's or a project's: each is a place of its own.
     pub fn show_subject(&mut self, subject: Option<&'static str>) {
         let Some(current) = self.current() else {
             return;
         };
-        if current.selection != Selection::Settings || current.subject == subject {
+        if !has_subjects(&current.selection) || current.subject == subject {
             return;
         }
-        let machine = current.machine.clone();
+        let (selection, machine) = (current.selection.clone(), current.machine.clone());
         self.push(Visit {
-            selection: Selection::Settings,
+            selection,
             machine,
             agent: None,
             tab: None,
@@ -95,7 +103,7 @@ impl History {
     /// The settings just opened show `subject`: the same place says it.
     pub fn stand_on_subject(&mut self, subject: Option<&'static str>) {
         if let Some(current) = self.visits.get_mut(self.at)
-            && current.selection == Selection::Settings
+            && has_subjects(&current.selection)
         {
             current.subject = subject;
         }

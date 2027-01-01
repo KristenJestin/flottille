@@ -9,7 +9,7 @@
 //! `--project` opens a project's page, `--add-project` the "Add a project" modal with the
 //! repositories detected in a folder, `--new-project` the same for one made from nothing, `--session` opens a session's page (`--agent` then reads one of its sub-agents), `--closed` closes
 //! the list at the left to its faces and `--panel` opens one of its panels, `--rail` the session page's drawer (in a window narrower than
-//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject, `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
+//! three columns), `--settings` the settings, `--settings-page` the page they will be (`settings/frame.rs`) on a subject (one of the project's with `--project-settings`), `--new-session` the dialog that starts a session, what to do written in it, `--menu` one of its
 //! pickers, `--new-workspace` the project page's new-workspace modal, `--add-command`,
 //! `--edit-command`, `--add-skill` and `--edit-skill` the modals of the Commands and Skills
 //! sections, `--edit-task` and `--edit-setup` those of the Tasks and Setup sections, `--run-task`
@@ -233,6 +233,11 @@ fn main() {
                         }
                         if let Some(name) = project_settings.clone() {
                             shell.open(Selection::ProjectSettings(name), window, cx);
+                            let frame = shell.main().read(cx).project_frame().cloned();
+                            if let (Some(frame), Some(subject)) = (frame, &subject) {
+                                frame
+                                    .update(cx, |frame, cx| frame.lead_to(subject, "", window, cx));
+                            }
                         }
                         if closed {
                             shell.toggle_list(window, cx);

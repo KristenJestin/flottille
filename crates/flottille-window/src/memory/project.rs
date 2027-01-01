@@ -104,7 +104,25 @@ impl ProjectMemory {
         }
     }
 
-    fn on(&self) -> bool {
+    pub(crate) fn is_known(&self) -> bool {
+        self.said.is_some()
+    }
+
+    /// Whether the memory is on on this machine: off there, it is off everywhere.
+    pub(crate) fn is_on_everywhere(&self) -> bool {
+        self.said.as_ref().is_some_and(|said| said["on"] != false)
+    }
+
+    pub(crate) fn is_switching(&self) -> bool {
+        self.switching.is_some()
+    }
+
+    /// Whether the project keeps nothing, its own way or every project's.
+    pub(crate) fn is_off(&self) -> bool {
+        self.is_known() && !(self.is_on_everywhere() && self.on())
+    }
+
+    pub(crate) fn on(&self) -> bool {
         self.switching.unwrap_or_else(|| {
             self.said
                 .as_ref()
@@ -112,7 +130,7 @@ impl ProjectMemory {
         })
     }
 
-    fn flip(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn flip(&mut self, cx: &mut Context<Self>) {
         let on = !self.on();
         self.switching = Some(on);
         self.ask(
@@ -128,7 +146,7 @@ impl ProjectMemory {
 impl Render for ProjectMemory {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // Shown while the memory is on on this machine: off there, it is off everywhere.
-        let shown = self.said.as_ref().is_some_and(|said| said["on"] != false);
+        let shown = self.is_on_everywhere();
         let body = div().p(space::LG).flex().flex_col().child(
             Switch::new(
                 "project-memory-on",

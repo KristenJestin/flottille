@@ -11,6 +11,7 @@ use crate::page::Page;
 use crate::project::NewWorkspace;
 use crate::project_settings::ProjectSettingsPage;
 use crate::rename::RenameSession;
+use crate::settings::frame::{Frame, Went};
 use crate::tree::ProjectNode;
 
 pub(super) type Forms = (Entity<Composer>, Entity<NewWorkspace>);
@@ -94,11 +95,14 @@ impl Shell {
     ) -> Option<Entity<ProjectSettingsPage>> {
         let Page::ProjectSettings { name } = page else {
             self.project_settings = None;
+            self.main
+                .update(cx, |main, cx| main.set_project_frame(None, cx));
             return None;
         };
         if let Some(open) = self.project_settings.clone()
             && open.read(cx).name() == name
         {
+            self.frame_project_settings(&open, window, cx);
             return Some(open);
         }
         let this = cx.entity().downgrade();
@@ -116,11 +120,45 @@ impl Shell {
         // The Tracker's dialog says the state of its key, and lends it to a connection.
         self.perform(Command::Vault);
         self.perform(Command::FeatureKeys);
+        self.project_settings = Some(made.clone());
+        self.feed_project_settings(cx);
+        self.frame_project_settings(&made, window, cx);
         if let Some((_, at)) = self.reveal_asked.take_if(|(project, _)| project == name) {
+            if let Some(frame) = self.main.read(cx).project_frame().cloned() {
+                let (subject, place) = at.place();
+                frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
+            }
             made.update(cx, |page, cx| page.reveal(at, cx));
         }
-        self.project_settings = Some(made.clone());
         Some(made)
+    }
+
+    /// The settings `page` in the frame of the main area, while the settings are pages. The same
+    /// project's, of another machine or made again, keep the frame, which stays on its subject.
+    fn frame_project_settings(
+        &mut self,
+        page: &Entity<ProjectSettingsPage>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !crate::settings::frame::as_page(cx) {
+            return;
+        }
+        let name = page.read(cx).name().to_owned();
+        let there = self.main.read(cx).project_frame().cloned();
+        if let Some(frame) = there.filter(|frame| frame.read(cx).page().read(cx).name() == name) {
+            frame.update(cx, |frame, cx| frame.set_page(page.clone(), cx));
+            return;
+        }
+        let page = page.clone();
+        let frame = cx.new(|cx| Frame::new(page, window, cx));
+        frame.update(cx, |frame, cx| frame.take_focus(window, cx));
+        cx.subscribe(&frame, |shell, _, went: &Went, _| {
+            shell.history.show_subject(went.0)
+        })
+        .detach();
+        self.main
+            .update(cx, |main, cx| main.set_project_frame(Some(frame), cx));
     }
 
     /// The form that adds a project.

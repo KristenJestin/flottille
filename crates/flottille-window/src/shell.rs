@@ -1141,14 +1141,13 @@ impl Shell {
         shell
     }
 
-    /// Whether `selection` is shown as a modal over the page: a project's settings, and Settings
-    /// while they are no page of their own (`settings/frame.rs`).
+    /// Whether `selection` is shown as a modal over the page: the settings, a machine's or a
+    /// project's, while they are no page of their own (`settings/frame.rs`).
     fn is_modal(&self, selection: &Selection, cx: &App) -> bool {
-        match selection {
-            Selection::Settings => self.main.read(cx).settings_frame().is_none(),
-            Selection::ProjectSettings(_) => true,
-            _ => false,
-        }
+        matches!(
+            selection,
+            Selection::Settings | Selection::ProjectSettings(_)
+        ) && self.main.read(cx).settings_frame().is_none()
     }
 
     /// Whether what is shown is a modal over the page.

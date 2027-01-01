@@ -898,8 +898,7 @@ impl Shell {
             section.update(cx, |section, cx| section.read(cx));
         }
         if edited && let Some(page) = self.project_settings.clone() {
-            let section = page.read(cx).repositories().clone();
-            section.update(cx, |section, cx| section.read(cx));
+            page.update(cx, |page, cx| page.read_all(cx));
         }
     }
 

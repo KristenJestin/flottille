@@ -29,7 +29,7 @@ use gpui_design_system::{
 use gpui_kit::base::input::{Input, InputEvent, InputState};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, ElementId, Entity, Focusable as _,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, ElementId, Entity, Focusable as _,
     InteractiveElement, IntoElement, ParentElement, Point, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, TestSupportExt as _, WeakEntity, Window, div,
     px, relative,
@@ -50,11 +50,19 @@ use crate::project::{only_at_root, repository_label};
 use crate::project_removal::ProjectRemoval;
 use crate::repositories::{ProjectRepositories, RepositoryInfo};
 use crate::rules::RulesEditor;
+use crate::sentences::say;
 use crate::setup::SetupSection;
 use crate::skills::SkillsSection;
 use crate::tasks::TasksSection;
 use crate::vault::{FeatureKeyRow, VaultEntry};
 use crate::workspaces_folder::WorkspacesFolder;
+
+mod page;
+mod rare;
+pub mod subjects;
+
+pub use page::People;
+pub use rare::{Rare, Typed};
 
 /// A text field in Flottille's colours.
 pub fn styled_input(
@@ -421,10 +429,14 @@ fn repository_saved(path: &str) -> String {
 /// What a save of `project.set_settings` is for, said in its toast.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Saving {
-    Forge { path: String },
+    Forge {
+        path: String,
+    },
     Tracker,
     BranchPrefix,
     Windows,
+    /// Another key of `project.set_settings`.
+    Key(&'static str),
 }
 
 impl Saving {
@@ -435,6 +447,7 @@ impl Saving {
             Saving::Tracker => TRACKER_SAVED.to_owned(),
             Saving::BranchPrefix => PREFIX_SAVED.to_owned(),
             Saving::Windows => "windows".to_owned(),
+            Saving::Key(key) => (*key).to_owned(),
         }
     }
 
@@ -447,6 +460,7 @@ impl Saving {
             Saving::Tracker => "The tracker was not saved".to_owned(),
             Saving::BranchPrefix => "The branch prefix was not saved".to_owned(),
             Saving::Windows => "The switch of the windows was not saved".to_owned(),
+            Saving::Key(_) => say!("project_settings.not_saved", project = name),
         }
     }
 }
@@ -624,6 +638,16 @@ pub struct ProjectSettingsPage {
     /// Its agents' runs may open windows on the user's screen: what the file says, or what the
     /// switch asks while it is saved.
     windows: bool,
+    /// What few projects set; none for a machine of a version that does not say it.
+    rare: Option<Rare>,
+    /// The dialog of what is typed of it.
+    typed: rare::Form,
+    /// Who has the project: its machines, its bots, and what a model is chosen among.
+    people: People,
+    /// The folds open, by their subject.
+    unfolded: std::collections::BTreeSet<&'static str>,
+    /// The subject drawn, while the settings are a page (`settings/frame.rs`).
+    subject: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -709,6 +733,12 @@ impl ProjectSettingsPage {
             cx.observe(&teardown, |_, _, cx| cx.notify()),
             // The prefix warns when the format refuses it.
             cx.observe(&branch_format, |_, _, cx| cx.notify()),
+            // Drawn by the subjects of the page.
+            cx.observe(&title_rule, |_, _, cx| cx.notify()),
+            cx.observe(&pull_request_template, |_, _, cx| cx.notify()),
+            cx.observe(&workspaces, |_, _, cx| cx.notify()),
+            cx.observe(&notifications, |_, _, cx| cx.notify()),
+            cx.observe(&memory, |_, _, cx| cx.notify()),
         ];
         Self {
             shell,
@@ -774,6 +804,11 @@ impl ProjectSettingsPage {
             prefix_form: Opened::default(),
             prefix_error: None,
             windows: false,
+            rare: None,
+            typed: rare::Form::default(),
+            people: People::default(),
+            unfolded: Default::default(),
+            subject: None,
             _subscriptions: [observed, checked, focused]
                 .into_iter()
                 .chain(counted)
@@ -939,13 +974,36 @@ impl ProjectSettingsPage {
             return;
         }
         self.windows = !self.windows;
-        // Only the setting: the tracker is given as it stands, so the save writes nothing else.
-        let settings = json!({
-            "name": self.name,
-            "tracker": self.tracker,
-            "windows": self.windows,
-        });
-        self.send(settings, For::no_form(Saving::Windows), cx);
+        let keys = json!({"windows": self.windows});
+        self.save_keys(keys, For::no_form(Saving::Windows), cx);
+    }
+
+    /// Saves `keys` of `project.set_settings` alone: the forges are left out and the tracker is given
+    /// as it stands, so nothing else is written.
+    fn save_keys(&mut self, keys: Value, asked: For<Saving>, cx: &mut Context<Self>) {
+        let mut settings = json!({"name": self.name, "tracker": self.tracker});
+        for (key, value) in keys.as_object().into_iter().flatten() {
+            settings[key] = value.clone();
+        }
+        self.send(settings, asked, cx);
+    }
+
+    /// Saves `keys` of the repository at `path` alone, its forge as it is declared.
+    fn save_repository(
+        &mut self,
+        path: &str,
+        keys: Value,
+        asked: For<Saving>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = self.forms.iter().find(|form| form.path == path) else {
+            return;
+        };
+        let mut repository = json!({"path": path, "forge": form.declared});
+        for (key, value) in keys.as_object().into_iter().flatten() {
+            repository[key] = value.clone();
+        }
+        self.save_keys(json!({"repositories": [repository]}), asked, cx);
     }
 
     /// The command lines its forges and tracker need, checked.
@@ -1089,11 +1147,13 @@ impl ProjectSettingsPage {
             }
             let dialog = self.dialog.answered(&asked, read.is_ok());
             let prefix = self.prefix_form.answered(&asked, read.is_ok());
+            let typed = self.typed.opened.answered(&asked, read.is_ok());
             match &read {
                 Ok(_) => wrote_prefix = prefix,
                 Err(why) if dialog => self.dialog_error = Some(why.clone().into()),
                 // A prefix refused is said under its field, and its dialog stays (rule 3).
                 Err(why) if prefix => self.prefix_error = Some(why.clone().into()),
+                Err(why) if typed => self.typed.error = Some(why.clone().into()),
                 Err(why) => toast(
                     Toast::failure(asked.what.refused(&self.name)).detail(why.clone()),
                     cx,
@@ -1184,6 +1244,7 @@ impl ProjectSettingsPage {
         }
         self.branch_prefix = kept;
         self.windows = settings["windows"] == true;
+        self.rare = Rare::of(&settings);
         self.open_next(window, cx);
         cx.notify();
     }
@@ -2082,7 +2143,8 @@ impl ProjectSettingsPage {
         }
     }
 
-    fn repositories_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The rows follow the repositories as they were last read.
+    fn sync_repositories(&mut self, cx: &mut Context<Self>) {
         let read = self.repositories.read(cx).repositories().cloned();
         // A row says its forge, which only the settings' read knows: the list waits for it.
         if let Some(read) = read.as_ref().filter(|_| self.has_read_settings()) {
@@ -2098,6 +2160,11 @@ impl ProjectSettingsPage {
                 );
             self.repository_rows.sync(rows, now, cx.reduce_motion());
         }
+    }
+
+    fn repositories_section(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_repositories(cx);
+        let read = self.repositories.read(cx).repositories().cloned();
         let drawn: Vec<_> = self
             .repository_rows
             .rows()
@@ -2986,11 +3053,38 @@ impl ProjectSettingsPage {
         self.revealed.as_ref()
     }
 
+    /// The machine whose page this is (`None`: this one).
+    pub fn machine(&self) -> Option<&str> {
+        self.shell.machine()
+    }
+
+    /// Its file was edited, by hand or from elsewhere: all it says is read again. What is typed in a
+    /// dialog open stays.
+    pub(crate) fn read_all(&mut self, cx: &mut Context<Self>) {
+        let read = Command::ReadProjectSettings(self.name.clone());
+        crate::commands::perform_later(&self.shell, read, cx);
+        self.repositories.update(cx, |section, cx| section.read(cx));
+        self.programs.update(cx, |checks, cx| checks.reread(cx));
+        self.commands.update(cx, |section, cx| section.read(cx));
+        self.skills.update(cx, |section, cx| section.read(cx));
+        self.tasks.update(cx, |section, cx| section.read(cx));
+        self.setup.update(cx, |section, cx| section.read(cx));
+        self.commit_checks
+            .update(cx, |section, cx| section.read(cx));
+        self.memory.update(cx, |section, cx| section.read(cx));
+        self.rules.update(cx, |rules, cx| rules.read(cx));
+        self.workspaces.update(cx, |section, cx| section.read(cx));
+    }
+
     /// Reads what the Repositories tab shows again, in silence: the programs its forges and
     /// tracker need and the repositories of the folder. Asked when the tab opens and each time
     /// the window takes the focus back while it is shown; nothing while another tab is.
     fn read_again(&mut self, cx: &mut Context<Self>) {
-        if SECTIONS[self.tab.min(SECTIONS.len() - 1)].0 != "repositories" {
+        let shown = match self.subject {
+            Some(subject) => matches!(subject, "repositories" | "tickets"),
+            None => SECTIONS[self.tab.min(SECTIONS.len() - 1)].0 == "repositories",
+        };
+        if !shown {
             return;
         }
         self.programs.update(cx, |checks, cx| checks.refresh(cx));
@@ -3080,19 +3174,35 @@ impl ProjectSettingsPage {
         }
     }
 
-    /// The Vault tab: the entries the project sees, its own first, then every project's, each
-    /// the row of Settings' Vault (never a value). "New entry" and a row open that page's own
-    /// dialog, and the list follows the vault's changes as the daemon announces them.
-    fn vault_tab(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
-        let seen = self.vault_seen();
+    /// The rows follow the keys the project sees, once the vault was read.
+    fn sync_vault(&mut self, cx: &mut Context<Self>) {
         if self.vault_read {
             let now = cx.background_executor().now();
             self.vault_rows.sync(
-                seen.iter().map(|e| (e.name.clone(), e.clone())),
+                self.vault_seen().into_iter().map(|e| (e.name.clone(), e)),
                 now,
                 cx.reduce_motion(),
             );
         }
+    }
+
+    /// The row of a key opens the vault's own form on it.
+    fn opens_key(&self, key: &str, row: ListRow) -> ListRow {
+        let (shell, name) = (self.shell.clone(), key.to_owned());
+        row.on_click(move |_, window, cx| {
+            shell
+                .update(cx, |shell, cx| {
+                    shell.replace_vault_entry_for(&name, window, cx)
+                })
+                .ok();
+        })
+    }
+
+    /// The Vault tab: the entries the project sees, its own first, then every project's, each
+    /// the row of Settings' Vault (never a value). "New entry" and a row open that page's own
+    /// dialog, and the list follows the vault's changes as the daemon announces them.
+    fn vault_tab(&mut self, cx: &mut Context<Self>) -> gpui_kit::AnyElement {
+        self.sync_vault(cx);
         let drawn: Vec<_> = self
             .vault_rows
             .rows()
@@ -3101,24 +3211,12 @@ impl ProjectSettingsPage {
         let mut list = ListCard::new("project-vault-list");
         let vault = self.shell.upgrade().map(|shell| shell.read(cx).vault(cx));
         for (key, placement, entry) in drawn {
-            let (shell, name) = (self.shell.clone(), key.clone());
             let waits = vault
                 .as_ref()
                 .is_some_and(|vault| vault.read(cx).is_opening(&key, cx));
-            let row = crate::vault::entry_row(
-                ElementId::Name(format!("project-vault-{key}").into()),
-                &entry,
-                true,
-                cx,
-            )
-            .on_click(move |_, window, cx| {
-                shell
-                    .update(cx, |shell, cx| {
-                        shell.replace_vault_entry_for(&name, window, cx)
-                    })
-                    .ok();
-            });
-            let row = said_opening(row, waits);
+            let id = ElementId::Name(format!("project-vault-{key}").into());
+            let row = crate::vault::entry_row(id, &entry, true, cx);
+            let row = said_opening(self.opens_key(&key, row), waits);
             list = list.item(
                 ElementId::Name(format!("project-vault-item-{key}").into()),
                 placement,
@@ -3414,45 +3512,11 @@ impl ProjectSettingsPage {
 }
 
 impl ProjectSettingsPage {
-    /// What the modal's header holds beside the project's name: its folder under it, and its
-    /// menu and the machine's picker on its right. Made with the page read: the main area draws
-    /// it and writes nothing of the page (#2019).
-    pub fn modal_header(
-        this: &Entity<Self>,
-        window: &mut Window,
-        cx: &mut App,
-    ) -> (AnyElement, Vec<AnyElement>) {
+    /// What the page says of its read, and of the pushes, before all else: each line with its space
+    /// under it inside its fold, which holds none while it says nothing (#1890).
+    fn notices(&self, cx: &App) -> Div {
         let p = palette(cx);
-        let page = this.read(cx);
-        let (folder, more) = (shown_folder(&page.folder), page.more.clone());
-        let folder = SharedString::from(folder);
-        let path = div()
-            .id("project-settings-header-path")
-            .reads(folder.clone())
-            .mono_code()
-            .text_color(p.mute)
-            .overflow_hidden()
-            .text_ellipsis()
-            .whitespace_nowrap()
-            .child(folder)
-            .test_support()
-            .into_any_element();
-        let actions = Self::machine_chooser(this, window, cx)
-            .into_iter()
-            .chain(std::iter::once(more.into_any_element()))
-            .collect();
-        (path, actions)
-    }
-}
-
-impl Render for ProjectSettingsPage {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = palette(cx);
-        // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
-        // are the modal's header; what the page says of its read stays above the tabs, under the
-        // modal's own padding, each line with its space under it inside its fold: it holds no space
-        // while it says nothing (#1890).
-        let header = div()
+        div()
             .flex()
             .flex_col()
             .child(presence_of(
@@ -3516,7 +3580,49 @@ impl Render for ProjectSettingsPage {
                         )
                         .into_any_element()
                 },
-            ));
+            ))
+    }
+
+    /// What the modal's header holds beside the project's name: its folder under it, and its
+    /// menu and the machine's picker on its right. Made with the page read: the main area draws
+    /// it and writes nothing of the page (#2019).
+    pub fn modal_header(
+        this: &Entity<Self>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (AnyElement, Vec<AnyElement>) {
+        let p = palette(cx);
+        let page = this.read(cx);
+        let (folder, more) = (shown_folder(&page.folder), page.more.clone());
+        let folder = SharedString::from(folder);
+        let path = div()
+            .id("project-settings-header-path")
+            .reads(folder.clone())
+            .mono_code()
+            .text_color(p.mute)
+            .overflow_hidden()
+            .text_ellipsis()
+            .whitespace_nowrap()
+            .child(folder)
+            .test_support()
+            .into_any_element();
+        let actions = Self::machine_chooser(this, window, cx)
+            .into_iter()
+            .chain(std::iter::once(more.into_any_element()))
+            .collect();
+        (path, actions)
+    }
+}
+
+impl Render for ProjectSettingsPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if let Some(subject) = self.subject {
+            return crate::settings::frame::body(self, subject, window, cx);
+        }
+        let p = palette(cx);
+        // A project's settings are a modal (#1145): its title, folder, menu and machine's picker
+        // are the modal's header; what the page says of its read stays above the tabs.
+        let header = self.notices(cx);
         if let Some((at, until)) = self.scroll_to {
             self.scroll.scroll_to_top_of_item(at);
             if cx.background_executor().now() < until {
@@ -3635,6 +3741,7 @@ impl Render for ProjectSettingsPage {
             .text_color(p.text)
             .child(top)
             .child(page)
+            .into_any_element()
     }
 }
 
@@ -3664,6 +3771,7 @@ impl ProjectSettingsPage {
             Self::dialog_modal(this, window, cx).into_any_element(),
             workspaces,
             Self::branch_prefix_dialog(this, window, cx),
+            Self::typed_dialog(this, window, cx).into_any_element(),
             message_checks,
             commit_checks,
             repositories.into_any_element(),

@@ -290,6 +290,7 @@ impl Shell {
         // The notice of a judge Flottille picked comes and goes with them.
         let notice = self.judge_notice();
         self.providers = providers;
+        self.feed_project_settings(cx);
         for name in self.forms.keys() {
             self.feed_composer(machine.as_deref(), name, cx);
         }
@@ -522,7 +523,14 @@ impl Shell {
     ) {
         self.open(Selection::ProjectSettings(project.to_owned()), window, cx);
         match self.settings_of_project(project, cx) {
-            Some(page) => page.update(cx, |page, cx| page.reveal(at, cx)),
+            Some(page) => {
+                if let Some(frame) = self.main.read(cx).project_frame().cloned() {
+                    let (subject, place) = at.place();
+                    frame.update(cx, |frame, cx| frame.lead_to(subject, place, window, cx));
+                    self.note_subject(cx);
+                }
+                page.update(cx, |page, cx| page.reveal(at, cx))
+            }
             // The page is made once the project is read: it opens there then.
             None => self.reveal_asked = Some((project.to_owned(), at)),
         }

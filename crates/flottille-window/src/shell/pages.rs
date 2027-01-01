@@ -378,8 +378,18 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let mut edited = false;
         if let Some(copy) = self.copies.get_mut(&machine) {
+            let changes = copy.read.as_ref().map(|read| read.project_changes);
+            edited = changes.is_some_and(|changes| changes != read.project_changes);
             copy.read = Some(read);
+        }
+        // A project's file was edited there: its settings open are read again, as here.
+        if edited
+            && self.front.as_deref() == Some(machine.as_str())
+            && let Some(page) = self.project_settings.clone()
+        {
+            page.update(cx, |page, cx| page.read_all(cx));
         }
         // Its Projects lists them.
         if let Some(page) = self.settings_on(&Some(machine.clone())) {
