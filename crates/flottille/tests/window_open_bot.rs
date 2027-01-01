@@ -95,12 +95,8 @@ fn bot_shown(cx: &mut VisualTestContext) -> Option<String> {
 }
 
 /// A bot named `name`: its id.
-fn made(user: &User, name: &str, default: bool) -> String {
-    user.call(
-        "bot.create",
-        json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": default}),
-    )
-    .unwrap()["bot"]["id"]
+fn made(user: &User, name: &str, opens: bool) -> String {
+    user.bot_opened(json!({"name": name, "look": {"colour": "#4f8cf7"}}), opens)["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -165,7 +161,7 @@ fn open_shows_a_bot_s_page_in_the_open_window(cx: &mut TestAppContext) {
     made(&user, "Ada", true);
     let grace = made(&user, "Grace", false);
     let (shell, cx) = window(&user, None, cx);
-    until(&shell, cx, "the default bot's page", |cx| {
+    until(&shell, cx, "the page it was left on", |cx| {
         bot_shown(cx).as_deref() == Some("Ada")
     });
     listening(&user, &shell, cx);
@@ -199,7 +195,7 @@ fn open_starts_the_window_on_a_bot(cx: &mut TestAppContext) {
     assert_eq!(said, "No window was open: started one on Grace's page.");
     assert_eq!(page, format!("bot:{grace}"));
 
-    // Started on that page, it shows the bot, not the default one.
+    // Started on that page, it shows the bot, not the page it was left on.
     let (shell, cx) = window(&user, Some(&page), cx);
     until(&shell, cx, "Grace's page", |cx| {
         bot_shown(cx).as_deref() == Some("Grace")

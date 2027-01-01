@@ -58,6 +58,7 @@ fn new_bot(shell: &Entity<Shell>, machine: Option<&str>, cx: &mut VisualTestCont
     shell.update_in(cx, |s, window, cx| s.new_bot(window, cx));
     settle(shell, cx);
     click(shell, "new-bot-name", cx);
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Nina");
     if let Some(machine) = machine {
         let dialog = shell.read_with(cx, |s, _| s.new_bot_dialog().clone());
@@ -66,7 +67,7 @@ fn new_bot(shell: &Entity<Shell>, machine: Option<&str>, cx: &mut VisualTestCont
         });
     }
     settle(shell, cx);
-    click(shell, "new-bot-scope-all", cx);
+    click(shell, "new-bot-scope-some", cx);
 }
 
 /// The name and the scope New bot would send now.
@@ -115,7 +116,7 @@ fn a_new_bot_gets_a_project_made_from_nothing_on_another_machine(cx: &mut TestAp
         bot(&shell, cx),
         (json!("Nina"), json!(["app", "garden-plans"]))
     );
-    assert!(present(cx, "new-bot-scope-projects-chip-garden-plans"));
+    assert!(present(cx, "new-bot-scope-projects-garden-plans"));
     assert!(shell.read_with(cx, |s, cx| s.new_bot_dialog().read(cx).is_open()));
 }
 

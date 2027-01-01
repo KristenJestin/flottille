@@ -54,13 +54,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, whose first turn spent its quota: its id.
+/// The bot Ada, on whose page the window opens, whose first turn spent its quota: its id.
 fn limited_bot(user: &User) -> String {
-    let made = user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask", "default": true}),
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        true,
     );
-    let id = made.unwrap()["bot"]["id"].as_str().unwrap().to_owned();
+    let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
         .unwrap();
     eventually("the bot's wait", || quota(user, &id).is_object());

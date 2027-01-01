@@ -248,8 +248,9 @@ fn a_bot_whose_request_waits_after_its_turn_asks_in_its_row_header_and_switcher(
     let (bot, mcp) = bot_made(
         &user,
         json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
-            "mode": "ask", "default": true}),
+            "mode": "ask"}),
     );
+    user.left_on(&bot);
     let (shell, cx) = window(&user, cx);
     let faces = [
         flottille_window::bots::row_face_id(&bot),
@@ -301,10 +302,10 @@ fn a_bot_at_rest_while_a_session_it_launched_works_shows_busy(cx: &mut TestAppCo
     let (bot, mcp) = bot(&user);
     user.call(
         "bot.set",
-        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}},
-            "default": true}),
+        json!({"bot": bot, "look": {"face": {"head": "dome", "colour": "teal"}}}),
     )
     .unwrap();
+    user.left_on(&bot);
     let session = launched(&user, &mcp);
     let (shell, cx) = window(&user, cx);
     // Its row's face and its page's, which opens at start.

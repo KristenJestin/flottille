@@ -3086,14 +3086,10 @@ fn a_remote_launch_s_vault_ask_is_saved_in_the_vault_of_its_own_machine(cx: &mut
 /// The bot Ada of `pc`, the default one, in Full, once it answered its first
 /// message: its id and its MCP session.
 fn bot_on(pc: &Machine) -> (String, Mcp) {
-    let made = pc
-        .user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = pc.user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = pc.user.received_requests("session/new").len();
     pc.user

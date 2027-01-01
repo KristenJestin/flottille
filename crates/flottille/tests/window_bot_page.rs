@@ -61,7 +61,9 @@ fn made(user: &User, name: &str, more: Value) -> String {
 }
 
 fn ada(user: &User) -> String {
-    made(user, "Ada", json!({"default": true}))
+    let id = made(user, "Ada", json!({}));
+    user.left_on(&id);
+    id
 }
 
 /// Ada, who has something to do: a date.
@@ -185,13 +187,13 @@ fn face(id: &str) -> String {
 fn its_empty_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     let page = its_page(shell, cx);
     until(shell, cx, "its conversation read", |cx| {
-        present(cx, "bot-empty")
+        present(cx, "bot-greeting")
     });
     settle(shell, cx);
     page
 }
 
-/// The page of the bot, open at start as the default one.
+/// The page of the bot, open at start.
 fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
@@ -205,7 +207,8 @@ fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<Session
 #[gpui_kit::test]
 fn the_header_says_its_name_where_it_works_and_its_menu(cx: &mut TestAppContext) {
     let user = user();
-    let id = made(&user, "Ada", json!({"default": true, "scope": ["atlas"]}));
+    let id = made(&user, "Ada", json!({"scope": ["atlas"]}));
+    user.left_on(&id);
     let (shell, cx) = window(&user, (1440., 900.), cx);
     its_page(&shell, cx);
 
@@ -224,11 +227,8 @@ fn the_header_says_its_name_where_it_works_and_its_menu(cx: &mut TestAppContext)
 fn where_it_works_leads_to_its_projects_and_to_its_settings(cx: &mut TestAppContext) {
     let user = user();
     add_project(&user, "garden");
-    made(
-        &user,
-        "Ada",
-        json!({"default": true, "scope": ["atlas", "garden"]}),
-    );
+    let id = made(&user, "Ada", json!({"scope": ["atlas", "garden"]}));
+    user.left_on(&id);
     let (shell, cx) = window(&user, (1440., 900.), cx);
     its_page(&shell, cx);
     assert_eq!(label(cx, "bot-where").as_deref(), Some("atlas, garden"));
@@ -287,7 +287,7 @@ fn drawn_as(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: &str, left: f
         "the field is {wide} px wide: {field:?}"
     );
     // The talk is in the same column.
-    let talk = bounds(cx, "bot-empty");
+    let talk = bounds(cx, "bot-greeting");
     assert!((talk.left() - field.left()).abs() <= px(1.), "{talk:?}");
     assert!(talk.right() <= field.right() + px(1.), "{talk:?}");
     // The face, at its left, its foot by the field's.
@@ -428,11 +428,8 @@ fn offline_its_state_is_said_once_over_the_field(cx: &mut TestAppContext) {
     );
     add_project(&pc.user, "atlas");
     add_project(&server.user, "atlas");
-    let id = made(
-        &server.user,
-        "Ada",
-        json!({"default": true, "scope": ["atlas"]}),
-    );
+    let id = made(&server.user, "Ada", json!({"scope": ["atlas"]}));
+    pc.user.left_on(&id);
     let (shell, cx) = crate::window_bot_conversation::window_signing(&pc, cx);
     cx.simulate_resize(size(px(1440.), px(900.)));
     until(&shell, cx, "the server's bot", |cx| {
@@ -505,7 +502,7 @@ fn a_tall_sheet_has_it_over_the_talk(cx: &mut TestAppContext) {
     let (work, field) = (bounds(cx, "session-rail"), bounds(cx, "reply"));
     assert!(work.top() >= bounds(cx, "session-header").bottom());
     assert!(
-        work.bottom() < bounds(cx, "bot-empty").top(),
+        work.bottom() < bounds(cx, "bot-greeting").top(),
         "over the talk"
     );
     assert!(work.size.width > field.size.width, "as wide as the page");

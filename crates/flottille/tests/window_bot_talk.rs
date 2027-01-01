@@ -17,14 +17,11 @@ use gpui_kit::{Entity, TestAppContext, VisualTestContext};
 use serde_json::json;
 
 /// The bot `name`, once it answered its first message: its id and its MCP session.
-fn bot(user: &User, name: &str, default: bool) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "mode": "ask",
-                "default": default}),
-        )
-        .unwrap();
+fn bot(user: &User, name: &str, opens: bool) -> (String, Mcp) {
+    let made = user.bot_opened(
+        json!({"name": name, "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        opens,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "status"}))

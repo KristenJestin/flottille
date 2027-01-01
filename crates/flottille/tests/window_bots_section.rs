@@ -166,13 +166,8 @@ fn right_click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<
 }
 
 /// A bot named `name` made through the daemon: its id.
-fn made(user: &User, name: &str, default: bool) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": name, "look": {"colour": "#4f8cf7"}, "default": default}),
-        )
-        .unwrap();
+fn made(user: &User, name: &str, opens: bool) -> String {
+    let made = user.bot_opened(json!({"name": name, "look": {"colour": "#4f8cf7"}}), opens);
     made["bot"]["id"].as_str().unwrap().to_owned()
 }
 
@@ -212,8 +207,8 @@ fn entries(cx: &mut VisualTestContext, menu: &str, keys: &[&str]) -> Vec<Option<
         .collect()
 }
 
-const ENTRIES: [&str; 8] = [
-    "settings", "notebook", "routines", "memory", "done", "default", "hide", "remove",
+const ENTRIES: [&str; 7] = [
+    "settings", "notebook", "routines", "memory", "done", "hide", "remove",
 ];
 
 #[gpui_kit::test]
@@ -349,7 +344,7 @@ fn remove_bot_is_a_danger_entry_after_a_line(cx: &mut TestAppContext) {
         Some("Remove bot…")
     );
     // Entries follow each other; the danger one comes after a line between them.
-    let default = bounds(cx, "bot-menu-default").unwrap();
+    let hide = bounds(cx, "bot-menu-hide").unwrap();
     let remove = bounds(cx, "bot-menu-remove").unwrap();
     let (notebook, routines) = (
         bounds(cx, "bot-menu-notebook").unwrap(),
@@ -357,8 +352,8 @@ fn remove_bot_is_a_danger_entry_after_a_line(cx: &mut TestAppContext) {
     );
     let gap = routines.1 - (notebook.1 + notebook.3);
     assert!(
-        remove.1 - (default.1 + default.3) > gap,
-        "a line before Remove bot…: {default:?} {remove:?}"
+        remove.1 - (hide.1 + hide.3) > gap,
+        "a line before Remove bot…: {hide:?} {remove:?}"
     );
 }
 
@@ -381,7 +376,6 @@ fn a_right_click_on_a_bots_row_opens_its_menu(cx: &mut TestAppContext) {
             Some("Routines (0)".to_owned()),
             Some("Memory".to_owned()),
             Some("What was done".to_owned()),
-            Some("Mark as default".to_owned()),
             Some("Hide on this machine".to_owned()),
             Some("Remove bot…".to_owned()),
         ]
@@ -403,6 +397,7 @@ fn what_is_seen_of_a_bot_made_saved_and_removed_is_said_by_no_toast(cx: &mut Tes
 
     click(&shell, cx, new_bot_id());
     click(&shell, cx, "new-bot-name");
+    cx.simulate_keystrokes("ctrl-a");
     cx.simulate_input("Ada");
     settle(&shell, cx);
     click(&shell, cx, "new-bot-create");

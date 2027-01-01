@@ -60,13 +60,9 @@ fn set_up(user: &User) {
         .unwrap();
 }
 
-/// The default bot Ada: its id.
+/// The bot Ada, whose page the window opens on: its id.
 fn bot(user: &User) -> String {
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-    )
-    .unwrap()["bot"]["id"]
+    user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true)["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned()

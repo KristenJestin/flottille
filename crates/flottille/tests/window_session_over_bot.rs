@@ -64,15 +64,14 @@ fn at_rest(user: &User, id: &str) -> bool {
     user.call("agent.show", json!({"agent": id})).unwrap()["agent"]["state"] == "idle"
 }
 
-/// The default bot Ada, in Full, once it answered its first message: its id and its MCP session.
+/// The bot Ada, whose page the window opens on, in Full, once it answered its first message: its id
+/// and its MCP session.
 fn ada(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
-                "mode": "full", "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "teal"}},
+            "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "Hello there."}))

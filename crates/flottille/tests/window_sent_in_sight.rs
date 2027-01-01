@@ -93,15 +93,13 @@ fn at_rest(user: &User, id: &str, message: &str) {
     }
 }
 
-/// The bot Ada, the default one, whose conversation holds what `message` led to: its id.
+/// The bot Ada, whose page the window opens on, whose conversation holds what `message` led to: its id.
 fn bot(user: &User, message: &str) -> String {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
-                "mode": "full", "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
+                "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     user.call("bot.send", json!({"bot": id, "message": message}))
         .unwrap();

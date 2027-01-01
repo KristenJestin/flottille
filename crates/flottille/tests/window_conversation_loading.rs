@@ -1024,7 +1024,7 @@ fn stepping_back_through_thirty_pages_reads_each_once(cx: &mut TestAppContext) {
     );
 }
 
-/// The bot Ada, the default one, whose history holds what `said` says, oldest first: the name of
+/// The bot Ada, whose page the window opens on, whose history holds what `said` says, oldest first: the name of
 /// each event and its text. Its id.
 fn bot_that_said<'a>(
     user: &User,
@@ -1038,13 +1038,10 @@ fn bot_that_said<'a>(
     user.git(&folder, &["commit", "--quiet", "-m", "start"]);
     user.call("project.add", json!({"folder": folder, "name": "app"}))
         .unwrap();
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     if show_work {
         user.call("bot.set", json!({"bot": id, "show_work": true}))

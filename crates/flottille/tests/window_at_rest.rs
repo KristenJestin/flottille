@@ -187,15 +187,11 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_question_waiting(
             {"say": "Asked."}]}
     ]}));
     idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-        )
-        .unwrap()["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let bot =
+        user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true)["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     user.call("bot.send", json!({"bot": bot, "message": "ship it"}))
         .unwrap();
     let (shell, cx) = window(&user, cx);
@@ -227,14 +223,10 @@ fn the_window_draws_no_frame_at_rest_on_a_new_bots_page_saying_what_to_write(
 ) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-    )
-    .unwrap();
+    user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true);
     let (shell, cx) = window(&user, cx);
     until(&shell, cx, "its empty state", |cx| {
-        cx.update(|window, _| window.try_find("bot-empty").is_some())
+        cx.update(|window, _| window.try_find("bot-greeting").is_some())
     });
     settle(&shell, cx);
     past_the_pulse(&shell, cx);
@@ -406,13 +398,10 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_its_tasks_and_a_card(
 ) {
     let user = User::with_fake_agent().with_env("FLOTTILLE_TEST_CLOCK", "1");
     idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap()["bot"]["id"]
+    let bot = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    )["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -489,13 +478,10 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_what_it_listens_to(
     use flottille_window::session_link::SessionUpdate;
     let user = User::with_fake_agent();
     idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask",
-                "default": true}),
-        )
-        .unwrap()["bot"]["id"]
+    let bot = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "ask"}),
+        true,
+    )["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -557,13 +543,10 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_page_with_what_it_listens_to(
 fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap()["bot"]["id"]
+    let bot = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    )["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned();
@@ -585,10 +568,17 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_settings_with_its_routines(cx: &m
     until(&shell, cx, "the bot's page", |cx| {
         cx.update(|window, _| window.try_find("bot-header").is_some())
     });
+    // Tall enough for the whole form: what is under "More" is at its end.
+    cx.simulate_resize(size(px(1280.), px(2400.)));
     settle(&shell, cx);
     shell.update_in(cx, |shell, window, cx| {
         shell.open_bot_settings(&bot, window, cx)
     });
+    until(&shell, cx, "its settings", |cx| {
+        cx.update(|window, _| window.try_find("bot-settings-more").is_some())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click("bot-settings-more", cx));
     until(&shell, cx, "its routine in its settings", |cx| {
         cx.update(|window, _| window.try_find("bot-routine-Reviews").is_some())
     });
@@ -4267,15 +4257,11 @@ fn the_window_draws_no_frame_at_rest_on_a_session_whose_browser_has_two_tabs(
 fn the_window_draws_no_frame_at_rest_on_a_bots_notebook(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    let id = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-        )
-        .unwrap()["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let id =
+        user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true)["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "hello"}))
         .unwrap();
@@ -4310,15 +4296,11 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_notebook(cx: &mut TestAppContext)
 fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    let bot = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-        )
-        .unwrap()["bot"]["id"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let bot =
+        user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true)["bot"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
     let id = user
         .call(
             "memory.write",
@@ -4357,7 +4339,7 @@ fn the_window_draws_no_frame_at_rest_on_a_bots_memory_open(cx: &mut TestAppConte
 
 /// A bot with a face, in the project of `idle_session`, whose "hello" holds its turn until the
 /// file `release` is in the fake agent's folder: its id.
-fn face_bot(user: &User, default: bool) -> String {
+fn face_bot(user: &User, opens: bool) -> String {
     user.fake_script(json!({"turns": [
         // It answers the user with `tell` (#2048): no reminder wakes it again.
         {"when": "hello", "do": [{"say": "Reading."}, {"hold": "release"},
@@ -4366,12 +4348,11 @@ fn face_bot(user: &User, default: bool) -> String {
             {"mcp": {"tool": "ask", "arguments": {"question": "Merge the export pull request now?"}}},
             {"say": "Asked."}]}
     ]}));
-    user.call(
-        "bot.create",
+    user.bot_opened(
         json!({"name": "Ada", "look": {"face": {"head": "dome", "colour": "blue"}},
-            "mode": "full", "default": default}),
-    )
-    .unwrap()["bot"]["id"]
+            "mode": "full"}),
+        opens,
+    )["bot"]["id"]
         .as_str()
         .unwrap()
         .to_owned()
@@ -4670,11 +4651,7 @@ fn a_face_bots_page_is_drawn_again_only_for_its_faces_moves(cx: &mut TestAppCont
 fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    user.call(
-        "bot.create",
-        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "default": true}),
-    )
-    .unwrap();
+    user.bot_opened(json!({"name": "Ada", "look": {"colour": "#4f8cf7"}}), true);
     // More than its page lists beside the talk.
     for n in 1..=6 {
         let asked = json!({"agent": "Ada", "minutes": n * 2880, "why": "Call Maya. Then Noor."});
@@ -4715,9 +4692,8 @@ fn a_bots_page_at_rest_asks_for_no_frame_wherever_its_work_stands(cx: &mut TestA
 fn a_session_over_its_bot_s_page_at_rest_asks_for_no_frame(cx: &mut TestAppContext) {
     let user = User::with_fake_agent();
     idle_session(&user);
-    let made = json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-        "default": true});
-    let bot = user.call("bot.create", made).unwrap()["bot"]["id"].clone();
+    let made = json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"});
+    let bot = user.bot_opened(made, true)["bot"]["id"].clone();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": bot, "message": "hello"}))
         .unwrap();

@@ -69,16 +69,13 @@ fn eventually(what: &str, check: impl Fn() -> bool) {
     }
 }
 
-/// The bot Ada, the default one, in Full, once it told the user where things stand: its id and
+/// The bot Ada, whose page the window opens on, in Full, once it told the user where things stand: its id and
 /// its MCP session.
 fn bot(user: &User) -> (String, Mcp) {
-    let made = user
-        .call(
-            "bot.create",
-            json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full",
-                "default": true}),
-        )
-        .unwrap();
+    let made = user.bot_opened(
+        json!({"name": "Ada", "look": {"colour": "#4f8cf7"}, "mode": "full"}),
+        true,
+    );
     let id = made["bot"]["id"].as_str().unwrap().to_owned();
     let opened = user.received_requests("session/new").len();
     user.call("bot.send", json!({"bot": id, "message": "status"}))
@@ -239,7 +236,7 @@ fn click(shell: &Entity<Shell>, cx: &mut VisualTestContext, id: impl Into<Elemen
     settle(shell, cx);
 }
 
-/// The bot's page, open at start as the default one.
+/// The bot's page, open at start.
 fn its_page(shell: &Entity<Shell>, cx: &mut VisualTestContext) -> Entity<SessionPage> {
     until(shell, cx, "the bot's page", |cx| present(cx, "bot-header"));
     settle(shell, cx);
