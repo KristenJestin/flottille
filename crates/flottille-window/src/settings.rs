@@ -159,6 +159,10 @@ fn in_dialog(subject: &'static str, place: &'static str) -> Option<(&'static str
         | "tool-results" | "sessions" => ("agents", View::Block(place)),
         "about" | "appearance" | "projects" | "workspaces" | "hidden" | "travelled" | "check"
         | "version" | "developer" => ("general", View::Block(place)),
+        // The dialog lists the kinds in one block.
+        "notifications-goes-on" | "notifications-wrong" => {
+            ("notifications", View::Block("notifications-kinds"))
+        }
         "notifications-dnd"
         | "notifications-kinds"
         | "notifications-sound"

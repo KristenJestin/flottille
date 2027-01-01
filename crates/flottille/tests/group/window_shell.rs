@@ -177,6 +177,8 @@ mod window_settings_connections;
 mod window_settings_drawn_again;
 #[path = "../window_settings_machines.rs"]
 mod window_settings_machines;
+#[path = "../window_settings_notifications.rs"]
+mod window_settings_notifications;
 #[path = "../window_settings_page.rs"]
 mod window_settings_page;
 #[path = "../window_settings_programs.rs"]

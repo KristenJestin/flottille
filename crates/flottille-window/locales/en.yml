@@ -512,9 +512,85 @@ settings:
     notifications:
       title: "Notifications"
       words:
-        dnd: "dnd silence mute"
+        dnd: "dnd silence mute holiday"
+        volume: "sound default sound loud"
+        kinds: "what rings sound default sound"
+        kind: "ring rings sound"
         quiet: "night days"
-      phone: "Notify the phone"
+        phone: "notify the phone"
+      dnd:
+        rings: "Everything below rings"
+        nothing: "Nothing rings"
+        until: "Nothing rings until %{time}"
+        until_tomorrow: "Nothing rings until tomorrow, %{time}"
+        until_date: "Nothing rings until %{day}, %{time}"
+        until_day: "Until a day…"
+        last_day: "Until which day"
+        last_day_line: "It rings again that morning, at 08:00"
+        choose_day: "Choose a day"
+        find_day: "Find a day"
+      listen: "Listen"
+      find_sound: "Find a sound for: %{kind}"
+      silent: "No sound"
+      silent_line: "It pops up, that is all"
+      kept: "No message"
+      kept_line: "You see it when you open Flottille"
+      nothing: "Nothing at all"
+      nothing_line: "It is not kept either"
+      groups:
+        waits: "It waits for you"
+        goes_on: "It goes on without you"
+        wrong: "Something is wrong"
+      kinds:
+        told:
+          name: "A bot writes to you"
+          line: "What it found, what it finished"
+        question:
+          name: "You have a question"
+          line: "A bot or a session needs your answer"
+        request:
+          name: "Something to approve"
+          line: "A command or a change, before it is made"
+        vault:
+          name: "A key is asked for"
+          line: "A password or a token for your vault"
+        report:
+          name: "One of your sessions is done"
+          line: "A bot's own do not ring: the bot writes to you"
+        routine:
+          name: "A routine has run"
+          line: "The checks a bot makes at set hours"
+        pull_request:
+          name: "A pull request moves"
+          line: "One of your sessions or bots opened it, or wrote on it"
+        ticket:
+          name: "A ticket moves"
+          line: "One of your sessions or bots wrote on it, or changed it"
+        failure:
+          name: "Something fails"
+          line: "A session stops on an error, or at a limit"
+        paused:
+          name: "A session is paused"
+          line: "It no longer wakes the one that follows it"
+        incident:
+          name: "A service is down"
+          line: "GitHub or Claude has trouble on its side"
+        daemon:
+          name: "Flottille has a problem"
+          line: "It could not do something on this machine"
+      quiet:
+        switch: "Nothing rings at set hours"
+        line: "What comes is kept. The first ring after says how many waited."
+        until: "Until"
+        days: "On"
+      phone: "Tell your phone"
+      phones:
+        title: "On your phone"
+        line: "Of a request, a question, something done or failed, 30 seconds after, unless you saw it."
+        away: "When you are away"
+        away_line: "You touched no window nor phone for 2 minutes"
+        always: "Always"
+        always_line: "Even while you are at a window"
     bots:
       title: "Bots"
     sessions:

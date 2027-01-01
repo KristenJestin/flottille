@@ -212,6 +212,7 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "about.changed",
             "agent.cache_expired",
             "agent.compaction_cut",
+            "agent.done",
             "agent.gate_mode_changed",
             "agent.handoff_asked",
             "agent.handoff_ended",
