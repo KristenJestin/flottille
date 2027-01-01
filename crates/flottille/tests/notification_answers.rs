@@ -113,6 +113,17 @@ impl Desk {
         self.server.wait_for(before + 1)[before].clone()
     }
 
+    /// The notification of an answer that came too late. The question answered, its session goes on,
+    /// and may be said done first.
+    fn unanswered(&self) -> Notified {
+        let late = || {
+            let mut told = self.server.notified().into_iter();
+            told.find(|one| one.summary == "The question was not answered")
+        };
+        eventually("the answer that came too late is told", || late().is_some());
+        late().unwrap()
+    }
+
     /// The events `name` of the agent `id`, their data.
     fn events(&self, id: &str, name: &str) -> Vec<Value> {
         let shown = self.user.call("agent.show", json!({"agent": id})).unwrap();
@@ -265,8 +276,7 @@ fn a_reply_that_comes_too_late_is_told_with_its_words_and_opens_the_page() {
     desk.server.invoke(asked.id, asked.key_of("dev"));
     desk.server.reply(asked.id, "Neither of them");
 
-    let said = desk.server.wait_for(2)[1].clone();
-    assert_eq!(said.summary, "The question was not answered", "{said:?}");
+    let said = desk.unanswered();
     assert!(
         said.body.ends_with("\nYou wrote: Neither of them"),
         "{said:?}"
@@ -294,8 +304,7 @@ fn a_reply_that_crosses_the_withdrawal_of_its_question_is_told_with_its_words() 
 
     desk.server.reply(asked.id, "Neither of them");
 
-    let said = desk.server.wait_for(2)[1].clone();
-    assert_eq!(said.summary, "The question was not answered", "{said:?}");
+    let said = desk.unanswered();
     assert!(
         said.body.ends_with("\nYou wrote: Neither of them"),
         "{said:?}"
@@ -332,7 +341,7 @@ fn a_refusal_on_the_desktop_opens_its_page_after_a_restart() {
     let (id, asked) = desk.session("ask which");
     desk.server.invoke(asked.id, asked.key_of("dev"));
     desk.server.reply(asked.id, "Neither of them");
-    let said = desk.server.wait_for(2)[1].clone();
+    let said = desk.unanswered();
     let file = desk.user.path("state/flottille/rings/desktop.json");
     let kept = || std::fs::read_to_string(&file).unwrap_or_default();
     eventually("it is kept", || kept().contains(&id));
@@ -437,8 +446,7 @@ fn an_answer_from_a_notification_that_comes_too_late_is_told() {
     desk.server.invoke(asked.id, asked.key_of("dev"));
     desk.server.invoke(asked.id, asked.key_of("main"));
 
-    let said = desk.server.wait_for(2)[1].clone();
-    assert_eq!(said.summary, "The question was not answered", "{said:?}");
+    let said = desk.unanswered();
     // Given and not yet taken by the agent, or taken.
     let why = ["is answered already", "does not wait for an answer"];
     assert!(why.iter().any(|why| said.body.contains(why)), "{said:?}");
