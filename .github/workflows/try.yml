@@ -1,0 +1,50 @@
+name: try
+
+# The lead's merge train: the tree of the approved pull requests merged on dev, compiled and judged once.
+# Two jobs at once, each with the cache dev writes for it (as ci.yml's `check` and `guards`).
+on:
+  push:
+    branches: ["try/**"]
+
+jobs:
+  clippy:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-rust
+          shared-key: check
+          save-if: false
+      - run: tools/apt-install.sh pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev dbus-daemon
+      - name: Run the command
+        run: cargo clippy --all-targets --locked -- -D warnings
+  rules:
+    runs-on: ubuntu-24.04
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - uses: rui314/setup-mold@v1
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: v2-rust
+          shared-key: verify
+          add-rust-environment-hash-key: false
+          save-if: false
+      - run: tools/apt-install.sh pkg-config libfontconfig-dev libfreetype-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev libxcb1-dev libvulkan-dev
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-nextest@0.9.152
+      - name: Run the command
+        run: >-
+          cargo nextest run --locked --profile ci --bin flottille --test window_rules --test group_daemon
+          --test the_pointer --test the_rule --test the_window_holds_no_table_of_models --test no_default_wording
+          --test no_dialog_is_opened_by_changing_page --test text_fields --test effort_by_name
+          --test a_block_has_its_own_space --test new_session_pick
+          -E 'not binary(=group_daemon) | test(/^(window_parity::|protocol::every_method_the_sources_name)/)'
