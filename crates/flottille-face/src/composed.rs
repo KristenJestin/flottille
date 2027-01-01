@@ -33,6 +33,40 @@ pub(crate) const ASKING_EYES: f64 = 0.85;
 pub(crate) const TEMPO: f64 = 0.88;
 pub(crate) const MORE_REST: [f64; 2] = [0.84, 1.68];
 
+/// The white of a new face's eye and its pupil (#2809), in the drawing's numbers: today's eye stays
+/// dark.
+pub(crate) mod white {
+    use super::P;
+
+    /// The white itself, the same on every head.
+    pub(crate) const PAPER: [f64; 3] = [250.0, 251.0, 253.0];
+    /// How much larger the eye is than the dark one.
+    pub(crate) const GROW: f64 = 1.1;
+    /// How far the eye follows the gaze, across and down, and how far it sinks: the pupil does the
+    /// rest.
+    pub(crate) const FOLLOWS: [f64; 3] = [0.3, 0.2, 0.4];
+    /// The ball behind the lids: how much ink is in the head's colour, and how far it goes past the
+    /// eye, on a face of 22 px or less and on a larger one.
+    pub(crate) const SHADE: f64 = 0.07;
+    pub(crate) const RIM: [f64; 2] = [0.5, 0.35];
+    /// How far open the eye is where its white begins to show, and over how much more it is there.
+    pub(crate) const SHUT: [f64; 2] = [0.13, 0.05];
+    /// The pupil's radius, of the smaller one of the eye, small and larger, how much taller it is
+    /// than wide, and how far it stays from the ball's edge.
+    pub(crate) const PUPIL: [f64; 2] = [0.68, 0.66];
+    pub(crate) const TALLER: f64 = 1.06;
+    pub(crate) const ROOM: f64 = 0.25;
+    /// Of the room it has: how far in it is when it looks straight ahead, and how far down it goes.
+    pub(crate) const CROSS: f64 = 0.14;
+    pub(crate) const DOWN: f64 = 0.6;
+    /// How much of its height the lids leave seen, over or under its middle.
+    pub(crate) const KEEP: f64 = 0.72;
+    /// Its light: where, its radius, small and larger, in the pupil's, and its opacity.
+    pub(crate) const LIGHT_AT: P = [0.32, -0.36];
+    pub(crate) const LIGHT: [f64; 2] = [0.3, 0.27];
+    pub(crate) const LIGHT_OPACITY: f64 = 0.95;
+}
+
 /// Half the height of a mouth that is a line.
 const LINE: f64 = 0.12;
 

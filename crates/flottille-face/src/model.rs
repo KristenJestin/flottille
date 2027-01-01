@@ -1225,8 +1225,8 @@ pub(crate) const TURN: f64 = 0.5;
 pub(crate) const NEUTRAL: [f64; 3] = [138.0, 143.0, 152.0];
 
 /// The band a free colour's lightness (HSL's, 0 to 1) is held in, the palette's own: under it the
-/// near-black eyes would sink into the head, over it the white glints would. Every shade of the
-/// palette is within it, and, as they are, one shade serves every theme.
+/// near-black mouth and shut eyes would sink into the head, over it the white of the eyes would.
+/// Every shade of the palette is within it, and, as they are, one shade serves every theme.
 pub(crate) const FREE_LIGHTNESS: [f64; 2] = [0.45, 0.72];
 
 /// The shade a face takes for a free colour `rgb` (`#rrggbb`, 0–255 sRGB), in every theme: its

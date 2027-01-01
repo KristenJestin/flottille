@@ -381,21 +381,21 @@ mod tests {
     }
 
     #[test]
-    fn an_offline_still_is_grey_and_dim_with_its_features_cut_out_of_it() {
+    fn an_offline_still_is_grey_and_dim_as_a_whole() {
         let off = Still::named("dome", "teal", "offline", 40, true).unwrap();
-        let head = &off.layers[0];
+        let head = off.layers.iter().find(|layer| layer.id == "head").unwrap();
         let [r, g, b] = head.rgb.map(i32::from);
         assert!((r - g).abs() < 30 && (g - b).abs() < 30, "{:?}", head.rgb);
-        assert_eq!(head.outlines.len(), 4, "the eyes and the mouth cut out");
+        // Its lids are over its head: nothing is cut out of it, and the whole is dimmed once.
+        assert_eq!(head.outlines.len(), 1);
         let svg = off.svg();
-        let head = svg
-            .lines()
-            .find(|line| line.contains("id=\"head\""))
-            .unwrap();
-        assert_eq!(head.matches('M').count(), 4, "{head}");
-        assert!(head.contains("fill-opacity=\"0.5000\""), "{head}");
+        assert_eq!(svg.matches("<g opacity=\"0.5000\">").count(), 1, "{svg}");
+        for p in [[16.0, 12.0], [10.0, 17.0], [16.0, 23.0]] {
+            let [.., a] = colour_at(&off, p);
+            assert!((126..=129).contains(&a), "{p:?}: {a}");
+        }
         let awake = Still::named("dome", "teal", "awake", 40, true).unwrap();
-        assert_eq!(awake.layers[0].outlines.len(), 1);
+        assert!(!awake.svg().contains("<g "));
     }
 
     #[test]

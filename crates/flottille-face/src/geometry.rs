@@ -124,6 +124,80 @@ pub(crate) fn circle(centre: P, radius: f64) -> Vec<P> {
         .collect()
 }
 
+/// What of an oval about `centre`, of the half axes `radii`, is inside a closed outline, concave or
+/// not: empty when nothing is. The outline is followed where it runs inside the oval, and the
+/// oval's edge where it does not, by as much as the outline turns about the centre out there: what
+/// winds round a point of the oval still does. Where the outline cuts the oval in two, the two are
+/// one polygon, joined along its edge by a line there and back, which fills nothing.
+pub(crate) fn oval_within(outline: &[P], centre: P, radii: [f64; 2]) -> Vec<P> {
+    /// The longest piece of the oval's edge said by its two ends.
+    const STEP: f64 = PI / 16.0;
+    if radii[0] <= 0.0 || radii[1] <= 0.0 {
+        return Vec::new();
+    }
+    // In the oval's own measure it is the circle of radius 1.
+    let own = |p: P| [0, 1].map(|i| (p[i] - centre[i]) / radii[i]);
+    let turn = |a: P, b: P| (a[0] * b[1] - a[1] * b[0]).atan2(a[0] * b[0] + a[1] * b[1]);
+    let arc = |out: &mut Vec<P>, from: f64, by: f64| {
+        let steps = (by.abs() / STEP).ceil();
+        out.extend((1..steps as usize).map(|i| {
+            let (s, c) = (from + by * i as f64 / steps).sin_cos();
+            [c, s]
+        }));
+    };
+    let mut out: Vec<P> = Vec::with_capacity(outline.len());
+    // Where the outline went out last, how far it turned since, and how far before it first came in.
+    let (mut left, mut turned, mut before) = (None, 0.0, 0.0);
+    for (i, &a) in outline.iter().enumerate() {
+        let (a, b) = (own(a), own(outline[(i + 1) % outline.len()]));
+        let d = [b[0] - a[0], b[1] - a[1]];
+        let long = d[0] * d[0] + d[1] * d[1];
+        if long == 0.0 {
+            continue;
+        }
+        // The part of the edge inside, from `t0` to `t1`.
+        let along = a[0] * d[0] + a[1] * d[1];
+        let root = along * along - long * (a[0] * a[0] + a[1] * a[1] - 1.0);
+        let root = root.max(0.0).sqrt();
+        let (t0, t1) = (
+            ((-along - root) / long).max(0.0),
+            ((-along + root) / long).min(1.0),
+        );
+        if t0 >= t1 {
+            turned += turn(a, b);
+            continue;
+        }
+        let [enters, leaves] = [t0, t1].map(|t| [a[0] + t * d[0], a[1] + t * d[1]]);
+        if t0 > 0.0 {
+            turned += turn(a, enters);
+            match left {
+                Some(from) => arc(&mut out, from, turned),
+                None => before = turned,
+            }
+            turned = 0.0;
+            out.push(enters);
+        }
+        out.push(leaves);
+        if t1 < 1.0 {
+            left = Some(leaves[1].atan2(leaves[0]));
+            turned = turn(leaves, b);
+        }
+    }
+    match left {
+        Some(from) => arc(&mut out, from, turned + before),
+        // It never comes in: it goes round the whole oval, or beside it.
+        None if out.is_empty() && turned.abs() > PI => {
+            out.push([1.0, 0.0]);
+            arc(&mut out, 0.0, turned);
+        }
+        None => {}
+    }
+    for p in &mut out {
+        *p = [0, 1].map(|i| centre[i] + p[i] * radii[i]);
+    }
+    out
+}
+
 /// Whether `p` is inside the closed polygon (even-odd).
 pub(crate) fn inside(p: P, polygon: &[P]) -> bool {
     let n = polygon.len();
@@ -242,6 +316,55 @@ mod tests {
                 assert!((right - 5.0).abs() < 0.03, "{apart}, {back}: {right}");
             }
         }
+    }
+
+    #[test]
+    fn an_oval_is_cut_by_an_outline_concave_or_not() {
+        // A square, one with a notch from under it, and one with a notch that cuts the oval in two.
+        let notched = |high: f64| {
+            let foot = [[4.0, 4.0], [2.6, 4.0], [2.4, high], [1.6, high]];
+            let mut points = vec![[0.0, 0.0], [4.0, 0.0]];
+            points.extend(foot);
+            points.extend([[1.4, 4.0], [0.0, 4.0]]);
+            points
+        };
+        for outline in [SQUARE.to_vec(), notched(2.5), notched(0.1)] {
+            for back in [false, true] {
+                let mut outline = outline.clone();
+                if back {
+                    outline.reverse();
+                }
+                for (centre, radii) in [
+                    ([2.0, 2.0], [1.0, 1.2]),
+                    ([2.0, 2.0], [1.9, 1.5]),
+                    ([0.2, 0.3], [1.0, 1.0]),
+                    ([2.0, 3.9], [1.7, 0.8]),
+                    ([2.0, 2.0], [9.0, 9.0]),
+                    ([9.0, 2.0], [1.0, 1.0]),
+                    ([-3.0, -3.0], [2.0, 2.0]),
+                ] {
+                    let cut = oval_within(&outline, centre, radii);
+                    let what = format!("{outline:?}, {centre:?}, {radii:?}");
+                    let mut filled = 0;
+                    for x in 0..70 {
+                        for y in 0..70 {
+                            let p = [f64::from(x) * 0.0617 - 0.1, f64::from(y) * 0.0617 - 0.1];
+                            let far = (0..2).map(|i| ((p[i] - centre[i]) / radii[i]).powi(2));
+                            let far = far.sum::<f64>().sqrt();
+                            // The edge is said by its chords.
+                            if (0.99..=1.0).contains(&far) {
+                                continue;
+                            }
+                            let due = far < 1.0 && inside(p, &outline);
+                            assert_eq!(inside(p, &cut), due, "{what}: {p:?}");
+                            filled += usize::from(due);
+                        }
+                    }
+                    assert_eq!(cut.is_empty(), filled == 0, "{what}");
+                }
+            }
+        }
+        assert!(oval_within(&SQUARE, [2.0, 2.0], [0.0, 1.0]).is_empty());
     }
 
     #[test]

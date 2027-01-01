@@ -59,8 +59,8 @@ pub(crate) struct Spots {
 }
 
 /// A mouth as it is drawn at an instant, its expression, its gaze and its turn in it: its middle,
-/// the top and the bottom of its ink there, its tilt in degrees, and how far its ends hang under its
-/// middle.
+/// the top and the bottom of its ink there, its tilt in degrees, how far its ends hang under its
+/// middle, and the skin a beard leaves round it: its middle, and half its width and its height.
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct MouthBox {
     pub at: P,
@@ -68,7 +68,11 @@ pub(crate) struct MouthBox {
     pub bottom: f64,
     pub tilt: f64,
     pub drop: f64,
+    pub skin: (P, [f64; 2]),
 }
+
+/// The least of that skin.
+pub(crate) const SKIN: [f64; 2] = [2.9, 1.55];
 
 impl MouthBox {
     /// That of an outline whose stroke goes `ink` beyond it.
@@ -77,14 +81,45 @@ impl MouthBox {
         let (top, bottom) = (points[TOP / 2][1], points[TOP + TOP / 2][1]);
         let y = (top + bottom) / 2.0;
         let wide = (right[0] - left[0]).max(1.6);
+        let (at, drop) = (
+            [(left[0] + right[0]) / 2.0, y],
+            (left[1] + right[1]) / 2.0 - y,
+        );
         Self {
-            at: [(left[0] + right[0]) / 2.0, y],
+            at,
+            skin: skin(points, ink, at, drop),
             top: top - ink,
             bottom: bottom + ink,
             tilt: (right[1] - left[1]).atan2(wide).to_degrees(),
-            drop: (left[1] + right[1]) / 2.0 - y,
+            drop,
         }
     }
+}
+
+/// The skin round a mouth of these points, whose ink goes `ink` past them, `at` its middle, its ends
+/// hanging `drop` under it.
+fn skin(points: &[P; EYE_POINTS], ink: f64, at: P, drop: f64) -> (P, [f64; 2]) {
+    // A frown hangs under its middle: the skin is round the whole of it.
+    let at = [at[0], at[1] + drop.max(0.0) / 2.0];
+    let across = SKIN[0].max((points[TOP][0] - points[0][0]) / 2.0 + 1.1);
+    let tall = points[TOP + TOP / 2][1] - points[TOP / 2][1];
+    let down = SKIN[1].max(tall / 2.0 + ink + 0.75);
+    // Then so much larger that no point of a mouth that is long and bent leaves it. The oval, drawn
+    // smooth, is a little within its two halves.
+    const WITHIN: f64 = 0.985;
+    let mut k: f64 = 0.0;
+    for [x, y] in points {
+        let far = |x: f64, y: f64| ((x - at[0]) / across).hypot((y - at[1]) / down);
+        // The ink goes round the point: few are so near the edge that it matters which way.
+        if far(*x, *y) + ink / down > WITHIN {
+            for way in 0..16 {
+                let (s, c) = (f64::from(way) * PI / 8.0).sin_cos();
+                k = k.max(far(x + ink * c, y + ink * s));
+            }
+        }
+    }
+    let k = k / WITHIN;
+    (at, [across, down].map(|r| r * k.max(1.0)))
 }
 
 // ── The box ──────────────────────────────────────────────────────────────────────────────────

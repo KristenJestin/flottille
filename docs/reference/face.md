@@ -31,7 +31,7 @@ one to take:
 port of it is not the window's face any more. What a bot may wear, its eyes and its temper are not in it: a
 port draws the face without them. The faces of before are held to their drawing by
 `crates/flottille-face/src/worn.txt`, the new ones by `redrawn.txt` beside it: the box and the area of every
-shape of some 130 faces, as the validated prototype draws them.
+shape of some 240 faces, as the validated prototype draws them.
 
 ## Alive, with no port
 
