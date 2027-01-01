@@ -552,16 +552,14 @@ impl Shell {
             toast = toast.on_open(move |window, cx| {
                 shell
                     .update(cx, |shell, cx| {
-                        // Its session may be read after the toast came: looked for at the click.
-                        let found = routine.as_ref().and_then(|(session, name)| {
-                            let project = shell.snapshot.session(session)?.project.clone();
-                            Some((project, session, name))
-                        });
-                        match found {
-                            Some((project, session, name)) => {
-                                shell.open_routine_notified(&project, session, name, window, cx)
-                            }
-                            None => shell.open(opens.clone(), window, cx),
+                        let Some((session, name)) = routine.clone() else {
+                            return shell.open(opens.clone(), window, cx);
+                        };
+                        // Its session may be read after the toast came, even after the click.
+                        shell.run_to_open = Some((session.clone(), name));
+                        shell.open_run_read(window, cx);
+                        if shell.run_to_open.is_some() {
+                            shell.seen.want(&session);
                         }
                     })
                     .ok();

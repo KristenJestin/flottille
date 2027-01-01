@@ -1082,6 +1082,48 @@ fn a_routine_notification_opens_the_result_page(cx: &mut TestAppContext) {
     });
 }
 
+/// #2843: a click sooner than the read of the run's session opened the session's conversation.
+#[gpui_kit::test]
+fn a_routine_s_toast_clicked_before_its_session_is_read_opens_the_result(cx: &mut TestAppContext) {
+    use flottille_window::link::Update;
+    use flottille_window::model::Rang;
+    use flottille_window::shell::Selection;
+    let user = user();
+    add(&user, "Tickets to review", LIST_REVIEWS, json!({}));
+    let run = run_now(&user, "Tickets to review");
+    let session = run["session"].as_str().unwrap().to_owned();
+    let (shell, cx) = window(&user, cx);
+    cx.update(|window, _| window.activate_window());
+    until(&shell, cx, "the run's session is read", |cx| {
+        shell.read_with(cx, |s, _| s.snapshot().session(&session).is_some())
+    });
+    let read = shell.read_with(cx, |s, _| s.snapshot().clone());
+    let mut before = read.clone();
+    before.sessions.retain(|one| one.id != session);
+    let rang = Rang::of(&flottille_protocol::Event {
+        seq: 1,
+        at: 1_790_000_000_000,
+        name: "notification.rang".into(),
+        data: json!({"in": "window", "id": 1, "kind": "routine", "session": session,
+            "title": "Tickets to review", "excerpt": "4 to review"}),
+    });
+    // Nothing else is taken until the click: the window does not know the session.
+    shell.update_in(cx, |s, window, cx| {
+        s.send_update(Update::Snapshot(before, 0));
+        s.send_update(Update::Rang(rang.unwrap()));
+        s.poll(window, cx);
+    });
+    click(cx, "toast-1-open");
+    let selected = shell.read_with(cx, |s, _| s.selected().cloned());
+    assert_ne!(selected, Some(Selection::Session(session)));
+
+    shell.read_with(cx, |s, _| s.send_update(Update::Snapshot(read, 0)));
+    until(&shell, cx, "the result page shows", |cx| {
+        present(cx, "result-report")
+    });
+    assert_eq!(label(cx, "result-summary").as_deref(), Some("4 to review"));
+}
+
 #[gpui_kit::test]
 fn the_routines_tab_has_its_place_in_the_history(cx: &mut TestAppContext) {
     use flottille_window::history::Way;
