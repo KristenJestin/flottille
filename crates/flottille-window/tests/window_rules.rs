@@ -1980,6 +1980,12 @@ const CLOSED_BY_HAND: [(&str, &str, &str, &str); 41] = [
         "self.close_modal(window, cx);",
         "the user goes to another page",
     ),
+    (
+        "shell/navigation.rs",
+        "open",
+        "return self.close_piece(window, cx);",
+        "the user asks for the page under the piece, which is no form",
+    ),
     ("shell/switcher.rs", "toggle", "self.close(cx);", CLICKED),
     ("shell/switcher.rs", "choose", "self.close(cx);", CLICKED),
     ("tasks.rs", "keep_param", "self.close_param(cx);", CLICKED),
