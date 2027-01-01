@@ -1744,12 +1744,13 @@ what waits for it waits there; it comes back by itself with its machine.
   machine goes off and folds away once it is back. What is written meanwhile waits on this machine, marked `Queued · server is offline since
   22:14` where it was written, and reaches the bot once its machine is back, as a message to any
   session of that machine does (`docs/remote.md`, "Machines are one").
-- **Its "⋯"** (and its row's menu): Sessions and Coming up (what is behind it, in the panel over its page), Settings… (name, role, mode, models, after how many days a task
-  counts as not moving, whether it talks with the other bots, scope, look, and the machine it
-  runs on; its scope offers the projects of its machine, read there), Notebook (its notebook, read only, scrolled in the kit's dialog, read from its machine;
-  nothing of it is on its page), Memory (its own memory, read
-  from its machine: the list and actions of a project's Memory tab, its entries alone), What was done
-  (between two days, in the projects of its scope, [`done.md`](done.md)), Show its
+- **Its "⋯"** (and its row's menu): Sessions, Coming up, What it knows and What was
+  done, the four tabs of **what is behind it** (#2690), in the panel over its page: its sessions ("All its
+  sessions"); what it will do ("What is coming"); its notebook, read from its machine and never written
+  there, then its own memory (the list and actions of a project's Memory tab, its entries alone); what was
+  done between two days in the projects of its scope ([`done.md`](done.md)). Then Settings… (name, role, mode,
+  models, after how many days a task counts as not moving, whether it talks with the other bots, scope,
+  look, and the machine it runs on; its scope offers the projects of its machine, read there), Show its
   work (a check that shows its work beside what it tells, "What the user sees"), Mark as
   default, Hide on this machine, and Remove bot…, the danger entry after a line (the one confirmation, which says that
   its conversation, its settings and its own memory go with it, and that what it noted in a
