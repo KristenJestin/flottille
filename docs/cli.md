@@ -1695,7 +1695,7 @@ bot of another machine as any command does.
 ### `flottille bot list`
 
 Each bot on a line: its id, its name, its state (`in a turn`, `at rest`, `offline`), its machine
-when it is another, and `(default)` for the one the window opens at start. With `--json`, each bot
+when it is another. With `--json`, each bot
 has its `appearance` and its face's `expression` too (`docs/protocol.md`, "The bot methods"), and
 `hidden`, whether this machine hides it (`flottille bot hide`).
 
@@ -1774,13 +1774,13 @@ Writes to the bot. Its process starts when it has something to answer; `flottill
 its answer, which is its conversation. When the bot reads it only once it has tidied its memory
 (`docs/bots.md`, "Its compaction"), the command says so.
 
-### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--provider P] [--model M] [--effort E] [--sessions-model M]… [--helpers-model M]… [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--account NAME | --active-account] [--default | --not-default]`
+### `flottille bot set <bot> [--name N] [--role R] [--colour C | --icon I | --picture P | --look face:<head>:<colour>] [--eyes E] [--top T] [--mark M] [--temper T] [--surprise [--keep <family>,…]] [--mode ask|auto|full] [--provider P] [--model M] [--effort E] [--sessions-model M]… [--helpers-model M]… [--scope all|<project>,…] [--stale-days N] [--ceiling TOKENS] [--apart on|off] [--account NAME | --active-account]`
 
 Changes what is given and nothing else: another head keeps the eyes, the hat, the mark and the
 temper, and `--top none` takes the hat off alone. `--surprise` gives its face another look, but for
 what `--keep` names (`head`, `colour`, `eyes`, `top`, `mark`, `temper`, comma-separated) and what the
-other flags give. `--default` marks the bot the window opens at start and
-unmarks the one that was. A new role is taken by its next turn, on its same
+other flags give. `--default` and `--not-default` are gone, and say so: the window opens on the page it
+was left on. A new role is taken by its next turn, on its same
 conversation, and so is a new `--model` or `--effort`, the model it runs on and its effort (the
 other models stay), checked as `bot create` checks them. `--provider` has it go on with another
 provider, with its next turn, on the model that provider recommends unless `--model` names one: the

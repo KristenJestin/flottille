@@ -69,8 +69,9 @@ struct Create {
     models: Option<Models>,
     #[serde(default)]
     scope: Option<Scope>,
-    #[serde(default)]
-    default: bool,
+    /// What a client of before says: no bot is the default one any more.
+    #[serde(default, rename = "default")]
+    _default: Value,
 }
 
 #[derive(serde::Deserialize)]
@@ -113,8 +114,9 @@ struct Set {
     ceiling: Option<u64>,
     #[serde(default)]
     apart: Option<bool>,
-    #[serde(default)]
-    default: Option<bool>,
+    /// As in [`Create`].
+    #[serde(default, rename = "default")]
+    _default: Value,
     /// An account by its name, `null` for the active one; left out, it stays.
     #[serde(default, deserialize_with = "crate::tasks::present")]
     account: Option<Option<String>>,
@@ -2369,7 +2371,6 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         },
         scope,
         machine: None,
-        default: asked.default,
         stale_days: bot::STALE_DAYS,
         show_work: false,
         ceiling: bot::CEILING,
@@ -2396,7 +2397,13 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
     bot.models.bot_effort.clone_from(&agent.chosen.effort);
     bot.models.bot_provider = Some(agent.provider.clone());
     launched_checked(daemon, &mut bot.models, None, &Models::default())?;
-    let data = json!({"bot": bot.id, "name": bot.name});
+    // What its page greets the user with: facts, which the window says in its own words. Kept in this
+    // event alone, which no agent is given: the bot never reads words it did not write as its own.
+    let data = json!({"bot": bot.id, "name": bot.name, "greeting": {
+        "role": !bot.role.trim().is_empty(),
+        "scope": bot.scope,
+        "routine": bot::routine_said(&bot.role),
+    }});
     daemon.write(|store| {
         store.add_bot(&bot, picture.as_deref())?;
         match store.create_agent(&agent, ("bot.created", data)) {
@@ -2408,9 +2415,6 @@ fn create(daemon: &Arc<Daemon>, asked: Create) -> Answer {
         }
     })?;
     crate::bot_face::keep(daemon, &bot);
-    if bot.default {
-        updated(daemon, None);
-    }
     Ok(json!({"bot": shown(daemon, &bot)}))
 }
 
@@ -2539,9 +2543,6 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(apart) = asked.apart {
         bot.apart = apart;
     }
-    if let Some(default) = asked.default {
-        bot.default = default;
-    }
     // Its instructions are its role's: a change of it is taken by its next process, which
     // starts on its conversation.
     let rewritten = asked.role.is_some();
@@ -2553,10 +2554,6 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     if let Some(scope) = asked.scope {
         bot.scope = scope_checked(daemon, Some(scope))?;
     }
-    let was_default = daemon
-        .read(|store| store.bots())?
-        .into_iter()
-        .find(|other| other.default && other.id != bot.id);
     daemon.write(|store| {
         store.update_bot(&bot, picture.as_ref().map(|p| p.as_deref()))?;
         if let Some(mode) = mode {
@@ -2617,13 +2614,6 @@ async fn set(daemon: &Arc<Daemon>, asked: Set) -> Answer {
     let bot = find(daemon, &bot.id)?;
     crate::bot_face::keep(daemon, &bot);
     updated(daemon, Some(&bot));
-    // The one it replaced as the default is told it is no longer.
-    if bot.default
-        && let Some(other) = was_default
-        && let Ok(other) = find(daemon, &other.id)
-    {
-        updated(daemon, Some(&other));
-    }
     crate::across::reached(daemon, &bot.id, told).await;
     Ok(json!({"bot": shown(daemon, &bot)}))
 }

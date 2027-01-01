@@ -2421,8 +2421,8 @@ the machine each runs on; "Machines are one": the phone asks that machine, as fo
   (`expression`), and plays what its machine says of it (`bot.reaction`), none older than five
   seconds. Both draw one model, with all the face wears (`crates/flottille-face`, #2471); a bot's
   notification has its face as a still.
-- **The app opens on the default bot's page** once its machine listed it, unless the user went
-  elsewhere first; with no default bot it opens on the first page.
+- **The app opens on the first page**: no bot is the default one any more (#2696). A machine of before may
+  still say one (`default`), whose page then opens once its machine listed it, unless the user went elsewhere first.
 - **The bot's page** is the session page with the bot's header (its avatar, its name and
   where it works under it, which a tap lists with **Change** to its settings, its
   machine's mark, whose badge says the machine is off, #2101; no mode, no tree; its rail's button, `Show the rail: 2 tasks

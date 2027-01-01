@@ -69,7 +69,8 @@ fn links(kept: Option<String>) -> Vec<String> {
     }
 }
 
-/// The columns of a bot as they are written.
+/// The columns of a bot as they are written. `is_default` is a former build's, which opened on that
+/// bot: written false and never read.
 const BOT: &str = "id, name, role, look, mode, session_model, helper_model, machine, is_default, \
     created_at, updated_at, scope, stale_days, bot_model, bot_effort, session_effort, helper_effort, \
     show_work, ceiling, apart, account, session_provider, helper_provider, session_models, \
@@ -164,7 +165,6 @@ fn bot_row(row: &rusqlite::Row) -> rusqlite::Result<Bot> {
         mode: GateMode::parse(&mode).unwrap_or_default(),
         models,
         machine: row.get(7)?,
-        default: row.get(8)?,
         created_at: row.get(9)?,
         updated_at: row.get(10)?,
         scope: serde_json::from_str(&row.get::<_, String>(11)?).unwrap_or(Scope::All),
@@ -195,13 +195,9 @@ fn pieces_of(look: &Look) -> Result<Option<String>> {
 }
 
 impl Store {
-    /// Keeps a new bot, its picture with it when its look is one; a bot marked default unmarks
-    /// the one that was.
+    /// Keeps a new bot, its picture with it when its look is one.
     pub fn add_bot(&mut self, bot: &Bot, picture: Option<&[u8]>) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        if bot.default {
-            transaction.execute("UPDATE bots SET is_default = 0", [])?;
-        }
         transaction.execute(
             &format!(
                 "INSERT INTO bots ({BOT}, picture, worn, pieces, moved_from) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, \
@@ -217,7 +213,7 @@ impl Store {
                 bot.models.sessions,
                 bot.models.helpers,
                 bot.machine,
-                bot.default,
+                false,
                 bot.created_at,
                 bot.updated_at,
                 serde_json::to_string(&bot.scope)?,
@@ -244,26 +240,20 @@ impl Store {
     }
 
     /// Writes the bot's settings as they are now, its picture too when `picture` is given (`None`
-    /// inside clears it); a bot marked default unmarks the one that was. What its face wears is kept
-    /// beside its look too, and stays while it is no face.
+    /// inside clears it). What its face wears is kept beside its look too, and stays while it is no
+    /// face.
     pub fn update_bot(&mut self, bot: &Bot, picture: Option<Option<&[u8]>>) -> Result<()> {
         let transaction = self.connection.transaction()?;
-        if bot.default {
-            transaction.execute(
-                "UPDATE bots SET is_default = 0 WHERE id != ?1",
-                params![bot.id],
-            )?;
-        }
         transaction.execute(
             // One whose look did not change keeps the one it had before it was moved.
             &format!(
                 "UPDATE bots SET name = ?2, role = ?3, \
              look = CASE WHEN {LOOK} = ?4 THEN look ELSE ?4 END, mode = ?5, session_model = ?6, \
-             helper_model = ?7, machine = ?8, is_default = ?9, updated_at = ?10, scope = ?11, \
+             helper_model = ?7, machine = ?8, pieces = COALESCE(?9, pieces), updated_at = ?10, scope = ?11, \
              stale_days = ?12, bot_model = ?13, bot_effort = ?14, session_effort = ?15, \
              helper_effort = ?16, show_work = ?17, ceiling = ?18, \
              apart = ?19, account = ?21, session_provider = ?22, helper_provider = ?23, \
-             session_models = ?24, helper_models = ?25, pieces = COALESCE(?26, pieces), \
+             session_models = ?24, helper_models = ?25, \
              worn = CASE ?20 WHEN '{{}}' THEN COALESCE(worn, '{{}}') ELSE COALESCE(?20, worn) END \
              WHERE id = ?1"
             ),
@@ -276,7 +266,7 @@ impl Store {
                 bot.models.sessions,
                 bot.models.helpers,
                 bot.machine,
-                bot.default,
+                pieces_of(&bot.look)?,
                 now_ms(),
                 serde_json::to_string(&bot.scope)?,
                 bot.stale_days,
@@ -293,7 +283,6 @@ impl Store {
                 bot.models.helpers_provider,
                 serde_json::to_string(&bot.models.sessions_models)?,
                 helpers_kept(&bot.models)?,
-                pieces_of(&bot.look)?,
             ],
         )?;
         if let Some(picture) = picture {
@@ -746,7 +735,7 @@ mod tests {
     use super::*;
     use crate::agent::{Agent, AgentState, Choices};
 
-    fn bot(id: &str, default: bool) -> Bot {
+    fn bot(id: &str) -> Bot {
         Bot {
             id: id.to_owned(),
             name: format!("bot {id}"),
@@ -756,7 +745,6 @@ mod tests {
             models: Models::default(),
             scope: Scope::Projects(vec!["app".to_owned(), "site".to_owned()]),
             machine: None,
-            default,
             stale_days: crate::bot::STALE_DAYS,
             show_work: false,
             ceiling: crate::bot::CEILING,
@@ -821,15 +809,15 @@ mod tests {
     #[test]
     fn a_bot_reads_back_as_it_was_kept() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
-        assert_eq!(store.bot("b1").unwrap(), Some(bot("b1", false)));
-        assert_eq!(store.bots().unwrap(), vec![bot("b1", false)]);
+        store.add_bot(&bot("b1"), None).unwrap();
+        assert_eq!(store.bot("b1").unwrap(), Some(bot("b1")));
+        assert_eq!(store.bots().unwrap(), vec![bot("b1")]);
     }
 
     #[test]
     fn a_bots_provider_is_its_agents_and_those_of_what_it_launches_are_its_settings() {
         let (_dir, mut store) = store();
-        let mut kept = bot("b1", false);
+        let mut kept = bot("b1");
         kept.models.sessions_provider = Some("codex".to_owned());
         store.add_bot(&kept, None).unwrap();
         store
@@ -856,7 +844,7 @@ mod tests {
     #[test]
     fn a_bot_of_before_has_a_list_of_the_one_model_its_settings_have() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
         // As a former build writes it.
         let former = "UPDATE bots SET session_model = ?1, session_provider = 'claude', \
             session_effort = 'high' WHERE id = 'b1'";
@@ -895,7 +883,7 @@ mod tests {
     #[test]
     fn helpers_as_its_sessions_stay_so_until_a_former_build_gives_them_a_model() {
         let (_dir, mut store) = store();
-        let mut kept = bot("b1", false);
+        let mut kept = bot("b1");
         kept.models.sessions = Some("opus".into());
         kept.models.helpers_as_sessions = true;
         kept.models.follow_former();
@@ -932,10 +920,10 @@ mod tests {
     #[test]
     fn a_bots_scope_is_kept_as_it_is_set() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
         let all = Bot {
             scope: Scope::All,
-            ..bot("b1", false)
+            ..bot("b1")
         };
         store.update_bot(&all, None).unwrap();
         assert_eq!(store.bot("b1").unwrap().unwrap().scope, Scope::All);
@@ -944,11 +932,11 @@ mod tests {
     #[test]
     fn a_bots_notebook_starts_empty_and_a_change_of_its_settings_keeps_it() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
         assert_eq!(store.bot_notebook("b1").unwrap().as_deref(), Some(""));
 
         assert!(store.set_bot_notebook("b1", "Next: the export.").unwrap());
-        store.update_bot(&bot("b1", true), None).unwrap();
+        store.update_bot(&bot("b1"), None).unwrap();
 
         assert_eq!(
             store.bot_notebook("b1").unwrap().as_deref(),
@@ -961,8 +949,8 @@ mod tests {
     #[test]
     fn a_bots_tasks_are_its_own_and_go_with_it() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
-        store.add_bot(&bot("b2", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
+        store.add_bot(&bot("b2"), None).unwrap();
         let mut task = store
             .add_bot_task("b1", "Fix the login", TaskState::ToDo)
             .unwrap();
@@ -1002,7 +990,7 @@ mod tests {
     #[test]
     fn a_task_holds_several_pull_requests_and_tickets_and_one_kept_before_reads_as_one() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
         let mut task = store
             .add_bot_task("b1", "Admin dashboards", TaskState::ToDo)
             .unwrap();
@@ -1026,20 +1014,22 @@ mod tests {
     }
 
     #[test]
-    fn one_bot_at_most_is_the_default() {
+    fn a_default_bot_a_former_build_kept_is_read_and_ignored() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", true), None).unwrap();
-        store.add_bot(&bot("b2", true), None).unwrap();
-        assert!(!store.bot("b1").unwrap().unwrap().default);
-        store.update_bot(&bot("b1", true), None).unwrap();
-        assert!(store.bot("b1").unwrap().unwrap().default);
-        assert!(!store.bot("b2").unwrap().unwrap().default);
+        store.add_bot(&bot("b1"), None).unwrap();
+        store
+            .connection
+            .execute("UPDATE bots SET is_default = 1", [])
+            .unwrap();
+        assert_eq!(store.bot("b1").unwrap(), Some(bot("b1")));
+        store.update_bot(&bot("b1"), None).unwrap();
+        assert_eq!(store.bots().unwrap().len(), 1);
     }
 
     #[test]
     fn a_bots_agent_record_is_in_no_list_of_sessions() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
         store
             .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
             .unwrap();
@@ -1063,8 +1053,8 @@ mod tests {
     #[test]
     fn every_list_count_and_tree_query_is_checked_against_a_bot() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), None).unwrap();
-        store.add_bot(&bot("b2", false), None).unwrap();
+        store.add_bot(&bot("b1"), None).unwrap();
+        store.add_bot(&bot("b2"), None).unwrap();
         store
             .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
             .unwrap();
@@ -1131,7 +1121,7 @@ mod tests {
     #[test]
     fn a_removed_bot_leaves_nothing_of_it() {
         let (_dir, mut store) = store();
-        store.add_bot(&bot("b1", false), Some(&[1, 2, 3])).unwrap();
+        store.add_bot(&bot("b1"), Some(&[1, 2, 3])).unwrap();
         store
             .create_agent(&record("b1"), ("bot.created", serde_json::json!({})))
             .unwrap();

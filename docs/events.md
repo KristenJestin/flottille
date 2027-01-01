@@ -672,12 +672,14 @@ The cut of the memory's retention removed entries of a project or of a bot's own
 
 ### `bot.created`
 
-`{"bot", "name"}`: a bot was made (`docs/bots.md`). The first event of its conversation.
+`{"bot", "name", "greeting"}`: a bot was made (`docs/bots.md`). The first event of its conversation.
+`greeting` is what a client greets the user with, in its own words and never as the bot's: `{"role": <it has
+one>, "scope": "all" | [<project>…], "routine": <the sentence of its role that says how often> | null}`. No
+agent is given it. A bot made before 0.8 has none.
 
 ### `bot.updated`
 
-`{"bot"}` (the bot, as `bot.show` gives it): its settings changed, or it is no longer the default
-one. `{"machine", "bot"?}`: another machine's list of bots changed; `bot` is the id of the bot
+`{"bot"}` (the bot, as `bot.show` gives it): its settings changed. `{"machine", "bot"?}`: another machine's list of bots changed; `bot` is the id of the bot
 that was made, changed or removed there, when it is one bot, and is left out otherwise.
 
 ### `bot.state`

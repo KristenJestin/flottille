@@ -158,10 +158,10 @@ pub enum BotAction {
         /// Run on the active account, whichever it is
         #[arg(long)]
         active_account: bool,
-        /// The bot the window opens at start
-        #[arg(long, conflicts_with = "not_default")]
+        /// Gone: says so
+        #[arg(long, hide = true)]
         default: bool,
-        #[arg(long)]
+        #[arg(long, hide = true)]
         not_default: bool,
         #[arg(long)]
         json: bool,
@@ -522,6 +522,9 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             not_default,
             json,
         } => {
+            if default || not_default {
+                return Err(NO_DEFAULT.into());
+            }
             let mut params = Map::new();
             params.insert("bot".into(), json!(bot));
             for (key, value) in [("name", name), ("role", role), ("mode", mode)] {
@@ -604,9 +607,6 @@ pub fn run(paths: &Paths, action: BotAction) -> Result<()> {
             }
             if account.is_some() || active_account {
                 params.insert("account".into(), json!(account));
-            }
-            if default || not_default {
-                params.insert("default".into(), json!(default));
             }
             let set = client()?.request("bot.set", Value::Object(params))?;
             say(json, &set, || format!("Set.\n{}", line(&set["bot"])));
@@ -1189,6 +1189,10 @@ fn state_word(state: &Value) -> &'static str {
     }
 }
 
+/// What `--default` and `--not-default` say since the window opens on the page it was left on.
+const NO_DEFAULT: &str = "no bot is the default one any more: Flottille opens on the page it was \
+                          left on. Nothing was changed; leave --default and --not-default out";
+
 fn line(bot: &Value) -> String {
     let mut line = format!(
         "{}  {}  {}",
@@ -1198,9 +1202,6 @@ fn line(bot: &Value) -> String {
     );
     if let Some(machine) = bot["machine"].as_str() {
         line.push_str(&format!(", on {machine}"));
-    }
-    if bot["default"] == true {
-        line.push_str(" (default)");
     }
     line
 }

@@ -2336,7 +2336,7 @@ pub(crate) fn bots_of(daemon: &Daemon) -> Option<flottille_link::BotList> {
                 state: crate::bots::state(daemon, &bot.id).as_str().to_owned(),
                 home_of_before: crate::bots::said_to_before(daemon, &bot.scope),
                 mode: bot.mode.as_str().to_owned(),
-                default: bot.default,
+                default: false,
                 show_work: bot.show_work,
             })
             .take(flottille_link::MOST_BOTS)
@@ -2663,7 +2663,6 @@ pub(crate) fn bots_elsewhere(daemon: &Daemon) -> Vec<Value> {
                     .unwrap_or(Value::Null),
                 "mode": bot.mode,
                 "machine": name,
-                "default": bot.default,
                 "show_work": bot.show_work,
             }));
         }

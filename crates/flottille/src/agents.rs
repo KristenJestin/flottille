@@ -4617,7 +4617,6 @@ pub(crate) mod tests {
             models: Default::default(),
             scope: flottille_core::bot::Scope::All,
             machine: None,
-            default: false,
             stale_days: flottille_core::bot::STALE_DAYS,
             show_work: false,
             ceiling: flottille_core::bot::CEILING,
