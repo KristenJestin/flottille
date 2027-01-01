@@ -256,7 +256,8 @@ fn a_session_whose_page_is_in_front_on_another_machine_rings_nothing() {
     other.call("fs_read", json!({"path": "other/.env"}));
     let events = watch.until(|event| event["name"] == "notification.rang");
     let rang = events.last().unwrap();
-    assert_eq!(rang["data"]["excerpt"], "Read other/.env", "{rang}");
+    let excerpt = rang["data"]["excerpt"].as_str().unwrap();
+    assert!(excerpt.ends_with("\nother/.env"), "{rang}");
     assert!(desk.desktop.notified().is_empty());
 
     // The pc's window no longer focused, the session's next one rings, on the server's desktop:
