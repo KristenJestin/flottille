@@ -117,6 +117,7 @@ pub(super) fn of_this_machine_s_pages(update: &Update) -> bool {
             | Update::Extensions
             | Update::ServicesChanged
             | Update::Items { .. }
+            | Update::Work { .. }
     )
 }
 

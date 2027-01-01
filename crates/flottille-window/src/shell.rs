@@ -17,6 +17,7 @@ mod navigation;
 mod opener;
 mod over;
 mod pages;
+mod pieces;
 mod project;
 mod rows;
 mod sessions;
@@ -348,6 +349,8 @@ pub struct Shell {
     session_page: Option<Entity<SessionPage>>,
     /// The page of the bot that launched it, under it (`shell/over.rs`).
     under_page: Option<Entity<SessionPage>>,
+    /// The page of who asks something for the piece of a project's work open: its card is there.
+    asker: Option<Entity<SessionPage>>,
     /// What had the focus as the session opened over it: it has it again once the panel closes.
     panel_from: Option<FocusHandle>,
     /// What tells the daemon that the bot's page is in front too, once one was under a session.
@@ -1036,6 +1039,7 @@ impl Shell {
             heard_there: HashMap::new(),
             session_page: None,
             under_page: None,
+            asker: None,
             panel_from: None,
             under_presence: None,
             _chose: None,
@@ -1529,11 +1533,12 @@ impl Render for Shell {
                     this.close_modal(window, cx);
                     return;
                 }
-                // A session open over its bot's page, or all of them: Escape closes its panel,
-                // wherever the focus is. A field whose agent works took it first, to interrupt it.
+                // A session open over its bot's page, or all of them, or a piece of a project's work over
+                // the project's: Escape closes its panel, wherever the focus is. A field whose agent
+                // works took it first, to interrupt it.
                 if event.keystroke.key == "escape"
                     && event.keystroke.modifiers == Modifiers::default()
-                    && this.panel_bot(cx).is_some()
+                    && (this.panel_bot(cx).is_some() || this.piece_shown(cx).is_some())
                 {
                     cx.stop_propagation();
                     this.close_panel(window, cx);

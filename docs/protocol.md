@@ -935,17 +935,19 @@ declares no tracker.
 ```json
 {"project": "app",
  "counts": {"waiting_for_you": 0, "in_progress": 1, "to_do": 12, "done": 3},
+ "bots": [{"id": "3f9a1c2b7d04", "name": "Ada", "machine": null, "open": 1}],
  "more": false,
  "pieces": [{"id": "ticket #5", "title": "The login fails", "state": "in_progress",
    "doing": {"code": "checks", "pull": "#12", "ended": 3, "of": 4,
      "says": "Waits for the checks, 3 of 4"},
+   "asks": null,
    "tickets": [{"key": "#5", "title": "The login fails", "state": "open", "status": null,
      "url": "https://github.com/acme/api/issues/5", "mine": true}],
    "pulls": [{"repository": "api", "key": "#12", "title": "Add the login page", "state": "open",
      "url": "https://github.com/acme/api/pull/12", "author": "maya", "mine": false,
      "checks": {"ended": 3, "of": 4, "failing": 0}}],
    "sessions": [{"id": "3f9a1c2b7d04", "title": "Fix the login", "state": "idle",
-     "needs_you": false, "machine": null, "bot": null}],
+     "needs_you": false, "machine": null, "bot": null, "workspace": "login"}],
    "tasks": [], "workspaces": ["login"]}]}
 ```
 
@@ -958,9 +960,19 @@ declares no tracker.
   "to_do"}` or `{"code": "done", "at"}`, `at` when it was, in milliseconds.
 - `id` names the piece among the project's, a string that means nothing else: it stays while the piece
   has the same ticket, else the same pull request, task or session.
+- `asks` is who asks the user something for it, a session of it, else the bot whose task waits:
+  `{"agent", "machine", "text"}`, `agent` the session or the bot whose card answers it, `machine` the
+  name of its machine when it is another, and `text` the first line of its first question, else what
+  the first request held for the user does (the `title` of its `deed`), `null` for what another machine
+  asks. `null` when nobody asks anything, even
+  in a piece that waits for the user: its bot only said so.
+- `bots` are those that work on the project: each bot of this machine that covers it, and any bot one
+  of its pieces is in the hands of (a task of its, a session it leads), on whatever machine. `open` is
+  how many of these are not done; those with some come first.
 - A ticket no round read yet has `null` for all but its `key`. A pull request with no check has
   `checks` `null`. A session is a live one, `state` as `bot.tasks` says it, `machine` the name of
-  another machine it runs on, and `bot` the id of the bot that leads it. `tasks` are the bots' tasks
+  another machine it runs on, `workspace` the one it works in on this machine, `null` for the project
+  folder, and `bot` the id of the bot that leads it. `tasks` are the bots' tasks
   of the piece (`{"id", "bot", "title", "state"}`), `workspaces` those linked to its tickets.
 
 `project.work_changed` (`docs/events.md`) says when to read it again.

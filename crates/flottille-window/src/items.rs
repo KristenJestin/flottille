@@ -252,7 +252,7 @@ fn ci_of(checks: &Value) -> Option<String> {
 }
 
 /// The state that draws one check: a skipped one is stopped.
-fn check_state(state: &str) -> AgentState {
+pub(crate) fn check_state(state: &str) -> AgentState {
     match state {
         "skipped" => AgentState::Stopped,
         state => ci_state(state),

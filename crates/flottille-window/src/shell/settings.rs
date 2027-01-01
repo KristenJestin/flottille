@@ -608,6 +608,11 @@ impl Shell {
             .then_some(tab),
         );
         self.feed_progress(cx);
+        // The piece open is over the page of the work.
+        if tab != PageTab::Work {
+            self.main.update(cx, |main, cx| main.set_piece(None, cx));
+            self.asker = None;
+        }
     }
 
     /// The Progress page open gets its project's sessions and workspaces as last read.

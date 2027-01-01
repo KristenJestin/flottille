@@ -305,7 +305,6 @@ const TOUCHES: &[(Lists, &[&str])] = &[
             "memory.written",
             "notification.rang",
             "notifications.settings_changed",
-            // Until the page of a project's work is there (#2711).
             "project.work_changed",
             "provider.changed",
             "provider.checking",

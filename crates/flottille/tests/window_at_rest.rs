@@ -1348,6 +1348,45 @@ fn the_window_draws_no_frame_at_rest_on_the_usage_of_a_year(cx: &mut TestAppCont
     );
 }
 
+/// A project's page as its work, a piece of it open in the panel over it (#2711).
+#[gpui_kit::test]
+fn the_window_draws_no_frame_at_rest_on_a_project_s_work_with_a_piece_open(
+    cx: &mut TestAppContext,
+) {
+    use flottille_window::project::{piece, work};
+    use flottille_window::shell::Selection;
+    let user = User::with_fake_agent();
+    let session = idle_session(&user);
+    cx.update(|cx| cx.set_global(work::ProjectAsPage(true)));
+    let (shell, cx) = window(&user, cx);
+    let shown = |cx: &mut VisualTestContext, id: gpui_kit::ElementId| {
+        cx.update(|window, _| window.try_find(id).is_some())
+    };
+    until(&shell, cx, "the project is listed", |cx| {
+        shell.read_with(cx, |shell, _| !shell.snapshot().projects.is_empty())
+    });
+    let project = shell.read_with(cx, |shell, _| shell.snapshot().projects[0].name.clone());
+    shell.update_in(cx, |shell, window, cx| {
+        shell.open(Selection::Project(project), window, cx)
+    });
+    let line = work::piece_id(&format!("session {session}"));
+    until(&shell, cx, "the piece of its session", |cx| {
+        shown(cx, line.clone())
+    });
+    settle(&shell, cx);
+    cx.update(|window, cx| window.click(line.clone(), cx));
+    until(&shell, cx, "the piece over the page", |cx| {
+        shown(cx, piece::CLOSE.into())
+    });
+    settle(&shell, cx);
+
+    assert_eq!(
+        frames_at_rest(&shell, cx),
+        (0, 0),
+        "(frames drawn, frames asked)"
+    );
+}
+
 #[gpui_kit::test]
 fn the_window_draws_no_frame_at_rest_on_settings_with_an_account_s_limits(cx: &mut TestAppContext) {
     let user = User::with_fake_codex();

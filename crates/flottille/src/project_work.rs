@@ -5,11 +5,12 @@
 //! of a forge or of a tracker.
 
 use std::cmp::Reverse;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flottille_core::agent::Agent;
+use flottille_core::approval;
 use flottille_core::bot::{BotTask, TaskState};
 use flottille_core::declared::ProjectTracker;
 use flottille_core::item::{Filter, Item};
@@ -53,7 +54,14 @@ pub struct Work {
 struct Kept {
     /// `Work::moved` as it was before the pieces were read.
     moved: u64,
+    read: Read,
+}
+
+/// The work of a project as it was read.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Read {
     pieces: Vec<Value>,
+    bots: Vec<Value>,
 }
 
 #[derive(Deserialize)]
@@ -68,16 +76,17 @@ pub async fn call(daemon: Arc<Daemon>, params: Value) -> Result<Value, Failure> 
     let project = crate::projects::load_project(&daemon, &asked.project)?;
     crate::timings::spawn_blocking(move || {
         let mut kept = daemon.work.kept.lock().unwrap();
-        let pieces = read(&daemon, &project, &mut kept)?;
+        let read = read(&daemon, &project, &mut kept)?;
         drop(kept);
-        Ok(answer(&project.name, pieces, now_ms()))
+        Ok(answer(&project.name, read, now_ms()))
     })
     .await
     .map_err(|error| Failure::new("unavailable", error.to_string()))?
 }
 
 /// The answer, without what was done too long ago since the pieces were read.
-fn answer(project: &str, mut pieces: Vec<Value>, now: u64) -> Value {
+fn answer(project: &str, read: Read, now: u64) -> Value {
+    let Read { mut pieces, bots } = read;
     pieces.retain(|piece| {
         piece["state"] != TaskState::Done.as_str()
             || piece["doing"]["at"].as_u64().unwrap_or(0) + LATELY_MS >= now
@@ -87,7 +96,7 @@ fn answer(project: &str, mut pieces: Vec<Value>, now: u64) -> Value {
         (state.as_str().to_owned(), json!(of.count()))
     };
     let counts: serde_json::Map<String, Value> = STATES.into_iter().map(count).collect();
-    let mut said = json!({"project": project, "counts": counts, "more": false});
+    let mut said = json!({"project": project, "counts": counts, "bots": bots, "more": false});
     let around = said.to_string().len();
     said["more"] = crate::fits::fit(&mut pieces, around, Keep::First).into();
     said["pieces"] = pieces.into();
@@ -100,23 +109,23 @@ fn read(
     daemon: &Daemon,
     project: &Project,
     kept: &mut HashMap<String, Kept>,
-) -> Result<Vec<Value>, Failure> {
+) -> Result<Read, Failure> {
     let moved = daemon.work.moved.load(Ordering::SeqCst);
     if let Some(kept) = kept.get(&project.name)
         && kept.moved == moved
     {
-        return Ok(kept.pieces.clone());
+        return Ok(kept.read.clone());
     }
-    let pieces = pieces_of(daemon, project)?;
+    let read = work_of(daemon, project)?;
     let now = Kept {
         moved,
-        pieces: pieces.clone(),
+        read: read.clone(),
     };
     let was = kept.insert(project.name.clone(), now);
-    if was.is_some_and(|was| was.pieces != pieces) {
+    if was.is_some_and(|was| was.read != read) {
         tell(daemon, &project.name);
     }
-    Ok(pieces)
+    Ok(read)
 }
 
 fn tell(daemon: &Daemon, project: &str) {
@@ -130,6 +139,7 @@ fn moves(name: &str) -> bool {
             name,
             "agent.created"
                 | "agent.moved"
+                | "bot.created"
                 | "bot.removed"
                 | "bot.updated"
                 | "bot_task.changed"
@@ -191,7 +201,7 @@ fn settle(daemon: &Daemon) {
         let Ok(project) = crate::projects::load_project(daemon, name) else {
             return false;
         };
-        let same = pieces_of(daemon, &project).is_ok_and(|pieces| pieces == kept.pieces);
+        let same = work_of(daemon, &project).is_ok_and(|read| read == kept.read);
         kept.moved = moved;
         if !same {
             tell(daemon, name);
@@ -279,11 +289,16 @@ struct Working {
     /// another one leads, or a routine's run, is in the piece it is tied to alone.
     own: bool,
     began: u64,
+    /// The workspace of this machine it works in.
+    workspace: Option<String>,
+    asks: Option<Value>,
 }
 
 struct Task {
     task: BotTask,
     holds: Holds,
+    /// What its bot asks the user, while the task waits for them.
+    asks: Option<Value>,
 }
 
 /// Something a piece holds, by its place in `Found`.
@@ -308,6 +323,72 @@ struct Found<'a> {
     sessions: Vec<Working>,
     /// The workspaces linked to a ticket, by its place: each one's name and when it was made.
     workspaces: BTreeMap<usize, Vec<(String, u64)>>,
+}
+
+fn work_of(daemon: &Daemon, project: &Project) -> Result<Read, Failure> {
+    let pieces = pieces_of(daemon, project)?;
+    let bots = bots_of(daemon, project, &pieces)?;
+    Ok(Read { pieces, bots })
+}
+
+/// The bots that work on the project: those of this machine that cover it, and those of any machine
+/// one of its pieces is in the hands of, each with how many of these are open. Who has some first.
+fn bots_of(daemon: &Daemon, project: &Project, pieces: &[Value]) -> Result<Vec<Value>, Failure> {
+    let mut open: BTreeMap<&str, usize> = BTreeMap::new();
+    for piece in pieces
+        .iter()
+        .filter(|one| one["state"] != TaskState::Done.as_str())
+    {
+        let named = [&piece["tasks"], &piece["sessions"]]
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten();
+        let hands: BTreeSet<&str> = named.filter_map(|one| one["bot"].as_str()).collect();
+        for bot in hands {
+            *open.entry(bot).or_default() += 1;
+        }
+    }
+    let mut bots = Vec::new();
+    for bot in daemon.read(Store::bots)? {
+        let holds = open.remove(bot.id.as_str());
+        if holds.is_some() || bot.scope.covers(&project.name) {
+            bots.push(json!({"id": bot.id, "name": bot.name, "machine": null,
+                "open": holds.unwrap_or(0)}));
+        }
+    }
+    if !open.is_empty() {
+        for bot in crate::link::bots_elsewhere(daemon) {
+            let holds = bot["id"].as_str().and_then(|id| open.remove(id));
+            if let Some(holds) = holds {
+                bots.push(json!({"id": bot["id"], "name": bot["name"],
+                    "machine": bot["machine"], "open": holds}));
+            }
+        }
+    }
+    bots.sort_by_key(|bot| bot["open"] == 0);
+    Ok(bots)
+}
+
+/// What the session or the bot drawn asks the user: who asks, whose card answers it, and in words its
+/// first question, else what the first request held for them does.
+fn asked(daemon: &Daemon, drawing: &Drawing) -> Option<Value> {
+    if !drawing.does.needs_you {
+        return None;
+    }
+    let id = &drawing.does.id;
+    let agent = daemon.read(|store| store.agent(id)).ok().flatten();
+    let questions = agent.and_then(|agent| crate::tree::open_questions(daemon, &agent).ok());
+    let question =
+        questions.and_then(|asked| asked.first()?["question"].as_str().map(str::to_owned));
+    let text = question.or_else(|| {
+        let held = daemon.read(|store| store.pending_requests(approval::USER));
+        let mut held = held.ok()?.into_iter();
+        let first = held.find(|request| crate::tree::root_of(daemon, &request.agent) == *id)?;
+        first.deed?["says"]["title"].as_str().map(str::to_owned)
+    });
+    let line = text.as_deref().and_then(|text| text.lines().next());
+    let line = line.filter(|line| !line.trim().is_empty());
+    Some(json!({"agent": id, "machine": drawing.shown["machine"], "text": line}))
 }
 
 fn pieces_of(daemon: &Daemon, project: &Project) -> Result<Vec<Value>, Failure> {
@@ -369,7 +450,10 @@ impl<'a> Found<'a> {
                 || holds.tickets.iter().any(|one| found.key_of(one).is_some())
                 || holds.pulls.iter().any(|one| found.pull_of(one).is_some());
             if ours {
-                found.tasks.push(Task { task, holds });
+                let asks = (task.state == TaskState::WaitingForYou)
+                    .then(|| crate::bot_tasks::drawing(daemon, &task.bot, &mut drawn))
+                    .and_then(|bot| asked(daemon, &bot));
+                found.tasks.push(Task { task, holds, asks });
             }
         }
         Ok(found)
@@ -526,7 +610,7 @@ impl<'a> Found<'a> {
         // What a bot's task holds, by its bot's own word.
         let mut tasks_of: HashMap<String, Vec<usize>> = HashMap::new();
         for at in 0..self.tasks.len() {
-            let Task { task, holds } = &self.tasks[at];
+            let Task { task, holds, .. } = &self.tasks[at];
             if task.state.is_open() {
                 for session in &task.sessions {
                     tasks_of.entry(session.clone()).or_default().push(at);
@@ -613,6 +697,17 @@ impl<'a> Found<'a> {
                 Part::Session(at) => sessions.push(&self.sessions[*at]),
             }
         }
+        // A session's own card first: its bot's may be for another of its tasks.
+        let of_session = parts.iter().find_map(|part| match part {
+            Part::Session(at) => self.sessions[*at].asks.as_ref(),
+            _ => None,
+        });
+        let asks = of_session.or_else(|| {
+            parts.iter().find_map(|part| match part {
+                Part::Task(at) => self.tasks[*at].asks.as_ref(),
+                _ => None,
+            })
+        });
         if parts.len() == 1 && sessions.iter().any(|session| !session.own) {
             return None;
         }
@@ -738,6 +833,7 @@ impl<'a> Found<'a> {
             "title": title,
             "state": state.as_str(),
             "doing": doing,
+            "asks": asks,
             "tickets": tickets.iter().map(|one| ticket_json(one)).collect::<Vec<_>>(),
             "pulls": pulls.iter().map(|one| pull_json(one)).collect::<Vec<_>>(),
             "sessions": sessions.iter().map(|one| one.to_json()).collect::<Vec<_>>(),
@@ -780,7 +876,7 @@ impl Working {
         let shown = &self.drawing.shown;
         json!({"id": self.id(), "title": self.title(), "state": shown["state"],
             "needs_you": shown["needs_you"], "machine": shown["machine"],
-            "bot": self.drawing.line["bot"]})
+            "bot": self.drawing.line["bot"], "workspace": self.workspace})
     }
 }
 
@@ -799,8 +895,11 @@ fn sessions(
     crate::bot_tasks::draw_here(daemon, &agents, drawn);
     let mut found = Vec::new();
     for agent in &agents {
+        let drawing = crate::bot_tasks::drawing(daemon, &agent.id, drawn);
         found.push(Working {
-            drawing: crate::bot_tasks::drawing(daemon, &agent.id, drawn),
+            asks: asked(daemon, &drawing),
+            workspace: agent.workspace.clone(),
+            drawing,
             held: daemon.read(|store| held(store, agent))?,
             own: agent.routine.is_none() && crate::tree::users_session(daemon, agent),
             began: agent.created_at,
@@ -812,6 +911,8 @@ fn sessions(
         let holds = daemon.read(|store| store.ghost_holds(&away.machine, id))?;
         found.push(Working {
             own: away.users && drawing.line["routine"].is_null(),
+            asks: asked(daemon, &drawing),
+            workspace: None,
             drawing,
             // A machine of before says nothing of it: nothing ties its session.
             held: holds
@@ -1018,6 +1119,10 @@ mod tests {
         pieces_of(daemon, project).unwrap_or_else(|failure| panic!("{}", failure.message))
     }
 
+    fn whole(daemon: &Daemon, project: &Project) -> Read {
+        work_of(daemon, project).unwrap_or_else(|failure| panic!("{}", failure.message))
+    }
+
     /// Each piece by what it holds: `#5 api#12 s1`, sorted.
     fn held_together(daemon: &Daemon, project: &Project) -> Vec<String> {
         let of = |piece: &Value| {
@@ -1078,7 +1183,7 @@ mod tests {
         let held = held_together(&daemon, &project);
 
         assert_eq!(held, ["#5 api#12 api#15", "api#13", "api#14", "web#16"]);
-        let answer = answer("app", pieces(&daemon, &project), now_ms());
+        let answer = answer("app", whole(&daemon, &project), now_ms());
         assert_eq!(answer["pieces"].as_array().unwrap().len(), 3, "{answer}");
         assert_eq!(answer["counts"]["done"], 0, "{answer}");
     }
@@ -1192,9 +1297,9 @@ mod tests {
         has(&daemon, &[ticket("5")]);
         let ask = || {
             let mut kept = daemon.work.kept.lock().unwrap();
-            let pieces = read(&daemon, &project, &mut kept);
-            pieces
-                .unwrap_or_else(|failure| panic!("{}", failure.message))
+            let read = read(&daemon, &project, &mut kept);
+            read.unwrap_or_else(|failure| panic!("{}", failure.message))
+                .pieces
                 .len()
         };
         let told = || {
